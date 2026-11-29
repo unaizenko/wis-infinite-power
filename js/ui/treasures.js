@@ -44,21 +44,23 @@
       if (["immortalCrystal", "fiveElementsTreasure"].includes(key)) return "当前无仙灵力产出";
       if (key === "yuanCrystal") return "当前无仙力产出";
       if (["fitnessMembershipCard", "superLollipop"].includes(key)) return "当前无健身产出";
+      if (key === "dragonEssence") return "当前无健身产出";
+      if (key === "phoenixEssence") return "成功锻炼可积累进度";
       if (key === "skyCrystal") return "当前无打岩产出";
       if (key === "fiveSpiritStone") return "当前无极意产出";
       return "当前无持续产出";
     }
     // Show player-facing prerequisites only; never echo arbitrary engine errors.
-    if (/^(当前未选择仙道|尚未取得对应成就|宝物界面尚未解锁|尚未取得五灵石获取资格|尚未解锁五行至宝|尚未取得虚本源|尚未达到超星系团量级|尚未达到宇宙结构量级|尚未解锁(?:通天|玄天)灵宝\d+)$/.test(reason))
+    if (/^(当前未选择仙道|当前未选择武道|尚未解锁龙元|尚未解锁凤元|尚未取得对应成就|宝物界面尚未解锁|尚未取得五灵石获取资格|尚未解锁五行至宝|尚未取得虚本源|尚未达到超星系团量级|尚未达到宇宙结构量级|尚未解锁(?:通天|玄天)灵宝\d+)$/.test(reason))
       return reason.replace("获取资格", "");
     return "当前无法获取";
   }
-  const imprintSources = Object.freeze({willImprint:"心", emperorImprint:"战力", sacredBodyImprint:"体", godBodyImprint:"体", sourceStoneImprint:"J", lawImprint:"气、体"});
+  const imprintSources = Object.freeze({skyCrystalImprint:"心",moheImprint:"风、云额外给予的气和体",willImprint:"心", emperorImprint:"战力", sacredBodyImprint:"体", godBodyImprint:"体", sourceStoneImprint:"J", lawImprint:"气、体"});
   function progressView(key, info, format) {
     if (imprintSources[key]) {
       const source = key === "willImprint" ? "来源：获得或失去心" : "来源：实际获得" + imprintSources[key];
       const progress = "进度：" + format(info.progress,4) + " / " + format(info.demand,4);
-      const requirement = key === "willImprint" ? "尚未取得魂成就" : key === "lawImprint" ? "尚未取得源能法则成就" : "尚未取得四极成就";
+      const requirement = key === "skyCrystalImprint" ? "尚未取得中武时代成就" : key === "moheImprint" ? "尚未取得风云成就" : key === "willImprint" ? "尚未取得魂成就" : key === "lawImprint" ? "尚未取得源能法则成就" : "尚未取得四极成就";
       const paused = info.pausedReason === "当前未选择武道" || info.pausedReason === requirement;
       const rule = key === "willImprint" ? "每获得或失去 1 心，积累 1 进度" : key === "lawImprint" ? "转换、自动产出与实际资源奖励均可积累；预览不计入" : "实际正向入账累计；预览、扣款与读取存档不计入";
       return {summary:paused ? info.pausedReason : progress, details:paused ? [source,progress] : [source,rule],

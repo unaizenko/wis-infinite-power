@@ -80,7 +80,7 @@
   }
 
   const amount = (s,key) => resourceKeys.includes(key) ? B.BN(get(s).resources[key].amount) : B.ZERO;
-  const active = s => s?.cultivation?.active === "martial";
+  const active = s => WIS.Core.Registries.isCultivationActive(s,"martial");
   const challenge = s => s?.meta?.challenges?.activeChallenge ?? s?.activeChallenge;
   const completed = (s,key) => B.gt(s?.meta?.challenges?.challengeCompletions?.[key] ?? s?.challengeCompletions?.[key] ?? 0,0);
   const achievement = (s,key) => s?.meta?.achievements?.[key] === true || s?.unlockedAchievements?.[key] === true;
@@ -200,15 +200,46 @@
     }
     return B.add(gained,solveSegment(priceSegment(stock,e,power,coefficient),stock,remaining));
   }
-  const innerCount = s => C.abilities.filter(a => a.branch === "inner" && lv(s,a.key) > 0).length;
+  const innerArts = C.abilities.filter(a => a.branch === "inner");
+  const innerCount = s => innerArts.filter(a => lv(s,a.key) > 0).length;
+  function recordEraAchievements(s) {
+    if (active(s) && s.highestScaleIndex >= 6 && !achievement(s,'martialMiddleEra'))
+      WIS.Meta.Achievements.record(s,'martialMiddleEra');
+    if (get(s).abilities.wind && get(s).abilities.cloud && !achievement(s,'martialWindCloud'))
+      WIS.Meta.Achievements.record(s,'martialWindCloud');
+    if (active(s) && s.highestScaleIndex >= 10 && !achievement(s,"martialHighEra")) {
+      s.meta = {...s.meta, achievements:{...s.meta.achievements, martialHighEra:true}};
+    }
+  }
+  function recordInnerMastery(s) {
+    if (achievement(s,"martialInnerMastery")) return;
+    const owned = get(s).abilities;
+    if (innerArts.filter(a => owned[a.key] > 0).length >= 5) {
+      s.meta = {...s.meta, achievements:{...s.meta.achievements, martialInnerMastery:true}};
+    }
+  }
+  const incomeOwners=new WeakMap();
+  function rememberIncome(profile,s){incomeOwners.set(profile,s);return profile;}
   function captureChangSheng(s) {
+    const profile=ordinaryChangShengProfile(s);
+    if(profile.kinds){
+      const current=profile.quantities?.current??profile.current;
+      const rate=profile.quantities?.rate??profile.rate;
+      profile.frozenRate=WIS.Core.Penalties.settleGoogolGain('qi',current,profile.emperor?emperorGain(rate):rate,s,{frozen:true});
+    }
+    return rememberIncome(profile,s);
+  }
+  function ordinaryChangShengProfile(s) {
     if(WIS.Core.Amount?.enabled())return WIS.Cultivation.MartialAmount.capture(s);
     const kinds = lv(s,"changSheng") ? innerCount(s) : 0;
     if (!kinds) return {kinds:0,base:B.ZERO,rate:B.ZERO,current:B.ZERO,thresholds:[]};
-    const base = B.mul(kinds*kinds,acquisitionMultiplier(s,"qi")), current = amount(s,"qi"), thresholds = conversionThresholds(s,"qi");
+    const base = WIS.Core.Penalties.cultivationGain(s,B.mul(kinds*kinds,acquisitionMultiplier(s,"qi"))), current = amount(s,"qi"), thresholds = conversionThresholds(s,"qi");
+    return {emperor:emperorActive(s),kinds,base,rate:naturalRate(base,current,thresholds),current,thresholds};
+  }
+  function naturalRate(base,current,thresholds) {
     let attenuation = B.ONE;
     for (const t of thresholds) attenuation = B.mul(attenuation,B.pow(B.max(1,B.div(current,t.value)),t.power));
-    return {emperor:emperorActive(s),kinds,base,rate:B.div(base,attenuation),current,thresholds};
+    return B.div(base,attenuation);
   }
   function naturalSegment(start,power,coefficient) {
     const p = power+1, a = B.div(coefficient,2*p);
@@ -216,17 +247,21 @@
       slope:value => B.mul(coefficient,B.pow(value,power))};
   }
   function changShengGain(profile,seconds,options={}) {
-    if(profile?.emperor && B.gt(seconds,0)) {
-      const gain=ordinaryChangShengGain(profile,seconds,options),A=WIS.Core.Amount;
-      return A?.isAmount(gain)?A.multiply(emperorGain(A.divide(gain,seconds)),seconds):B.mul(emperorGain(B.div(gain,seconds)),seconds);
+    const A=WIS.Core.Amount;
+    if(options.frozen && profile?.frozenRate!==undefined && B.gt(seconds,0)){
+      return A?.isAmount(profile.frozenRate)?A.multiply(profile.frozenRate,seconds):B.mul(profile.frozenRate,seconds);
     }
-    return ordinaryChangShengGain(profile,seconds,options);
+    let gain=ordinaryChangShengGain(profile,seconds,options);
+    if(!profile?.kinds||!B.gt(seconds,0))return gain;
+    if(profile.emperor)gain=A?.isAmount(gain)?A.multiply(emperorGain(A.divide(gain,seconds)),seconds):B.mul(emperorGain(B.div(gain,seconds)),seconds);
+    const owner=options.state??incomeOwners.get(profile)??WIS.Core.Runtime.getState();
+    return WIS.Core.Penalties.settleGoogolGain(options.resource??'qi',profile.quantities?.current??profile.current,gain,owner,options);
   }
   function ordinaryChangShengGain(profile,seconds,{frozen=false}={}) {
     if(WIS.Core.Amount?.enabled())return WIS.Cultivation.MartialAmount.naturalGain(profile,seconds,{frozen});
     const dt = nonnegative(seconds);
     if (!profile || !profile.kinds || !B.gt(dt,0)) return B.ZERO;
-    if (frozen) return B.mul(profile.rate,dt);
+    if (frozen) return B.mul(profile.rate??naturalRate(profile.base,profile.current,profile.thresholds),dt);
     let budget = B.mul(profile.base,dt), stock = profile.current, gained = B.ZERO, power = 0, coefficient = B.ONE;
     // The passive budget buys only attenuation, never the quadratic conversion
     // potential. Integrate each threshold-crossing increment without subtracting
@@ -242,11 +277,11 @@
     }
     return B.add(gained,solveSegment(naturalSegment(stock,power,coefficient),stock,budget));
   }
-  function awardChangSheng(s,gain) {
+  function awardChangSheng(s,gain,frozenStart=null) {
     WIS.Core.Runtime?.assertMutable?.();
     if(WIS.Core.Amount?.enabled()){gain=WIS.Core.Amount.from(gain);if(WIS.Core.Amount.compare(gain,0)<=0)return false;}
     else {gain = nonnegative(gain);if (!B.gt(gain,0)) return false;}
-    const n = normalize(get(s)); grant(n,"qi",gain); commit(s,n); return true;
+    const n = normalize(get(s)); grant(n,"qi",gain); commit(s,n,null,null,frozenStart); return true;
   }
   function attenuationFactor(s) { return lv(s,'warGod') ? .5 : 1; }
   // Receipts belong to a private action candidate, never to historical totals.
@@ -254,7 +289,7 @@
   const gainReceipts=new WeakMap();
   const clearGainReceipts=n=>gainReceipts.delete(n);
   function rememberGain(n,key,gain){
-    if(!['qi','body','heart'].includes(key))return;const A=WIS.Core.Amount;
+    if(!['qi','body','heart','heartSpent'].includes(key))return;const A=WIS.Core.Amount;
     if(A?.enabled()?A.compare(gain,0)<=0:!B.gt(gain,0))return;
     const rows=gainReceipts.get(n)||{};rows[key]=A?.enabled()?A.add(rows[key]||0,gain):B.add(rows[key]||0,gain);gainReceipts.set(n,rows);
   }
@@ -263,13 +298,47 @@
     let candidate=null;for(const [key,gain]of Object.entries(credits)){
       if(P.qualification(s,key)!==null||(A?.enabled()?A.compare(gain,0)<=0:!B.gt(gain,0)))continue;
       candidate ||= {...s,meta:{...s.meta}};
-      P.advanceFixed(candidate,key,gain,{eligible:true,gain:B.ONE,award:WIS.Meta.Treasures.getTreasureAwardMultiplier(s,key)});
+      P.advanceFixed(candidate,key,gain,{eligible:true,gain:P.unitGain(s,key),award:WIS.Meta.Treasures.getTreasureAwardMultiplier(s,key)});
     }return candidate?.meta||null;
   }
-  function prepareGainRewards(s,n,credit=null) {
+  function huntianFactor(s, tier, preview = false) {
+    const form = C.huntianForms[Math.min(tier, 10) - 1];
+    if (!form || (!preview && (!s.cultivation?.systems?.martial?.abilities?.[form[0]] || !abilityEnabled(s,form[0])))) return 1;
+    return WIS.Core.Effects.memoFrozen('huntianStrength', () => {
+      const strength = B.mul(logOnePlus(complete(s,'qi')), imprintMultiplier(s,'skyCrystalImprint',.25));
+      return 1 + .5 * B.toNumber(B.div(strength,B.add(10,strength)),1);
+    },s);
+  }
+  function huntianValue(s,tier,value,base=1) {
+    const factor = huntianFactor(s,tier);
+    if (factor === 1) return value;
+    return typeof value === 'number' ? base + (value - base) * factor : B.add(base,B.mul(B.sub(value,base),factor));
+  }
+  const windCloudRatio = s => B.mul(.1,imprintMultiplier(s,'moheImprint',.5));
+  function prepareGainRewards(s,n,credit=null,frozenStart=null) {
     const A=WIS.Core.Amount,plus=(a,b)=>A?.enabled()?A.add(a,b):B.add(a,b),rows={...gainReceipts.get(n)};
-    if(credit&&['qi','body','heart'].includes(credit.key))rows[credit.key]=plus(rows[credit.key]||0,credit.value);
-    return prepareTreasureCredits(s,{willImprint:rows.heart||0,lawImprint:plus(rows.qi||0,rows.body||0),sacredBodyImprint:rows.body||0,godBodyImprint:rows.body||0});
+    if(credit&&['qi','body','heart','heartSpent'].includes(credit.key))rows[credit.key]=plus(rows[credit.key]||0,credit.value);
+    // Quote both directions from the original credits before granting either bonus.
+    const basis = frozenStart ?? s;
+    const rewards = {};
+    if ((rows.body && lv(basis,'wind')) || (rows.qi && lv(basis,'cloud'))) {
+      const ratio = windCloudRatio(basis);
+      const stocks = frozenStart ?? {...s,cultivation:{...s.cultivation,systems:{...s.cultivation.systems,martial:n}}};
+      const extra = (target,source) => {
+        const base = A?.enabled() ? A.multiply(source,ratio) : B.mul(source,ratio);
+        const current = complete(stocks,target);
+        const options = {frozen:!!frozenStart};
+        const gain = A?.enabled() ? WIS.Cultivation.MartialAmount.naturalAward(stocks,target,base,options.frozen)
+          : ordinaryChangShengGain({kinds:1,base,current,thresholds:conversionThresholds(stocks,target)},1,options);
+        return WIS.Core.Penalties.settleGoogolGain(target,current,gain,basis,options);
+      };
+      const qi = rows.body && lv(basis,'wind') ? extra('qi',rows.body) : null;
+      const body = rows.qi && lv(basis,'cloud') ? extra('body',rows.qi) : null;
+      if (qi) { grant(n,'qi',qi); rows.qi=plus(rows.qi||0,qi); }
+      if (body) { grant(n,'body',body); rows.body=plus(rows.body||0,body); }
+      rewards.moheImprint=plus(qi||0,body||0);
+    }
+    return prepareTreasureCredits(s,{...rewards,skyCrystalImprint:rows.heart||0,willImprint:plus(rows.heart||0,rows.heartSpent||0),lawImprint:plus(rows.qi||0,rows.body||0),sacredBodyImprint:rows.body||0,godBodyImprint:rows.body||0});
   }
   function prepareHeartLoss(s) {
     if (!active(s) || !achievement(s,'martialSoul')) return null;
@@ -285,30 +354,38 @@
     const A=WIS.Core.Amount;
     return A?.isAmount(value) ? A.from(WIS.Core.AmountFormulas.power(value,.75)) : B.pow(value,.75);
   }
+  function fiveRealmsBaseRate(s) {
+    if (!lv(s,'fiveRealms')) return B.ZERO;
+    const product = resourceKeys.reduce((value,key)=>B.mul(value,logOnePlus(complete(s,key))),B.ONE);
+    const mean = B.pow(product,.25);
+    // Keep the early fourth-power rate; smoothly approach the calibrated late slope.
+    return B.div(WIS.Core.Formulas.smoothPowerSoftcap(mean,47.082616,4,.944422218,8),10000);
+  }
   function fiveRealmsRate(s) {
-    if(!lv(s,'fiveRealms'))return B.ZERO;
-    const base = B.div(resourceKeys.reduce((product,key)=>B.mul(product,logOnePlus(complete(s,key))),B.ONE),10000);
+    const base = fiveRealmsBaseRate(s);
+    if (B.eq(base,0)) return B.ZERO;
     const achievements = WIS.Meta.Achievements;
-    return achievements.applyInfiniteBoxReward(base, achievements.infiniteBoxExponent(s));
+    return WIS.Core.Penalties.cultivationGain(s, achievements.applyInfiniteBoxReward(base, achievements.infiniteBoxExponent(s)));
   }
   function soulExponent(s,level=lv(s,'immortalPlatform')){return level?B.add(1,B.mul(completed(s,'martialSeverDao')?.04:.025,logOnePlus(complete(s,'heart')))):B.ONE;}
   function limitPositiveRate(s,value){if(!active(s)||challenge(s)!=='martialSeverDao')return value;const A=WIS.Core.Amount;if(A?.isAmount(value))return A.from(WIS.Core.AmountFormulas.powerOnePlusMinusOne(value,.5));const v=B.BN(value),root=B.sqrt(B.add(1,v));return B.gt(v,1)&&B.eq(root,v)?B.sub(root,1):B.div(v,B.add(1,root));}
-  const capturePassive=s=>WIS.Cultivation.MartialAmount.capturePassive(s);
-  const passiveGains=(profile,seconds,options)=>WIS.Cultivation.MartialAmount.passiveGains(profile,seconds,options);
-  function awardPassive(s,gains) {
+  const capturePassive=s=>rememberIncome(WIS.Cultivation.MartialAmount.capturePassive(s),s);
+  const passiveGains=(profile,seconds,options)=>WIS.Cultivation.MartialAmount.passiveGains(profile,seconds,{state:incomeOwners.get(profile)??WIS.Core.Runtime.getState(),...options});
+  function awardPassive(s,gains,frozenStart=null) {
     WIS.Core.Runtime.assertMutable();if(!gains)return false;const n=normalize(get(s));let changed=false;
     for(const key of resourceKeys){const value=gains[key];if(value!=null&&(WIS.Core.Amount?.enabled()?WIS.Core.Amount.compare(value,0)>0:B.gt(value,0))){grant(n,key,value);changed=true;}}
-    if(changed)commit(s,n);return changed;
+    if(changed)commit(s,n,null,null,frozenStart);return changed;
   }
-  function commit(s,n,core=null,conversionKey=null) {
-    const validated = normalize(n);
+  function commit(s,n,core=null,conversionKey=null,frozenStart=null) {
     const milestone = conversionKey === 'heart' ? 'martialHeart' : conversionKey === 'soul' ? 'martialSoul' : null;
     let rewardState = s;
     if (milestone && !achievement(s,milestone)) {
       rewardState = Object.assign(Object.create(s),s);
       rewardState.meta = {...s.meta,achievements:{...s.meta.achievements,[milestone]:true}};
     }
-    const rewardMeta = grandHarmonyMeta(s,validated,prepareGainRewards(rewardState,n) || rewardState.meta);
+    const meta = prepareGainRewards(rewardState,n,null,frozenStart) || rewardState.meta;
+    const validated = normalize(n);
+    const rewardMeta = grandHarmonyMeta(s,validated,meta);
     s.cultivation = {...s.cultivation,systems:{...s.cultivation?.systems,martial:validated}};
     if(rewardMeta)s.meta=rewardMeta;
     if (core) {
@@ -333,7 +410,7 @@
     if(WIS.Core.Amount?.enabled()){const A=WIS.Core.Amount;if(A.compare(A.field(e),cost)<0)throw Error('武道候选余额不足');Object.assign(e,A.boundedFieldParts(A.subtract(A.field(e),cost)),A.fieldParts(A.add(A.field(e,'spent'),cost),'spent'));}
     else {if (B.lt(e.amount,cost)) throw Error("武道候选余额不足");e.amount = B.sub(e.amount,cost); e.spent = B.add(e.spent,cost);}
     if (key === "heart") {
-      rememberGain(n,key,cost);
+      rememberGain(n,'heartSpent',cost);
       if(WIS.Core.Amount?.enabled()){const A=WIS.Core.Amount,v=B.eq(n.heartLedgerExponent,1)?A.field(e):A.from(WIS.Core.AmountFormulas.power(A.field(e),B.div(1,n.heartLedgerExponent)));Object.assign(n,A.fieldParts(WIS.Cultivation.MartialAmount.potential(v),'heartPotential'));}
       else n.heartPotential = F(B.pow(e.amount,B.div(1,n.heartLedgerExponent)));
     }
@@ -380,7 +457,8 @@
       case "ganDong": return B.BN(1.1);
       case "sanTi": return B.BN(1.2);
       case "baGua": case "taiXuan": case "duGu": case "yueNv": return B.BN(1.5);
-      case "xingYi": case "duoMing": return B.pow(1.1,level);
+      case "xingYi": return B.pow(1.1,level);
+      case "duoMing": return B.pow(1.5,level);
       case "jiuYang": return B.pow(2,level);
       case "jiuYin": case "liuMai": return B.add(1,B.mul(logOnePlus(complete(s,"qi")),level*.1));
       case "beiMing": return B.add(1,B.div(logOnePlus(completeCore(s,"joules")),10));
@@ -405,8 +483,8 @@
     if (!active(s) || !B.gt(spent || 0,0)) return rewards;
     const candidate={...s,cultivation:{...s.cultivation,systems:{...s.cultivation.systems,martial:n}}};
     for (const [key,ability] of [["qi","tianMo"],["body","ciHang"]]) if (lv(candidate,ability)) {
-      const base=B.mul(B.mul(spent,10),acquisitionMultiplier(candidate,key));
-      const gain=changShengGain({emperor:emperorActive(s),kinds:1,base,current:amount(candidate,key),thresholds:conversionThresholds(candidate,key)},1);
+      const base=WIS.Core.Penalties.cultivationGain(s,B.mul(B.mul(spent,10),acquisitionMultiplier(candidate,key)));
+      const gain=changShengGain({emperor:emperorActive(s),kinds:1,base,current:amount(candidate,key),thresholds:conversionThresholds(candidate,key)},1,{resource:key,state:candidate});
       grant(n,key,gain); rewards[key]=gain;
     }
     return rewards;
@@ -509,6 +587,8 @@
     if (result.gain === null) result.gain = B.max(0,B.sub(B.pow(inverseF(potential),exponent),current));
     result.gain = balancedGain(s,key,current,result.investment,exponent,result.gain);
     if(emperorActive(s))result.gain=emperorGain(result.gain);
+    result.gain=WIS.Core.Penalties.cultivationGain(s,result.gain);
+    result.gain=WIS.Core.Penalties.settleGoogolGain(key,current,result.gain,s);
     if (!B.gt(B.add(current,result.gain),current)) result.gain = B.ZERO;
     result.allowed = B.gt(input,0) && B.gt(result.gain,0);
     result.reason = result.allowed ? "" : "投入不足或没有可表示的收益";
@@ -542,10 +622,19 @@
     if (key === "heart") { n.heartPotential = p.potential; n.heartInvestment = B.add(n.heartInvestment,p.investment); n.heartLedgerExponent = p.heartExponent; }
     commit(s,n,Object.keys(core).length ? core : null,key); return true;
   }
-  function slots(s) { return challenge(s) === "martialMeridians" ? 1 : 1 + (lv(s,"reverseArt") ? 1 : 0) + (completed(s,"martialMeridians") ? 2 : 0); }
+  function slots(s) {
+    if (challenge(s) === "martialMeridians") return 1;
+    return 1 + (lv(s,"reverseArt") ? 1 : 0) + (completed(s,"martialMeridians") ? 2 : 0)
+      + (achievement(s,"martialInnerMastery") ? 1 : 0);
+  }
   const slotUsed = s => C.abilities.filter(a => a.slot && lv(s,a.key)).length;
+  const essenceKeys = Object.freeze(['dragonEssence','phoenixEssence']);
+  const essenceUnlocked = (s,key) => s.meta.martialQualifications?.[key] === true;
+  const essenceMultiplier = (s,key) => WIS.Core.Amount?.enabled()
+    ? WIS.Meta.Treasures.affineValue(s,key,.1,1) : B.add(1,B.mul(.1,WIS.Meta.Treasures.count(s,key)));
   function abilityView(s,key) {
-    const a = byKey.get(key), level = a ? get(s).abilities[key] || 0 : 0;
+    const a = byKey.get(key), permanent = essenceKeys.includes(key) && essenceUnlocked(s,key);
+    const level = permanent ? 1 : a ? get(s).abilities[key] || 0 : 0;
     if (!a) return {key,level:0,maxLevel:0,cost:B.ZERO,requirements:{qi:B.ZERO,body:B.ZERO,heart:B.ZERO},allowed:false,reason:"未知能力",effectText:""};
     const next = level+1, requirements = {qi:B.ZERO,body:B.ZERO,heart:B.ZERO};
     if (key !== "geneEnergy" || level === 0) for (const [k,v] of Object.entries(a.requirements)) requirements[k] = B.BN(v);
@@ -568,6 +657,7 @@
     if (a.branch === "inner" && lv(s,"changSheng")) cost = B.mul(cost,10*(innerCount(s)+1));
     let reason = !active(s) ? "当前未选择武道" : level >= a.maxLevel ? "已达上限" : key === "longXiang" && level ? "龙象通过修炼进度升级" : "";
     if(!reason&&!abilityEnabled(s,key))reason='化龙挑战仅允许秘境流能力';
+    if (!reason && (key === 'wind' || key === 'cloud' || a.branch === 'huntian' || essenceKeys.includes(key)) && !achievement(s,'martialMiddleEra')) reason='需获得中武时代成就';
     if(!reason&&key==='fiveRealms'&&!completed(s,'martialEmperor'))reason='需完成大帝劫';
     if(!reason&&key==='immortalPlatform'&&lv(s,'dragonTransform')<9)reason='需化龙九变9级';
     if(!reason&&key==='shenJin'&&!harmony(s))reason='需内三合成就';
@@ -589,7 +679,9 @@
       n.longxiangProgress = B.ZERO;if(WIS.Core.Amount?.enabled())n.longxiangProgressResidual=[];
     }
     commit(s,n);
-    if (["stealHeaven","innerHarmony","innate","emperorTribulation"].includes(key)) s.meta = {...s.meta,martialQualifications:{...s.meta?.martialQualifications,[key]:true}};
+    if (key === 'wind' || key === 'cloud') recordEraAchievements(s);
+    if (view.branch === "inner" && view.level === 0) recordInnerMastery(s);
+    if (["stealHeaven","innerHarmony","innate","emperorTribulation",...essenceKeys].includes(key)) s.meta = {...s.meta,martialQualifications:{...s.meta?.martialQualifications,[key]:true}};
     return true;
   }
   const curve = (value,coefficient,exponent=1.25) => WIS.Core.Amount?.isAmount(value)?B.mul(coefficient,B.div(WIS.Core.AmountFormulas.powerOnePlusMinusOne(value,exponent),B.sub(B.pow(2,exponent),1))):B.mul(coefficient,B.div(B.sub(B.pow(B.add(value,1),exponent),1),B.sub(B.pow(2,exponent),1)));
@@ -614,6 +706,8 @@
   function effects(s) {
     if (!active(s)) return [];
     const result = [], effect = (id,target,value,layer="regionMultiplier",dependencies=[]) => ({id:"martial-"+id+"-"+target,name:byKey.get(id)?.name || "武道",group:"武道",target,layer,value:typeof value === "function" ? value(s) : value,valueAt:typeof value === "function" ? value : null,dynamicResources:dependencies});
+    for (const [id,target] of [['dragonEssence','fitness'],['phoenixEssence','training'],['phoenixEssence','focus']])
+      if (essenceUnlocked(s,id)) result.push(effect(id,target,current=>essenceMultiplier(current,id),'sourceMultiplier'));
     if(lv(s,'dragonTransform'))result.push(effect('dragonTransform','rock',current=>abilityMultiplier(current,'dragonTransform'),'sourceMultiplier',['martialBody']));
     if(lv(s,'divineKingdom'))for(const target of ['joules','power'])result.push(effect('divineKingdom',target,current=>abilityMultiplier(current,'divineKingdom'),'regionExponent',['martialQi','martialBody','martialHeart','martialSoul']));
     if(lv(s,'daoPalace'))for(const [owned,target]of [['killingIntentSubstancePurchased','killingIntent'],['energyCyclePurchased','ghostBrain']])if(s[owned])result.push(effect('daoPalace',target,current=>abilityMultiplier(current,'daoPalace'),'sourceMultiplier',['martialQi']));
@@ -630,11 +724,20 @@
     if (lv(s,"shenDao")) result.push(effect("shenDao","ghostBrain",abilityMultiplier(s,"shenDao"),"sourceMultiplier"));
     return result;
   }
+  function heartReliefEnabled(s) {
+    return active(s) && !["martialStealHeaven","martialAutumn"].includes(challenge(s));
+  }
+  function enoughHeart(heart, need) {
+    return WIS.Core.Amount?.isAmount(heart) ? WIS.Core.Amount.compare(heart,need) >= 0 : B.gte(heart,need);
+  }
+  function heartRemovesStage(s,stage) {
+    return heartReliefEnabled(s) && enoughHeart(complete(s,"heart"),heartRequirement(stage));
+  }
   function computeHeartRequirement(stage) {
     const name = typeof stage === "string" ? stage : stage?.name || "";
     for (const [label,value] of Object.entries(C.heartThresholds)) if (name.includes(label)) return B.BN(value);
     let threshold = typeof stage === "number" || B.isDecimal(stage) ? stage : stage?.power ?? stage?.threshold ?? stage?.requirement ?? stage?.start ?? stage?.startPower;
-    if (threshold == null && WIS.Core.Config?.softcaps) threshold = WIS.Core.Config.softcaps.find(x => x.name === name)?.power;
+    if (threshold == null && WIS.Core.Config?.softcaps) threshold = WIS.Core.Config.softcaps.find(x => x.name === name)?.threshold;
     return threshold == null ? B.BN(1000) : B.mul(1000,B.pow(B.div(nonnegative(threshold),"3.033e15"),.25));
   }
   // Only immutable configuration inputs are shared across states. Custom
@@ -648,8 +751,10 @@
   function heartWeight(s,stage) {
     const calculate = () => { const req = heartRequirement(stage);
       const heart = complete(s,"heart");
-      if(WIS.Core.Amount?.enabled())return B.eq(req,0)||WIS.Core.Amount.compare(heart,req)>=0?B.ONE:B.mul(C.balance.heartReliefCap,WIS.Core.AmountFormulas.powerRatio(heart,req,C.balance.heartReliefPower));
-      return B.eq(req,0) || B.gte(heart,req) ? B.ONE : B.mul(C.balance.heartReliefCap,B.pow(B.div(heart,req),C.balance.heartReliefPower)); };
+      if (B.eq(req,0) || enoughHeart(heart,req)) return B.ONE;
+      const ratio = WIS.Core.Amount?.isAmount(heart) ? WIS.Core.AmountFormulas.powerRatio(heart,req,C.balance.heartReliefPower)
+        : B.pow(B.div(heart,req),C.balance.heartReliefPower);
+      return B.mul(C.balance.heartReliefCap,ratio); };
     const memo = configuredHeartRequirements.has(stage) && WIS.Core.Effects?.scopeMemo(s);
     if (!memo) return calculate();
     // Weight depends on this frozen candidate's heart amount, not on the
@@ -662,7 +767,7 @@
   }
   function heartExponent(s,stage,exponent) {
     const e = nonnegative(exponent,1);
-    if (!active(s) || ["martialStealHeaven","martialAutumn"].includes(challenge(s))) return e;
+    if (!heartReliefEnabled(s)) return e;
     const w = heartWeight(s,stage);
     return B.add(e,B.mul(B.sub(1,e),w));
   }
@@ -694,8 +799,23 @@
     }
     commit(s,n); return true;
   }
+  function buyCheapestAbility(s) {
+    let cheapest;
+    const owned = get(s).abilities;
+    for (const ability of C.abilities) {
+      if (owned[ability.key] >= ability.maxLevel) continue;
+      const view = abilityView(s,ability.key);
+      if (view.allowed && (!cheapest || B.lt(view.cost,cheapest.cost))) cheapest = view;
+    }
+    return cheapest ? buy(s,cheapest.key) : false;
+  }
   function automate(s) {
     WIS.Core.Runtime?.assertMutable?.(); if (!active(s) || (WIS.Core.Amount?.enabled()?WIS.Core.Amount.compare(WIS.Core.Amount.field(get(s),'automationTime'),.1)<0:B.lt(get(s).automationTime,.1))) return false;
+    const converted = automateConversion(s);
+    const purchased = s.martialAbilityAutomationEnabled && achievement(s,"martialHighEra") && buyCheapestAbility(s);
+    return converted || Boolean(purchased);
+  }
+  function automateConversion(s) {
     const start = get(s).automationCursor;
     // Consume one real cadence opportunity, even when no conversion is ready.
     const n = normalize(get(s)); n.automationTime = B.ZERO;if(WIS.Core.Amount?.enabled())n.automationTimeResidual=[]; n.automationCursor = (start+1)%4;
@@ -708,5 +828,5 @@
     }}
     commit(s,n); return false;
   }
-  WIS.Cultivation.Martial = Object.freeze({emperorActive,emperorGain,fiveRealmsRate,resourceRecord,normalizeHistory,archiveStatistics,abilityEnabled,level:lv,soulExponent,limitPositiveRate,imprintMultiplier,willMultiplier,prepareHeartLoss,hasCoreGainRewards,prepareCoreGainRewards,clearGainReceipts,attenuationFactor,prepareGainRewards,capturePassive,passiveGains,awardPassive,lawMultiplier,quantity,harmony,grandHarmony,grandHarmonyMeta,acquisitionMultiplier,applyHeartSpendRewards,innerCount,captureChangSheng,changShengGain,awardChangSheng,resourceKeys,fresh,normalize,get,amount,active,F,abilityMultiplier,qiPowerSource,preview,convert,abilityView,canBuy,buy,slots,slotUsed,sources,effects,heartRequirement,heartExponent,advance,automate,automaticUnlocked,setAutomation,conversionExponent,efficiency});
+  WIS.Cultivation.Martial = Object.freeze({huntianFactor,huntianValue,essenceKeys,essenceUnlocked,essenceMultiplier,emperorActive,emperorGain,fiveRealmsBaseRate,fiveRealmsRate,resourceRecord,normalizeHistory,archiveStatistics,abilityEnabled,level:lv,soulExponent,limitPositiveRate,imprintMultiplier,willMultiplier,prepareHeartLoss,hasCoreGainRewards,prepareCoreGainRewards,clearGainReceipts,attenuationFactor,prepareGainRewards,capturePassive,passiveGains,awardPassive,lawMultiplier,quantity,harmony,grandHarmony,grandHarmonyMeta,recordInnerMastery,recordEraAchievements,recordHighEra:recordEraAchievements,windCloudRatio,acquisitionMultiplier,applyHeartSpendRewards,innerCount,captureChangSheng,changShengGain,awardChangSheng,resourceKeys,fresh,normalize,get,amount,active,F,abilityMultiplier,qiPowerSource,preview,convert,abilityView,canBuy,buy,slots,slotUsed,sources,effects,heartRequirement,heartReliefEnabled,heartRemovesStage,heartExponent,advance,automate,automaticUnlocked,setAutomation,conversionExponent,efficiency});
 }(window.WIS));

@@ -43,20 +43,21 @@
   }
   const unlocked=s=>get(s).order!=='0';
   const symbol=order=>order==='1'?'N':order==='2'?'N²':order==='3'?'N³':'N^'+order;
-  const eligible=s=>WIS.Core.Registries.getActiveCultivation(s)?.highMultiverseEligible?.(s)===true;
+  const eligible=s=>WIS.Core.Registries.getSettlementCultivation(s)?.highMultiverseEligible?.(s)===true;
   function visible(s){
     const n=get(s);if(!unlocked(s))return false;
-    return WIS.Core.Registries.getActiveCultivation(s)?.highMultiverseVisible?.(s)===true;
+    return WIS.Core.Registries.getSettlementCultivation(s)?.highMultiverseVisible?.(s)===true;
   }
   function active(s){return visible(s)&&eligible(s);}
   function highestVisible(s){
     if(visible(s))return key;
     const X=WIS.Cultivation.Xiuzhen;
-    if(s.cultivation.active!=='immortal'||!X.available(s)){
-      if(WIS.Cultivation.Martial?.level(s,'fiveRealms'))return 'universeCoefficient';
-      return null;
+    if(WIS.Core.Registries.isCultivationActive(s,"immortal") && X.available(s)){
+      const realm=X.get(s).realm;
+      if(realm>=11)return 'multiverseCoefficient';
+      if(realm>=7)return 'universeCoefficient';
     }
-    const realm=X.get(s).realm;return realm>=11?'multiverseCoefficient':realm>=7?'universeCoefficient':null;
+    return WIS.Meta.UniverseCoefficients.martialSingleUniverse(s) ? 'universeCoefficient' : null;
   }
   function currentOrder(s){
     const resource=highestVisible(s);
@@ -128,7 +129,7 @@
   }
   function preview(s){
     const n=get(s),first=n.order==='0',nextOrder=first?'3':(BigInt(n.order)+1n).toString();
-    const provider=WIS.Core.Registries.getActiveCultivation(s);
+    const provider=WIS.Core.Registries.getSettlementCultivation(s);
     const qualified=first?eligible(s):active(s);
     const coefficient=first?nonnegative(provider?.highMultiverseInitialCoefficient?.(s)??0):amount(s);
     const threshold=WIS.Meta.InfinityConfig.highMultiverse.minimumCoefficient,A=WIS.Core.Amount;
@@ -143,7 +144,7 @@
   }
   function promote(s){
     WIS.Core.Runtime.assertMutable();const v=preview(s);if(!v.allowed)return false;
-    const n={version:1,order:v.nextOrder,owner:v.first?s.cultivation.active:get(s).owner,
+    const n={version:1,order:v.nextOrder,owner:v.first?WIS.Core.Registries.getSettlementCultivation(s).id:get(s).owner,
       amount:v.nextAmount,total:v.nextAmount,peak:v.nextAmount,
       highest:highest(s)};
     const A=WIS.Core.Amount;
@@ -172,13 +173,13 @@
     if(!active(s))return B.ZERO;
     // Owner base is weakened exactly once. Its optional final multiplier is
     // applied afterwards so higher orders do not erase the ability's benefit.
-    const system=WIS.Core.Registries.getActiveCultivation(s);
+    const system=WIS.Core.Registries.getSettlementCultivation(s);
     const gain=weaken(system?.highMultiverseRate?.(s)??B.ZERO,get(s).order);
     const multiplier=nonnegative(system?.highMultiverseMultiplier?.(s)??B.ONE);
     const decay=WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.powerRatio(WIS.Core.Amount.add(WIS.Core.Amount.field(get(s)),10),10,.5):B.pow(B.add(1,B.div(amount(s),10)),.5);
     const rate=WIS.Core.StableProductQuotient.evaluate([gain,multiplier],[decay]);
     const achievements=WIS.Meta.Achievements;
-    return achievements.applyInfiniteBoxReward(rate,achievements.infiniteBoxExponent(s));
+    return WIS.Core.Penalties.cultivationGain(s,achievements.applyInfiniteBoxReward(rate,achievements.infiniteBoxExponent(s)));
   }
   function adjust(s,delta,terms){
     WIS.Core.Runtime.assertMutable();
@@ -231,12 +232,14 @@
   }
   const quantity=(s,key)=>WIS.Core.Amount.field(key===WIS.Meta.HighMultiverse.key?WIS.Meta.HighMultiverse.get(s):entry(s,key));
   const amount=(s,key)=>key===WIS.Meta.HighMultiverse.key?WIS.Meta.HighMultiverse.amount(s):WIS.Core.BigNum.BN(entry(s,key).amount);
+  const martialSingleUniverse = s => (WIS.Cultivation.Martial?.level(s,'fiveRealms') ?? 0) > 0;
+  const singleUniverseActive = s => WIS.Cultivation.Xiuzhen.thirdStepActive(s) || martialSingleUniverse(s);
   function rates(s) {
     const X=WIS.Cultivation.Xiuzhen;
-    if(s.cultivation.active==='immortal')return X.rates(s);
-    const result=Object.fromEntries(X.resourceKeys.map(k=>[k,WIS.Core.BigNum.ZERO]));
-    result.universeCoefficient=WIS.Cultivation.Martial.fiveRealmsRate(s);
+    const immortal=WIS.Core.Registries.isCultivationActive(s,"immortal");
+    const result=immortal?X.rates(s):Object.fromEntries(X.resourceKeys.map(k=>[k,WIS.Core.BigNum.ZERO]));
+    if (WIS.Cultivation.Martial.active(s)) result.universeCoefficient=WIS.Core.BigNum.add(result.universeCoefficient,WIS.Cultivation.Martial.fiveRealmsRate(s));
     return result;
   }
-  WIS.Meta.UniverseCoefficients=Object.freeze({keys,shared,entry,quantity,amount,install,bindLegacyView,rates});
+  WIS.Meta.UniverseCoefficients=Object.freeze({keys,shared,entry,quantity,amount,install,bindLegacyView,rates,martialSingleUniverse,singleUniverseActive});
 }(window.WIS));

@@ -128,7 +128,11 @@
     return maxBN(ZERO, BN(state.treasureImprints?.[key] ?? ZERO)).floor();
   }
 
-  const manualFraction=(gain,fraction)=>WIS.Core.Amount?.enabled()?WIS.Core.Amount.multiply(WIS.Core.Amount.from(gain),WIS.Core.Amount.from(fraction)):mul(gain,fraction);
+  const cultivationGain=value=>WIS.Core.Penalties.cultivationGain(state,value);
+  function manualFraction(gain,fraction){
+    const adjusted=cultivationGain(gain);
+    return WIS.Core.Amount?.enabled()?WIS.Core.Amount.multiply(adjusted,fraction):mul(adjusted,fraction);
+  }
   const quantityValue=value=>WIS.Core.Amount?.enabled()&&WIS.Core.Amount.isAmount(value);
   const stockValue=key=>WIS.Core.Amount?.enabled()?WIS.Core.Resources.readExact(['joules','power'].includes(key)?'core.'+key:'cultivation.immortal.'+key,state):state[key];
   const dynamicStockValue=key=>WIS.Core.Amount?.enabled()?WIS.Core.Effects.dynamicResourceQuantity(state,key):WIS.Core.Effects.dynamicResourceValue(state,key);
@@ -148,7 +152,7 @@
   }
 
   function immortalCultivationActive() {
-    return state.cultivation.active === "immortal";
+    return WIS.Core.Registries.isCultivationActive(state,"immortal");
   }
 
   function daoAncestorActive() {
@@ -902,7 +906,7 @@
       multipliers: [immortalPowerMultiplier()],
       exponents: [immortalPowerRegionExponent()]
     });
-    return WIS.Cultivation.Xiuzhen.applyDaoWuYa(state,applyDaoTimeLaw(gain));
+    return cultivationGain(WIS.Cultivation.Xiuzhen.applyDaoWuYa(state,applyDaoTimeLaw(gain)));
   }
 
   function immortalPowerPerSecond(currentMana = stockValue('mana')) {
@@ -1546,9 +1550,9 @@
   }
 
   function automaticBaseManaPerSecond(currentMana = stockValue('mana')) {
-    return applyImmortalPowerManaSuppression(
+    return cultivationGain(applyImmortalPowerManaSuppression(
       automaticBaseManaBeforeSuppressionPerSecond(currentMana)
-    );
+    ));
   }
 
   function explorationEnabled() {
@@ -2167,7 +2171,9 @@
       currentExplorationLoad,
       context.automaticEfficiency ?? automaticExplorationEfficiency()
     );
-    return { mana: add(passiveMana, explorationMana), passiveMana, explorationMana };
+    const exponent = WIS.Core.Penalties.cultivationGainExponent(state);
+    const adjustedExploration = exponent===1 ? explorationMana : mul(WIS.Core.Penalties.applyCultivationGain(div(explorationMana, elapsed),exponent), elapsed);
+    return { mana: add(passiveMana, adjustedExploration), passiveMana, explorationMana:adjustedExploration };
   }
 
   function automaticManaComponents(
@@ -2571,10 +2577,14 @@
 
   // The fixed segment and current-effect preview share this exact source law.
   function fixedAutomaticExplorationManaRate(context, factor) {
-    return context ? applyGoogolPenalty("mana", state.mana,
-      mul(explorationPotentialManaGain(context.powerCost, stockValue('mana'),
-        minorTribulationExplorationManaExponent(), context.fullExplorationAmount),
-        (context.automaticEfficiency ?? automaticExplorationEfficiency()) * factor), state) : ZERO;
+    if (!context) return ZERO;
+    const gain = explorationPotentialManaGain(context.powerCost, stockValue('mana'),
+      minorTribulationExplorationManaExponent(), context.fullExplorationAmount);
+    const efficiency = context.automaticEfficiency ?? automaticExplorationEfficiency();
+    const exponent = WIS.Core.Penalties.cultivationGainExponent(state);
+    const rate = exponent === 1 ? mul(gain, efficiency * factor)
+      : mul(WIS.Core.Penalties.applyCultivationGain(mul(gain, efficiency), exponent), factor);
+    return applyGoogolPenalty("mana", state.mana, rate, state);
   }
 
   // Current theoretical income per game second, independent of committed rates.
@@ -2600,10 +2610,10 @@
 
   function finalManaQuantityFromSources(sources,currentMana=stockValue('mana'),additional=[]){const A=WIS.Core.Amount;
     let value=WIS.Core.Formulas.regionQuantity(sources,{multipliers:[manaGainMultiplier(currentMana),...additional],exponents:[add(WIS.Core.Effects.product('mana','regionExponent',state),greatLuoManaExponentBonus())]});
-    value=quantityExponent(value,daoTimeLawExponent());if(A.compare(value,1)>0)value=quantityExponent(value,WIS.Cultivation.Xiuzhen.daoWuYaExponent(state));return quantityExponent(value,immortalPowerManaSuppressionExponent());
+    value=quantityExponent(value,daoTimeLawExponent());if(A.compare(value,1)>0)value=quantityExponent(value,WIS.Cultivation.Xiuzhen.daoWuYaExponent(state));return cultivationGain(quantityExponent(value,immortalPowerManaSuppressionExponent()));
   }
   function immortalPowerQuantityPerSecond(){const A=WIS.Core.Amount;if(!immortalPowerUnlocked())return A.from(0);let value=WIS.Core.Formulas.regionQuantity([immortalPowerBasePerSecond()],{multipliers:[immortalPowerMultiplier()],exponents:[immortalPowerRegionExponent()]});
-    value=quantityExponent(value,daoTimeLawExponent());if(A.compare(value,1)>0)value=quantityExponent(value,WIS.Cultivation.Xiuzhen.daoWuYaExponent(state));return applyGoogolPenalty('immortalPower',stockValue('immortalPower'),value,state);
+    value=quantityExponent(value,daoTimeLawExponent());if(A.compare(value,1)>0)value=quantityExponent(value,WIS.Cultivation.Xiuzhen.daoWuYaExponent(state));return applyGoogolPenalty('immortalPower',stockValue('immortalPower'),cultivationGain(value),state);
   }
   function fixedAutomaticSources(factor = WIS.Simulation.Compensation.factor()) {
     if(WIS.Core.Amount?.enabled()){
@@ -3238,7 +3248,7 @@
 
   function autoUpgradeImmortalAbilities() {
     if (WIS.Cultivation.Xiuzhen?.qiPathSealed(state)) return 0;
-    if (!state.immortalAbilityAutomationEnabled || !hasAchievement("infantSpirit") || state.cultivation.active !== "immortal") return 0;
+    if (!state.immortalAbilityAutomationEnabled || !hasAchievement("infantSpirit") || !WIS.Core.Registries.isCultivationActive(state,"immortal")) return 0;
     const candidates = [
       { historyKey: "qiSpellLevel", cost: qiSpellCost, available: () => state.qiRefiningUnlocked && state.qiSpellLevel < 3, apply: () => { state.qiSpellLevel += 1; } },
       { historyKey: "immortalLifeUnlocked", cost: () => IMMORTAL_LIFE_COST, available: () => state.qiRefiningUnlocked && !state.immortalLifeUnlocked, apply: () => { state.immortalLifeUnlocked = true; } },
@@ -3344,7 +3354,7 @@
   }
 
   function autoBreakthroughImmortalRealms() {
-    if (!state.immortalRealmAutomationEnabled || !hasAchievement("bodyIntegration") || state.cultivation.active !== "immortal") return 0;
+    if (!state.immortalRealmAutomationEnabled || !hasAchievement("bodyIntegration") || !WIS.Core.Registries.isCultivationActive(state,"immortal")) return 0;
     if (qiRefiningChallengeActive()) {
       if (nextQiLayer(state.currentQiLayer) === null) {
         if (runtime.isOfflineExecution()) throw qiLayerRepresentationError(state.currentQiLayer);
@@ -3406,17 +3416,55 @@
     return breakthroughs;
   }
 
+  function cultivationSelectionStatus(current,id) {
+    if (!WIS.Meta.Achievements.has(current,"scale2")) return "locked";
+    if (WIS.Core.Registries.isCultivationActive(current,id)) return "selected";
+    const challenge = current.activeChallenge;
+    if (challenge === "fiveMisfortunes" || (WIS.Core.Config.challenges[challenge]?.system &&
+        WIS.Core.Config.challenges[challenge].system !== id)) return "challenge";
+    if (!current.cultivation.active) return "ready";
+    if (!WIS.Meta.Achievements.has(current,"systemMastery")) return "locked";
+    return "ready";
+  }
+
   function applyCultivationSelection(current,systemName) {
-    if (!WIS.Meta.Achievements.has(current,"scale2") || current.cultivation.active || current.activeChallenge === "fiveMisfortunes" || !["仙道","武道"].includes(systemName)) return null;
+    const id = systemName === "仙道" ? "immortal" : systemName === "武道" ? "martial" : null;
+    if (!id || cultivationSelectionStatus(current,id) !== "ready") return null;
     runtime.assertMutable();
-    current.cultivation.active=systemName==="仙道"?"immortal":"martial";
+    const cultivation = {...current.cultivation};
+    const resuming = cultivation.paused?.includes(id);
+    if (cultivation.active) cultivation.additional = [...(cultivation.additional || []), id];
+    else cultivation.active = id;
+    if (resuming) {
+      cultivation.paused = cultivation.paused.filter(other => other !== id);
+      if (!cultivation.paused.length) delete cultivation.paused;
+    }
+    current.cultivation = cultivation;
     let granted=false;
-    if(systemName==="仙道") { current.immortalSelectionCount+=1; granted=grantMahayanaReincarnationEffects(current); }
+    if(systemName==="仙道" && !resuming) { current.immortalSelectionCount+=1; granted=grantMahayanaReincarnationEffects(current); }
     WIS.Core.Effects.invalidate();
     return {grantedMahayana:granted};
   }
 
-  function chooseCultivation(systemName) {
+  function stopAdditionalCultivation(current,id) {
+    if (!current.cultivation.additional?.includes(id)) return false;
+    runtime.assertMutable();
+    const cultivation = {...current.cultivation,additional:current.cultivation.additional.filter(other => other !== id),
+      paused:[...(current.cultivation.paused || []),id]};
+    if (!cultivation.additional.length) delete cultivation.additional;
+    current.cultivation = cultivation;
+    WIS.Core.Effects.invalidate();
+    return true;
+  }
+
+  function chooseCultivation(systemName,mode="choose") {
+    if (mode==="stop") {
+      const id = systemName==="仙道" ? "immortal" : systemName==="武道" ? "martial" : null;
+      if (!stopAdditionalCultivation(state,id)) return;
+      runtime.call("resetCultivationPage");saveState();render();
+      showNotice(`已停止兼修${systemName}，进度已保留`);
+      return;
+    }
     const selected=applyCultivationSelection(state,systemName);
     if(!selected)return;
     runtime.call("resetCultivationPage");saveState();render();
@@ -3424,7 +3472,7 @@
   }
 
   function grantMahayanaReincarnationEffects(current = state) {
-    if (!WIS.Meta.Achievements.has(current,"mahayana") && !(current.cultivation.active === "immortal" && current.advancedRealmLevel >= MAHAYANA_ADVANCED_REALM_LEVEL)) return false;
+    if (!WIS.Meta.Achievements.has(current,"mahayana") && !(WIS.Core.Registries.isCultivationActive(current,"immortal") && current.advancedRealmLevel >= MAHAYANA_ADVANCED_REALM_LEVEL)) return false;
     const changed = current.reincarnationLevel < 3 || current.permanentRootLevel < 3 ||
       current.reincarnationEffectLevel < 3 || current.reincarnationManaJRewardLevel < 3;
     current.reincarnationLevel = Math.max(current.reincarnationLevel, 3);
@@ -3453,7 +3501,7 @@
   }
 
   function unlockQiRefining() {
-    if (state.cultivation.active !== "immortal" || state.qiRefiningUnlocked || !WIS.Core.Resources.canAfford("power", QI_REFINING_COST)) return;
+    if (!WIS.Core.Registries.isCultivationActive(state,"immortal") || state.qiRefiningUnlocked || !WIS.Core.Resources.canAfford("power", QI_REFINING_COST)) return;
     const previousAchievements = achievementStates();
     if (!WIS.Core.Resources.spend("power", QI_REFINING_COST)) return false;
     state.qiRefiningUnlocked = true;
@@ -4192,7 +4240,9 @@
 
     updateLifetimeStatistics();
     runtime.setState(WIS.Core.Reset.apply("reincarnation", state, freshDefaultState, { overrides: {
-      "cultivation.active": "immortal",
+      "cultivation.active": state.cultivation.active,
+      ...(state.cultivation.additional?.length ? { "cultivation.additional":state.cultivation.additional } : {}),
+      ...(state.cultivation.paused?.length ? { "cultivation.paused":state.cultivation.paused } : {}),
       reincarnationLevel: nextLevel,
       permanentRootLevel: nextPermanentRootLevel,
       reincarnationEffectLevel: nextLevel,
@@ -4330,7 +4380,7 @@
     immortalApertureCost, unlockTrueImmortalAbility, unlockAdvancedImmortalAbility,
     ultimateImmortalAperturePrerequisiteMet,
     unlockSeverThreeCorpses, buyImmortalAperture,
-    applyCultivationSelection, withImmortalState, isImmortalState: current => state === current, immortalCultivationActive, cultivationRealmLevel, cultivationRealmName, qiSpellPowerMultiplier, foundationSpellPowerMultiplier, greatCultivatorJMultiplier, qiRefiningFitnessMultiplier, immortalFitnessBaseMultiplier, equalHeavenLongevityFitnessMultiplier, baLingChiCount, baLingChiFitnessMultiplier, immortalFitnessLevelCapBonus, manaLiquefactionManaJMultiplier, spiritRefiningArtExponent, reincarnationManaJExponent, manaJRawBonus, manaJBonus, magicTreasurePotentialPowerBonus, magicTreasureManaExponent, magicTreasureManaCurve, materialControlMultiplier, magicTreasurePowerBonus, magicTreasurePowerSource, brahmaDemonArtPowerSource, trueSpiritTransformationPotentialMultiplier, trueSpiritTransformationMultiplier, externalSources, rollTianNiPearlAttempts, minorTribulationPowerExponent, minorTribulationExplorationBaseExponent, minorTribulationExplorationMinimumExponent, minorTribulationExplorationDecayCoefficient, minorTribulationExplorationManaExponent, baLingChiChance, immortalTreasureChanceMultiplier, activeRootRequirementMultiplier, realmRequirementMultiplier, activeRootName, permanentRootDefinition, effectiveScatterRebuildLevel, nextRealmRequirementStackCount, foundationCost, goldenCoreCost, goldenCoreBaseCost, advancedRealmCost, advancedRealmBaseCost, nextRealmCost, breathingRealmConfig, breathingManaDecayMultiplier, rawBaseBreathingManaGain, baseBreathingManaGain, effectiveBaseBreathingManaGain, breathingJCurveExponent, breathingManaGain, breathingManaSource, voidRefiningToQiExponent, auraControlPotentialMultiplier, auraControlMultiplier, immortalRealmDivineAbilityPotentialMultiplier, immortalRealmDivineAbilityMultiplier, descendRealmPotentialTreasureMultiplier, manaMultiplierGroups, manaGainMultiplier, bottleneckManaMultiplier, cultivationBottleneckManaMultiplier, scatterRebuildManaMultiplier, naturalTreasureRawManaMultiplier, naturalTreasureManaDiminishingExponent, naturalTreasureManaMultiplier, naturalTreasureUpgradeChance, naturalTreasureLevelCap, xuTianDingCount, xuTianDingMultiplier, xuTianDingChance, wanYaoFanCount, wanYaoFanMultiplier, wanYaoFanChance, phantomHeavenMirrorCount, phantomHeavenMirrorChance, phantomHeavenMirrorLoadMultiplier, mysticHeavenSacredTreeCount, mysticHeavenSacredTreeChance, mysticHeavenSpiritSlayingSwordCount, mysticHeavenSpiritSlayingSwordChance, mysticHeavenSpiritSlayingSwordExponent, tianNiPearlCount, tianNiPearlRawManaMultiplier, tianNiPearlManaDiminishingExponent, tianNiPearlManaMultiplier, tianNiPearlChance, mysteriousGreenBottleCount, mysteriousGreenBottleMultiplier, mysteriousGreenBottleChance, fuBaoCount, fuBaoChance, fuBaoManaRatio, fuBaoExplorationManaBonus, formatProbability, nextBaseManaBoundary, offlineManaRounding, joulesForNextBaseMana, getAutomaticManaRates, getAutomaticExplorationManaRate, continuousSourceDescriptors:()=>[
+    cultivationSelectionStatus, stopAdditionalCultivation, applyCultivationSelection, withImmortalState, isImmortalState: current => state === current, immortalCultivationActive, cultivationRealmLevel, cultivationRealmName, qiSpellPowerMultiplier, foundationSpellPowerMultiplier, greatCultivatorJMultiplier, qiRefiningFitnessMultiplier, immortalFitnessBaseMultiplier, equalHeavenLongevityFitnessMultiplier, baLingChiCount, baLingChiFitnessMultiplier, immortalFitnessLevelCapBonus, manaLiquefactionManaJMultiplier, spiritRefiningArtExponent, reincarnationManaJExponent, manaJRawBonus, manaJBonus, magicTreasurePotentialPowerBonus, magicTreasureManaExponent, magicTreasureManaCurve, materialControlMultiplier, magicTreasurePowerBonus, magicTreasurePowerSource, brahmaDemonArtPowerSource, trueSpiritTransformationPotentialMultiplier, trueSpiritTransformationMultiplier, externalSources, rollTianNiPearlAttempts, minorTribulationPowerExponent, minorTribulationExplorationBaseExponent, minorTribulationExplorationMinimumExponent, minorTribulationExplorationDecayCoefficient, minorTribulationExplorationManaExponent, baLingChiChance, immortalTreasureChanceMultiplier, activeRootRequirementMultiplier, realmRequirementMultiplier, activeRootName, permanentRootDefinition, effectiveScatterRebuildLevel, nextRealmRequirementStackCount, foundationCost, goldenCoreCost, goldenCoreBaseCost, advancedRealmCost, advancedRealmBaseCost, nextRealmCost, breathingRealmConfig, breathingManaDecayMultiplier, rawBaseBreathingManaGain, baseBreathingManaGain, effectiveBaseBreathingManaGain, breathingJCurveExponent, breathingManaGain, breathingManaSource, voidRefiningToQiExponent, auraControlPotentialMultiplier, auraControlMultiplier, immortalRealmDivineAbilityPotentialMultiplier, immortalRealmDivineAbilityMultiplier, descendRealmPotentialTreasureMultiplier, manaMultiplierGroups, manaGainMultiplier, bottleneckManaMultiplier, cultivationBottleneckManaMultiplier, scatterRebuildManaMultiplier, naturalTreasureRawManaMultiplier, naturalTreasureManaDiminishingExponent, naturalTreasureManaMultiplier, naturalTreasureUpgradeChance, naturalTreasureLevelCap, xuTianDingCount, xuTianDingMultiplier, xuTianDingChance, wanYaoFanCount, wanYaoFanMultiplier, wanYaoFanChance, phantomHeavenMirrorCount, phantomHeavenMirrorChance, phantomHeavenMirrorLoadMultiplier, mysticHeavenSacredTreeCount, mysticHeavenSacredTreeChance, mysticHeavenSpiritSlayingSwordCount, mysticHeavenSpiritSlayingSwordChance, mysticHeavenSpiritSlayingSwordExponent, tianNiPearlCount, tianNiPearlRawManaMultiplier, tianNiPearlManaDiminishingExponent, tianNiPearlManaMultiplier, tianNiPearlChance, mysteriousGreenBottleCount, mysteriousGreenBottleMultiplier, mysteriousGreenBottleChance, fuBaoCount, fuBaoChance, fuBaoManaRatio, fuBaoExplorationManaBonus, formatProbability, nextBaseManaBoundary, offlineManaRounding, joulesForNextBaseMana, getAutomaticManaRates, getAutomaticExplorationManaRate, continuousSourceDescriptors:()=>[
       ['passiveMana','mana',['joules','power','mana','immortalPower','multiverseCoefficient']],
       ['explorationMana','mana',['joules','power','mana','immortalPower','multiverseCoefficient']],
       ['immortalPower','immortalPower',['joules','mana','immortalPower','yuanForce','multiverseCoefficient']]

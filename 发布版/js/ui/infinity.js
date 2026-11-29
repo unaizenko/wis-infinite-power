@@ -23,10 +23,10 @@
       if(!selected)return false;
       for(const id of ['ordinary-actions-panel','big-number-panel','tree-panel'])$(id).hidden=true;
       for(const id of ['ordinary-actions-tab','big-number-tab','tree-tab'])$(id).setAttribute('aria-selected','false');
-      const X=WIS.Cultivation.Xiuzhen,H=WIS.Meta.HighMultiverse,third=X.thirdStepActive(s),fourth=X.fourthStepActive(s);
+      const X=WIS.Cultivation.Xiuzhen,H=WIS.Meta.HighMultiverse,single=WIS.Meta.UniverseCoefficients.singleUniverseActive(s),fourth=X.fourthStepActive(s);
       const record=H.highest(s),hasHistory=record.order!=='0',retainedTier=H.unlocked(s);
       const U=WIS.Meta.UniverseCoefficients,stocks=[
-        ['universeCoefficient',third||WIS.Cultivation.Martial.level(s,'fiveRealms')>0],
+        ['universeCoefficient',single],
         ['multiverseCoefficient',fourth],['infiniteBoxCoefficient',X.tenthStepActive(s)]
       ].map(([key,enabled])=>[key,enabled||WIS.Core.BigNum.gt(U.amount(s,key),0)]);
       $('infinity-universe-resources').hidden=!stocks.some(([,visible])=>visible)&&!retainedTier&&!hasHistory;

@@ -79,7 +79,7 @@
     if(!['immortal','martial'].includes(current))return 'unselected';
     if(s.activeChallenge||get(s)?.ringChallengeActive)return 'challenge';
     if(target!==null&&!['immortal','martial'].includes(target))return 'invalid-target';
-    if(target===current)return 'same-system';
+    if(target!==null && WIS.Core.Registries.isCultivationActive(s,target))return 'same-system';
     return has(s,target===null?'C7-1':'C7-2')?'ready':'locked';
   }
   function prepareCultivationAction(s,target=null){
@@ -107,7 +107,7 @@
     if(target==='immortal')WIS.Cultivation.ImmortalLogic.grantMahayanaReincarnationEffects(copy);
     // Retained treasures confer permanent qualifications; match load immediately.
     const cultivation=S.normalizeDomain(S.toSerializable(copy)).cultivation;
-    const carriedMeta=WIS.Cultivation.Martial.prepareHeartLoss(s) || s.meta;
+    const carriedMeta=(current==='martial'||target==='martial' ? WIS.Cultivation.Martial.prepareHeartLoss(s) : null) || s.meta;
     const meta=target==='immortal'?{...carriedMeta,statistics:{...carriedMeta.statistics,immortalSelectionCount:s.immortalSelectionCount+1}}:carriedMeta;
     return {cultivation,preferences:copy.core.preferences,meta};
   }
@@ -280,6 +280,8 @@
       // An outer challenge must allow the inner system challenges needed for realm 7.
       const next=WIS.Core.State.fresh();
       next.unlockedAchievements={...s.unlockedAchievements};
+      for(const key of WIS.Cultivation.Martial.essenceKeys)
+        if(WIS.Cultivation.Martial.essenceUnlocked(s,key))next.meta.martialQualifications[key]=true;
       next.totalElapsedSeconds=s.totalElapsedSeconds;
       next.meta.highMultiverse=WIS.Meta.HighMultiverse.rebirthState(s);
       next.core.preferences={...s.core.preferences};

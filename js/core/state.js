@@ -192,6 +192,7 @@
     activeChallenge: null, activeChallengeElapsedSeconds: 0, discardedElapsedSeconds: 0, threeCorpseChallengesUnlocked: false,
     currentQiLayer: 1, bestQiLayer: 0,
     hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, offlineFastForwardEnabled: true, autoCloseOfflineDialogEnabled: true,
+    martialAbilityAutomationEnabled: false,
     immortalAbilityAutomationEnabled: true, immortalRealmAutomationEnabled: true,
     scaleUpgradeAutomationEnabled: true, scaleActionAutomationEnabled: true,
     scaleFitnessAutomationEnabled: true, scaleRockAutomationEnabled: true,
@@ -215,7 +216,7 @@
         superLollipop: ZERO, skyCrystal: ZERO, xuTianDing: ZERO, baLingChi: ZERO, wanYaoFan: ZERO,
         phantomHeavenMirror: ZERO, mysticHeavenSacredTree: ZERO, mysticHeavenSpiritSlayingSword: ZERO,
         fiveElementsTreasure: ZERO, immortalCrystal: ZERO, yuanCrystal: ZERO, fiveSpiritStone: ZERO,
-        cosmicFiber: ZERO, cosmicWill: ZERO, originImprint: ZERO, willImprint: ZERO, lawImprint: ZERO, emperorImprint: ZERO, sacredBodyImprint: ZERO, godBodyImprint: ZERO, sourceStoneImprint: ZERO
+        cosmicFiber: ZERO, cosmicWill: ZERO, originImprint: ZERO, willImprint: ZERO, dragonEssence: ZERO, phoenixEssence: ZERO, skyCrystalImprint: ZERO, moheImprint: ZERO, lawImprint: ZERO, emperorImprint: ZERO, sacredBodyImprint: ZERO, godBodyImprint: ZERO, sourceStoneImprint: ZERO
       },
       randomState: (Math.floor(Math.random() * 0x100000000) >>> 0) || 0x6d2b79f5,
       lastUpdateAt: Date.now()
@@ -381,6 +382,10 @@
       cosmicWill: treasureCount(source.treasureImprints?.cosmicWill),
       ...Object.fromEntries(['emperorImprint','sacredBodyImprint','godBodyImprint','sourceStoneImprint'].map(k=>[k,treasureCount(source.treasureImprints?.[k])])),
       willImprint: treasureCount(source.treasureImprints?.willImprint),
+      dragonEssence: treasureCount(source.treasureImprints?.dragonEssence),
+      phoenixEssence: treasureCount(source.treasureImprints?.phoenixEssence),
+      skyCrystalImprint: treasureCount(source.treasureImprints?.skyCrystalImprint),
+      moheImprint: treasureCount(source.treasureImprints?.moheImprint),
       lawImprint: treasureCount(source.treasureImprints?.lawImprint),
       originImprint: treasureCount(source.treasureImprints?.originImprint)
     };
@@ -734,6 +739,7 @@
       // The retired player toggle no longer disables the standard settlement path.
       offlineFastForwardEnabled: true,
       autoCloseOfflineDialogEnabled: source.autoCloseOfflineDialogEnabled !== false,
+      martialAbilityAutomationEnabled: source.martialAbilityAutomationEnabled === true,
       immortalAbilityAutomationEnabled: source.immortalAbilityAutomationEnabled !== false,
       immortalRealmAutomationEnabled: source.immortalRealmAutomationEnabled !== false,
       scaleUpgradeAutomationEnabled: source.scaleUpgradeAutomationEnabled !== false,
@@ -759,7 +765,7 @@
     "core.resources": ["joules", "joulesGainResidual", "joulesGainResidualTail", "power", "powerGainResidual", "powerGainResidualTail"],
     "core.runtime": ["totalElapsedSeconds", "reincarnationElapsedSeconds", "currentScaleElapsedSeconds", "lastUpdateAt", "randomState", "timeLedger", "compensation"],
     "core.preferences": [
-      "hideUnlockedAchievements", "hideCompletedChallenges", "hideUnlockedUpgrades", "hideUnlockedInfinityUpgrades", "hideUnlockedImmortalAbilities", "immortalAbilityAutomationEnabled", "immortalRealmAutomationEnabled",
+      "hideUnlockedAchievements", "hideCompletedChallenges", "hideUnlockedUpgrades", "hideUnlockedInfinityUpgrades", "hideUnlockedImmortalAbilities", "martialAbilityAutomationEnabled", "immortalAbilityAutomationEnabled", "immortalRealmAutomationEnabled",
       "scaleUpgradeAutomationEnabled", "scaleActionAutomationEnabled", "scaleFitnessAutomationEnabled", "scaleRockAutomationEnabled", "fractalAutomationEnabled", "treeUpgradeAutomationEnabled", "treeSuperAutomationEnabled", "treeSuperAutomationMultiplier", "cultivationAutomationTarget", "theme", "offlineFastForwardEnabled", "autoCloseOfflineDialogEnabled"
     ],
     "powerSystem.systems.scale.progress": ["highestPower", "totalPower", "maxSinglePowerGain", "brickUnlocked", "wallUnlocked", "highestScaleIndex", "superLollipopRollProgress", "fiveSpiritStoneRollProgress"],
@@ -1160,7 +1166,24 @@
     // Legacy field normalization computes projected defaults. Only the original
     // saved statistics and the restored resource words can establish a peak.
     yield ()=>normalizeStatisticAmounts(domain,source);
+    if (domain.meta.achievements.infiniteBox || WIS.Cultivation.Xiuzhen.reachedInfiniteBox(domain))
+      domain.meta.achievements.systemMastery = true;
+    const challenge = domain.activeChallenge;
+    if (Array.isArray(source?.cultivation?.additional) && domain.meta.achievements.systemMastery &&
+        challenge !== "fiveMisfortunes" &&
+        !config.challenges[challenge]?.system && WIS.Core.Registries.cultivationSystems.get(domain.cultivation.active)) {
+      const additional = [...new Set(source.cultivation.additional)].filter(id =>
+        id !== domain.cultivation.active && WIS.Core.Registries.cultivationSystems.get(id));
+      if (additional.length) domain.cultivation.additional = additional;
+    }
+    if (Array.isArray(source?.cultivation?.paused) && domain.meta.achievements.systemMastery && domain.cultivation.active) {
+      const paused = [...new Set(source.cultivation.paused)].filter(id =>
+        WIS.Core.Registries.cultivationSystems.get(id) && !WIS.Core.Registries.isCultivationActive(domain,id));
+      if (paused.length) domain.cultivation.paused = paused;
+    }
     const martial=WIS.Cultivation.Martial;
+    yield ()=>martial.recordInnerMastery(domain);
+    yield ()=>martial.recordEraAchievements(domain);
     domain.meta=yield ()=>martial.grandHarmonyMeta(domain,martial.get(domain),domain.meta);
     yield ()=>WIS.Meta.BigNumbers?.reconcileGCapacity(domain);
     yield ()=>WIS.Meta.BigNumbers?.continueUnlockedTree(domain);
@@ -1325,8 +1348,11 @@
       }
     }
     domain.meta.statistics.martialConversionAchievementsVersion = 1;
-    domain.meta.martialQualifications = Object.fromEntries(["stealHeaven", "innerHarmony", "innate", "shenJin", "dragonTransform", "immortalPlatform", "emperorTribulation"].filter(key => source.meta?.martialQualifications?.[key] === true).map(key => [key, true]));
+    domain.meta.martialQualifications = Object.fromEntries(["stealHeaven", "innerHarmony", "innate", "shenJin", "dragonTransform", "immortalPlatform", "emperorTribulation", ...WIS.Cultivation.Martial.essenceKeys].filter(key => source.meta?.martialQualifications?.[key] === true).map(key => [key, true]));
     attachLegacyAliases(domain);
+    // Membership is sparse so existing single-system saves keep their original shape.
+    delete domain.cultivation.additional;
+    delete domain.cultivation.paused;
     yield* reconcileLoadedDomain(domain,source);
     return domain;
   }

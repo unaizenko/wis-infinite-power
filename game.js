@@ -190,7 +190,7 @@
       lastUpgradeUnlockSignature = nextUpgradeUnlockSignature;
       markPagesDirty("upgrades");
     }
-    const nextCultivationUnlockSignature = [state.cultivation?.active, state.advancedRealmLevel,
+    const nextCultivationUnlockSignature = [state.cultivation?.active,state.cultivation?.additional?.join(","), state.advancedRealmLevel,
       stateFlagSignature(cultivationFlagKeys)].join("|");
     if (nextCultivationUnlockSignature !== lastCultivationUnlockSignature) {
       const previousRealmLevel = Number(lastCultivationUnlockSignature.split("|")[1]) || 0;
@@ -522,16 +522,16 @@
     restoreOnlineBoundary:snapshot=>{if(snapshot)simulationLoop?.restore(snapshot);},
     snapshotTransient: () => ({
       power: WIS.Core.Registries.getActivePower(state)?.snapshotTreasureTransient?.(),
-      cultivation: WIS.Core.Registries.getActiveCultivation(state)?.snapshotTreasureTransient?.()
+      cultivation: WIS.Core.Registries.getSettlementCultivation(state)?.snapshotTreasureTransient?.()
     }),
     restoreTransient: (snapshot) => {
       WIS.Core.Registries.getActivePower(state)?.restoreTreasureTransient?.(snapshot.power);
-      WIS.Core.Registries.getActiveCultivation(state)?.restoreTreasureTransient?.(snapshot.cultivation);
+      WIS.Core.Registries.getSettlementCultivation(state)?.restoreTreasureTransient?.(snapshot.cultivation);
     },
     resetOnlineAccumulators: () => simulationLoop?.resetAccumulators(),
     snapshotState: ({ borrow = false } = {}) => {
       const powerSystem = WIS.Core.Registries.getActivePower(state);
-      const cultivationSystem = WIS.Core.Registries.getActiveCultivation(state);
+      const cultivationSystem = WIS.Core.Registries.getSettlementCultivation(state);
       return {
         domain: borrow ? { core: state.core, powerSystem: state.powerSystem, cultivation: state.cultivation, meta: state.meta } : WIS.Core.State.toSerializable(state),
         powerTransient: powerSystem?.snapshotTreasureTransient?.(),
@@ -541,12 +541,12 @@
     restoreState: (snapshot) => {
       setStateDirect(WIS.Core.State.cloneForSimulation(snapshot.domain));
       WIS.Core.Registries.getActivePower(state)?.restoreTreasureTransient?.(snapshot.powerTransient);
-      WIS.Core.Registries.getActiveCultivation(state)?.restoreTreasureTransient?.(snapshot.cultivationTransient);
+      WIS.Core.Registries.getSettlementCultivation(state)?.restoreTreasureTransient?.(snapshot.cultivationTransient);
     },
     installWorkerSnapshot: (snapshot) => {
       setStateDirect(snapshot.domain);
       WIS.Core.Registries.getActivePower(state)?.restoreTreasureTransient?.(snapshot.powerTransient);
-      WIS.Core.Registries.getActiveCultivation(state)?.restoreTreasureTransient?.(snapshot.cultivationTransient);
+      WIS.Core.Registries.getSettlementCultivation(state)?.restoreTreasureTransient?.(snapshot.cultivationTransient);
     },
     tianNiPearlCount,
     fitnessMembershipCardCount,
@@ -565,7 +565,7 @@
   const onlineCandidateExecutor=WIS.Simulation.OnlineCandidateWorker?.create({step:stepSimulation});
   simulationLoop = WIS.Simulation.Loop.create({
     getState: () => state,
-    rateIdentity:()=>[previewOwner(),state.powerSystem.active,state.cultivation.active,state.activeChallenge],
+    rateIdentity:()=>[previewOwner(),state.powerSystem.active,state.cultivation.active,state.cultivation.additional?.join(","),state.activeChallenge],
     advanceGameStep: stepSimulation.advanceGameStep,
     prepareOnlineWork: onlineCandidateExecutor?.prepareOnlineWork || stepSimulation.prepareOnlineWork,
     onlineStateKey: stepSimulation.onlineStateKey,

@@ -135,12 +135,12 @@
   result.gainQuantity=(yield ()=>positive(input))?yield ()=>{
    const proof=key==='soul'&&A.project(current).layer>=3?integralInputs(s,key,investment,1,1):null;
    return coarseGainCell(current,exponent,proof,1)??balanced(s,key,current,investment,exponent);
-  }:zero();return yield ()=>{if(m.emperorActive(s))result.gainQuantity=m.emperorGain(result.gainQuantity);result.gain=A.project(result.gainQuantity);result.costs=Object.fromEntries(Object.entries(result.costQuantities).map(([k,v])=>[k,A.project(v)]));result.consumed=result.costs;
+  }:zero();return yield ()=>{if(m.emperorActive(s))result.gainQuantity=m.emperorGain(result.gainQuantity);result.gainQuantity=W.Core.Penalties.cultivationGain(s,result.gainQuantity);result.gainQuantity=W.Core.Penalties.settleGoogolGain(key,current,result.gainQuantity,s);result.gain=A.project(result.gainQuantity);result.costs=Object.fromEntries(Object.entries(result.costQuantities).map(([k,v])=>[k,A.project(v)]));result.consumed=result.costs;
   result.allowed=positive(input)&&positive(result.gainQuantity);result.reason=result.allowed?'':'投入不足或没有可表示的收益';result.heartRewards={qi:B.ZERO,body:B.ZERO};return result;};
  }
  function naturalGain(profile,seconds,{frozen=false}={}){
   if(!profile||!profile.kinds||!positive(seconds))return zero();const full=profile.quantities||profile;
-  if(frozen)return A.multiply(full.rate,seconds);
+  if(frozen)return A.multiply(full.rate??A.divide(full.base,naturalAttenuation(full.current,full.thresholds)),seconds);
   let budget=A.multiply(full.base,seconds),value=q(full.current),gained=zero(),attenuation=0,coefficient=q(1);
   for(const t of full.thresholds){if(A.compare(value,t.value)<0){const delta=A.subtract(t.value,value),part=segment(value,1,attenuation,coefficient,true),cost=part.cost(delta);
     if(A.compare(budget,cost)<0)return A.add(gained,attenuation?solve(part,budget,delta):min(delta,budget));budget=A.subtract(budget,cost);gained=A.add(gained,delta);value=q(t.value);
@@ -148,13 +148,17 @@
   }
   return positive(budget)?A.add(gained,solve(segment(value,1,attenuation,coefficient,true),budget)):gained;
  }
- function capture(s){const m=M(),kinds=m.level(s,'changSheng')?m.innerCount(s):0;if(!kinds)return {kinds:0,base:B.ZERO,rate:B.ZERO,current:B.ZERO,thresholds:[]};
-  const base=A.scale(m.acquisitionMultiplier(s,'qi'),kinds*kinds),current=stock(s,'qi'),rows=thresholds(s,'qi');let attenuation=q(1);
+ function naturalAttenuation(current,rows){
+  let attenuation=q(1);
   for(const t of rows)if(A.compare(current,t.value)>0)attenuation=product([attenuation,power(product([current],[t.value]),t.power)]);
-  const rate=product([base],[attenuation]);return {emperor:m.emperorActive(s),kinds,base:A.project(base),rate:A.project(rate),current:A.project(current),thresholds:rows.map(t=>({...t,value:A.project(t.value)})),quantities:{base,rate,current,thresholds:rows}};
+  return attenuation;
+ }
+ function capture(s){const m=M(),kinds=m.level(s,'changSheng')?m.innerCount(s):0;if(!kinds)return {kinds:0,base:B.ZERO,rate:B.ZERO,current:B.ZERO,thresholds:[]};
+  const base=W.Core.Penalties.cultivationGain(s,A.scale(m.acquisitionMultiplier(s,'qi'),kinds*kinds)),current=stock(s,'qi'),rows=thresholds(s,'qi');
+  const rate=product([base],[naturalAttenuation(current,rows)]);return {emperor:m.emperorActive(s),kinds,base:A.project(base),rate:A.project(rate),current:A.project(current),thresholds:rows.map(t=>({...t,value:A.project(t.value)})),quantities:{base,rate,current,thresholds:rows}};
  }
  function heartRewards(s,n,spent){const rewards={qi:zero(),body:zero()},m=M();if(!m.active(s)||!positive(spent??0))return rewards;const candidate={...s,cultivation:{...s.cultivation,systems:{...s.cultivation.systems,martial:n}}};
-  for(const [key,ability]of [['qi','tianMo'],['body','ciHang']])if(m.level(candidate,ability)){const base=A.multiply(A.scale(spent,10),m.acquisitionMultiplier(candidate,key));rewards[key]=m.changShengGain({emperor:m.emperorActive(s),kinds:1,base,current:stock(candidate,key),thresholds:thresholds(candidate,key)},1);}return rewards;
+  for(const [key,ability]of [['qi','tianMo'],['body','ciHang']])if(m.level(candidate,ability)){const base=W.Core.Penalties.cultivationGain(s,A.multiply(A.scale(spent,10),m.acquisitionMultiplier(candidate,key)));rewards[key]=m.changShengGain({emperor:m.emperorActive(s),kinds:1,base,current:stock(candidate,key),thresholds:thresholds(candidate,key)},1,{resource:key,state:candidate});}return rewards;
  }
 
  // At a coarse tower coordinate several distinct powers of the same stock can
@@ -165,7 +169,7 @@
   return {source,power,multiplier,absolute,relative,support:supportKey?stock(s,supportKey):null,
    supportPower:supportKey?config.balance.absolute[supportKey].power:0,attenuation:M().attenuationFactor(s)};
  }
- function coarseGainCell(current,exponent,inputs,seconds,instantaneous=false){
+ function coarseGainCell(current,exponent,inputs,seconds,instantaneous=false,natural=false){
   if(!inputs||!positive(seconds))return null;
   const anchor=A.project(current);
   if(anchor.layer<3||anchor.mag<=0)return null;
@@ -187,9 +191,18 @@
   const {source,power:sourcePower,multiplier,absolute,relative,support,supportPower,attenuation}=inputs;
   const scale=A.multiply(multiplier,seconds);
   if(A.compare(scale,'1e-100')<0||A.compare(scale,'1e100')>0)return null;
-  const stockLog=logStock(current),sourceLog=logStock(source),exponentLog=logStock(exponent);
+  let sourceLog;
+  if(natural && positive(source) && A.compare(source,1)<0){
+   // Bound a small credit around its own atom before taking the reciprocal.
+   // An exact reciprocal product can have a different ledger basis than that atom.
+   const atom=A.project(source);
+   if(A.compare(source,A.scale(atom,'1e-1000'))<0||A.compare(source,A.scale(atom,'1e1000'))>0)return null;
+   const magnitude=logStock(q(atom.recip()));
+   sourceLog=magnitude===null?null:-magnitude;
+  }else sourceLog=logStock(source);
+  const stockLog=logStock(current),exponentLog=logStock(exponent);
   if(stockLog===null||sourceLog===null||exponentLog===null||exponentLog>guard)return null;
-  const budget=sourcePower*sourceLog, k=B.div(2,exponent).toNumber();
+  const budget=sourcePower*sourceLog, k=natural?1:B.div(2,exponent).toNumber();
   // For the configured support potential, the funded threshold is within a
   // constant factor (less than 10^20) of max(1,support)^(2+supportPower).
   let thresholdLog=0;
@@ -245,14 +258,25 @@
   }
   return null;
  }
+ // Natural awards have unit marginal cost before the same stock penalties.
+ // At tower coordinates certify the funded cell before projecting any stock powers.
+ function naturalAward(s,key,base,frozen){
+  const current=stock(s,key);
+  if(A.project(current).layer>=3){
+   const inputs=integralInputs(s,key,base,1,q(1));
+   const cell=coarseGainCell(current,B.ONE,inputs,1,frozen,true);
+   if(cell!==null)return cell;
+  }
+  return naturalGain({kinds:1,base,current,thresholds:thresholds(s,key)},1,{frozen});
+ }
  function capturePassive(s){
   const m=M(),owned={mindPlanet:m.level(s,'mindPlanet'),innerWorld:m.level(s,'innerWorld')};if(!m.active(s)||(!owned.mindPlanet&&!owned.innerWorld))return {};
   const inputs={};if(owned.mindPlanet){const base=A.scale(power(A.add(1,stock(s,'heart')),.5),2*owned.mindPlanet);inputs.qi=base;inputs.body=base;}
   if(owned.innerWorld){const least=min(stock(s,'qi'),stock(s,'body'));inputs.heart=A.scale(least,.5);inputs.soul=A.scale(least,.05);}
   const result={};for(const [key,input]of Object.entries(inputs)){
-   const acquisition=m.acquisitionMultiplier(s,key),base=A.multiply(input,acquisition),current=stock(s,key),exponent=['qi','body'].includes(key)?m.conversionExponent(s):key==='soul'?m.soulExponent(s):B.ONE,rows=thresholds(s,key);
+   const acquisition=m.acquisitionMultiplier(s,key),base=W.Core.Penalties.cultivationGain(s,A.multiply(input,acquisition)),current=stock(s,key),exponent=['qi','body'].includes(key)?m.conversionExponent(s):key==='soul'?m.soulExponent(s):B.ONE,rows=thresholds(s,key);
    let integralInput;
-   if(A.project(current).layer>=3){
+   if(A.project(current).layer>=3 && W.Core.Penalties.cultivationGainExponent(s)===1){
     const mind=key==='qi'||key==='body';
     const source=mind?A.add(1,stock(s,'heart')):min(stock(s,'qi'),stock(s,'body'));
     const factor=mind?2*owned.mindPlanet:key==='heart'?.5:.05;
@@ -264,13 +288,19 @@
     for(const t of rows)if(A.compare(current,t.value)>0){attenuation+=t.power;coefficient=product([coefficient],[power(t.value,t.power)]);}
     rate=!positive(current)&&B.gt(exponent,1)?zero():product([base],[segment(current,exponent,attenuation,coefficient).slope(current)]);
    }
-   result[key]={emperor:m.emperorActive(s),base,current,exponent,thresholds:rows,rate,integralInput};
+   const emperor=m.emperorActive(s);
+   if(emperor)rate=m.emperorGain(rate);
+   rate=W.Core.Penalties.settleGoogolGain(key,current,rate,s,{frozen:true});
+   result[key]={emperor,base,current,exponent,thresholds:rows,rate,integralInput};
   }return result;
  }
- function passiveGains(profile,seconds,{frozen=false}={}){
+ function passiveGains(profile,seconds,{frozen=false,state=W.Core.Runtime.getState()}={}){
   const result={};for(const key of M().resourceKeys){const p=profile?.[key];result[key]=!p?zero():frozen?A.multiply(p.rate,seconds):(coarseGainCell(p.current,p.exponent,p.integralInput,seconds)??balanced(null,key,p.current,A.multiply(p.base,seconds),p.exponent,p.thresholds));
-   if(p?.emperor && B.gt(seconds,0))result[key]=A.multiply(M().emperorGain(A.divide(result[key],seconds)),seconds);
+   if(!frozen&&p&&B.gt(seconds,0)){
+    if(p.emperor)result[key]=A.multiply(M().emperorGain(A.divide(result[key],seconds)),seconds);
+    result[key]=W.Core.Penalties.settleGoogolGain(key,p.current,result[key],state);
+   }
   }return result;
  }
- W.Cultivation.MartialAmount=Object.freeze({capturePassive,passiveGains,stock,core,potential,thresholds,emptyPreview,preview,naturalGain,capture,heartRewards});
+ W.Cultivation.MartialAmount=Object.freeze({capturePassive,passiveGains,stock,core,potential,thresholds,emptyPreview,preview,naturalAward,naturalGain,capture,heartRewards});
 }(window.WIS));

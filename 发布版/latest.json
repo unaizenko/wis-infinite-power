@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.0.3",
-  "versionCode": 30003,
+  "version": "0.3.1.0",
+  "versionCode": 30100,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.0.3/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.1.0/wis.apk",
     "mirror": null,
-    "sha256": "4306a27ed059cc615b7f8aba0226ff7c9c532354654c756d1131c26ec3ff7de4",
-    "sizeBytes": 6618129
+    "sha256": "7c6916bed9ecca652986e69b16db1126ef10be0c2968ba9fb333e59eda99463e",
+    "sizeBytes": 6638609
   },
-  "notes": "修复部分旧武道存档启动时无法恢复进度的问题。改写武道、仙道、宝物、挑战和无限升级的效果说明，让收益、条件和升级变化更易读。",
-  "publishedAt": "2026-11-24T02:54:22Z"
+  "notes": "新增体系大成与仙武兼修、中武和高武时代、风云、浑天宝鉴十式及四项武道烙印。新增武道长按、能力自动升级和内功娴熟，加强夺命十三剑。调整单体宇宙系数与武道古戈尔惩罚，修复单体宇宙量级显示及高进度锻炼中断。",
+  "publishedAt": "2026-11-29T03:10:20.340Z"
 }

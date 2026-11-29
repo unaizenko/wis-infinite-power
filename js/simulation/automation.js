@@ -6,8 +6,8 @@
     create({ autoBreakthroughImmortalRealms, autoUpgradeImmortalAbilities, autoUpgradeEnhancements }) {
       function runAchievementAutomations() {
         const s = WIS.Core.Runtime.getState(), achievements = s.unlockedAchievements || {};
-        const realm = s.cultivation.active === "immortal" && s.immortalRealmAutomationEnabled && achievements.bodyIntegration;
-        const ability = s.cultivation.active === "immortal" && s.immortalAbilityAutomationEnabled && achievements.infantSpirit;
+        const realm = WIS.Core.Registries.isCultivationActive(s,"immortal") && s.immortalRealmAutomationEnabled && achievements.bodyIntegration;
+        const ability = WIS.Core.Registries.isCultivationActive(s,"immortal") && s.immortalAbilityAutomationEnabled && achievements.infantSpirit;
         const scale = s.powerSystem.active === "scale" &&
           ((s.scaleUpgradeAutomationEnabled && achievements.scale6) || ((s.scaleFitnessAutomationEnabled || s.scaleRockAutomationEnabled) && achievements.trueScale7));
         return (realm ? autoBreakthroughImmortalRealms() + (WIS.Cultivation.Xiuzhen?.automation(s, "realm") || 0) : 0) +

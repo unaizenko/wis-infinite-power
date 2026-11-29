@@ -136,7 +136,7 @@
     "lifetimeTotalImmortalPower", "lifetimeHighestCultivationRealmLevel",
     "immortalSelectionCount", "totalElapsedSeconds", "unlockedAchievements", "symbolicPowerMilestones",
     "treasureImprints", "challengeCompletions", "bestQiLayer", "hideUnlockedAchievements",
-    "immortalAbilityAutomationEnabled", "immortalRealmAutomationEnabled",
+    "martialAbilityAutomationEnabled", "immortalAbilityAutomationEnabled", "immortalRealmAutomationEnabled",
     "scaleUpgradeAutomationEnabled", "scaleActionAutomationEnabled", "theme"
   ]);
 

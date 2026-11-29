@@ -322,6 +322,7 @@
     let explorationHoldActive = false;
     let cancelExplorationHold = () => {};
     let activeCultivationPage = "realms";
+    let viewedCultivation = null;
     let globalDirty = true;
     const dirtyPages = new Set(PAGE_NAMES);
     const structuralPages = new Set(PAGE_NAMES);
@@ -425,12 +426,20 @@
         isUnlocked:()=>WIS.Meta.Infinity.has(state,node),isEnabled:()=>state[key]===true,
         isDisabled:()=>Boolean(getCatchUpStatus().locked),setEnabled: value => savePreference(key, value)
       })),
+      createStoredAutomation({
+        id: "martial-abilities",
+        name: "武道能力自动升级",
+        group: "martial",
+        description: "在线时自动解锁或升级买得起的武道能力，费用低的优先。自动解锁长生诀也会清空已有内功和龙象修炼进度。",
+        unlockAchievement: "martialHighEra",
+        stateKey: "martialAbilityAutomationEnabled"
+      }),
       ...["qi", "body", "heart", "soul"].map((key, index) => Object.freeze({
         id: "martial-" + key,
         name: ["自动凝气", "自动锻体", "自动炼心", "自动神魂"][index],
         group: "martial",
         description: ["将可用J转为气。", "将可用战力转为体。", "将可用气、体转为心。", "将可用气、体、心转为神魂。"][index],
-        isUnlocked: () => state.cultivation.active === "martial" && WIS.Cultivation.Martial.automaticUnlocked(state, key),
+        isUnlocked: () => WIS.Core.Registries.isCultivationActive(state,"martial") && WIS.Cultivation.Martial.automaticUnlocked(state, key),
         isEnabled: () => Boolean(WIS.Cultivation.Martial.get(state).automation[key]),
         isDisabled: () => Boolean(getCatchUpStatus().locked),
         setEnabled: enabled => {
@@ -1510,7 +1519,7 @@
   }
 
   function switchCultivationPage(pageName) {
-    if (state.cultivation.active !== "immortal" || !["realms", "abilities"].includes(pageName)) return;
+    if (!WIS.Core.Registries.isCultivationActive(state,"immortal") || !["realms", "abilities"].includes(pageName)) return;
     if(pageName!==activeCultivationPage){runtime.call('cancelDeferredAction','route');cancelExplorationPreviewWorks();}
     activeCultivationPage = pageName;
     renderCultivationPage();
@@ -1846,7 +1855,7 @@
       byId(`${idPrefix}-progress`).textContent = `历史最高：炼气${format(recordedBest, 0)}层${finished ? "（目标已达成）" : ""}`;
       byId(`${idPrefix}-limit`).hidden = !active;
       byId(`${idPrefix}-limit`).textContent = active
-        ? `本轮炼气${format(currentLayer, 0)}层；下一层要求 ${format(qiLayerRequirement(currentLayer + 1))} 法力（不消耗）`
+        ? `本轮炼气${format(currentLayer, 0)}层；下一层要求 ${format(qiLayerRequirement(currentLayer + 1))} 法力`
         : "";
       byId(`${idPrefix}-reward`).textContent = active
         ? `若现在退出，永久吐纳法力倍率 ×${format(qiChallengeReward(projectedBest))}`
@@ -2011,7 +2020,7 @@
       const cards = [...group.querySelectorAll("[data-challenge-key]")];
       group.hidden = Boolean(state.cultivation.active) && cards.length > 0 && cards.every(card => {
         const challenge = WIS.Meta.Challenges.get(card.dataset.challengeKey);
-        return challenge?.system && challenge.system !== state.cultivation.active;
+        return challenge?.system && !WIS.Core.Registries.isCultivationActive(state,challenge.system);
       });
     });
   }
@@ -2088,7 +2097,7 @@
     if(!portraitResources?.matches||phoneExpanded)return;
     let preferred=[];
     if(activePage==="cultivation"||activePage==="treasures"){
-      preferred=state.cultivation.active==="martial"?["martial-summary-qi","martial-summary-body"]:
+      preferred=((activePage==="cultivation" && viewedCultivation) || state.cultivation.active)==="martial"?["martial-summary-qi","martial-summary-body"]:
         ["mana","nieForce","yuanForce","xianForce","immortal-power"];
     }else if(activePage==="actions"&&["tree-tab","big-number-tab"].some(id=>rawById(id)?.getAttribute("aria-selected")==="true")){
       preferred=["big-number-dominant","power"];
@@ -2118,15 +2127,15 @@
     setTextIfChanged(byId("game-version"), `v${GAME_VERSION}`);
     setTextIfChanged(byId("joules"), format(state.joules));
     setTextIfChanged(byId("power"), format(state.power));
-    const thirdStepScale = WIS.Cultivation.Xiuzhen.thirdStepActive(state);
+    const singleUniverseScale = WIS.Meta.UniverseCoefficients.singleUniverseActive(state);
     const fourthStepScale = WIS.Cultivation.Xiuzhen.fourthStepActive(state);
     const highMultiverseScale = WIS.Meta.HighMultiverse.active(state);
     const infiniteBoxScale = WIS.Cultivation.Xiuzhen.tenthStepActive(state);
-    setTextIfChanged(byId("current-scale"), infiniteBoxScale ? "无限盒子" : highMultiverseScale ? "高阶多元" : fourthStepScale ? "多元宇宙" : thirdStepScale ? "单体宇宙" : SCALE_THRESHOLDS[state.highestScaleIndex].name);
-    setHiddenIfChanged(byId("next-scale-progress"), thirdStepScale || highMultiverseScale);
+    setTextIfChanged(byId("current-scale"), infiniteBoxScale ? "无限盒子" : highMultiverseScale ? "高阶多元" : fourthStepScale ? "多元宇宙" : singleUniverseScale ? "单体宇宙" : SCALE_THRESHOLDS[state.highestScaleIndex].name);
+    setHiddenIfChanged(byId("next-scale-progress"), singleUniverseScale || highMultiverseScale);
     const nextScale = SCALE_THRESHOLDS[state.highestScaleIndex + 1];
     const nextScaleDetails = nextScale ? scaleRequirementDetails(state.highestScaleIndex + 1, state) : null;
-    setTextIfChanged(byId("next-scale-progress"), thirdStepScale || highMultiverseScale ? "" : nextScaleDetails
+    setTextIfChanged(byId("next-scale-progress"), singleUniverseScale || highMultiverseScale ? "" : nextScaleDetails
       ? `下一量级：${nextScale.name}（基础 ${format(nextScaleDetails.baseRequirement, 0)}${!eqBN(nextScaleDetails.rewardMultiplier, ONE) ? `；黑洞挑战奖励 ×${format(nextScaleDetails.rewardMultiplier, 5)}` : ""}${!eqBN(nextScaleDetails.blackHoleMultiplier, ONE) ? `；黑洞倍率 ×${format(nextScaleDetails.blackHoleMultiplier, 3)}` : ""}；实际需求 ${format(nextScaleDetails.actualRequirement, 0)} 战力）`
       : "已达到当前量级系统上限");
     setTextIfChanged(byId("joules-rate"), committedRateText("joules",state.joules,gain,rateStatus));
@@ -2310,7 +2319,7 @@
     const current = runtime.getState(), owner = currentPreviewOwner();
     // Discrete UI event detection also covers automation and load replacement.
     // No resource balances, elapsed time, treasure amounts or Effect revision.
-    const key = [current.cultivation.active, current.powerSystem.active,
+    const key = [current.cultivation.active, current.cultivation.additional, current.powerSystem.active,
       current.cultivation.systems.immortal?.xiuzhen?.realm,
       ...explorationStructureFields.map(field => current[field]),
       current.unlockedAchievements.seizeFoundation, current.unlockedAchievements.greatLuo,
@@ -2633,7 +2642,7 @@
       const transcendentPotential = transcendentPotentialMultiplier();
     setPreviewText(byId("gym-preview"), () => `${state.gymPurchased ? "当前：" : "解锁后："}J 获取 ×${format(state.gymPurchased ? gym : gymPotential, 2)}`);
     setPreviewText(byId("exercise-preview"), () => `${state.exercisePurchased ? "当前：" : "解锁后："}J 获取 ×${format(state.exercisePurchased ? exercise : exercisePotential, 2)}`);
-    setPreviewText(byId("transcendent-preview"), () => `${state.transcendentPurchased ? "当前：" : "解锁后："}战力获取 ×${format(state.transcendentPurchased ? transcendent : transcendentPotential, 2)}`);
+    setPreviewText(byId("transcendent-preview"), () => `${state.transcendentPurchased ? "当前：" : "解锁后："}战力获取 ×${format(WIS.Cultivation.Martial.huntianValue(state,1,state.transcendentPurchased ? transcendent : transcendentPotential), 2)}`);
     writeSourcePreview("focus-preview", "focus", true);
     renderBaseMultiplier("breathing-method", "跑步", state.breathingMethodPurchased, "kuHai");
     renderBaseMultiplier("extreme-exercise", "运动", state.extremeExercisePurchased, "mingQuan");
@@ -2671,7 +2680,7 @@
     setHiddenIfChanged(byId("ghost-back-action"), !state.ghostBackPurchased);
     toggleClassIfChanged(byId("ghost-back-action"), "purchased", state.ghostBackActive);
     setTextIfChanged(byId("ghost-back-description"), WIS.Cultivation.Martial.active(state) && WIS.Cultivation.Martial.get(state).abilities.shenQiao ? "激活时提升战力获取，J 获取不变。" : "激活时降低J获取，提升战力获取。");
-    setTextIfChanged(byId("ghost-back-effect"), `激活时：J ×${format(WIS.Power.ScaleLogic.ghostBackJMultiplier(state,true),2)}；战力 ×${format(WIS.Power.ScaleLogic.ghostBackPowerMultiplier(state,true),2)}`);
+    setTextIfChanged(byId("ghost-back-effect"), `激活时：J ×${format(WIS.Power.ScaleLogic.ghostBackJMultiplier(state,true),2)}；战力 ×${format(WIS.Cultivation.Martial.huntianValue(state,3,WIS.Power.ScaleLogic.ghostBackPowerMultiplier(state,true)),2)}`);
     setTextIfChanged(byId("ghost-back-state"), state.ghostBackActive ? "当前已激活" : "当前未激活");
     setTextIfChanged(byId("toggle-ghost-back"), state.ghostBackActive ? "关闭" : "激活");
     setDisabledIfChanged(byId("toggle-ghost-back"), !state.ghostBackPurchased);
@@ -2682,94 +2691,95 @@
     setDisabledIfChanged(byId("buy-rock"), state.rockLevel >= rockCap || !canAffordPower(nextRockCost));
     }
     if (renderUpgrades) {
-      const waterPotential = waterPotentialJMultiplier();
-      const naturalStrengthPotential = naturalStrengthPotentialMultiplier();
-      const myStylePotential = myStylePotentialFitnessMultiplier();
-      const intuitionPotential = intuitionPotentialFocusMultiplier();
-      const carbonLimitPotential = carbonLimitPotentialFitnessBonus();
+      const huntian = (tier,value,base=1) => WIS.Cultivation.Martial.huntianValue(state,tier,value,base);
+      const waterPotential = huntian(2,waterPotentialJMultiplier());
+      const naturalStrengthPotential = huntian(2,naturalStrengthPotentialMultiplier());
+      const myStylePotential = huntian(3,myStylePotentialFitnessMultiplier());
+      const intuitionPotential = huntian(3,intuitionPotentialFocusMultiplier());
+      const carbonLimitPotential = huntian(3,carbonLimitPotentialFitnessBonus(),0);
       const nextMindDivisionCost = mindDivisionCost();
     setPreviewText(byId("water-preview"), () => `${state.waterPurchased ? "当前：" : "解锁后："}J 获取 ×${format(waterPotential, 2)}`);
     writeSourcePreview("ghost-brain-preview", "ghostBrain", true);
     setPreviewText(byId("natural-strength-preview"), () => `${state.naturalStrengthPurchased ? "当前：" : "解锁后："}战力获取 ×${format(naturalStrengthPotential, 2)}`);
-    setPreviewText(byId("mental-power-preview"), () => `${state.mentalPowerPurchased ? "当前：集中比例" : "解锁后：集中比例"} ${state.mentalPowerPurchased ? `${(focusPercent() * 100).toFixed(1)}%` : "+1个百分点"}`);
-    setPreviewText(byId("life-power-preview"), () => `${state.lifePowerPurchased ? "当前：" : "解锁后："}健身倍率 ×1.50`);
+    setPreviewText(byId("mental-power-preview"), () => `${state.mentalPowerPurchased ? "当前：集中比例" : "解锁后：集中比例"} ${state.mentalPowerPurchased ? `${(focusPercent() * 100).toFixed(1)}%` : "+"+format(huntian(2,1,0),2)+"个百分点"}`);
+    setPreviewText(byId("life-power-preview"), () => `${state.lifePowerPurchased ? "当前：" : "解锁后："}健身倍率 ×${format(huntian(2,1.50),3)}`);
     setPreviewText(byId("my-style-preview"), () => `${state.myStylePurchased ? "当前：" : "解锁后："}健身倍率 ×${format(myStylePotential, 2)}`);
     setPreviewText(byId("intuition-preview"), () => `${state.intuitionPurchased ? "当前：" : "解锁后："}集中倍率 ×${format(intuitionPotential, 2)}`);
     setPreviewText(byId("sonic-movement-preview"), () => `${state.sonicMovementPurchased ? "当前：" : "解锁后："}跑步倍率 ×${format(state.sonicMovementPurchased ? sonicMovementMultiplier() : sonicMovementPotentialMultiplier(), 2)}`);
     setPreviewText(byId("carbon-limit-preview"), () => `${state.carbonLimitPurchased ? "当前：" : "解锁后："}健身倍率加法 +${format(carbonLimitPotential, 2)}`);
     writeSourcePreview("killing-intent-preview", "killingIntent", true);
-    setPreviewText(byId("biological-quantification-preview"), () => `${state.biologicalQuantificationPurchased ? "当前：" : "解锁后："}健身 J ×12；健身上限 +30`);
-    setPreviewText(byId("ghost-man-transformation-preview"), () => `${state.ghostManTransformationPurchased ? "当前：" : "解锁后："}打岩生效等级 ${state.ghostManTransformationPurchased ? effectiveRockLevel() : `${effectiveRockLevel()} + 健身实际 ${state.runningLevel}`}`);
-    setPreviewText(byId("destroy-country-preview"), () => `${state.destroyCountryPurchased ? "当前：" : "解锁后："}打岩 ×1e4；打岩上限 +50`);
-    setPreviewText(byId("human-ghost-transformation-preview"), () => `${state.humanGhostTransformationPurchased ? "当前：" : "解锁后："}健身生效等级 ${state.humanGhostTransformationPurchased ? effectiveFitnessLevel() : `${state.runningLevel} + 打岩实际 ${state.rockLevel}`}`);
-    setPreviewText(byId("killing-intent-substance-preview"), () => `${state.killingIntentSubstancePurchased ? "当前：" : "解锁后："}杀气提取比例 ×${format(mulBN(5,WIS.Cultivation.Martial.abilityMultiplier(state,"daoPalace")),3)}`);
-    setPreviewText(byId("energy-cycle-preview"), () => `${state.energyCyclePurchased ? "当前：" : "解锁后："}鬼脑来源 ×${format(mulBN(12,WIS.Cultivation.Martial.abilityMultiplier(state,"daoPalace")),3)}`);
-    setPreviewText(byId("mountain-shatter-preview"), () => `${state.mountainShatterPurchased ? "当前：" : "解锁后："}战力区域 ^1.015`);
-    setPreviewText(byId("bioenergy-preview"), () => `${state.bioenergyPurchased ? "当前：" : "解锁后："}J 区域 ×3`);
+    setPreviewText(byId("biological-quantification-preview"), () => `${state.biologicalQuantificationPurchased ? "当前：" : "解锁后："}健身 J ×${format(huntian(7,12),3)}；健身上限 +${Math.floor(huntian(7,30,0))}`);
+    setPreviewText(byId("ghost-man-transformation-preview"), () => `${state.ghostManTransformationPurchased ? "当前：" : "解锁后："}打岩生效等级 ${state.ghostManTransformationPurchased ? effectiveRockLevel() : `${effectiveRockLevel()} + ${Math.floor(huntian(7,state.runningLevel,0))}`}`);
+    setPreviewText(byId("destroy-country-preview"), () => `${state.destroyCountryPurchased ? "当前：" : "解锁后："}打岩 ×${format(huntian(7,1e4),3)}；打岩上限 +${Math.floor(huntian(7,50,0))}`);
+    setPreviewText(byId("human-ghost-transformation-preview"), () => `${state.humanGhostTransformationPurchased ? "当前：" : "解锁后："}健身生效等级 ${state.humanGhostTransformationPurchased ? effectiveFitnessLevel() : `${state.runningLevel} + ${Math.floor(huntian(7,state.rockLevel,0))}`}`);
+    setPreviewText(byId("killing-intent-substance-preview"), () => `${state.killingIntentSubstancePurchased ? "当前：" : "解锁后："}杀气提取比例 ×${format(mulBN(huntian(7,5),WIS.Cultivation.Martial.abilityMultiplier(state,"daoPalace")),3)}`);
+    setPreviewText(byId("energy-cycle-preview"), () => `${state.energyCyclePurchased ? "当前：" : "解锁后："}鬼脑来源 ×${format(mulBN(huntian(7,12),WIS.Cultivation.Martial.abilityMultiplier(state,"daoPalace")),3)}`);
+    setPreviewText(byId("mountain-shatter-preview"), () => `${state.mountainShatterPurchased ? "当前：" : "解锁后："}战力区域 ^${format(huntian(7,1.015),3)}`);
+    setPreviewText(byId("bioenergy-preview"), () => `${state.bioenergyPurchased ? "当前：" : "解锁后："}J 区域 ×${format(huntian(7,3),3)}`);
     writeSourcePreview("elementalization-preview", "elementalization", true);
-    setPreviewText(byId("killing-intent-perception-preview"), () => `${state.killingIntentPerceptionPurchased ? "当前：" : "解锁后："}杀气提取比例 ${(state.killingIntentPerceptionPurchased ? killingIntentExtractionRatio() : 5e-4) * 100}%`);
-    setPreviewText(byId("killing-intent-wave-preview"), () => `${state.killingIntentWavePurchased ? "当前：" : "解锁后："}杀气来源 ^${format(killingIntentWavePotentialExponent(), 3)}`);
+    setPreviewText(byId("killing-intent-perception-preview"), () => `${state.killingIntentPerceptionPurchased ? "当前：" : "解锁后："}杀气提取比例 ${(state.killingIntentPerceptionPurchased ? killingIntentExtractionRatio() : huntian(8,5e-4,5e-7)) * 100}%`);
+    setPreviewText(byId("killing-intent-wave-preview"), () => `${state.killingIntentWavePurchased ? "当前：" : "解锁后："}杀气来源 ^${format(huntian(8,killingIntentWavePotentialExponent()), 3)}`);
     writeSourcePreview("ultimate-intent-preview", "ultimateIntent", true);
-    setPreviewText(byId("brain-domain-development-preview"), () => `${state.brainDomainDevelopmentPurchased ? "当前：" : "解锁后："}鬼脑来源 ^${format(brainDomainDevelopmentPotentialExponent(), 3)}`);
-    setPreviewText(byId("continent-split-preview"), () => `${state.continentSplitPurchased ? "当前：" : "解锁后："}打岩生效等级 +${format(Math.pow(state.rockLevel, 1.8))}`);
-    setPreviewText(byId("continent-collapse-preview"), () => `${state.continentCollapsePurchased ? "当前：" : "解锁后："}打岩来源 ^${format(continentCollapsePotentialExponent(), 3)}`);
-    setPreviewText(byId("wave-eye-preview"), () => `${state.waveEyePurchased ? "当前：" : "解锁后："}杀气来源 ^1.75`);
-    setPreviewText(byId("elemental-awakening-preview"), () => `${state.elementalAwakeningPurchased ? "当前：" : "解锁后："}元素化来源 ^1.52`);
-    setPreviewText(byId("moonfall-preview"), () => `${state.moonfallPurchased ? "当前：" : "解锁后："}打岩来源 ×50`);
-    setPreviewText(byId("flow-state-preview"), () => `${state.flowStatePurchased ? "当前：" : "解锁后："}极意来源 ×${format(flowUltimateIntentMultiplier(), 3)}`);
-    setPreviewText(byId("selfhood-preview"), () => `${state.selfhoodPurchased ? "当前：" : "解锁后："}极意来源 ^1.04`);
-    setPreviewText(byId("freedom-preview"), () => `${state.freedomPurchased ? "当前：" : "解锁后："}极意来源 ^1.03`);
-    setPreviewText(byId("chicxulub-meteorite-preview"), () => `${state.chicxulubMeteoritePurchased ? "当前：" : "解锁后："}战力区域 ×10`);
+    setPreviewText(byId("brain-domain-development-preview"), () => `${state.brainDomainDevelopmentPurchased ? "当前：" : "解锁后："}鬼脑来源 ^${format(huntian(8,brainDomainDevelopmentPotentialExponent()), 3)}`);
+    setPreviewText(byId("continent-split-preview"), () => `${state.continentSplitPurchased ? "当前：" : "解锁后："}打岩生效等级 +${format(huntian(8,Math.pow(state.rockLevel, 1.8),0))}`);
+    setPreviewText(byId("continent-collapse-preview"), () => `${state.continentCollapsePurchased ? "当前：" : "解锁后："}打岩来源 ^${format(huntian(8,continentCollapsePotentialExponent()), 3)}`);
+    setPreviewText(byId("wave-eye-preview"), () => `${state.waveEyePurchased ? "当前：" : "解锁后："}杀气来源 ^${format(huntian(9,1.75),3)}`);
+    setPreviewText(byId("elemental-awakening-preview"), () => `${state.elementalAwakeningPurchased ? "当前：" : "解锁后："}元素化来源 ^${format(huntian(9,1.52),3)}`);
+    setPreviewText(byId("moonfall-preview"), () => `${state.moonfallPurchased ? "当前：" : "解锁后："}打岩来源 ×${format(huntian(9,50),3)}`);
+    setPreviewText(byId("flow-state-preview"), () => `${state.flowStatePurchased ? "当前：" : "解锁后："}极意来源 ×${format(huntian(9,flowUltimateIntentMultiplier()), 3)}`);
+    setPreviewText(byId("selfhood-preview"), () => `${state.selfhoodPurchased ? "当前：" : "解锁后："}极意来源 ^${format(huntian(9,1.04),3)}`);
+    setPreviewText(byId("freedom-preview"), () => `${state.freedomPurchased ? "当前：" : "解锁后："}极意来源 ^${format(huntian(9,1.03),3)}`);
+    setPreviewText(byId("chicxulub-meteorite-preview"), () => `${state.chicxulubMeteoritePurchased ? "当前：" : "解锁后："}战力区域 ×${format(huntian(9,10),3)}`);
     setPreviewText(byId("planet-will-preview"), () => scaleUpgradePreviewText("planetWill", state, format));
     byId("planet-will-preview").title = "按当前资源估算，未预扣购买费用。";
     setPreviewText(byId("star-spirit-preview"), () => scaleUpgradePreviewText("starSpirit", state, format));
     byId("star-spirit-preview").title = "按当前资源估算，未预扣购买费用。";
     setPreviewText(byId("star-shatter-preview"), () => scaleUpgradePreviewText("starShatter", state, format));
     byId("star-shatter-preview").title = "按当前资源估算，未预扣购买费用。";
-    setPreviewText(byId("space-quake-preview"), () => `${state.spaceQuakePurchased ? "当前：" : "解锁后："}爆星软上限损失 ×0.97`);
-    setPreviewText(byId("selfless-preview"), () => `${state.selflessPurchased ? "当前：" : "解锁后："}极意来源 ×${format(CONFIG.starEnhancements.selfless.ultimateIntentMultiplier)}`);
+    setPreviewText(byId("space-quake-preview"), () => `${state.spaceQuakePurchased ? "当前：" : "解锁后："}爆星软上限损失 ×${format(huntian(10,0.97),3)}`);
+    setPreviewText(byId("selfless-preview"), () => `${state.selflessPurchased ? "当前：" : "解锁后："}极意来源 ×${format(huntian(10,CONFIG.starEnhancements.selfless.ultimateIntentMultiplier))}`);
     setPreviewText(byId("supernatural-fire-preview"), () => scaleUpgradePreviewText("supernaturalFire", state, format));
     byId("supernatural-fire-preview").title = "按当前资源估算，未预扣购买费用。";
-    setPreviewText(byId("five-spirit-stone-preview"), () => state.fiveSpiritStonePurchased ? "当前：已解锁五灵石获取资格" : "解锁后：极意有效时每秒判定五灵石");
+    setPreviewText(byId("five-spirit-stone-preview"), () => (state.fiveSpiritStonePurchased ? "当前：已解锁五灵石获取资格" : "解锁后：极意有效时每秒积累五灵石进度") + (huntian(10,1,0)>1 ? "，进度 ×"+format(huntian(10,1,0),3) : ""));
     const currentJBaseSoftcapExponent = resourceSoftcapBaseExponent(state.joules);
     const potentialSelfSuppressionExponent = selfSuppressionJExponentFromBase(currentJBaseSoftcapExponent);
-    setPreviewText(byId("self-suppression-preview"), () => `${state.selfSuppressionPurchased ? "当前：" : "解锁后："}J区域 ^${(state.selfSuppressionPurchased ? selfSuppressionJExponent() : potentialSelfSuppressionExponent).toFixed(5)}（空间震前基础软上限 ^${formatSoftcapExponent(currentJBaseSoftcapExponent)}）`);
-    setPreviewText(byId("stellar-furnace-preview"), () => `${state.stellarFurnacePurchased ? "当前：" : "解锁后："}J 区域 ×1e12`);
+    setPreviewText(byId("self-suppression-preview"), () => `${state.selfSuppressionPurchased ? "当前：" : "解锁后："}J区域 ^${huntian(10,state.selfSuppressionPurchased ? selfSuppressionJExponent() : potentialSelfSuppressionExponent).toFixed(5)}（空间震前基础软上限 ^${formatSoftcapExponent(currentJBaseSoftcapExponent)}）`);
+    setPreviewText(byId("stellar-furnace-preview"), () => `${state.stellarFurnacePurchased ? "当前：" : "解锁后："}J 区域 ×${format(huntian(10,1e12),3)}`);
     setPreviewText(byId("stellar-treasure-seeking-preview"), () => scaleUpgradePreviewText("stellarTreasureSeeking", state, format));
     byId("stellar-treasure-seeking-preview").title = "按当前资源估算，未预扣购买费用。";
-    setPreviewText(byId("gravitational-collapse-preview"), () => `${state.gravitationalCollapsePurchased ? "当前：" : "解锁后："}战力区域 ×1e12`);
-    setPreviewText(byId("galactic-return-preview"), () => `${state.galacticReturnPurchased ? "当前：" : "解锁后："}J 区域 ×1e12`);
-    setPreviewText(byId("stellar-sea-gift-preview"), () => `${state.stellarSeaGiftPurchased ? "当前：" : "解锁后："}可堆叠宝物获得数量 ×2`);
-    setPreviewText(byId("stellar-resonance-preview"), () => `${state.stellarResonancePurchased ? "当前：" : "解锁后："}战力区域 ×1e4`);
-    setPreviewText(byId("great-attractor-preview"), () => `${state.greatAttractorPurchased ? "当前：" : "解锁后："}J 区域 ^1.02`);
-    setPreviewText(byId("large-scale-adaptation-preview"), () => `${state.largeScaleAdaptationPurchased ? "当前：" : "解锁后："}古戈尔惩罚强度 ×0.95`);
-    setPreviewText(byId("supercluster-collapse-preview"), () => `${state.superclusterCollapsePurchased ? "当前：" : "解锁后："}战力区域 ^1.02`);
-    setPreviewText(byId("cosmic-web-preview"), () => `${state.cosmicWebPurchased ? "当前：" : "解锁后："}J 区域 ^1.03`);
-    setPreviewText(byId("scale-unification-preview"), () => `${state.scaleUnificationPurchased ? "当前：" : "解锁后："}古戈尔惩罚强度 ×0.85`);
-    setPreviewText(byId("spacetime-framework-preview"), () => `${state.spacetimeFrameworkPurchased ? "当前：" : "解锁后："}战力区域 ^1.03`);
-    setPreviewText(byId("rock-strike-preview"), () => `${state.rockStrikePurchased ? "当前：" : "解锁后："}打岩来源 ×2；等级上限 +20`);
-    setPreviewText(byId("high-speed-metabolism-preview"), () => `${state.highSpeedMetabolismPurchased ? "当前：" : "解锁后："}锻炼来源 ×1.75`);
-    setPreviewText(byId("endurance-enhancement-preview"), () => `${state.enduranceEnhancementPurchased ? "当前：" : "解锁后："}健身倍率 ×2；等级上限 +20`);
-    setPreviewText(byId("bullet-time-preview"), () => `${state.bulletTimePurchased ? "当前：" : "解锁后："}战力获取 ×1.5`);
-    setPreviewText(byId("dynamic-focus-preview"), () => `${state.dynamicFocusPurchased ? "当前：" : "解锁后："}集中倍率 ×1.5`);
-    setPreviewText(byId("super-perception-preview"), () => `${state.superPerceptionPurchased ? "当前：" : "解锁后："}直感倍率 ×1.50`);
-    setPreviewText(byId("invulnerable-preview"), () => `${state.invulnerablePurchased ? "当前：" : "解锁后："}健身来源 ^1.15`);
+    setPreviewText(byId("gravitational-collapse-preview"), () => `${state.gravitationalCollapsePurchased ? "当前：" : "解锁后："}战力区域 ×${format(huntian(10,1e12),3)}`);
+    setPreviewText(byId("galactic-return-preview"), () => `${state.galacticReturnPurchased ? "当前：" : "解锁后："}J 区域 ×${format(huntian(10,1e12),3)}`);
+    setPreviewText(byId("stellar-sea-gift-preview"), () => `${state.stellarSeaGiftPurchased ? "当前：" : "解锁后："}可堆叠宝物获得数量 ×2${huntian(12,1,0)>1 ? "，常规宝物进度 ×"+format(huntian(12,1,0),3) : ""}`);
+    setPreviewText(byId("stellar-resonance-preview"), () => `${state.stellarResonancePurchased ? "当前：" : "解锁后："}战力区域 ×${format(huntian(10,1e4),3)}`);
+    setPreviewText(byId("great-attractor-preview"), () => `${state.greatAttractorPurchased ? "当前：" : "解锁后："}J 区域 ^${format(huntian(10,1.02),3)}`);
+    setPreviewText(byId("large-scale-adaptation-preview"), () => `${state.largeScaleAdaptationPurchased ? "当前：" : "解锁后："}古戈尔惩罚强度 ×${format(huntian(10,0.95),3)}`);
+    setPreviewText(byId("supercluster-collapse-preview"), () => `${state.superclusterCollapsePurchased ? "当前：" : "解锁后："}战力区域 ^${format(huntian(10,1.02),3)}`);
+    setPreviewText(byId("cosmic-web-preview"), () => `${state.cosmicWebPurchased ? "当前：" : "解锁后："}J 区域 ^${format(huntian(10,1.03),3)}`);
+    setPreviewText(byId("scale-unification-preview"), () => `${state.scaleUnificationPurchased ? "当前：" : "解锁后："}古戈尔惩罚强度 ×${format(huntian(10,0.85),3)}`);
+    setPreviewText(byId("spacetime-framework-preview"), () => `${state.spacetimeFrameworkPurchased ? "当前：" : "解锁后："}战力区域 ^${format(huntian(10,1.03),3)}`);
+    setPreviewText(byId("rock-strike-preview"), () => `${state.rockStrikePurchased ? "当前：" : "解锁后："}打岩来源 ×${format(huntian(4,2),3)}；等级上限 +${Math.floor(huntian(4,20,0))}`);
+    setPreviewText(byId("high-speed-metabolism-preview"), () => `${state.highSpeedMetabolismPurchased ? "当前：" : "解锁后："}锻炼来源 ×${format(huntian(4,1.75),3)}`);
+    setPreviewText(byId("endurance-enhancement-preview"), () => `${state.enduranceEnhancementPurchased ? "当前：" : "解锁后："}健身倍率 ×${format(huntian(4,2),3)}；等级上限 +${Math.floor(huntian(4,20,0))}`);
+    setPreviewText(byId("bullet-time-preview"), () => `${state.bulletTimePurchased ? "当前：" : "解锁后："}战力获取 ×${format(huntian(4,1.5),3)}`);
+    setPreviewText(byId("dynamic-focus-preview"), () => `${state.dynamicFocusPurchased ? "当前：" : "解锁后："}集中倍率 ×${format(huntian(4,1.5),3)}`);
+    setPreviewText(byId("super-perception-preview"), () => `${state.superPerceptionPurchased ? "当前：" : "解锁后："}直感倍率 ×${format(huntian(5,1.50),3)}`);
+    setPreviewText(byId("invulnerable-preview"), () => `${state.invulnerablePurchased ? "当前：" : "解锁后："}健身来源 ^${format(huntian(5,1.15),3)}`);
     setPreviewText(byId("regeneration-preview"), () => `${state.regenerationPurchased ? "当前：" : "解锁后："}健身倍率 ×${regenerationFitnessMultiplier().toFixed(2)}`);
     setPreviewText(byId("superpower-preview"), () => `${state.superpowerPurchased ? "当前：" : "解锁后："}战力区域 ^${superpowerExponent().toFixed(2)}`);
-    setPreviewText(byId("super-speed-thinking-preview"), () => `${state.superSpeedThinkingPurchased ? "当前：" : "解锁后："}杀气倍率 ×5.00`);
-    setPreviewText(byId("mountain-collapse-preview"), () => `${state.mountainCollapsePurchased ? "当前：" : "解锁后："}打岩来源 ^${mountainCollapseExponent().toFixed(3)}；等级上限 +20`);
+    setPreviewText(byId("super-speed-thinking-preview"), () => `${state.superSpeedThinkingPurchased ? "当前：" : "解锁后："}杀气倍率 ×${format(huntian(5,5.00),3)}`);
+    setPreviewText(byId("mountain-collapse-preview"), () => `${state.mountainCollapsePurchased ? "当前：" : "解锁后："}打岩来源 ^${mountainCollapseExponent().toFixed(3)}；等级上限 +${Math.floor(huntian(5,20,0))}`);
     setPreviewText(byId("mind-division-preview"), () => `当前：${state.mindDivisionLevel}/3级；集中比例 ${(focusPercent() * 100).toFixed(1)}%`);
     setTextIfChanged(byId("mind-division-cost"), state.mindDivisionLevel >= 3 ? "已达到等级上限" : `消耗 ${formatCost(nextMindDivisionCost)} 战力`);
     setTextIfChanged(byId("buy-mind-division"), state.mindDivisionLevel >= 3 ? "已达上限" : "升级");
     setDisabledIfChanged(byId("buy-mind-division"), !state.focusPurchased || state.mindDivisionLevel >= 3 || !canAffordPower(nextMindDivisionCost));
     toggleClassIfChanged(byId("mind-division-upgrade"), "purchased", state.mindDivisionLevel >= 3);
-    setPreviewText(byId("hyper-regeneration-preview"), () => `${state.hyperRegenerationPurchased ? "当前：" : "解锁后："}再生 ×15；健身上限 +20`);
-    setPreviewText(byId("superpower-evolution-preview"), () => `${state.superpowerEvolutionPurchased ? "当前：" : "解锁后："}异能指数 1.06`);
-    setPreviewText(byId("earth-split-preview"), () => `${state.earthSplitPurchased ? "当前：" : "解锁后："}崩山指数 ${(1.1 + 0.02 * Math.log10(1 + state.rockLevel / 10)).toFixed(3)}；打岩上限 +20`);
-    setPreviewText(byId("mental-domain-preview"), () => `${state.mentalDomainPurchased ? "当前：" : "解锁后："}鬼脑来源倍率 ×5`);
-    setPreviewText(byId("godspeed-preview"), () => `${state.godspeedPurchased ? "当前：" : "解锁后："}音速移动指数 ${format(godspeedPotentialExponent(), 3)}；音速移动倍率 ×${format(mulBN(sonicMovementMultiplierForExponent(godspeedPotentialExponent()),WIS.Cultivation.Martial.abilityMultiplier(state,"otherShore")), 2)}`);
-    setPreviewText(byId("subtle-preview"), () => `${state.subtlePurchased ? "当前：" : "解锁后："}集中来源 ^1.05`);
-    setPreviewText(byId("sky-split-preview"), () => `${state.skySplitPurchased ? "当前：" : "解锁后："}鬼脑来源倍率 ×${format(skySplitPotentialMultiplier(), 2)}`);
+    setPreviewText(byId("hyper-regeneration-preview"), () => `${state.hyperRegenerationPurchased ? "当前：" : "解锁后："}再生 ×${format(huntian(5,5)+huntian(6,10,0),3)}；健身上限 +${Math.floor(huntian(6,20,0))}`);
+    setPreviewText(byId("superpower-evolution-preview"), () => `${state.superpowerEvolutionPurchased ? "当前：" : "解锁后："}异能指数 ${format(huntian(5,1.05)+huntian(6,.01,0),3)}`);
+    setPreviewText(byId("earth-split-preview"), () => `${state.earthSplitPurchased ? "当前：" : "解锁后："}崩山指数 ${(huntian(5,1.1) + huntian(6,0.02 * Math.log10(1 + (state.unlockedAchievements?.scale7 ? Math.floor(state.rockLevel*1.2) : state.rockLevel) / 10),0)).toFixed(3)}；打岩上限 +${Math.floor(huntian(6,20,0))}`);
+    setPreviewText(byId("mental-domain-preview"), () => `${state.mentalDomainPurchased ? "当前：" : "解锁后："}鬼脑来源倍率 ×${format(huntian(6,5),3)}`);
+    setPreviewText(byId("godspeed-preview"), () => `${state.godspeedPurchased ? "当前：" : "解锁后："}音速移动指数 ${format(huntian(6,godspeedPotentialExponent()), 3)}；音速移动倍率 ×${format(mulBN(WIS.Core.BigNum.pow(huntian(3,3.8),huntian(6,godspeedPotentialExponent())),WIS.Cultivation.Martial.abilityMultiplier(state,"otherShore")), 2)}`);
+    setPreviewText(byId("subtle-preview"), () => `${state.subtlePurchased ? "当前：" : "解锁后："}集中来源 ^${format(huntian(6,1.05),3)}`);
+    setPreviewText(byId("sky-split-preview"), () => `${state.skySplitPurchased ? "当前：" : "解锁后："}鬼脑来源倍率 ×${format(huntian(6,skySplitPotentialMultiplier()), 2)}`);
     }
     if (renderActions) {
     setHiddenIfChanged(byId("breathing-action"), !immortalCultivationActive() || !state.qiRefiningUnlocked);
@@ -2798,35 +2808,37 @@
     immortalSelected = immortalCultivationActive();
     const cultivationBlocked = state.activeChallenge === "fiveMisfortunes";
     if (activePage === "cultivation") {
-      const cultivationCard = document.querySelector('[data-cultivation-card="仙道"]');
-      const cultivationButton = document.querySelector('[data-cultivation="仙道"]');
-      toggleClassIfChanged(cultivationCard, "selected", immortalSelected);
-      setTextIfChanged(cultivationButton, immortalSelected ? "已选择" : cultivationSelected ? "已选择其他体系" : cultivationBlocked ? "五弊挑战中不可选择" : "选择仙道");
-      setDisabledIfChanged(cultivationButton, cultivationSelected || cultivationBlocked);
-      const martialSelected = state.cultivation.active === "martial";
-      const martialCard = document.querySelector('[data-cultivation-card="武道"]');
-      const martialButton = document.querySelector('[data-cultivation="武道"]');
-      toggleClassIfChanged(martialCard, "selected", martialSelected);
-      setTextIfChanged(martialButton, martialSelected ? "已选择" : cultivationSelected ? "已选择其他体系" : cultivationBlocked ? "五弊挑战中不可选择" : "选择武道");
-      setDisabledIfChanged(martialButton, cultivationSelected || cultivationBlocked);
+      for (const [name,id] of [["仙道","immortal"],["武道","martial"]]) {
+        const card=document.querySelector(`[data-cultivation-card="${name}"]`), button=card.querySelector("button");
+        const status=WIS.Cultivation.ImmortalLogic.cultivationSelectionStatus(state,id);
+        toggleClassIfChanged(card,"selected",status==="selected");
+        const label={selected:"已选择",challenge:"当前挑战中不可选择",locked:"未解锁"}[status];
+        const secondary=state.cultivation.additional?.includes(id);
+        setTextIfChanged(button,secondary ? "停止兼修"+name : label || (cultivationSelected?"兼修":"选择")+name);
+        setDisabledIfChanged(button,!secondary && status!=="ready");
+        button.dataset.selectionMode=secondary ? "stop" : "choose";
+      }
     }
     if(activePage==='cultivation'){
       const I=WIS.Meta.Infinity,unlocked=I.has(state,'C7-1')||I.has(state,'C7-2'),locked=getCatchUpStatus().locked;
       setHiddenIfChanged(byId('cultivation-management'),!unlocked||!cultivationSelected);
+      const primaryName = state.cultivation.active === "immortal" ? "仙道" : "武道";
+      setTextIfChanged(byId('cultivation-reset'),state.cultivation.additional?.length ? "重置主修"+primaryName : "重置当前体系");
       for(const [id,target,upgrade] of [['cultivation-reset',null,'C7-1'],['cultivation-switch-immortal','immortal','C7-2'],['cultivation-switch-martial','martial','C7-2']]){
         setHiddenIfChanged(byId(id),!I.has(state,upgrade));setDisabledIfChanged(byId(id),locked||I.cultivationActionStatus(state,target)!=='ready');
       }
     }
-    setHiddenIfChanged(byId("cultivation-choices"), cultivationSelected);
-    setTextIfChanged(byId("cultivation-status"), immortalSelected
-      ? "已选择：仙道"
-      : cultivationSelected ? `已选择：${state.cultivation.active === "martial" ? "武道" : state.cultivation.active}`
-        : cultivationBlocked ? "五弊挑战中无法选择体系" : "尚未选择体系");
+    const selectedIds = WIS.Core.Registries.activeCultivationIds(state);
+    const canAddSystem = hasAchievement("systemMastery") && selectedIds.length > 0;
+    setHiddenIfChanged(byId("cultivation-choices"), cultivationSelected && !canAddSystem);
+    setTextIfChanged(byId("cultivation-status"), cultivationSelected
+      ? "已选择：" + selectedIds.map(id => ({immortal:"仙道",martial:"武道"}[id] || id)).join("、")
+      : cultivationBlocked ? "五弊挑战中无法选择体系" : "尚未选择体系");
     setHiddenIfChanged(byId("immortal-progress"), !immortalSelected);
     if (renderRealms) {
     setHiddenIfChanged(byId("foundation-stage"), !state.qiRefiningUnlocked);
     setTextIfChanged(byId("foundation-cost"), qiRefiningChallengeActive()
-      ? `下一层要求 ${formatCost(nextFoundationCost)} 法力（不消耗）`
+      ? `下一层要求 ${formatCost(nextFoundationCost)} 法力`
       : `消耗 ${formatCost(nextFoundationCost)} 法力`);
     const qiChallengeActive = qiRefiningChallengeActive();
     const foundationStage = byId("foundation-stage");
@@ -3291,6 +3303,23 @@
     setTextIfChanged(byId('will-imprint-count'),'×'+format(willCount,0));
     setTextIfChanged(byId('will-imprint-effect'),'炼心、神魂兑换效率 ×'+format(WIS.Cultivation.Martial.willMultiplier(state),4));
     renderTreasureProgress(byId('will-imprint-chance'),'willImprint');
+    for(const [key,id,label] of [['dragonEssence','dragon-essence','健身'],['phoenixEssence','phoenix-essence','锻炼、集中']]){
+      const count=WIS.Meta.Treasures.count(state,key);
+      setHiddenIfChanged(byId(id+'-treasure'),!WIS.Cultivation.Martial.essenceUnlocked(state,key)&&!gtBN(count,ZERO));
+      setTextIfChanged(byId(id+'-count'),'×'+format(count,0));
+      setTextIfChanged(byId(id+'-effect'),label+'来源倍率 ×'+format(WIS.Cultivation.Martial.essenceMultiplier(state,key),3));
+      renderTreasureProgress(byId(id+'-chance'),key);
+    }
+    const crystalCount = WIS.Meta.Treasures.count(state,'skyCrystalImprint');
+    setHiddenIfChanged(byId('sky-crystal-imprint-treasure'),!hasAchievement('martialMiddleEra') && !gtBN(crystalCount,ZERO));
+    setTextIfChanged(byId('sky-crystal-imprint-count'),'×'+format(crystalCount,0));
+    setTextIfChanged(byId('sky-crystal-imprint-effect'),'浑天宝鉴计算时，气的对数值 ×'+format(WIS.Cultivation.Martial.imprintMultiplier(state,'skyCrystalImprint',.25),3));
+    renderTreasureProgress(byId('sky-crystal-imprint-chance'),'skyCrystalImprint');
+    const moheCount=WIS.Meta.Treasures.count(state,'moheImprint');
+    setHiddenIfChanged(byId('mohe-imprint-treasure'),!hasAchievement('martialWindCloud')&&!gtBN(moheCount,ZERO));
+    setTextIfChanged(byId('mohe-imprint-count'),'×'+format(moheCount,0));
+    setTextIfChanged(byId('mohe-imprint-effect'),'风、云衰减前收益比例 '+format(WIS.Core.BigNum.mul(100,WIS.Cultivation.Martial.windCloudRatio(state)),3)+'%');
+    renderTreasureProgress(byId('mohe-imprint-chance'),'moheImprint');
     const lawCount=WIS.Meta.Treasures.count(state,'lawImprint');
     setHiddenIfChanged(byId('law-imprint-treasure'),!hasAchievement('martialEnergyLaw')&&!gtBN(lawCount,ZERO));
     setTextIfChanged(byId('law-imprint-count'),'×'+format(lawCount,0));
@@ -3299,7 +3328,7 @@
     WIS.UI.Cards.updateCatalogGroupCounts(byId("treasure-list"), "宝物");
     }
     if (renderStatistics) {
-    const immortalActive = state.cultivation.active === "immortal";
+    const immortalActive = WIS.Core.Registries.isCultivationActive(state,"immortal");
     const currentImmortal = immortalActive || state.currentRebirthHighestCultivationRealmLevel > 0 ||
       gtBN(state.currentRebirthTotalMana, ZERO) || gtBN(state.currentRebirthTotalImmortalPower, ZERO) ||
       !!WIS.Cultivation.Xiuzhen.statisticsRealmName(state);
@@ -3508,7 +3537,7 @@
   const infinityPage = WIS.UI.Infinity.create({ ...context, performSavedAction });
   const bigNumberPage = WIS.UI.BigNumbers.create({ ...context, performSavedAction, bindHoldButton, isControlVisible: previewVisible });
   const xiuzhenPage = WIS.UI.Xiuzhen.create({ ...context, performSavedAction });
-  const martialPage = WIS.UI.Martial.create({ ...context, performSavedAction });
+  const martialPage = WIS.UI.Martial.create({ ...context, performSavedAction, bindHoldButton, isControlVisible: previewVisible });
   function renderActionsPage() {
     bigNumberPage.render();
     if (!infinityPage.renderActions() && !bigNumberPage.isSelected()) renderPageContent("actions");
@@ -3519,6 +3548,18 @@
     renderPageContent("cultivation");
     xiuzhenPage.render({ page: activeCultivationPage, writePreview: writeSourcePreview });
     martialPage.renderCultivation();
+    const multiple = Boolean(state.cultivation.additional?.length);
+    setHiddenIfChanged(byId("cultivation-panel-switch"), !multiple);
+    if (!multiple) viewedCultivation = null;
+    if (multiple) {
+      const selected = viewedCultivation || state.cultivation.active;
+      for (const button of document.querySelectorAll("[data-system-panel]")) {
+        const shown = button.dataset.systemPanel === selected;
+        button.setAttribute("aria-pressed", String(shown));
+        toggleClassIfChanged(button,"active",shown);
+        setHiddenIfChanged(byId(button.dataset.systemPanel+"-progress"),!shown);
+      }
+    }
   }
   function renderTreasureProgress(element,key) {
     WIS.UI.Treasures.renderProgress(element,key, WIS.Meta.TreasureProgress.view(state, key), format);
@@ -3537,7 +3578,7 @@
   function renderBaseMultiplier(id, activity, purchased, ability) {
     const preview = byId(id+"-preview");
     setPreviewText(preview, () => {
-      const multiplier = mulBN(1.5,WIS.Cultivation.Martial.abilityMultiplier(state,ability));
+      const multiplier = mulBN(WIS.Cultivation.Martial.huntianValue(state,1,1.5),WIS.Cultivation.Martial.abilityMultiplier(state,ability));
       const base = byId(id+"-upgrade").querySelector(".item-content p");
       setHiddenIfChanged(base,WIS.Core.BigNum.eq(multiplier,1.5));
       return (purchased ? "当前：" : "解锁后：") + activity + "倍率 ×" + format(multiplier,2);
@@ -3577,7 +3618,7 @@
     renderCatchUpNotice(getCatchUpStatus());
     syncPreviewBacklog();
     syncExplorationPreviewStructure();
-    const nextStructureKey = [state.cultivation.active, state.powerSystem.active, state.advancedRealmLevel,
+    const nextStructureKey = [state.cultivation.active, state.cultivation.additional, state.powerSystem.active, state.advancedRealmLevel,
       state.highestScaleIndex, state.activeChallenge, state.permanentRootLevel, state.scatterRetentionLevel].join("|");
     if (nextStructureKey !== structureKey) {
       structureKey = nextStructureKey;
@@ -3617,8 +3658,8 @@
 
   function bindHoldButton(id, action, { repeatAction = action, canRepeat = () => true, cooperative = false, managedCommit = false } = {}) {
     const commit = work => () => {
-      if (!beforePlayerAction(cooperative)) return false;
       if (managedCommit) return work();
+      if (!beforePlayerAction(cooperative)) return false;
       const result = work();
       const completed=(value, deferred=false)=>{
         if(value!==false)context.completePlayerAction();
@@ -3634,7 +3675,8 @@
     };
     action = commit(action);
     repeatAction = commit(repeatAction);
-    const button = byId(id);
+    const button = typeof id === "string" ? byId(id) : id;
+    let gesture = 0;
     let delayTimer = null;
     let repeatTimer = null;
     let repeatFrame = null;
@@ -3652,6 +3694,7 @@
     };
 
     const stopRepeat = () => {
+      gesture++;
       isHolding = false;
       clearTimers();
       activePointerId = null;
@@ -3677,13 +3720,15 @@
         return;
       }
       let result;
+      const started = gesture;
       try { result = repeatAction(); }
       catch (error) {
         try { stopRepeat(); } catch { /* Preserve the action failure and suppress the gesture click. */ }
         throw error;
       }
       const afterCompletion=result=>{
-      if (cooperative && result === false) { stopRepeat(); return; }
+      if (gesture !== started) return;
+      if ((cooperative || managedCommit) && result === false) { stopRepeat(); return; }
       if (offlineCatchUpStatus.locked === true || !isHolding || button.disabled || !canRepeat()) {
         if (offlineCatchUpStatus.locked === true) suppressNextClick = false;
         stopRepeat();
@@ -3703,7 +3748,7 @@
         });
       }, 110);
       };
-      if(result&&typeof result.then==='function')result.then(afterCompletion,error=>{stopRepeat();runtime.call('showNotice',error.message);});
+      if(result&&typeof result.then==='function')result.then(afterCompletion,error=>{if(gesture===started)stopRepeat();runtime.call('showNotice',error.message);});
       else afterCompletion(result);
     };
 
@@ -3726,19 +3771,21 @@
 
       if (cooperative) explorationHoldActive = true;
       let result;
+      const started = gesture;
       try { result = action(); }
       catch (error) {
         try { stopRepeat(); } catch { /* Preserve the action failure and suppress the gesture click. */ }
         throw error;
       }
       const afterCompletion=result=>{
-      if (!isHolding || cooperative && result === false) { stopRepeat(); return; }
+      if (gesture !== started) return;
+      if (!isHolding || (cooperative || managedCommit) && result === false) { stopRepeat(); return; }
       delayTimer = window.setTimeout(() => {
         delayTimer = null;
         runRepeat();
       }, 420);
       };
-      if(result&&typeof result.then==='function')result.then(afterCompletion,error=>{stopRepeat();runtime.call('showNotice',error.message);});
+      if(result&&typeof result.then==='function')result.then(afterCompletion,error=>{if(gesture===started)stopRepeat();runtime.call('showNotice',error.message);});
       else afterCompletion(result);
     });
 
@@ -4128,12 +4175,23 @@
     for(const [id,target] of [['cultivation-reset',null],['cultivation-switch-immortal','immortal'],['cultivation-switch-martial','martial']])rawById(id).addEventListener('click',()=>{
       const I=actionFacade('infinity',WIS.Meta.Infinity);if(getCatchUpStatus().locked||I.cultivationActionStatus(state,target)!=='ready')return;
       const name=target==='immortal'?'仙道':target==='martial'?'武道':'当前体系';
-      if(!window.confirm((target?'重置体系进度并切换到'+name:'重置当前体系进度')+'？资源、境界、能力及自动化进度将清空；共享进度、历史、永久奖励及宝物资格保留。'))return;
+      const resetTarget = state.cultivation.additional?.length ? "主修"+(state.cultivation.active==="immortal"?"仙道":"武道") : "当前体系";
+      if(!window.confirm((target?'重置体系进度并切换到'+name:'重置'+resetTarget+'进度')+'？资源、境界、能力及自动化进度将清空；共享进度、历史、永久奖励及宝物资格保留。'))return;
       runtime.call('cancelDeferredAction','cultivation-reset');cancelExplorationHold();cancelExplorationPreviewWorks();
       performSavedAction(()=>I.changeCultivation(state,target),()=>{resetCultivationPage();structuralPages.add('cultivation');markCostGroupsDirty();showNotice(target?'已切换到'+name:'当前体系进度已重置');});
     });
+    document.querySelectorAll("[data-system-panel]").forEach(button => button.addEventListener("click", () => {
+      viewedCultivation = button.dataset.systemPanel;
+      renderCultivationContentPage();
+      renderFocusedResources();
+    }));
     document.querySelectorAll("[data-cultivation]").forEach((button) => {
-      button.addEventListener("click", () => { chooseCultivation(button.dataset.cultivation); context.completePlayerAction(); });
+      button.addEventListener("click", () => {
+        const choose = () => chooseCultivation(button.dataset.cultivation,button.dataset.selectionMode);
+        if (session) return performSavedAction(choose,resetCultivationPage);
+        choose();
+        context.completePlayerAction();
+      });
     });
     document.querySelectorAll("[data-cultivation-page]").forEach((button) => {
       button.addEventListener("click", () => switchCultivationPage(button.dataset.cultivationPage));

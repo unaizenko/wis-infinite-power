@@ -166,7 +166,7 @@
   ]);
 
   WIS.Core.Config = Object.freeze({
-    saveKey: "wis-infinite-power-save-v2", gameVersion: "0.3.0.3", saveVersion: 76,
+    saveKey: "wis-infinite-power-save-v2", gameVersion: "0.3.1.0", saveVersion: 76,
     closedBatchVersion: 2,
     costs, realms, scales, softcaps, challenges, scatterRetainedUpgradeTiers, reincarnationRoots, breathingRealms,
     rockBaseLevelCap: 10, minorTribulationBaseTriggerLoad: 150,
@@ -181,7 +181,7 @@
       threshold: BN("1e100"),
       defaultStrength: BN(1),
       highScaleBase: BN(1.2),
-      resources: decimalRecord({ joules: 0.90, power: 0.90, mana: 0.95, immortalPower: 0.97, xianForce: 0.85, yuanForce: 0.80 })
+      resources: decimalRecord({ joules: 0.90, power: 0.90, qi: 0.90, body: 0.90, heart: 0.90, soul: 0.90, mana: 0.95, immortalPower: 0.97, xianForce: 0.85, yuanForce: 0.80 })
     }),
     achievementEffects: Object.freeze({
       timeScaleSeconds: 20 * 60,

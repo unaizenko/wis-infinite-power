@@ -28,7 +28,7 @@
    return {...job,close(){job.close();if(reservation===saved)reservation=null;W.tmp.tick=committed.tick;W.tmp.rates=copy(committed.rates);}};
   };
   loop=W.Simulation.Loop.create({
-   getState:h.getState,rateIdentity:()=>{const state=h.getState();return [rateOwner(state),state.powerSystem.active,state.cultivation.active,state.activeChallenge];},offline:h.offline,epsilon:1e-10,simulationStepSeconds:.1,onlineSliceBudgetMs:12,maxOnlineStepsPerFrame:8,
+   getState:h.getState,rateIdentity:()=>{const state=h.getState();return [rateOwner(state),state.powerSystem.active,state.cultivation.active,state.cultivation.additional?.join(","),state.activeChallenge];},offline:h.offline,epsilon:1e-10,simulationStepSeconds:.1,onlineSliceBudgetMs:12,maxOnlineStepsPerFrame:8,
    onFirstOnlineSettlement(){onlineSettled=true;host.changed();},
    effectiveDevSpeed:()=>devSpeed,isInitialLoadComplete:()=>true,isStateReady:()=>true,
    requestRender(){host.changed();},flushRender(){},scheduleRender(){},saveState(){host.changed();},

@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const {setup75} = require('./amount-fixture.cjs');
 const {readFixture} = require('./helpers/current-fixtures.cjs');
 
-function createSession() {
+function createSession(fixture='exploration-compaction') {
   const {W, context} = setup75({targetSchema: 76});
   const timers = new Map(), receipts = new Map();
   let timerId = 0, now = 1794897990731, onChange = () => {};
@@ -20,7 +20,7 @@ function createSession() {
     const file = path.resolve(__dirname, '../js/simulation', name + '.js');
     vm.runInContext(fs.readFileSync(file, 'utf8'), context, {filename: file});
   }
-  const state = W.Core.Save.prepare(readFixture('exploration-compaction')).state;
+  const state = W.Core.Save.prepare(readFixture(fixture)).state;
   state.lastUpdateAt = now;
   Object.assign(state.core.runtime.timeLedger, {
     boundaryAt: now, registeredUntil: now, awaySince: null, pendingContinuousTime: [], pendingDiscard: null
@@ -48,6 +48,23 @@ function createSession() {
   }
   return {W, engine, wire, explore, observe(callback) {onChange = callback;}};
 }
+
+test('rebirth completion failure rolls back the saved run and a retry matches one clean rebirth', () => {
+  const failed=createSession('qi-offline'), control=createSession('qi-offline');
+  const {engine,W,wire}=failed, before=engine.checkpoint(), original=W.Meta.BigNumbers;
+  W.Meta.BigNumbers={...original,syncUnlock(){throw Error('forced rebirth completion failure');}};
+  assert.throws(()=>engine.command({type:'rebirth'},1),/forced rebirth completion failure/);
+  W.Meta.BigNumbers=original;
+  const after=engine.checkpoint();
+  for(const field of ['snapshot','recovery','loop'])assert.equal(wire(after[field])===wire(before[field]),true,field);
+  engine.command({type:'save',at:before.now},2);
+  const loaded=W.Core.Save.prepare(JSON.parse(engine.checkpoint().saveText)).state;
+  assert.equal(loaded.meta.infinity.rebirthCount,before.snapshot.domain.meta.infinity.rebirthCount);
+  control.engine.command({type:'save',at:before.now},1);
+  assert.equal(engine.command({type:'rebirth'},3).status,'done');
+  control.engine.command({type:'rebirth'},2);
+  assert.equal(wire(engine.checkpoint().snapshot)===control.wire(control.engine.checkpoint().snapshot),true);
+});
 
 test('a failed cooperative completion rolls back the real exploration, before retry and save', async () => {
   const failed = createSession();

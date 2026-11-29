@@ -26,7 +26,7 @@
     ["baLingChi", "八灵尺"], ["wanYaoFan", "万妖幡"], ["phantomHeavenMirror", "幻天镜"],
     ["mysticHeavenSacredTree", "玄天圣树"], ["mysticHeavenSpiritSlayingSword", "玄天斩灵剑"],
     ["fiveElementsTreasure", "五行至宝"], ["immortalCrystal", "仙晶"], ["yuanCrystal", "烙印·元晶"],
-    ["cosmicFiber", "宇宙纤维"], ["cosmicWill", "宇宙意志"], ["originImprint", "烙印·本源"], ["willImprint", "烙印·意志"], ["lawImprint", "烙印·法则"], ["emperorImprint","烙印·帝经"], ["sacredBodyImprint","烙印·圣体"], ["godBodyImprint","烙印·神王体"], ["sourceStoneImprint","烙印·源石"]
+    ["cosmicFiber", "宇宙纤维"], ["cosmicWill", "宇宙意志"], ["originImprint", "烙印·本源"], ["willImprint", "烙印·意志"], ["dragonEssence","烙印·龙元"], ["phoenixEssence","烙印·凤元"], ["skyCrystalImprint","烙印·天晶"], ["moheImprint","烙印·摩珂无量"], ["lawImprint", "烙印·法则"], ["emperorImprint","烙印·帝经"], ["sacredBodyImprint","烙印·圣体"], ["godBodyImprint","烙印·神王体"], ["sourceStoneImprint","烙印·源石"]
   ].map(([key, name]) => [key, Object.freeze({ key, name, stackable: true })])));
 
   WIS.Meta.Treasures = Object.freeze({
@@ -223,20 +223,27 @@
       (code,message)=>new PrecisionError(code,message));
   }
   function requirementDivisor(state,key) {
-    return ["willImprint","lawImprint","emperorImprint","sacredBodyImprint","godBodyImprint","sourceStoneImprint"].includes(key) || rules[key].immortal ? ONE : WIS.Meta.Achievements.ordinaryTreasureRequirementDivisor(state);
+    return ["dragonEssence","phoenixEssence","willImprint","skyCrystalImprint","moheImprint","lawImprint","emperorImprint","sacredBodyImprint","godBodyImprint","sourceStoneImprint"].includes(key) || rules[key].immortal ? ONE : WIS.Meta.Achievements.ordinaryTreasureRequirementDivisor(state);
   }
   function effectiveRequirement(state,key,count=held(state,key)) {
     return requirement(key,count,state).div(requirementDivisor(state,key));
   }
+  function huntianProgressMultiplier(state,key) {
+    const M = WIS.Cultivation.Martial;
+    const stone = key === "fiveSpiritStone" && state.fiveSpiritStonePurchased ? M.huntianFactor(state,10) : 1;
+    const gift = state.stellarSeaGiftPurchased ? M.huntianFactor(state,12) : 1;
+    return stone * gift;
+  }
   function unitGain(state, key) {
-    if(["willImprint","lawImprint","emperorImprint","sacredBodyImprint","godBodyImprint","sourceStoneImprint"].includes(key))return ONE;
+    if(["dragonEssence","phoenixEssence","willImprint","skyCrystalImprint","moheImprint","lawImprint","emperorImprint","sacredBodyImprint","godBodyImprint","sourceStoneImprint"].includes(key))return WIS.Core.Penalties.cultivationGain(state,ONE);
     if (key === "originImprint") return WIS.Cultivation.Xiuzhen.originProgressGain(state);
     const r = rules[key];
     let multiplier = r.immortal ? WIS.Cultivation.ImmortalLogic.immortalTreasureChanceMultiplier()
       : T.getTreasureChanceMultiplier(state);
+    multiplier = BN(multiplier).mul(huntianProgressMultiplier(state,key));
     if (key === "skyCrystal") multiplier = BN(multiplier).mul(ONE.add(
       ONE.add(BN(WIS.Power.ScaleLogic.effectiveRockLevel()).div(1000)).log10()));
-    return BN(multiplier).mul(r.coefficient).mul(requirementDivisor(state,key));
+    return WIS.Core.Penalties.cultivationGain(state,BN(multiplier).mul(r.coefficient).mul(requirementDivisor(state,key)));
   }
   function rememberQualifications(state) {
     const q = state.meta.treasureQualifications ||= {};
@@ -285,15 +292,25 @@
     for (const key of explorationKeys) if (qualification(state, key) === null) addOld(key, state.explorationProgress);
   }
   function qualification(state, key) {
-    if(['emperorImprint','sacredBodyImprint','godBodyImprint','sourceStoneImprint'].includes(key)){if(state.cultivation?.active!=='martial')return '当前未选择武道';if(!WIS.Meta.Achievements.has(state,'martialFourPoles'))return '尚未取得四极成就';return null;}
+    if(['emperorImprint','sacredBodyImprint','godBodyImprint','sourceStoneImprint'].includes(key)){if(!WIS.Core.Registries.isCultivationActive(state,"martial"))return '当前未选择武道';if(!WIS.Meta.Achievements.has(state,'martialFourPoles'))return '尚未取得四极成就';return null;}
     if(key==='willImprint'){
-      if(state.cultivation?.active!=='martial')return '当前未选择武道';
+      if(!WIS.Core.Registries.isCultivationActive(state,"martial"))return '当前未选择武道';
       return WIS.Meta.Achievements.has(state,'martialSoul') ? null : '尚未取得魂成就';
     }
-    if(key==='lawImprint'){if(state.cultivation?.active!=='martial')return '当前未选择武道';if(!WIS.Meta.Achievements.has(state,'martialEnergyLaw'))return '尚未取得源能法则成就';return null;}
+    if(key==='dragonEssence'||key==='phoenixEssence'){
+      const M=WIS.Cultivation.Martial;
+      if(!M.active(state))return '当前未选择武道';
+      return M.essenceUnlocked(state,key)?null:'尚未解锁'+(key==='dragonEssence'?'龙元':'凤元');
+    }
+    if (key === 'skyCrystalImprint') {
+      if (!WIS.Core.Registries.isCultivationActive(state,'martial')) return '当前未选择武道';
+      return WIS.Meta.Achievements.has(state,'martialMiddleEra') ? null : '尚未取得中武时代成就';
+    }
+    if(key==='moheImprint'){if(!WIS.Core.Registries.isCultivationActive(state,"martial"))return '当前未选择武道';if(!WIS.Meta.Achievements.has(state,'martialWindCloud'))return '尚未取得风云成就';return null;}
+    if(key==='lawImprint'){if(!WIS.Core.Registries.isCultivationActive(state,"martial"))return '当前未选择武道';if(!WIS.Meta.Achievements.has(state,'martialEnergyLaw'))return '尚未取得源能法则成就';return null;}
     if (key === "originImprint" && !WIS.Cultivation.Xiuzhen.has(state,"virtualOrigin")) return "尚未取得虚本源";
     const has = k => state.unlockedAchievements?.[k] === true;
-    if (rules[key].immortal && state.cultivation?.active !== "immortal") return "当前未选择仙道";
+    if (rules[key].immortal && !WIS.Core.Registries.isCultivationActive(state,"immortal")) return "当前未选择仙道";
     const achievements = { fitnessMembershipCard: "scale5", superLollipop: "scale8", skyCrystal: "scale9",
       cosmicFiber: "scale13", cosmicWill: "scale14", tianNiPearl: "daoFoundation", mysteriousGreenBottle: "goldenCore",
       fuBao: "trueScale3", immortalCrystal: "ascendImmortal", yuanCrystal: "yuan" };
@@ -647,12 +664,18 @@
     };
     if (!reason) {
       if(key==="willImprint")sources.push("获得或失去心");
+      if(key==="skyCrystalImprint")sources.push("实际获得的心");
+      if(key==="moheImprint")sources.push("风、云额外获得的气和体");
       if(key==="lawImprint")sources.push("实际获得气、体（转换与自动产出）");
       if (key === "yuanCrystal") addSource("实际产生仙力", WIS.Cultivation.Xiuzhen.rates(state).xianForce.gt(0) ? 1 : 0);
       if (key === "originImprint") addSource("涅力获取", WIS.Cultivation.Xiuzhen.rates(state).nieForce);
       if (explorationKeys.includes(key)) addSource("有效探寻量", I.automaticExplorationAmountPerSecond());
       if (["tianNiPearl", "baLingChi"].includes(key)) addSource("周天；成功吐纳另计", I.circulationManaPerSecond().gt(0) ? 1 : 0);
-      if (["fitnessMembershipCard", "superLollipop"].includes(key)) addSource("健身实际产生 J", S.fitnessJBonus().gt(0) ? 1 : 0);
+      if (["fitnessMembershipCard", "superLollipop", "dragonEssence"].includes(key)) addSource("健身实际产生 J", S.fitnessJBonus().gt(0) ? 1 : 0);
+      if (key === "phoenixEssence") {
+        sources.push("成功锻炼");
+        addSource("集中实际产生战力", S.focusPowerPerSecond().gt(0) ? 1 : 0);
+      }
       if (key === "skyCrystal") addSource("打岩实际产生战力", S.rockPowerPerSecond().gt(0) ? 1 : 0);
       if (key === "fiveSpiritStone") addSource("极意实际产生战力", S.ultimateIntentPowerSource().gt(0) ? 1 : 0);
       if (["immortalCrystal", "fiveElementsTreasure"].includes(key)) addSource("实际产生仙灵力", I.immortalPowerPerSecond().gt(0) ? 1 : 0);
@@ -708,7 +731,8 @@
       if(explorationKeys.includes(key))units=once('exploration',()=>I.automaticExplorationAmountPerSecond());
       const produced=(name,fn)=>once(name,()=>fn().gt(0)?ONE:ZERO);
       if(['tianNiPearl','baLingChi'].includes(key))units=units.add(produced('circulation',()=>I.circulationManaPerSecond()));
-      if(['fitnessMembershipCard','superLollipop'].includes(key))units=units.add(produced('fitness',()=>S.fitnessJBonus()));
+      if(['fitnessMembershipCard','superLollipop','dragonEssence'].includes(key))units=units.add(produced('fitness',()=>S.fitnessJBonus()));
+      if(key==='phoenixEssence')units=units.add(produced('focus',()=>S.focusPowerPerSecond()));
       if(key==='skyCrystal')units=units.add(produced('rock',()=>S.rockPowerPerSecond()));
       if(key==='fiveSpiritStone')units=units.add(produced('intent',()=>S.ultimateIntentPowerSource()));
       if(['immortalCrystal','fiveElementsTreasure'].includes(key))units=units.add(produced('immortalPower',()=>I.immortalPowerPerSecond()));
@@ -719,6 +743,8 @@
       const r=rules[key],demand=requirement(key,held(state,key),state);
       let gain=once(r.immortal?'immortalMultiplier':'ordinaryMultiplier',()=>BN(r.immortal?
         I.immortalTreasureChanceMultiplier():T.getTreasureChanceMultiplier(state))).mul(r.coefficient).mul(requirementDivisor(state,key));
+      if(key==='dragonEssence'||key==='phoenixEssence')gain=unitGain(state,key);
+      else gain=gain.mul(huntianProgressMultiplier(state,key));
       if(key==='skyCrystal')gain=gain.mul(ONE.add(ONE.add(BN(S.effectiveRockLevel()).div(1000)).log10()));
       const rate=nonnegative(units).mul(B.min(gain,demand));
       let remaining;
@@ -734,7 +760,7 @@
     });
     // The two independent exploration systems have their own real boundaries;
     // ordinary treasure multipliers must not be applied to either rate.
-    if(state.cultivation.active==='immortal'&&WIS.Cultivation.ExplorationProgress)
+    if(WIS.Core.Registries.isCultivationActive(state,"immortal")&&WIS.Cultivation.ExplorationProgress)
       rows.push(...WIS.Cultivation.ExplorationProgress.boundaries(state,once('exploration',()=>I.automaticExplorationAmountPerSecond())));
     return rows;
   }

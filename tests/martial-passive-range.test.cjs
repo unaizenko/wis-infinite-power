@@ -125,9 +125,12 @@ for (const input of ['ee2050','eee20']) {
       const gains=M.passiveGains(M.capturePassive(s),.1);
       for (const key of M.resourceKeys) {
         assert(A.compare(gains[key],0)>0,key);
-        if(key==='soul') assert(A.compare(gains[key],input)>=0,key);
-        else assert(A.compare(gains[key],1)<0,key);
-        if(input==='eee20') assert.equal(A.compare(gains[key],key==='soul'?'eee20':'eee-20'),0,key);
+        assert(A.compare(gains[key],1)<0,key);
+        if(input==='eee20'){
+          const ordinary=key==='soul'?'eee20':'eee-20';
+          const expected=W.Core.Runtime.withEvaluationState(s,()=>W.Core.Penalties.applyGoogolPenalty(key,M.quantity(s,key),A.from(ordinary),s));
+          assert.equal(A.compare(gains[key],expected),0,key);
+        }
       }
       M.awardPassive(s,gains);
     }
@@ -144,7 +147,7 @@ for (const input of ['ee2050','eee20']) {
     for(const key of M.resourceKeys) Resources.replaceExact('cultivation.martial.'+key,input,s);
     const quote=M.preview(s,'soul');
     assert(quote.allowed,quote.reason);
-    assert(A.compare(quote.gainQuantity,input)>=0);
+    assert(A.compare(quote.gainQuantity,0)>0 && A.compare(quote.gainQuantity,input)<0);
     assert(M.convert(s,'soul'));
     assert.equal(A.compare(M.quantity(s,'soul'),A.add(input,quote.gainQuantity)),0);
   });
@@ -191,8 +194,9 @@ test('frozen passive rates round the stock derivative before elapsed time at eee
   const profile=M.capturePassive(s),frozen=M.passiveGains(profile,.1,{frozen:true});
   for(const key of M.resourceKeys){
     const derivativeRate=key==='soul'?'eee20':'eee-20';
-    assert.equal(A.compare(profile[key].rate,derivativeRate),0,key);
-    assert.equal(A.compare(frozen[key],A.scale(derivativeRate,.1)),0,key);
+    const penalized=W.Core.Runtime.withEvaluationState(s,()=>W.Core.Penalties.applyGoogolPenalty(key,M.quantity(s,key),A.from(derivativeRate),s));
+    assert.equal(A.compare(profile[key].rate,penalized),0,key);
+    assert.equal(A.compare(frozen[key],A.scale(penalized,.1)),0,key);
   }
   // With a small supporting heart the affordable integral falls below the
   // reciprocal atom, while the nearest derivative still rounds to that atom.
@@ -200,6 +204,31 @@ test('frozen passive rates round the stock derivative before elapsed time at eee
   M.get(s).abilities.innerWorld=0;
   const lowSupport=M.capturePassive(s);
   const online=M.passiveGains(lowSupport,1),offline=M.passiveGains(lowSupport,1,{frozen:true});
-  assert.equal(A.compare(offline.qi,'eee-20'),0);
-  assert(A.compare(online.qi,offline.qi)<0);
+  assert.equal(A.compare(offline.qi,lowSupport.qi.rate),0);
+  assert(A.compare(offline.qi,0)>0);
+  assert(A.compare(online.qi,offline.qi)<=0);
+});
+
+test('martial Googol applies per inventory, preserves free gains and prices a threshold crossing',()=>{
+  const {W}=setup75({targetSchema:76});
+  const {Amount:A,Penalties:P,State,Runtime}=W.Core, s=State.fresh();
+  const settle=(key,stock,gain)=>P.settleGoogolGain(key,A.from(stock),A.from(gain),s);
+  for(const key of W.Cultivation.Martial.resourceKeys){
+    assert.equal(A.compare(settle(key,'9e99','1e99'),'1e99'),0,key);
+    const gain=settle(key,'9e99','2e99');
+    assert(A.compare(gain,'1e99')>0 && A.compare(gain,'2e99')<0,key);
+    const expected=Runtime.withEvaluationState(s,()=>P.applyGoogolPenalty('joules',A.from('1e120'),A.from(1),s));
+    assert.equal(A.compare(settle(key,'1e120',1),expected),0,key);
+  }
+  s.meta.infinity.upgrades.B6=true;
+  assert.equal(A.compare(settle('qi','1e109',1),1),0);
+  assert(A.compare(settle('heart','1e110',1),1)<0);
+  const crossing=settle('soul','9e109','2e109');
+  assert(A.compare(crossing,'1e109')>0 && A.compare(crossing,'2e109')<0);
+  for(const input of ['ee50.61','eee20']){
+    const fromEmpty=settle('soul',0,input);
+    assert(A.compare(fromEmpty,'1e110')>0 && A.compare(fromEmpty,input)<0,input);
+    const existing=A.add(input,120), next=settle('heart',existing,input);
+    assert(A.compare(next,0)>0 && A.compare(next,input)<0,input);
+  }
 });

@@ -61,6 +61,18 @@
       const id = state.powerSystem?.active;
       return id ? this.powerSystems.require(id) : null;
     },
+    isCultivationActive(state, id) {
+      const cultivation = state.cultivation;
+      return Boolean(id && cultivation?.active && (cultivation.active === id || cultivation.additional?.includes(id)));
+    },
+    activeCultivationIds(state) {
+      const cultivation = state.cultivation;
+      return cultivation?.active ? [cultivation.active, ...(cultivation.additional || [])] : [];
+    },
+    getSettlementCultivation(state) {
+      return this.isCultivationActive(state, "immortal")
+        ? this.cultivationSystems.require("immortal") : this.getActiveCultivation(state);
+    },
     getActiveCultivation(state) {
       const id = state.cultivation?.active;
       return id ? this.cultivationSystems.require(id) : null;

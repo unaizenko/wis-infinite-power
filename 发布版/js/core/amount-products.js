@@ -45,14 +45,21 @@
  const sumRanges=new WeakMap(),wordRanges=new WeakMap(),normalizedInputs=new WeakMap(),encodedInputs=new WeakMap(),tokenCache=new Map(),atomCache=new Map();let tokenBytes=0,atomBytes=0;
  const gcd=(a,b)=>{a=abs(a);while(b){const t=a%b;a=b;b=t;}return a||1n;};
  const digits=(n,limit=2048)=>{if(abs(n).toString().length>limit)fail('Quantity product digit capacity','amount-unresolved');return n;};
- function canonical(row){if(CanonicalRow.has(row))return row;let {n,d,e}=row;if(d<=0n)fail('Quantity product denominator');const g=gcd(n,d);n/=g;d/=g;
+ function canonical(row,splitWide=false){if(CanonicalRow.has(row))return row;let {n,d,e}=row;if(d<=0n)fail('Quantity product denominator');const g=gcd(n,d);n/=g;d/=g;
   while(d%10n===0n){d/=10n;e--;}
   let twos=0,fives=0;while(d%2n===0n){d/=2n;twos++;}while(d%5n===0n){d/=5n;fives++;}const shift=Math.max(twos,fives);if(shift){n*=2n**BigInt(shift-twos)*5n**BigInt(shift-fives);e-=BigInt(shift);}
   if(n)while(n%10n===0n){n/=10n;e++;}
-  digits(n);digits(d);digits(e,4096);let f=row.f;
+  digits(d);digits(e,4096);let f=row.f;
   // These maps never escape the private canonical row decoder. Arithmetic
   // that changes factors first creates another map; scalar work borrows them.
   if(!CanonicalFactors.has(f)){f=f.size?new Map([...f].filter(([,v])=>v!==0n).sort(([a],[b])=>a<b?-1:a>b?1:0)):emptyFactors;if(f.size>128)fail('Quantity product factor capacity','amount-unresolved');for(const count of f.values())digits(count);if(f!==emptyFactors)new CanonicalFactors(f);}
+  // Multiplication and the exact base-ten shift above can widen a numerator.
+  // Keep each persisted row within its limit while retaining every digit.
+  if(splitWide&&abs(n)>=coefficientLimit){
+   digits(n,8192);
+   return splitDecimalCoefficient(n,e,d,f);
+  }
+  digits(n);
   return Object.freeze(new CanonicalRow({n,d,e,f}));
  }
  // Private canonical negation preserves denominator/exponent/factor ordering.
@@ -79,7 +86,7 @@
   if(W.Core.AmountLedger?.ratioValue)r=W.Core.AmountLedger.ratioValue(text);
   else {const m=/^(-?)(.*?)(?:\*([1-9]\d*))?$/.exec(text),body=m[2];if(!body.startsWith('@ratio:1:'))fail('Quantity rational page version');let v;try{v=JSON.parse(body.slice(9));}catch(e){fail('Quantity rational JSON');}r=Q.read(v);if(m[1])r=Q.negate(r);if(m[3])r=Q.multiply(r,Q.decimal(m[3]));}
   if(W.Core.RankExact.is(r))fail('Quantity rational expression unsupported','amount-unresolved');
-  const result=Object.freeze(rows(r.terms).map(t=>canonical({...t,d:t.d*BigInt(r.denominator)})));
+  const result=Object.freeze(rows(r.terms).flatMap(t=>canonical({...t,d:t.d*BigInt(r.denominator)},true)));
   const characters=text.length+result.reduce((n,row)=>n+String(row.n).length+String(row.d).length+String(row.e).length+[...row.f].reduce((s,[key,count])=>s+key.length+String(count).length,0),0);
   if(W.Core.Amount?.enabled()&&characters<=65536){while(ratioRowCache.size>=4096||ratioRowCharacters+characters>2097152){const key=ratioRowCache.keys().next().value;ratioRowCharacters-=ratioRowCache.get(key).characters;ratioRowCache.delete(key);}ratioRowCache.set(text,{rows:result,characters});ratioRowCharacters+=characters;}return result;
  }
@@ -94,13 +101,13 @@
   const coefficient=BigInt(m[1]+m[2]+(m[3]||''))*count,exponent=BigInt(m[4]||0)-BigInt((m[3]||'').length);
   return splitDecimalCoefficient(coefficient,exponent);
  }
- function splitDecimalCoefficient(coefficient,exponent){
+ function splitDecimalCoefficient(coefficient,exponent,d=1n,f=emptyFactors){
   const digits=String(abs(coefficient)),out=[];
   const endOfCoefficient=digits.replace(/0+$/,'').length;
   const origin=exponent+BigInt(digits.length-endOfCoefficient);
   for(let end=endOfCoefficient;end>0;end-=2048){
    const chunk=BigInt(digits.slice(Math.max(0,end-2048),end));
-   if(chunk)out.push(canonical({n:coefficient<0n?-chunk:chunk,d:1n,e:origin+BigInt(endOfCoefficient-end),f:emptyFactors}));
+   if(chunk)out.push(canonical({n:coefficient<0n?-chunk:chunk,d,e:origin+BigInt(endOfCoefficient-end),f}));
   }
   return out;
  }
@@ -150,11 +157,9 @@
   if(input.length===1){const row=canonical(input[0]);return row.n?[row]:[];}
   const table=new Map();for(const raw of input){const r=canonical(raw);if(!r.n)continue;const key=rowKey(r),old=table.get(key);
    if(old){let n=old.d===r.d?old.n+r.n:old.n*r.d+r.n*old.d,d=old.d===r.d?old.d:old.d*r.d;const g=gcd(n,d);n/=g;d/=g;const merged={...old,n,d};
-    // Keep the existing arithmetic limits for rational and factored rows.
-    // A decimal coefficient can be split exactly after all equal exponents net out.
+    // Bound temporary coefficients before splitting the final net numerator.
     if(abs(n)>=coefficientLimit||d>=coefficientLimit){
      digits(n,8192);digits(d,8192);
-     if(d!==1n||r.f.size)canonical(merged);
     }
     table.set(key,merged);
    }else table.set(key,r); // validated rows and their private factor maps are immutable
@@ -164,8 +169,7 @@
   const result=[];
   for(const row of table.values()){
    if(!row.n)continue;
-   if(row.d===1n&&!row.f.size&&abs(row.n)>=coefficientLimit)result.push(...splitDecimalCoefficient(row.n,row.e));
-   else result.push(canonical(row));
+   appendArithmeticRow(result,row);
   }
   const compacted=compactCoefficients(result);if(compacted.length<result.length)return collect(compacted);if(result.some(r=>table.get(rowKey(r))!==undefined&&table.get(rowKey(r)).e!==r.e)||new Set(result.map(rowKey)).size!==result.length)return collect(result);return result.sort((a,b)=>rowKey(a)<rowKey(b)?-1:rowKey(a)>rowKey(b)?1:0);
  }
@@ -221,9 +225,25 @@
   return result.concat(unchanged.slice(i),updates.slice(j));
  }
  function sumView(a,b,inverse=false){const left=prepare(a),right=prepare(b);if(left.length+right.length>4096)fail('Quantity sum term capacity','amount-unresolved');const memo=mathWorkMemo('amount-product-sum-views'),key=inverse+'|'+proofIdentity(left)+'|'+proofIdentity(right);if(memo?.has(key))return memo.get(key);const result=finalizedRows(collectAddition(left,inverse?right.map(negateRow):right)),words=preparedWords.get(result);if(memo)memo.set(key,words);return words;}
- function combine(a,b,inverse=false){const f=!b.f.size?a.f:!a.f.size&&!inverse?b.f:new Map(a.f);if(f!==a.f&&f!==b.f)for(const [k,v]of b.f)f.set(k,(f.get(k)||0n)+(inverse?-v:v));return canonical({n:a.n*(inverse?b.d:b.n),d:a.d*(inverse?abs(b.n):b.d),e:a.e+(inverse?-b.e:b.e),f});}
- function multiply(a,b){const left=prepare(a),right=prepare(b);if(left.length*right.length>4096)fail('Quantity product expansion capacity','amount-unresolved');return copyPrepared(preparedWords.get(finalizedRows(collect(left.flatMap(x=>right.map(y=>combine(x,y)))))));}
- function divide(a,b){const denominator=prepare(b);if(denominator.length!==1||!denominator[0].n)fail('Quantity quotient requires a single confirmed monomial','amount-unresolved');if(denominator[0].n<0n)fail('Quantity quotient denominator negative');return copyPrepared(preparedWords.get(finalizedRows(collect(prepare(a).map(x=>combine(x,denominator[0],true))))));}
+ function appendArithmeticRow(result,row){
+  const value=canonical(row,true);
+  if(Array.isArray(value))result.push(...value);else result.push(value);
+  if(result.length>4096)fail('Quantity product term capacity','amount-unresolved');
+ }
+ function combine(a,b,inverse=false){const f=!b.f.size?a.f:!a.f.size&&!inverse?b.f:new Map(a.f);if(f!==a.f&&f!==b.f)for(const [k,v]of b.f)f.set(k,(f.get(k)||0n)+(inverse?-v:v));return {n:a.n*(inverse?b.d:b.n),d:a.d*(inverse?abs(b.n):b.d),e:a.e+(inverse?-b.e:b.e),f};}
+ function multiply(a,b){
+  const left=prepare(a),right=prepare(b),result=[];
+  if(left.length*right.length>4096)fail('Quantity product expansion capacity','amount-unresolved');
+  for(const x of left)for(const y of right)appendArithmeticRow(result,combine(x,y));
+  return copyPrepared(preparedWords.get(finalizedRows(collect(result))));
+ }
+ function divide(a,b){
+  const denominator=prepare(b),result=[];
+  if(denominator.length!==1||!denominator[0].n)fail('Quantity quotient requires a single confirmed monomial','amount-unresolved');
+  if(denominator[0].n<0n)fail('Quantity quotient denominator negative');
+  for(const x of prepare(a))appendArithmeticRow(result,combine(x,denominator[0],true));
+  return copyPrepared(preparedWords.get(finalizedRows(collect(result))));
+ }
  // Completed proofs of numeric atoms contain only immutable integer bounds.
  // They have no state, source, policy, callback or candidate owner in the key.
  const logCertificates=new Map();let logCertificateBytes=0;

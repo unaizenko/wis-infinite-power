@@ -43,7 +43,7 @@
     if (!WIS.Core.Runtime.isOfflineExecution()) return buildEffects(state);
     const immortal=state.cultivation.systems.immortal;
     const withoutCrystal=box=>Object.fromEntries(Object.entries(box||{}).filter(([k])=>k!=='immortalCrystal'));
-    const signature=JSON.stringify([WIS.Core.Amount?.enabled()===true,WIS.Core.Runtime.getMathPolicy(),state.cultivation.active,immortal.abilities,immortal.persistent,state.explorationRewards?.levelResidual,
+    const signature=JSON.stringify([WIS.Core.Amount?.enabled()===true,WIS.Core.Runtime.getMathPolicy(),WIS.Core.Registries.activeCultivationIds(state),immortal.abilities,immortal.persistent,state.explorationRewards?.levelResidual,
       state.qiRefiningUnlocked,state.foundationUnlocked,state.goldenCoreUnlocked,state.advancedRealmLevel,
       state.currentQiLayer,state.bestQiLayer,state.activeChallenge,state.challengeCompletions,
       state.unlockedAchievements,state.highestScaleIndex,immortal.xiuzhen?.realm,immortal.xiuzhen?.entered,
@@ -73,7 +73,7 @@
     return WIS.Cultivation.ImmortalLogic.withImmortalState(view, WIS.Cultivation.ImmortalLogic[name]);
   }
   function* buildEffectSteps(state) {
-    if (state.cultivation?.active !== "immortal") return [];
+    if (!WIS.Core.Registries.isCultivationActive(state,"immortal")) return [];
     state=yield ()=>WIS.Cultivation.Xiuzhen?.qiPathSealed(state)?WIS.Cultivation.Xiuzhen.abilityView(state):state;
     const achievement=yield ()=>WIS.Meta.Achievements?.greatHeavenlyVenerableMultiplier(state) ?? ONE;
     const list=[];

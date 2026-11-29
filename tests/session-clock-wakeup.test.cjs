@@ -28,8 +28,10 @@ test('repeat cancellation after departure is retired without a rejected session 
 });
 test('return followed immediately by another hide cannot resume old recovery or clock',async()=>{
  const h=await fixture();await h.hidden();await h.ack(0,{frozen:true});await h.visible();await h.hidden();
+ assert.deepEqual(h.sent.map(x=>x.body.type),['freeze','return']);
+ await h.ack(1,{frozen:false});
  assert.deepEqual(h.sent.map(x=>x.body.type),['freeze','return','freeze']);
- await h.ack(1,{frozen:false});await h.ack(2,{frozen:true});h.pulse();await h.flush();
+ await h.ack(2,{frozen:true});h.pulse();await h.flush();
  assert.deepEqual(h.sent.map(x=>x.body.type),['freeze','return','freeze']);
  await h.visible();await h.ack(3,{frozen:false});assert.equal(h.sent[4].body.type,'recovery');
  await h.ack(4);h.pulse();await h.flush();assert.equal(h.sent[5].body.type,'clock');h.client.close();
@@ -47,4 +49,19 @@ test('successful explicit save retry resumes clock after closing admission faile
  h.sent[0].reject(Object.assign(Error('storage admission'),{sessionPhase:'admission'}));await rejected;
  const retry=h.client.save();assert.equal(h.sent[1].body.type,'save');await h.ack(1,{frozen:false});await retry;
  h.pulse();await h.flush();assert.equal(h.sent[2]?.body.type,'clock');h.client.close();
+});
+
+test('foreground notification retries the outstanding departure if its admission later fails',async()=>{
+ const h=await fixture();
+ h.client.nativeActive(false);
+ await h.advance(60000);
+ h.client.nativeActive(true);
+ h.sent[0].reject(Object.assign(Error('storage admission'),{sessionPhase:'admission'}));
+ await h.flush();
+ assert.deepEqual(h.sent.map(x=>[x.body.type,x.body.at]),[['freeze',100099],['freeze',100099]]);
+ await h.ack(1,{frozen:true});
+ assert.deepEqual([h.sent[2].body.type,h.sent[2].body.at],['return',160099]);
+ await h.ack(2,{frozen:false});
+ assert.equal(h.sent[3].body.type,'recovery');
+ await h.ack(3);h.client.close();
 });

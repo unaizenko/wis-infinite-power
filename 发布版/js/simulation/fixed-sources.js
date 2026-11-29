@@ -44,7 +44,7 @@
       let entry=continuation?.get(cacheKey);if(continuation&&(!entry||entry.resourceProfile!==resourceProfile)){entry={resourceProfile,values:new Map(),taskKey:"quantity-source-profile|"+(++quantityProfileTaskId)};continuation.set(cacheKey,entry);}
       const once=(key,compute)=>{if(!entry)return compute();if(entry.values.has(key))return entry.values.get(key);const value=compute();entry.values.set(key,value);return value;};
       const steps=function*(){
-      const scale = snapshot.powerSystem.active === "scale", immortal = snapshot.cultivation.active === "immortal";
+      const scale = snapshot.powerSystem.active === "scale", immortal = WIS.Core.Registries.isCultivationActive(snapshot,"immortal");
       if (snapshot.powerSystem.active && !scale || snapshot.cultivation.active && !immortal && snapshot.cultivation.active !== "martial")
         throw Error("当前体系尚无固定来源适配；资产和剩余时间保留");
       // Resource-only offline evolution already validated these rates at this
@@ -65,7 +65,8 @@
         let units = P.explorationKeys.includes(key) ? cultivation.explorationAmount : B.ZERO;
         if(whole)units=A.from(cultivation.quantities?.explorationAmount??units);
         if (["tianNiPearl", "baLingChi"].includes(key) && drivers.circulation) units = addUnit(units,1);
-        if (["fitnessMembershipCard", "superLollipop"].includes(key) && drivers.fitness) units = addUnit(units,1);
+        if (["fitnessMembershipCard", "superLollipop","dragonEssence"].includes(key) && drivers.fitness) units = addUnit(units,1);
+        if (key === "phoenixEssence" && scale && B.gt(S.focusPowerPerSecond(),0)) units = addUnit(units,1);
         if (key === "skyCrystal" && drivers.rock || key === "fiveSpiritStone" && drivers.intent ||
             ["immortalCrystal", "fiveElementsTreasure"].includes(key) && drivers.immortalPower ||
             key === "yuanCrystal" && drivers.xianForce || ["cosmicFiber", "cosmicWill"].includes(key)) units = addUnit(units,1);
@@ -141,7 +142,7 @@
     // integration dimensions; active martial conversions require its own path.
     const integrationKeys = ["joules","power","mana","immortalPower",...WIS.Cultivation.Xiuzhen.resourceKeys];
     const dormantMartial = ["martialQi","martialBody","martialHeart","martialSoul"];
-    if(state.cultivation.active === "martial" || keys().some(k=>!integrationKeys.includes(k)&&!dormantMartial.includes(k)))throw Error("ODE 诊断不支持外部 ResourceGroup");
+    if(WIS.Core.Registries.isCultivationActive(state,"martial") || keys().some(k=>!integrationKeys.includes(k)&&!dormantMartial.includes(k)))throw Error("ODE 诊断不支持外部 ResourceGroup");
     const base=options.foregroundSource?options.foregroundSource():state;
     const evaluation=WIS.Core.State.shallowBranch(base);
     evaluation.core={...base.core,resources:{...base.core.resources}};
@@ -160,7 +161,7 @@
       evaluation.highestPower=B.max(base.highestPower,values.power);
       return R.withState(evaluation,()=>E.withIsolatedState(evaluation,()=>{
         const P=WIS.Power.ScaleLogic,I=WIS.Cultivation.ImmortalLogic,X=WIS.Cultivation.Xiuzhen;
-        const scale=evaluation.powerSystem.active==='scale',imm=evaluation.cultivation.active==='immortal';
+        const scale=evaluation.powerSystem.active==='scale',imm=WIS.Core.Registries.isCultivationActive(evaluation,"immortal");
         const cultivation=imm?I.fixedAutomaticSources(factor):{},xiuzhen=WIS.Meta.UniverseCoefficients.rates(evaluation);
         return {
           joules:scale?B.mul(P.automaticJSettledPerSecondAt(values.joules),factor):B.ZERO,

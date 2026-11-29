@@ -93,8 +93,8 @@
     const bigOptions=yield ()=>bigNumberOptions(bigNumbersState,sources,options);
     const createMathWork=()=>options.frozenOffline?WIS.Meta.BigNumbers.prepareFrozenWork(snapshot,seconds,WIS.Meta.BigNumbers.captureFrozen(snapshot),{isCurrent:()=>true}):bigNumbersUnlocked?WIS.Meta.BigNumbers.prepareWork(bigNumbersState,seconds,bigOptions,{isCurrent:()=>true}):null;
     const finish=bigNumbers=>{
-    const changShengGain = WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,{frozen:options.frozenOffline===true});
-    const martialPassiveGains=WIS.Cultivation.Martial.passiveGains(sources.martialPassive,seconds,{frozen:options.frozenOffline===true});
+    const changShengGain = WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,{state:snapshot,frozen:options.frozenOffline===true});
+    const martialPassiveGains=WIS.Cultivation.Martial.passiveGains(sources.martialPassive,seconds,{state:snapshot,frozen:options.frozenOffline===true});
     const sourceMs=clock()-started;statistics.sourceMs+=sourceMs;recordCost("sourcePreparation",sourceMs);
     return { snapshot, seconds, sources, groups, plan, cultivation, bigNumbers, changShengGain, martialPassiveGains, options, started,
       frozenStart:options.frozenOffline ? {activeChallenge:snapshot.activeChallenge,
@@ -238,7 +238,7 @@
     const policy=R.getMathPolicy(),schema=WIS.Core.Config.saveVersion;
     const numericScope=WIS.Core.Amount?.enabled()&&options.projection&&typeof options.rewardDeadline==='function'?WIS.Core.CertifiedRankMath.createNumericScope({isCurrent:()=>R.getState()===state&&R.isProjection()&&R.getMathPolicy()===policy&&WIS.Core.Config.saveVersion===schema}):null;
     try{
-    const power=WIS.Core.Registries.getActivePower(state), immortal=WIS.Core.Registries.getActiveCultivation(state);
+    const power=WIS.Core.Registries.getActivePower(state), immortal=WIS.Core.Registries.getSettlementCultivation(state);
     function* commitNumeric(callback){
       const work=options.projection&&typeof options.rewardDeadline==='function'?WIS.Core.Resources.createPrivateOperationWork(callback,state,{numericScope}):null;
       if(!work)return credit(callback);
@@ -332,8 +332,8 @@
     if(!unit.options.offline && typeof unit.options.runAchievementAutomations==='function')
       operations+=R.withState(state,()=>WIS.Meta.BigNumbers.automate(state));
     // Natural qi is awarded after all same-frame conversions and purchases.
-    WIS.Cultivation.Martial.awardChangSheng(state,unit.changShengGain);
-    WIS.Cultivation.Martial.awardPassive(state,unit.martialPassiveGains);
+    WIS.Cultivation.Martial.awardChangSheng(state,unit.changShengGain,unit.options.frozenOffline ? unit.snapshot : null);
+    WIS.Cultivation.Martial.awardPassive(state,unit.martialPassiveGains,unit.options.frozenOffline ? unit.snapshot : null);
     E.invalidate();
     for(const key of WIS.Simulation.FixedSources.keys) WIS.tmp.rates[key+"PerSecond"]=sources.rates[key];
     unit.options.onPhase?.("next-state");

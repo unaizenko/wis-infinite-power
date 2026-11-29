@@ -25,7 +25,24 @@ test('emperor purchase grants lasting entry, applies the gain exponent, then unl
   assert(!R.withState(n,()=>H.checkActiveChallengeCompletion()));
   Q.replaceExact('core.power','3e68',n);
   assert(R.withState(n,()=>H.checkActiveChallengeCompletion()));
+
+  const qualifies = () => R.withState(n, () => W.Meta.Achievements.states().universe);
+  n.meta.infinity.ringChallengeActive = true;
+  assert.equal(qualifies(), false);
+  assert.equal(R.withState(n, () => H.checkActiveChallengeCompletion()), false);
   Q.replaceExact('cultivation.martial.soul','5e8',n);assert(M.buy(n,'fiveRealms'));
+  assert.equal(qualifies(), true);
+  assert.equal(U.singleUniverseActive(n), true);
+  assert.equal(X.statisticsScaleName(n, false), '单体宇宙');
+  assert(R.withState(n, () => H.checkActiveChallengeCompletion()));
+  assert(n.unlockedAchievements.eternalWitness);
+  R.withState(n, () => W.Meta.Achievements.recordCurrent());
+  const loaded = W.Core.Save.prepare(W.Core.Save.envelope(n)).state;
+  assert(U.singleUniverseActive(loaded));
+  const reset = W.Core.Reset.apply('infinity', loaded, () => S.fresh());
+  assert.equal(U.singleUniverseActive(reset), false);
+  assert.equal(X.statisticsScaleName(reset, false), null);
+  assert.equal(X.statisticsScaleName(reset), '单体宇宙');
 });
 test('shared coefficients migrate once, keep their exact history, survive a local reset and respect rebirth',()=>{
   const s=ready();const raw=S.toSerializable(s),old=raw.cultivation.systems.immortal.xiuzhen.resources;
@@ -47,12 +64,44 @@ test('shared coefficients migrate once, keep their exact history, survive a loca
   const after=W.Core.Reset.apply('challenge',loaded,()=>S.fresh());
   for(const k of U.keys){exact(X.quantity(after,k),0);exact(A.field(U.entry(after,k),'total'),200);}
 });
+test('both single-universe income curves meet their four calibration points and keep growing',()=>{
+  for(const track of ['immortal','martial']){
+    const s=W.Simulation.OfflineHeadless.create({domain:S.fresh()},{checkpoint(){},yield:()=>Promise.resolve()}).getState();
+    s.cultivation.active=track;
+    const x=X.get(s);
+    Object.assign(x,{entered:true,realm:10,highestRealm:10});
+    Object.assign(x.abilities,{emptyGate:true,innerWorld:true,zunYang:true,virtualOrigin:true});
+    M.get(s).abilities.fiveRealms=1;
+    Q.replaceExact('meta.universe.universeCoefficient','1e6',s);
+    const rate=()=>U.rates(s).universeCoefficient;
+    let previous=B.ZERO;
+    for(const [stock,target] of [['1e-20'],['1e8',.4096],['1e20',16],['1e100',1000],['ee20','1e20'],['eee20']]){
+      if(track==='martial')for(const key of M.resourceKeys)Q.replaceExact('cultivation.martial.'+key,stock,s);
+      else Object.assign(x.resources.nieForce,A.fieldParts(stock));
+      const actual=rate();
+      assert(B.isFiniteBN(actual)&&B.gt(actual,previous),track+' '+stock);
+      if(target)assert(B.lt(B.abs(B.sub(B.div(actual,target),1)),.001),track+' '+stock+' '+actual);
+      previous=actual;
+    }
+    if(track==='martial'){
+      for(const key of M.resourceKeys)Q.replaceExact('cultivation.martial.'+key,'1e100',s);
+      const balanced=rate();
+      Q.replaceExact('cultivation.martial.heart','1e-20',s);
+      const uneven=rate();
+      assert(B.gt(uneven,0)&&B.lt(uneven,balanced));
+      Q.replaceExact('cultivation.martial.heart',0,s);
+    }else Object.assign(x.resources.nieForce,A.fieldParts(0));
+    assert(B.eq(rate(),0));
+  }
+});
 test('five realms pays existing N each second online and offline without consuming its inputs',async()=>{
   const s=ready();for(const k of M.resourceKeys)Q.replaceExact('cultivation.martial.'+k,9999,s);
   M.get(s).abilities.fiveRealms=1;
   s.unlockedAchievements.infiniteBox=true;
   Q.replaceExact('meta.universe.infiniteBoxCoefficient',99,s);
-  const expected=W.Meta.Achievements.applyInfiniteBoxReward(B.BN(.0256),B.BN(1.5));
+  const base=M.fiveRealmsBaseRate(s);
+  assert(Math.abs(Number(base)-.0256)<1e-9);
+  const expected=W.Meta.Achievements.applyInfiniteBoxReward(base,B.BN(1.5));
   for(const offline of [false,true]){
     const h=W.Simulation.OfflineHeadless.create({domain:s},{checkpoint(){},yield:()=>Promise.resolve()});
     if(offline){h.offline.appendCatchUpTask(1,1,{source:'offline',speed:1,sealed:true,randomMode:'state'});await h.offline.simulateOfflineProgress(0,0);}

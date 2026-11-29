@@ -182,13 +182,153 @@
     return mul(max(ZERO, BN(automaticRate)), googolPenaltyMultiplier(resource, currentAmount, currentState));
   }
 
+  // A martial award has one price. Preserve the free allowance, then charge
+  // the multiplier of the resulting resource inventory.
+  // Using the affordable END size prevents a single large conversion from
+  // skipping the penalty, without an unbounded integration inside a UI quote.
+  function settleGoogolGain(resource, current, gain, owner, {frozen=false}={}) {
+    const A=WIS.Core.Amount, B=WIS.Core.BigNum, exact=!!A?.isAmount(gain);
+    const plus=exact?A.add:B.add, minus=exact?A.subtract:B.sub;
+    const compare=exact?A.compare:(a,b)=>B.BN(a).cmp(b);
+    if(compare(gain,0)<=0 || compare(frozen?current:plus(current,gain),CONFIG.threshold)<=0)return gain;
+    return WIS.Core.Runtime.withEvaluationState(owner,()=>{
+      function scale(value,factor){
+        if(B.eq(factor,1))return value;
+        if(!exact)return B.mul(value,factor);
+        // Equal opposite tower coordinates cancel before composing the tails.
+        if(factor.layer===2 && factor.mag<0){
+          const divisor=B.div(1,factor);
+          if(B.eq(A.project(value),divisor))return A.divide(value,divisor);
+        }
+        return A.from(WIS.Core.AmountFormulas.productQuotient([value,factor],[]));
+      }
+      const delayed=WIS.Meta.Infinity?.has(owner,'B6')===true;
+      function multiplier(stock){
+        if(exact && delayed && A.project(stock).layer>=2){
+          // B6's effective stock (including its left limit) lies between
+          // stock/10 and stock. Bound its step count using complete input
+          // logarithms. If both ends round identically the multiplier is
+          // determined even when the exact bucket has trillions of digits.
+          const F=WIS.Core.AmountFormulas;
+          const steps=div(F.logRatio(stock,CONFIG.threshold),10);
+          const lower=div(F.logRatio(stock,mul(CONFIG.threshold,'1e10')),10);
+          if(gt(lower,0) && B.eq(lower,steps)){
+            const strength=getGoogolPenaltyStrength(owner);
+            const high=pow(CONFIG.highScaleBase,log10(div(add(thresholdLog10,mul(steps,10)),thresholdLog10)));
+            return pow(CONFIG.resources[resourceKey(resource)],mul(mul(steps,strength),high));
+          }
+        }
+        return googolPenaltyMultiplier(resource,stock,owner);
+      }
+      if(frozen)return scale(gain,multiplier(current));
+
+      const threshold=exact?A.from(CONFIG.threshold):CONFIG.threshold;
+      const anchor=nextGoogolPenaltyBoundary(resource,threshold,owner)??threshold;
+      let free=exact?A.from(0):B.ZERO, start=current, budget=gain;
+      if(compare(current,anchor)<0){
+        free=minus(anchor,current);
+        if(compare(gain,free)<=0)return gain;
+        budget=minus(gain,free);
+        start=anchor;
+      }
+      const factor=multiplier(start);
+      const first=scale(budget,factor);
+      const affordable=value=>{
+        const end=plus(start,value);
+        if(compare(end,start)<=0)return true;
+        const price=delayed?withGoogolPenaltyLeftLimit(resource,end,()=>multiplier(end)):multiplier(end);
+        return B.gte(price,factor) || compare(value,scale(budget,price))<=0;
+      };
+      if(affordable(first))return plus(free,first);
+
+      // Search the finite binary64 component grid of the published Decimal.
+      // Each step halves the remaining indices, including at tower magnitudes.
+      const cap=exact?A.project(first):first, bits=new DataView(new ArrayBuffer(8));
+      let layer=cap.layer, highMag=cap.mag;
+      const at=mag=>{
+        const value=B.Decimal.fromComponents(1,layer,mag);
+        return exact?A.from(value):value;
+      };
+      while(highMag>=0 && layer>0 && !affordable(at(0))){layer--;highMag=1;}
+      // Negative tower components represent positive fractions in reverse
+      // magnitude order. Map both signs to monotonically ordered indices.
+      const signBit=1n<<63n;
+      bits.setFloat64(0,Math.abs(highMag));
+      let high=signBit+(highMag<0?-bits.getBigUint64(0):bits.getBigUint64(0));
+      bits.setFloat64(0,Number.MAX_VALUE);
+      let low=highMag<0?signBit-bits.getBigUint64(0):signBit;
+      const coordinate=index=>{
+        const signed=index-signBit;
+        bits.setBigUint64(0,signed<0n?-signed:signed);
+        const magnitude=bits.getFloat64(0);
+        return signed<0n?-magnitude:magnitude;
+      };
+      // A projection only picks a starting index. Verify it and its adjacent
+      // cell against the complete inputs, then refine the bracket if needed.
+      const projectedStart=exact?A.project(start):start, projectedBudget=exact?A.project(budget):budget;
+      let left=low,right=high;
+      while(left<=right){
+        const mid=(left+right)/2n, v=B.Decimal.fromComponents(1,layer,coordinate(mid));
+        const price=googolPenaltyMultiplier(resource,B.add(projectedStart,v),owner);
+        if(B.lte(v,B.mul(projectedBudget,price)))left=mid+1n;
+        else right=mid-1n;
+      }
+      let best=exact?A.from(0):B.ZERO;
+      const check=index=>{
+        const value=at(coordinate(index));
+        if(compare(value,first)<=0 && affordable(value)){best=value;low=index+1n;}
+        else high=index-1n;
+      };
+      if(right>=low){
+        check(right);
+        if(low===right+1n && low<=high)check(low);
+        else if(high===right-1n && low<=high)check(high);
+      }
+      while(low<=high)check((low+high)/2n);
+      return plus(free,best);
+    });
+  }
+  const cultivationGainBase = 0.4;
+
+  function cultivationCountExponent(count, base) {
+    if (!Number.isSafeInteger(count) || count < 0) throw Error("兼修体系数量无效");
+    if (count <= 1) return 1;
+    if (!(base > 0 && base <= 1)) throw Error("兼修收益指数尚未设定");
+    return base ** (count - 1);
+  }
+
+  function cultivationGainExponent(state) {
+    // Single-system saves are the common path and can be evaluated during startup.
+    const cultivation = state?.cultivation;
+    if (!cultivation?.active || !cultivation.additional?.length) return 1;
+    return cultivationCountExponent(1 + cultivation.additional.length, cultivationGainBase);
+  }
+
+  function applyCultivationGain(value, exponent) {
+    if (exponent === 1) return value;
+    const A = WIS.Core.Amount;
+    if (WIS.Core.AmountFormulas) {
+      const result = WIS.Core.AmountFormulas.powerOnePlusMinusOne(value, exponent);
+      return A.isAmount(value) ? A.from(result) : result;
+    }
+    const x = BN(value), small = x.toNumber();
+    if (small === 0) return mul(x, exponent);
+    if (Number.isFinite(small)) return BN(Math.expm1(exponent * Math.log1p(small)));
+    return sub(pow(add(x, 1), exponent), 1);
+  }
+
+  function cultivationGain(state, value) {
+    return applyCultivationGain(value, cultivationGainExponent(state));
+  }
+
   WIS.Core.Penalties = Object.freeze({
+    cultivationGainBase, cultivationCountExponent, cultivationGainExponent, applyCultivationGain, cultivationGain,
     GOOGOL_PENALTY: "googolPenalty",
     withGoogolPenaltyLeftLimit,prepareImmutableScope,
     getGoogolPenaltyStrength,
     googolPenaltyDetails,
     nextGoogolPenaltyBoundary,
     googolPenaltyMultiplier,
-    applyGoogolPenalty
+    applyGoogolPenalty, settleGoogolGain
   });
 }(window.WIS));

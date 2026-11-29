@@ -21,7 +21,7 @@
   }
   function systemRequirementSatisfied(state, challenge) {
     const requiredSystem = challenge?.system;
-    return !requiredSystem || state.cultivation.active === requiredSystem;
+    return !requiredSystem || WIS.Core.Registries.isCultivationActive(state,requiredSystem);
   }
   function systemActive(state, key) {
     return systemRequirementSatisfied(state, definitions[key]);
@@ -199,7 +199,7 @@
     if (state.cultivation.active && !systemRequirementSatisfied(state, challenge)) return false;
     if (challenge.system === "martial") {
       const prerequisite = challenge.martialPrerequisite;
-      return state.cultivation.active === "martial" && (state.activeChallenge === challengeKey || completionCount(state, challengeKey) > 0 ||
+      return WIS.Core.Registries.isCultivationActive(state,"martial") && (state.activeChallenge === challengeKey || completionCount(state, challengeKey) > 0 ||
         state.meta.martialQualifications?.[prerequisite] === true || (challenge.unlockAchievementKey ? WIS.Meta.Achievements.has(state,challenge.unlockAchievementKey) : (WIS.Cultivation.Martial.get(state).abilities[prerequisite] || 0) > 0));
     }
     if(challenge.resetLevel==='infinity')return WIS.Meta.Infinity.isChallengeActive(state,challengeKey)||(WIS.Meta.Infinity.get(state).unlocked&&WIS.Meta.Infinity.has(state,challenge.infinityUpgrade));
@@ -349,7 +349,7 @@
 
   function checkActiveChallengeCompletion({ offlineIncome } = {}) {
     let ringCompleted=false;
-    if (WIS.Meta.Infinity.isChallengeActive(state,'infinityRing') && WIS.Cultivation.Xiuzhen.get(state).realm >= 7) {
+    if (WIS.Meta.Infinity.isChallengeActive(state,'infinityRing') && (WIS.Cultivation.Xiuzhen.get(state).realm >= 7 || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state))) {
       state.meta.infinity.ringChallengeActive=false;
       state.challengeCompletions.infinityRing=1;
       WIS.Meta.Achievements.record(state,'eternalWitness');

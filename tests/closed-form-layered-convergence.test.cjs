@@ -94,3 +94,20 @@ test('Worker transfer and simulation cloning retain closed funding compensation 
   assert.equal(loaded.meta.bigNumbers.gBatch.acc.mag,Math.abs(native));assert.equal(loaded.meta.bigNumbers.gBatch.funding.mag,Math.abs(native));assert.equal(C.compareFunds(loaded.meta.bigNumbers.gBatch,0),C.compareFunds(s.meta.bigNumbers.gBatch,0));assert.deepEqual(plain(S.toSerializable(loaded)),expected);
  }
 });
+test('a sub-layer-zero compensation decides the next purchase and keeps previously awarded counts',()=>{
+ const W=setup(), C=W.Core.ClosedFormBatch, B=W.Core.BigNum;
+ const model={cost:n=>n.mul(5),fee:()=>B.BN(5),seed:f=>f.div(5).floor()};
+ for(const tail of ['-1e-30','0','1e-30']){
+  const r=C.create({funding:5,acc:tail});
+  assert.equal(C.compareFunds(r,5),Math.sign(Number(tail)));
+  assert.equal(C.solve(r,model).count.toNumber(),tail.startsWith('-')?0:1);
+ }
+ // When a compensation cancels the larger coordinate exactly, the small
+ // remaining term still decides the comparison.
+ assert.equal(C.compareFunds(C.create({funding:'1e100',acc:'-1e100'}),5),-1);
+ assert.equal(C.compareFunds(C.create({funding:5,acc:'1e100'}),'1e100'),1);
+ const old=C.create({funding:5,acc:'-1e-30'});
+ assert.equal(C.solve(old,model,{previous:1}).count.toNumber(),1);
+ const more=C.credit(old,5).record;
+ assert.equal(C.solve(more,model,{previous:1}).count.toNumber(),1);
+});

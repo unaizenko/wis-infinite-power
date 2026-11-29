@@ -12,6 +12,9 @@
   const rules = Object.freeze({
     emperorImprint: exponential(1e18,.001), sacredBodyImprint: exponential(1e6,.1), godBodyImprint: exponential(1e6,.1), sourceStoneImprint: exponential(1e19,.001),
     willImprint: exponential(10, .5),
+    dragonEssence: exponential(30,.5), phoenixEssence: exponential(30,.5),
+    skyCrystalImprint: exponential(100, .5),
+    moheImprint: exponential(100, .5),
     lawImprint: exponential(100000, .5),
     originImprint: exponential(100, 1/3, "1e-5", true),
     fitnessMembershipCard: exponential(200, .97), superLollipop: exponential(2000, .98),

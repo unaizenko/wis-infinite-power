@@ -23,12 +23,12 @@
       WIS.Cultivation.Xiuzhen.restoreCheckpointResources(restored);
       setState(restored);
       WIS.Core.Registries.getActivePower(state)?.restoreTreasureTransient?.(snapshot.powerTransient);
-      WIS.Core.Registries.getActiveCultivation(state)?.restoreTreasureTransient?.(snapshot.cultivationTransient);
+      WIS.Core.Registries.getSettlementCultivation(state)?.restoreTreasureTransient?.(snapshot.cultivationTransient);
     }
     function snapshot({borrow=false}={}) {
       return {domain:borrow?{core:state.core,powerSystem:state.powerSystem,cultivation:state.cultivation,meta:state.meta}:S.toSerializable(state),
         powerTransient:WIS.Core.Registries.getActivePower(state)?.snapshotTreasureTransient?.(),
-        cultivationTransient:WIS.Core.Registries.getActiveCultivation(state)?.snapshotTreasureTransient?.()};
+        cultivationTransient:WIS.Core.Registries.getSettlementCultivation(state)?.snapshotTreasureTransient?.()};
     }
     restore(initial);
     const automation=WIS.Simulation.Automation.create({autoBreakthroughImmortalRealms:I.autoBreakthroughImmortalRealms,

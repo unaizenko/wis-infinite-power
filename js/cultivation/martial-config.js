@@ -1,8 +1,17 @@
 (function defineMartialConfig(WIS) {
   "use strict";
-  const branches = Object.freeze({ neijia: { name: "内家拳" }, inner: { name: "内功" }, moves: { name: "招式" }, jueji: { name: "绝技" }, special: { name: "特殊能力" }, shengong: { name: "神功" }, devour: { name: "宇宙流" }, shroud: { name: "秘境流" } });
+  const branches = Object.freeze({ huntian: { name: "浑天宝鉴" }, neijia: { name: "内家拳" }, inner: { name: "内功" }, moves: { name: "招式" }, jueji: { name: "绝技" }, special: { name: "特殊能力" }, shengong: { name: "神功" }, devour: { name: "宇宙流" }, shroud: { name: "秘境流" } });
   const upgradeResources = Object.freeze({ xingYi:"body", jiuYang:"qi", jiuYin:"qi", qianKun:"qi", xiangLong:"qi", liuMai:"qi", duoMing:"qi" });
+  const huntianForms = Object.freeze([
+    ["baiYunYan","白云烟","爆砖"], ["meiXiaDang","玫霞荡","爆墙"],
+    ["tuKunLun","土昆仑","爆屋"], ["biXueBing","碧雪冰","爆楼"],
+    ["ziXingHe","紫星河","爆街"], ["xuanHunDun","玄混沌","爆城"],
+    ["dianCangHai","靛沧海","爆国"], ["jinChenXi","金晨曦","爆大陆"],
+    ["xueQiongCang","血穹苍","地表"], ["xuanYuZhou","玄宇宙","爆星及以上"]
+  ].map(Object.freeze));
   const abilities = [
+    ...huntianForms.map(([key,name,tier], index) => [key,name,"huntian",1,10 * (index + 1),{},[],
+      "根据当前气，提升" + tier + "强化的数值收益。烙印·天晶可进一步提升加成。"]),
     ["mingJin", "明劲", "neijia", 1, 1, { body: 3 }, [], "根据当前J，提升体提供的战力来源。"],
     ["yiJin", "易筋", "neijia", 1, 1, { body: 3 }, [], "提高锻体的兑换效率。"],
     ["anJin", "暗劲", "neijia", 1, 2, { body: 10 }, ["mingJin"], "提升体提供的战力来源。"],
@@ -17,6 +26,10 @@
     ["xingYi", "国术·形意拳", "neijia", 12, 2, { heart: 15 }, [], "随等级提升全局J与战力获取。", "guoshu"],
     ["baGua", "国术·八卦掌", "neijia", 1, 8, { body: 200, heart: 20 }, [], "提升全局J与战力获取。", "guoshu"],
     ["stealHeaven", "盗天机", "neijia", 1, 5, { heart: 10 }, [], "解锁盗天机挑战；完成挑战后，心可进一步增强气、体获取。"],
+    ["dragonEssence", "龙元", "special", 1, 10, {}, [], "永久解锁烙印·龙元，健身产出 J 时积累进度。"],
+    ["phoenixEssence", "凤元", "special", 1, 10, {}, [], "永久解锁烙印·凤元，成功锻炼或集中产生战力时积累进度。"],
+    ["wind", "风", "special", 1, 10, {}, [], "获得体时，基础额外获得实际所得10%的气，额外气按自身库存和心的支撑衰减。额外收益不再触发云。"],
+    ["cloud", "云", "special", 1, 10, {}, [], "获得气时，基础额外获得实际所得10%的体，额外体按自身库存和心的支撑衰减。额外收益不再触发风。"],
     ["innerHarmony", "内三合", "special", 1, 10, { heart: 40 }, [], "解锁三合挑战；全部完成后，炼心可保留部分气、体。"],
     ["reverseArt", "逆练功法", "special", 1, 12, { heart: 60 }, [], "增加可同时修炼的内功名额。"],
     ["innate", "先天", "special", 1, 15, { heart: 120 }, [], "解锁任督二脉挑战；完成后提升气的兑换效率。"],
@@ -41,7 +54,7 @@
     ["yueNv", "招式·越女剑法", "moves", 1, 8, { heart: 40 }, [], "提高神魂的兑换效率。"],
     ["xiaoLi", "绝技·小李飞刀", "jueji", 1, 8, { heart: 30 }, [], "根据当前心，提升集中来源。", "jueji"],
     ["lingXi", "绝技·灵犀一指", "jueji", 1, 8, { heart: 30 }, [], "拥有直感时，根据当前心进一步增强集中来源。", "jueji"],
-    ["duoMing", "绝技·夺命十三剑", "jueji", 13, 2, { heart: 30 }, [], "随等级提升杀气来源。", "jueji"],
+    ["duoMing", "绝技·夺命十三剑", "jueji", 13, 2, { heart: 30 }, [], "每练成一剑，杀气来源倍率在原有基础上提高 50%。", "jueji"],
     ["shenDao", "绝技·神刀斩", "jueji", 1, 12, { heart: 60 }, [], "提升鬼脑来源。", "jueji"]
     ,['warGod','神功·战神图录','shengong',1,5000,{heart:1000},['changSheng','tianMo','ciHang'],'武道资源越多，继续获取就越慢。战神图录减轻这种减速，也减轻气、体或心过度领先时的额外减速。'],
     ['shenJin','神劲','neijia',1,3000,{body:10000,heart:1000},['danJin','yiSui'],'需获得内三合成就。体越多，体带来的战力收益增长越快。'],
@@ -55,12 +68,12 @@
     ,['dragonTransform','化龙九变','shroud',9,200000,{body:2000000},['fourPoles'],'每升一级，打岩的基础加成变为上一级的5倍，所需的体和神魂费用也会翻倍。完成化龙挑战后，体还能进一步增强打岩。'],
     ['immortalPlatform','登仙台','shroud',1,200000000,{body:1000000000,heart:100000},['dragonTransform'],'需化龙九变9级。心越多，炼化神魂时的加成越强。完成仙三斩道挑战可进一步增强这项效果。']
     ,['emperorTribulation','大帝劫','shroud',1,400000000,{},['immortalPlatform'],'永久解锁武道挑战·大帝劫。'],
-    ['fiveRealms','5境合一','shroud',1,500000000,{},[],'完成大帝劫后可购买，根据气、体、心、魂的当前库存每秒获得单体宇宙系数 N。']
+    ['fiveRealms','5境合一','shroud',1,500000000,{},[],'完成大帝劫后可购买。购买后达到单体宇宙量级，根据气、体、心、魂的当前库存每秒获得单体宇宙系数 N。']
   ].map(([key,name,branch,maxLevel,price,requirements,prerequisites,description,group]) => Object.freeze({ key,name,branch,family:branch === "neijia" ? "human" : ["devour","shroud"].includes(branch) ? branch : "golden",maxLevel,price,upgradeResource:upgradeResources[key] || "soul",requirements:Object.freeze(requirements),prerequisites:Object.freeze(prerequisites),description,group,slot:branch === "inner" && key !== "taiXuan" }));
   const balance = Object.freeze({
     absolute:Object.freeze({qi:Object.freeze({threshold:1000,power:.25}),body:Object.freeze({threshold:1000,power:.25}),heart:Object.freeze({threshold:120,power:.25}),soul:Object.freeze({threshold:100,power:.15})}),
     relative:Object.freeze({qi:Object.freeze({support:"heart",floor:50,factor:5,power:.5}),body:Object.freeze({support:"heart",floor:50,factor:5,power:.5}),heart:Object.freeze({support:"soul",floor:10,factor:3,power:.5})}),
     heartReliefCap:.6,heartReliefPower:2
   });
-  WIS.Cultivation.MartialConfig = Object.freeze({ balance, abilities:Object.freeze(abilities), branches, heartThresholds:Object.freeze({ "墙":1,"屋":10,"楼":40,"街":120,"城":1000 }) });
+  WIS.Cultivation.MartialConfig = Object.freeze({ balance, huntianForms, abilities:Object.freeze(abilities), branches, heartThresholds:Object.freeze({ "墙":1,"屋":10,"楼":40,"街":120,"城":1000 }) });
 }(window.WIS));

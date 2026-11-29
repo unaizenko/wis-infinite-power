@@ -3,7 +3,7 @@
 
   global.WIS_BUILD = Object.freeze({
     mode: "development",
-    id: "dev-0.3.0.3-20261124-release-r1",
+    id: "dev-0.3.1.0-20261129",
     appUpdateManifestUrl: "https://wispower-3td729n.maozi.io/latest.json",
     enableSpeedControls: true,
     enableFormulaDetails: true

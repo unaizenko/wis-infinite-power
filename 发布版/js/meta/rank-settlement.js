@@ -223,7 +223,7 @@
    record=Budget.create({rank:current(record),funding,...spec});
   }
   if(seconds>0){
-   const qRate=I().fractalGainMultiplier(state,4),speed=I().gSpeedMultiplier(state);
+   const qRate=W.Core.Penalties.cultivationGain(state,I().fractalGainMultiplier(state,4)),speed=I().gSpeedMultiplier(state);
    if(W.Core.Amount?.enabled()){
     const A=W.Core.Amount,time=A.from(seconds),exposure=options.fixedSources?A.multiply(A.scale(time,M().BASE_SUPER_SPEED),M().fractalMultiplier(q,n.beyondFractal)):B.eq(qRate,1)?M().exposureQuantity(q,time,n.beyondFractal):A.divide(M().exposureQuantity(q,A.multiply(time,qRate),n.beyondFractal),qRate);
     let earned=A.multiply(exposure,speed);if(record.gRules.pricing==='raw')earned=A.multiply(earned,M().milestoneMultiplier(current(record)));
@@ -238,7 +238,7 @@
  }
  function advanceG(n,seconds,q,state,options={},maximum=M().maximumG(state)){
   if(W.Meta.ClosedRankSettlement?.enabled(state))return W.Meta.ClosedRankSettlement.advanceG(n,seconds,q,state,options,maximum);
-  const desired=options.fixedSources&&!M().gModifiersActive(state)?'raw':'base',key=JSON.stringify([n.gIndex,n.gBudget,n.superProgress,n.superResidual,n.beyondFractal,seconds,W.Core.Amount?.isAmount(q)?W.Core.Amount.serialize(q):String(q),options.fixedSources===true,maximum,rules(state,desired),String(I().fractalGainMultiplier(state,4)),String(I().gSpeedMultiplier(state))]);
+  const desired=options.fixedSources&&!M().gModifiersActive(state)?'raw':'base',key=JSON.stringify([n.gIndex,n.gBudget,n.superProgress,n.superResidual,n.beyondFractal,seconds,W.Core.Amount?.isAmount(q)?W.Core.Amount.serialize(q):String(q),options.fixedSources===true,maximum,rules(state,desired),String(W.Core.Penalties.cultivationGain(state,I().fractalGainMultiplier(state,4))),String(I().gSpeedMultiplier(state))]);
   const value=W.Core.CertifiedRankMath.task('advance-g|'+key,function*(){
     const input=yield ()=>prepareGInput(n,seconds,q,state,options,maximum);if(!input)return null;
     const result=yield ()=>settleG(input.record,input.limit);

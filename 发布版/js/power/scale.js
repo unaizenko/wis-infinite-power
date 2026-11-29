@@ -36,9 +36,24 @@
     return next ? Math.max(0, Math.min(1, toNumber(div(state.power, requirement), 1))) : 1;
   }
 
+  // Effects with contributions from more than one tier are calculated separately below.
+  const enhancementTiers = Object.freeze({
+    transcendent:1, naturalStrength:2, water:2, ghostBackPower:3, intuition:3,
+    rockStrike:4, highSpeedMetabolism:4, bulletTime:4, dynamicFocus:4,
+    invulnerable:5, superSpeedThinking:5, mentalDomain:6, subtle:6, skySplit:6,
+    biologicalQuantification:7, biologicalQuantificationCap:7, destroyCountry:7, destroyCountryCap:7,
+    killingIntentSubstance:7, energyCycle:7, mountainShatter:7, bioenergy:7, continentCollapse:8,
+    waveEye:9, elementalAwakening:9, moonfall:9, flowState:9, selfhood:9, freedom:9, chicxulubMeteorite:9,
+    planetWill:10, starShatter:10, selfless:10, supernaturalFire:10, selfSuppression:10,
+    stellarFurnace:11, gravitationalCollapse:11, galacticReturn:12, stellarResonance:12,
+    greatAttractor:13, largeScaleAdaptation:13, superclusterCollapse:13,
+    cosmicWeb:14, scaleUnification:14, spacetimeFramework:14
+  });
   function effects(state) {
     if (state.powerSystem?.active !== "scale") return [];
-    return [
+    const M = WIS.Cultivation.Martial;
+    const boost = (current,tier,value,base=1) => M?.huntianValue?.(current,tier,value,base) ?? value;
+    const descriptors = [
       { id: "gym", name: "跑步", group: "强化", target: "joules", layer: "regionMultiplier", dynamic: true, dynamicResources: ["power","martialQi","martialBody"], value: (current) => WIS.Power.ScaleLogic.gymMultiplier(current) },
       { id: "exercise", name: "运动", group: "强化", target: "joules", layer: "regionMultiplier", dynamic: true, dynamicResources: ["joules","martialBody"], value: (current) => WIS.Power.ScaleLogic.exerciseMultiplier(current) },
       { id: "water", name: "击水", group: "强化", target: "joules", layer: "regionMultiplier", dynamic: true, value: (current) => current.waterPurchased ? WIS.Power.ScaleLogic.waterPotentialJMultiplier(current) : 1 },
@@ -48,16 +63,16 @@
       { id: "naturalStrength", name: "天生神力", group: "量级论", target: "power", layer: "regionMultiplier", dynamic: true, dynamicResources: ["joules"], value: (current) => current.naturalStrengthPurchased ? WIS.Power.ScaleLogic.naturalStrengthPotentialMultiplier(current) : 1 },
       { id: "ghostBackPower", name: "鬼背", group: "量级论", target: "power", layer: "regionMultiplier", dynamic: true, dynamicResources: ["martialHeart"], value: current => WIS.Power.ScaleLogic.ghostBackPowerMultiplier(current) },
       { id: "bulletTime", name: "子弹时间", group: "量级论", target: "power", layer: "regionMultiplier", value: state.bulletTimePurchased ? 1.5 : 1 },
-      { id: "superpower", name: "异能", group: "量级论", target: "power", layer: "regionExponent", value: state.superpowerPurchased ? (state.superpowerEvolutionPurchased ? 1.06 : 1.05) : 1 },
+      { id: "superpower", name: "异能", group: "量级论", target: "power", layer: "regionExponent", value: current => WIS.Power.ScaleLogic.superpowerExponent(current) },
       { id: "invulnerable", name: "金刚不坏", group: "量级论", target: "fitness", layer: "sourceExponent", value: state.invulnerablePurchased ? 1.15 : 1 },
       { id: "highSpeedMetabolism", name: "高速代谢", group: "量级论", target: "training", layer: "sourceMultiplier", value: state.highSpeedMetabolismPurchased ? 1.75 : 1 },
       { id: "superLollipop", name: "超级棒棒糖", group: "宝物", target: "training", layer: "sourceMultiplier", celestialFiveDecline: true, value: WIS.Power.ScaleLogic.superLollipopTrainingMultiplier() },
-      { id: "focusRatio", name: "集中比例", group: "量级论", target: "focus", layer: "sourceMultiplier", value: 0.02 + (state.mentalPowerPurchased ? 0.01 : 0) + state.mindDivisionLevel * 0.005 },
+      { id: "focusRatio", name: "集中比例", group: "量级论", target: "focus", layer: "sourceMultiplier", value: current => boost(current,1,0.02,0) + (current.mentalPowerPurchased ? boost(current,2,0.01,0) : 0) + boost(current,6,current.mindDivisionLevel * 0.005,0) },
       { id: "intuition", name: "直感", group: "量级论", target: "focus", layer: "sourceMultiplier", dynamic: true, dynamicResources: ["power"], value: (current) => current.intuitionPurchased ? WIS.Power.ScaleLogic.intuitionPotentialFocusMultiplier(current) : 1 },
       { id: "dynamicFocus", name: "动态专注", group: "量级论", target: "focus", layer: "sourceMultiplier", value: state.dynamicFocusPurchased ? 1.5 : 1 },
       { id: "subtle", name: "入微", group: "量级论", target: "focus", layer: "sourceExponent", value: state.subtlePurchased ? 1.05 : 1 },
       { id: "rockStrike", name: "岩击", group: "量级论", target: "rock", layer: "sourceMultiplier", value: state.rockStrikePurchased ? 2 : 1 },
-      { id: "mountainCollapse", name: "崩山/裂地", group: "量级论", target: "rock", layer: "sourceExponent", value: state.mountainCollapsePurchased ? (state.earthSplitPurchased ? 1.1 + 0.02 * Math.log10(1 + (state.unlockedAchievements?.scale7 ? Math.floor(state.rockLevel * 1.2) : state.rockLevel) / 10) : 1.1) : 1 },
+      { id: "mountainCollapse", name: "崩山/裂地", group: "量级论", target: "rock", layer: "sourceExponent", value: current => current.mountainCollapsePurchased ? (boost(current,5,1.1) + (current.earthSplitPurchased ? boost(current,6,0.02 * Math.log10(1 + (current.unlockedAchievements?.scale7 ? Math.floor(current.rockLevel * 1.2) : current.rockLevel) / 10),0) : 0)) : 1 },
       { id: "trueCity", name: "真爆城", group: "成就", target: "rock", layer: "sourceExponent", value: state.unlockedAchievements?.trueScale6 ? 1.06 : 1 },
       { id: "mentalDomain", name: "精神领域", group: "量级论", target: "ghostBrain", layer: "sourceMultiplier", value: state.mentalDomainPurchased ? 5 : 1 },
       { id: "skySplit", name: "裂天", group: "量级论", target: "ghostBrain", layer: "sourceMultiplier", dynamic: true, dynamicResources: ["power"], value: (current) => current.skySplitPurchased ? WIS.Power.ScaleLogic.skySplitPotentialMultiplier(current) : 1 },
@@ -95,6 +110,25 @@
       ,{ id: "scaleUnification", name: "尺度统一", group: "宇宙结构", target: "googolPenalty", layer: "strengthMultiplier", value: state.scaleUnificationPurchased ? 0.85 : 1 }
       ,{ id: "spacetimeFramework", name: "时空骨架", group: "宇宙结构", target: "power", layer: "regionExponent", value: state.spacetimeFrameworkPurchased ? 1.03 : 1 }
     ];
+    if (!M?.huntianFactor || !state.cultivation?.systems?.martial || !M.active(state)) return descriptors;
+    const forms = WIS.Cultivation.MartialConfig.huntianForms;
+    if (!forms.some(([id]) => M.level(state,id))) return descriptors;
+    for (const effect of descriptors) {
+      const tier = enhancementTiers[effect.id];
+      if (tier && M.level(state,forms[Math.min(tier,10)-1][0])) {
+        const original = effect.value;
+        const additive = effect.layer === "sourceAdditive";
+        effect.value = current => {
+          const value = typeof original === "function" ? original(current) : original;
+          const result = M.huntianValue(current,tier,value,additive ? 0 : 1);
+          return additive ? Math.floor(result) : result;
+        };
+        effect.dynamicResources = [...new Set([...(effect.dynamicResources || []),"martialQi"])];
+      } else if (["gym","exercise","focusRatio","superpower","mountainCollapse"].includes(effect.id)) {
+        effect.dynamicResources = [...new Set([...(effect.dynamicResources || []),"martialQi"])];
+      }
+    }
+    return descriptors;
   }
 
   WIS.Core.Effects.register("scale", effects, { highestPowerEffects: ["water"] });

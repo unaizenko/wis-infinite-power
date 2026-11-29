@@ -41,7 +41,9 @@ test('martial conversion finds an affordable gain on a coarse exponent grid',()=
     const before=JSON.stringify(W.Core.State.toSerializable(s)),prior=Q.readExact('cultivation.martial.qi',s);
     const quote=M.preview(s,'qi');
     assert(quote.allowed);
-    assert.equal(String(quote.gain),row.gain);
+    const expected=W.Core.Runtime.withEvaluationState(s,()=>W.Core.Penalties.applyGoogolPenalty('qi',prior,A.from(row.gain),s));
+    assert.equal(A.compare(quote.gainQuantity,expected),0);
+    assert(A.compare(expected,0)>0 && A.compare(expected,row.gain)<0);
     assert.equal(JSON.stringify(W.Core.State.toSerializable(s)),before);
     assert(M.convert(s,'qi'));
     assert.equal(A.compare(Q.readExact('core.joules',s),0),0);

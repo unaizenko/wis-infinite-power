@@ -414,7 +414,7 @@
     const qn=native(q),sn=native(strength),alpha=native(B.log10(highScaleBase));
     const thresholdValue=B.BN(threshold),thresholdLog=thresholdValue.layer===1?thresholdValue.mag:NaN;
     if(typeof contextCurrent!=='function'||!contextCurrent()||!Number.isFinite(seconds)||!(seconds>0)||
-       !B.isFiniteBN(start)||B.lt(start,0)||!B.isFiniteBN(raw)||raw.layer<2||!(raw.mag>=20)||
+       !B.isFiniteBN(start)||B.lt(start,0)||!B.isFiniteBN(raw)||raw.layer<2||(raw.layer===2&&raw.mag<20)||
        !B.gt(raw,start)||!(qn>0&&qn<1)||!(sn>0)||!Number.isFinite(sn)||
        !(alpha>=0&&alpha<=.1)||!(thresholdLog>0&&thresholdLog<=1000))return null;
     // 60 fractional decimal places plus exact BigInt integer columns. Conversion

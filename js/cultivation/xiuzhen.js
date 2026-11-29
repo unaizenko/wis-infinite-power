@@ -74,10 +74,15 @@
   function statisticsScaleName(state, lifetime = true) {
     const n = get(state), level = lifetime ? lifetimeRealmLevel(n) : rank(n.realm);
     if (level >= tenthRealm) return "无限盒子";
-    if (!lifetime) return null;
+    if (!lifetime) {
+      if (WIS.Meta.HighMultiverse.active(state)) return '高阶多元';
+      if (level >= 11) return '多元宇宙';
+      return level >= 7 || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state) ? '单体宇宙' : null;
+    }
     const high = WIS.Meta.HighMultiverse.get(state);
     if (high.order !== '0' || (high.highest?.order ?? '0') !== '0') return '高阶多元';
-    return level >= 11 ? '多元宇宙' : level >= 7 ? '单体宇宙' : null;
+    if (level >= 11) return '多元宇宙';
+    return level >= 7 || state.meta.achievements?.universe || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state) ? '单体宇宙' : null;
   }
   function statisticsRealmName(state, lifetime = false) {
     const n = get(state), level = lifetime ? lifetimeRealmLevel(n) : rank(n.realm);
@@ -154,7 +159,7 @@
   const unlocked = state => (state.challengeCompletions?.mortalTransformation || 0) > 0;
   // Existing Xiuzhen progress remains accessible when loading a pre-achievement save.
   const available = state => state.unlockedAchievements?.qiPathComplete === true || unlocked(state) || get(state).highestRealm > 0;
-  const active = state => state.cultivation.active === "immortal";
+  const active = state => WIS.Core.Registries.isCultivationActive(state,"immortal");
   const qiPathSealed = state => state.activeChallenge === "mortalTransformation";
   const sealed = state => ["mortalTransformation", "qiRefiningHundredThousandYears"].includes(state.activeChallenge);
   const yinYang = state => state.activeChallenge === "yinVoidYangReal";
@@ -347,7 +352,7 @@
   const compressUniverseRate = rate => B.mul(10,ln1p(ln1p(B.div(rate,10))));
   const universeStockDecay = stock => powerOnePlusRatio(stock,1000,.5);
   const universeGainMultiplier = state => B.mul(B.mul(abilityMultiplier(state,"innerWorld"),abilityMultiplier(state,"zunYang")),abilityMultiplier(state,"virtualOrigin"));
-  const finalUniverseRate = (rate,stock,multiplier=B.ONE) => WIS.Core.StableProductQuotient.evaluate([compressUniverseRate(rate),multiplier],[universeStockDecay(stock)]);
+  const stockAdjustedRate = (base,stock,multiplier=B.ONE) => WIS.Core.StableProductQuotient.evaluate([base,multiplier],[universeStockDecay(stock)]);
   const highMultiverseRawRate = state => fifthStepActive(state)
     ? compressUniverseRate(powerRatio(fullAmount(state,"nieForce"),"1e12",.25)) : B.ZERO;
   const daoWuYaExponent = state => fourthStepActive(state) && has(state,"daoWuYa")
@@ -363,13 +368,16 @@
     nieForce = B.mul(powerRatio(fullAmount(state,"yuanForce"),"1e16",.25),
       B.mul(abilityMultiplier(state,"spiritualGod"),abilityMultiplier(state,"mergeHeaven")));
     nieForce = B.mul(nieForce,B.mul(abilityMultiplier(state,"eternalMultiverse"),abilityMultiplier(state,"tierNie")));
-    // The three universe abilities multiply after compression in rates().
-    if (has(state,"emptyGate")) universeCoefficient = B.div(powerRatio(fullAmount(state,"nieForce"),"1e4",.25),300);
+    if (has(state,"emptyGate")) {
+      const logStock = log1p10(fullAmount(state,"nieForce"));
+      // Fitted before the existing ability multipliers and stock decay. Targets use N=1e6.
+      universeCoefficient = B.mul(.001922018,WIS.Core.Formulas.smoothPowerSoftcap(logStock,47.061424,3.926173,.932658619,8));
+    }
     nieForce = applyDaoWuYa(state, B.mul(nieForce, immortalAchievementMultiplier(state)));
     if (has(state, "huangTian") && B.gt(nieForce, 1)) nieForce = B.pow(nieForce, abilityMultiplier(state, "huangTian"));
     return { nieForce, universeCoefficient, multiverseCoefficient:multiverseRate(state) };
   }
-  function originProgressGain(state) { return B.mul(B.mul("1e-5",abilityMultiplier(state,"originBody")),abilityMultiplier(state,"kongNieZhang")); }
+  function originProgressGain(state) { return WIS.Core.Penalties.cultivationGain(state,B.mul(B.mul("1e-5",abilityMultiplier(state,"originBody")),abilityMultiplier(state,"kongNieZhang"))); }
   function awardOrigin(state, gains) {
     if (!has(state,"virtualOrigin") || !B.gt(gains?.nieForce ?? 0,0)) return;
     WIS.Meta.TreasureProgress.advanceFixed(state,"originImprint",gains.nieForce,
@@ -377,7 +385,7 @@
   }
   function captureSheng(state) {
     if (!has(state,"kongXuanSheng")) return {rate:B.ZERO,keys:[]};
-    const A=WIS.Core.Amount,full=A?.enabled()?WIS.Meta.Treasures.quantity(state,'originImprint'):null,rate=full?A.project(full):B.BN(WIS.Meta.Treasures.count(state,'originImprint'));
+    const A=WIS.Core.Amount,full=A?.enabled()?WIS.Core.Penalties.cultivationGain(state,WIS.Meta.Treasures.quantity(state,'originImprint')):null,rate=full?A.project(full):WIS.Core.Penalties.cultivationGain(state,B.BN(WIS.Meta.Treasures.count(state,'originImprint')));
     return {rate,...(full?{quantityRate:full}:{}),keys:B.gt(rate,0) ? WIS.Core.Runtime.withState(state,()=>shengKeys.filter(key => WIS.Meta.TreasureProgress.qualification(state,key) === null)) : []};
   }
   function awardSheng(state, seconds, frozen = captureSheng(state)) {
@@ -449,21 +457,25 @@
   function rates(state) {
     const raw = rawRates(state),A=WIS.Core.Amount,penalized=key=>A?.enabled()?A.project(WIS.Core.Penalties.applyGoogolPenalty(key,fullAmount(state,key),A.from(raw[key]),state)):WIS.Core.Penalties.applyGoogolPenalty(key,amount(state,key),raw[key],state);
     const achievements = WIS.Meta.Achievements, boxExponent = achievements.infiniteBoxExponent(state);
-    const universe = finalUniverseRate(raw.universeCoefficient,fullAmount(state,"universeCoefficient"),universeGainMultiplier(state));
-    const multiverse = finalUniverseRate(raw.multiverseCoefficient,fullAmount(state,"multiverseCoefficient"));
-    return {
+    const universe = stockAdjustedRate(raw.universeCoefficient,fullAmount(state,"universeCoefficient"),universeGainMultiplier(state));
+    const multiverse = stockAdjustedRate(compressUniverseRate(raw.multiverseCoefficient),fullAmount(state,"multiverseCoefficient"));
+    const result = {
       xianForce:penalized('xianForce'),yuanForce:penalized('yuanForce'),
       nieForce:raw.nieForce,
       universeCoefficient:achievements.applyInfiniteBoxReward(universe, boxExponent),
       multiverseCoefficient:achievements.applyInfiniteBoxReward(multiverse, boxExponent),
       infiniteBoxCoefficient:raw.infiniteBoxCoefficient
     };
+    const exponent = WIS.Core.Penalties.cultivationGainExponent(state);
+    if (exponent === 1) return result;
+    for (const key of resourceKeys) result[key] = WIS.Core.Penalties.applyCultivationGain(result[key], exponent);
+    return result;
   }
   function intervalSupport(){return WIS.Simulation.LegacySettlementCheckpoints.retired();}
   function discreteYuanModel(){return WIS.Simulation.LegacySettlementCheckpoints.retired();}
   function plan(state, seconds) {
     if (!Number.isFinite(seconds) || seconds < 0) throw Error("修真道结算时长无效");
-    const r = rates(state),factor=WIS.Simulation.Compensation.factor();
+    const r = WIS.Meta.UniverseCoefficients.rates(state),factor=WIS.Simulation.Compensation.factor();
     if(WIS.Core.Amount?.enabled()){
       const A=WIS.Core.Amount,duration=A.scale(seconds,factor),quantities=Object.fromEntries(resourceKeys.map(k=>[k,A.multiply(r[k],duration)]));
       return {...Object.fromEntries(resourceKeys.map(k=>[k,A.project(quantities[k])])),quantities};

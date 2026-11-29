@@ -133,11 +133,15 @@
             B.add(I.goldenNatureImmortalPowerExponentBonus(), I.greatLuoManaExponentBonus()));
           time(); exponent("道无涯", WIS.Cultivation.Xiuzhen.daoWuYaExponent(state)); googol();
         } else {
-          // N is the uncompressed base; its ability multipliers apply below.
           if (["universeCoefficient","multiverseCoefficient"].includes(resource)) {
-            note("双重对数压缩：10×ln[1+ln(1+基础产出/10)]");
-            if (resource==="universeCoefficient") add("能力倍率（压缩后）", "multiply", WIS.Cultivation.Xiuzhen.universeGainMultiplier(state));
-            add("库存衰减", "multiply", WIS.Cultivation.Xiuzhen.universeStockMultiplier(state,resource));
+            const martial = resource === "universeCoefficient" && WIS.Core.Registries.isCultivationActive(state,"martial");
+            if (resource === "multiverseCoefficient") note("双重对数压缩：10×ln[1+ln(1+基础产出/10)]");
+            if (martial) note("五境合一按气、体、心、神魂的库存计算基础产出");
+            if (!martial || WIS.Core.Registries.isCultivationActive(state,"immortal")) {
+              if (resource === "universeCoefficient") add("修真能力倍率", "multiply", WIS.Cultivation.Xiuzhen.universeGainMultiplier(state));
+              add("库存衰减", "multiply", WIS.Cultivation.Xiuzhen.universeStockMultiplier(state,resource));
+            }
+            if (B.gt(WIS.Meta.Achievements.infiniteBoxExponent(state),1)) note("无限盒子进一步提高最终收益");
           } else googol();
           if (!steps.length) add("来源层之后无额外乘区", "multiply", 1);
         }
@@ -190,7 +194,13 @@
           case "multiverseCoefficient": {
             resource = id;
             const X = WIS.Cultivation.Xiuzhen;
-            raw = X.rawRates(state)[id]; final = X.rates(state)[id];
+            if (id === "universeCoefficient" && WIS.Core.Registries.isCultivationActive(state,"martial")) {
+              const immortalRaw = WIS.Core.Registries.isCultivationActive(state,"immortal") ? X.rawRates(state)[id] : B.ZERO;
+              raw = B.add(immortalRaw,WIS.Cultivation.Martial.fiveRealmsBaseRate(state));
+              final = WIS.Meta.UniverseCoefficients.rates(state)[id];
+            } else {
+              raw = X.rawRates(state)[id]; final = X.rates(state)[id];
+            }
             break;
           }
           default: {

@@ -268,13 +268,18 @@
   const powerQuantity=state=>WIS.Core.Resources.readExact('core.power',state);
   function baseYQuantityRate(power){const A=WIS.Core.Amount,p=A.from(power);return A.compare(p,1)<=0?A.from(0):A.divide(WIS.Core.AmountFormulas.log10(p),'1e8');}
   function baseQuantityRate(state,n,i){const A=WIS.Core.Amount;return !n.unlocked?A.from(0):i===0?n.ySample?.remaining>1e-10?A.field(n.ySample,'rate'):A.add(baseYQuantityRate(powerQuantity(state)),n.fractalLevel>=1?1:0):A.from(n.fractalLevel>=i+1?1:0);}
-  function quantityRates(state){const A=WIS.Core.Amount,n=get(state);return SYMBOLS.map((_,i)=>baseQuantityRate(state,n,i)).map((rate,i)=>A.multiply(rate,I.fractalGainMultiplier(state,i)));}
+  const cultivationGain = (state, value) => WIS.Core.Penalties.cultivationGain(state, value);
+  function fractalRate(state, rate, order) {
+    const A = WIS.Core.Amount, multiplier = I.fractalGainMultiplier(state, order);
+    return cultivationGain(state, A?.isAmount(rate) ? A.multiply(rate, multiplier) : B.mul(rate, multiplier));
+  }
+  function quantityRates(state){const A=WIS.Core.Amount,n=get(state);return SYMBOLS.map((_,i)=>baseQuantityRate(state,n,i)).map((rate,i)=>fractalRate(state,rate,i));}
   function sampledYQuantityGain(n,state,seconds,options={}){
     const A=WIS.Core.Amount;let remaining=seconds,offset=0,gain=A.from(0),sample=n.ySample?{...n.ySample}:null;
     const makeSample=(duration,power)=>{const base=baseYQuantityRate(power);return {remaining:duration,...A.fieldParts(base,'baseRate'),...A.fieldParts(A.add(base,n.fractalLevel>=1?1:0),'rate')};};
     while(remaining>1e-10){if(!sample||sample.remaining<=1e-10){const fraction=sample?0:Math.max(0,n.elapsedSeconds-Math.floor(n.elapsedSeconds));sample=makeSample(fraction>1e-10?1-fraction:1,options.powerAt?options.powerAt(offset):powerQuantity(state));}
-      const dt=Math.min(remaining,sample.remaining);gain=A.add(gain,A.scale(A.field(sample,'rate'),dt));remaining=Math.max(0,Number((remaining-dt).toPrecision(14)));offset+=dt;sample.remaining=Math.max(0,Number((sample.remaining-dt).toPrecision(14)));
-      if(sample.remaining<=1e-10&&remaining>=1&&!options.powerAt){const whole=Math.floor(remaining);sample=makeSample(0,powerQuantity(state));gain=A.add(gain,A.scale(A.field(sample,'rate'),whole));offset+=whole;remaining-=whole;}
+      const dt=Math.min(remaining,sample.remaining);gain=A.add(gain,A.scale(options.sampleRate?options.sampleRate(A.field(sample,'rate')):A.field(sample,'rate'),dt));remaining=Math.max(0,Number((remaining-dt).toPrecision(14)));offset+=dt;sample.remaining=Math.max(0,Number((sample.remaining-dt).toPrecision(14)));
+      if(sample.remaining<=1e-10&&remaining>=1&&!options.powerAt){const whole=Math.floor(remaining);sample=makeSample(0,powerQuantity(state));gain=A.add(gain,A.scale(options.sampleRate?options.sampleRate(A.field(sample,'rate')):A.field(sample,'rate'),whole));offset+=whole;remaining-=whole;}
     }
     if(sample&&sample.remaining<1e-10)sample.remaining=0;n.ySample=sample;return gain;
   }
@@ -294,18 +299,25 @@
           baseRate:baseYRate(power),rate:B.add(baseYRate(power),n.fractalLevel>=1?1:0)};
       }
       const dt=Math.min(remaining,sample.remaining);
-      gain=B.add(gain,B.mul(sample.rate,dt));
+      gain=B.add(gain,B.mul(options.sampleRate?options.sampleRate(sample.rate):sample.rate,dt));
       remaining=Math.max(0,Number((remaining-dt).toPrecision(14)));
       offset+=dt;sample.remaining=Math.max(0,Number((sample.remaining-dt).toPrecision(14)));
       // Long fixed-source spans with no power trajectory need no per-second loop.
       if(sample.remaining<=1e-10&&remaining>=1&&!options.powerAt){
         const whole=Math.floor(remaining),baseRate=baseYRate(state.power);
         sample={remaining:0,baseRate,rate:B.add(baseRate,n.fractalLevel>=1?1:0)};
-        gain=B.add(gain,B.mul(sample.rate,whole));offset+=whole;remaining-=whole;
+        gain=B.add(gain,B.mul(options.sampleRate?options.sampleRate(sample.rate):sample.rate,whole));offset+=whole;remaining-=whole;
       }
     }
     if(sample&&sample.remaining<1e-10)sample.remaining=0;
     n.ySample=sample;return gain;
+  }
+  function settledYGain(owner,state,seconds,options) {
+    if (WIS.Core.Penalties.cultivationGainExponent(state) !== 1) {
+      return sampledYGain(owner,state,seconds,{...options,sampleRate:rate=>fractalRate(state,rate,0)});
+    }
+    const gain=sampledYGain(owner,state,seconds,options), multiplier=I.fractalGainMultiplier(state,0);
+    return WIS.Core.Amount?.isAmount(gain)?WIS.Core.Amount.multiply(gain,multiplier):B.mul(gain,multiplier);
   }
   function currentBaseYRate(state) {
     const sample=get(state).ySample;
@@ -319,7 +331,7 @@
   function rates(state) {
     if(WIS.Core.Amount?.enabled())return quantityRates(state).map(WIS.Core.Amount.project);
     const n = get(state);
-    return SYMBOLS.map((_, i) => baseRate(state,n,i)).map((rate,i)=>B.mul(rate,I.fractalGainMultiplier(state,i)));
+    return SYMBOLS.map((_, i) => baseRate(state,n,i)).map((rate,i)=>fractalRate(state,rate,i));
   }
   function canPurchase(state, level) {
     if (!Number.isInteger(level) || level < 1 || level > 5 || !isUnlocked(state)) return false;
@@ -394,10 +406,10 @@
     const base=B.mul(rule.cost, B.pow(rule.growth, level));
     return rule.growthStep ? B.mul(base,B.pow(rule.growthStep,B.div(B.mul(level,B.sub(level,1)),2))) : base;
   };
-  const treeConstructionRate = state => B.mul(B.mul(B.div(rankSchema()?rankProjection(get(state).gIndex):get(state).gIndex, 64), treeEffect(state, "node")), I.treeGainMultiplier(state));
+  const treeConstructionRate = state => cultivationGain(state,B.mul(B.mul(B.div(rankSchema()?rankProjection(get(state).gIndex):get(state).gIndex, 64), treeEffect(state, "node")), I.treeGainMultiplier(state)));
   const treeConstructionGain = (state, seconds) => B.mul(treeConstructionRate(state), seconds);
   const rankQuantity=value=>WIS.Core.Amount.fromParts(0,WIS.Core.Rank.difference(value,0));
-  function treeConstructionQuantityRate(state){const A=WIS.Core.Amount;return A.multiply(A.multiply(A.divide(rankQuantity(get(state).gIndex),64),treeEffect(state,'node')),I.treeGainMultiplier(state));}
+  function treeConstructionQuantityRate(state){const A=WIS.Core.Amount;return cultivationGain(state,A.multiply(A.multiply(A.divide(rankQuantity(get(state).gIndex),64),treeEffect(state,'node')),I.treeGainMultiplier(state)));}
   function treeConstructionQuantityGain(state,duration){const A=WIS.Core.Amount,Q=WIS.Core.RankBudget.Q;
     if(typeof duration==='number'||typeof duration==='string'||B.isDecimal(duration)||A.isAmount(duration))return A.multiply(treeConstructionQuantityRate(state),A.from(duration));
     const value=Q.multiply(WIS.Core.AmountLedger.toQ(A.words(treeConstructionQuantityRate(state))),duration);
@@ -694,7 +706,7 @@
     n.gIndex=next;writeGProgress(n,remainder);
   }
   function advanceLargeG(n,seconds,q,state,options){
-    const qRate=I.fractalGainMultiplier(state,4),work=options.fixedSources?B.mul(seconds,B.mul(BASE_SUPER_SPEED,fractalMultiplier(q,n.beyondFractal))):B.eq(qRate,1)?exposure(q,seconds,n.beyondFractal):B.div(exposure(q,B.mul(seconds,qRate),n.beyondFractal),qRate);
+    const qRate=cultivationGain(state,I.fractalGainMultiplier(state,4)),work=options.fixedSources?B.mul(seconds,B.mul(BASE_SUPER_SPEED,fractalMultiplier(q,n.beyondFractal))):B.eq(qRate,1)?exposure(q,seconds,n.beyondFractal):B.div(exposure(q,B.mul(seconds,qRate),n.beyondFractal),qRate);
     if(!B.isFiniteBN(work))throw Error('无限超分形时间无法表示');
     settleLargeG(n,state,B.mul(B.mul(work,I.gSpeedMultiplier(state)),milestoneMultiplier(n.gIndex)));return 0;
   }
@@ -729,7 +741,7 @@
       progress=L.subtract(progress,[levels*100]);n.gIndex+=levels;
     }
     const firstIndex=n.gIndex,initialK=milestoneMultiplier(n.gIndex);
-    const qRate=modified?I.fractalGainMultiplier(state,4):B.ONE,speed=modified?I.gSpeedMultiplier(state):B.ONE;
+    const qRate=modified?cultivationGain(state,I.fractalGainMultiplier(state,4)):B.ONE,speed=modified?I.gSpeedMultiplier(state):B.ONE;
     const work=options.fixedSources?B.mul(seconds,B.mul(BASE_SUPER_SPEED,fractalMultiplier(q,n.beyondFractal))):
       B.eq(qRate,1)?exposure(q,seconds,n.beyondFractal):B.div(exposure(q,B.mul(seconds,qRate),n.beyondFractal),qRate);
     if(!B.isFiniteBN(work))throw Error('超分形时间无法表示');
@@ -788,7 +800,7 @@
     if(!progress.isFinite()||progress.lt(0))throw Error('超分形进度无法表示，未提交');
     n.superProgress=progress;n.superResidual=[];return crossings;
   }
-  function gModifiersActive(state) { return I.has(state,'D1-1') || I.has(state,'D2-1') || I.has(state,'D4') || I.has(state,'D6') || I.rewardUnlocked(state,'trueG1') || I.rewardUnlocked(state,'trueGraham') || ['trueG1','trueGraham'].includes(state.activeChallenge); }
+  function gModifiersActive(state) { return WIS.Core.Penalties.cultivationGainExponent(state)!==1 || I.has(state,'D1-1') || I.has(state,'D2-1') || I.has(state,'D4') || I.has(state,'D6') || I.rewardUnlocked(state,'trueG1') || I.rewardUnlocked(state,'trueGraham') || ['trueG1','trueGraham'].includes(state.activeChallenge); }
   function drainStages(iterator){let step=iterator.next();while(!step.done)step=iterator.next(typeof step.value==='function'?step.value():undefined);return step.value;}
   function* advanceStages(state,seconds,options,n,atomic=fn=>fn()) {
       const q = WIS.Core.Amount?.enabled()?quantity(state,4):amount(state,4);
@@ -841,7 +853,7 @@
         const fullRates=yield ()=>quantityRates(state);
         const sampled=yield ()=>{
           const current=get(state),sampleOwner={...current,ySample:current.ySample?{...current.ySample}:null};
-          const gain=options.offlineSnapshot?A.scale(fullRates[0],seconds):A.multiply(sampledYGain(sampleOwner,state,seconds,options),I.fractalGainMultiplier(state,0));
+          const gain=options.offlineSnapshot?A.scale(fullRates[0],seconds):settledYGain(sampleOwner,state,seconds,options);
           return {gain,ySample:options.offlineSnapshot?null:sampleOwner.ySample};
         };
         const resources=[];
@@ -852,8 +864,8 @@
       }
       return yield ()=>atomic(()=>{n=get(state);
         const currentRates=startingRates||rates(state);
-        if(options.endPower!==undefined)currentRates[0]=B.mul(B.add(baseYRate(options.endPower),n.fractalLevel>=1?1:0),I.fractalGainMultiplier(state,0));
-        const yGain=options.offlineSnapshot?B.mul(currentRates[0],seconds):B.mul(sampledYGain(n,state,seconds,options),I.fractalGainMultiplier(state,0));
+        if(options.endPower!==undefined)currentRates[0]=fractalRate(state,B.add(baseYRate(options.endPower),n.fractalLevel>=1?1:0),0);
+        const yGain=options.offlineSnapshot?B.mul(currentRates[0],seconds):settledYGain(n,state,seconds,options);
         if(options.offlineSnapshot)n.ySample=null;
         for(let i=0;i<5;i++)credit(n.resources[i],i===0?yGain:B.mul(currentRates[i],seconds));
         n.elapsedSeconds+=seconds;return {milestoneCrossings};
@@ -869,7 +881,7 @@
     const unlimited=cap===null;if(unlimited&&(!safeRank(n.gIndex)||n.gIndex===SAFE_RANK))return advanceLargeG(n,seconds,q,state,options);cap=cap??SAFE_RANK;
     if(n.superResidual?.length)return advanceGrahamLedger(n,seconds,q,state,options,unlimited?null:cap);
     if(!n.gIndex)return 0;
-    const old=n.gIndex, qRate=I.fractalGainMultiplier(state,4), speed=I.gSpeedMultiplier(state);
+    const old=n.gIndex, qRate=cultivationGain(state,I.fractalGainMultiplier(state,4)), speed=I.gSpeedMultiplier(state);
     const work=options.fixedSources?B.mul(seconds,B.mul(BASE_SUPER_SPEED,fractalMultiplier(q,n.beyondFractal))):
       B.eq(qRate,1)?exposure(q,seconds,n.beyondFractal):B.div(exposure(q,B.mul(seconds,qRate),n.beyondFractal),qRate);
     if(!B.isFiniteBN(work))throw Error('无限超分形时间无法表示');
@@ -1229,8 +1241,8 @@
         speed:B.mul(I.gSpeedMultiplier(state),B.mul(BASE_SUPER_SPEED,B.mul(milestoneMultiplier(n.gIndex),fractalMultiplier(q,n.beyondFractal))))};
     }
     const order=Math.max(0,n.fractalLevel-1),A=WIS.Core.Amount;
-    const rate=A?.enabled()?A.project(A.multiply(baseQuantityRate(state,n,order),I.fractalGainMultiplier(state,order)))
-      :B.mul(baseRate(state,n,order),I.fractalGainMultiplier(state,order));
+    const rate=A?.enabled()?A.project(fractalRate(state,baseQuantityRate(state,n,order),order))
+      :fractalRate(state,baseRate(state,n,order),order);
     return {phase:'ordinary',dominantOrder:order,symbol:SYMBOLS[order],amount:amount(state,order),rate};
   }
   function view(state) {

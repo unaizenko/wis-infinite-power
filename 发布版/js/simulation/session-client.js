@@ -34,7 +34,7 @@
    if(nextDisplayKey===null||nextDisplayKey!==displayKey){displayKey=nextDisplayKey;displayOwner={};}
    // Snapshot allocation is not a new preview lifecycle. Owner epochs and discrete
    // commits are; old checkpoints without a version conservatively retire work.
-   const s=engine.snapshot.domain,key=typeof engine.presentationVersion==='string'?JSON.stringify([frame.slot,frame.epoch,engine.presentationVersion,s.powerSystem.active,s.cultivation.active,s.activeChallenge]):null;
+   const s=engine.snapshot.domain,key=typeof engine.presentationVersion==='string'?JSON.stringify([frame.slot,frame.epoch,engine.presentationVersion,s.powerSystem.active,s.cultivation.active,s.cultivation.additional,s.activeChallenge]):null;
    if(key===null||key!==previewKey){previewKey=key;previewOwner={};}
    install(engine.snapshot,engine.tick,engine.rates,previewOwner);if(!mirrorError)W.Core.Save.confirmExternal();
    for(const listener of subscribers)try{listener(engine.status);}catch(e){W.Core.Save.diagnose('session-status',e);}

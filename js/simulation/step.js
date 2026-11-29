@@ -421,7 +421,7 @@
           : seconds;
         const state = getState();
         const activePowerSystem = WIS.Core.Registries.getActivePower(state);
-        const activeCultivationSystem = WIS.Core.Registries.getActiveCultivation(state);
+        const activeCultivationSystem = WIS.Core.Registries.getSettlementCultivation(state);
         const sourceKey = options.sourceKey ?? JSON.stringify(WIS.Core.State.toSerializable(state),
           (key, value) => key === "lastUpdateAt" ? undefined : value);
         const resumable = options.continuation;
@@ -603,7 +603,7 @@
         if(!B.parseFinite(r.gainedPearls)||B.lt(r.gainedPearls,0)||!r.resourceGains||fixedKeys().some(key=>!Object.prototype.hasOwnProperty.call(r.resourceGains,key)||!B.parseFinite(r.resourceGains[key])))throw transferError('candidate gains');
         if(!packet.rates||typeof packet.rates!=='object'||Array.isArray(packet.rates)||!Array.isArray(packet.transient)||packet.transient.length!==2)throw transferError('candidate presentation');
         for(const value of Object.values(packet.rates))if(!B.parseFinite(value))throw transferError('candidate rate');
-        const expectedTransient=[WIS.Core.Registries.getActivePower(candidate)?.snapshotTreasureTransient?.(),WIS.Core.Registries.getActiveCultivation(candidate)?.snapshotTreasureTransient?.()];
+        const expectedTransient=[WIS.Core.Registries.getActivePower(candidate)?.snapshotTreasureTransient?.(),WIS.Core.Registries.getSettlementCultivation(candidate)?.snapshotTreasureTransient?.()];
         for(let i=0;i<2;i++){
           const row=packet.transient[i],expected=expectedTransient[i];
           if(expected==null){if(row!==null)throw transferError('unexpected candidate transient');continue;}
@@ -617,7 +617,7 @@
         const original=getState(),roots=['core','powerSystem','cultivation','meta'].map(k=>original[k]);
         const inputCurrent=WIS.Core.Amount?.enabled()?quantityInputCheck(original):(()=>{const key=onlineStateKey(original);return ()=>onlineStateKey(original)===key;})();
         const current=()=>getState()===original&&inputCurrent()&&roots.every((root,i)=>root===[original.core,original.powerSystem,original.cultivation,original.meta][i]);
-        const transient=[WIS.Core.Registries.getActivePower(original)?.snapshotTreasureTransient?.(),WIS.Core.Registries.getActiveCultivation(original)?.snapshotTreasureTransient?.()];
+        const transient=[WIS.Core.Registries.getActivePower(original)?.snapshotTreasureTransient?.(),WIS.Core.Registries.getSettlementCultivation(original)?.snapshotTreasureTransient?.()];
         const input=P.encode(transferInput(S.cloneForSimulation(original),seconds,timeSegment,WIS.tmp.tick,{...WIS.tmp.rates},transient));
         let request;
         const queueSpeed=timeSegment.queueClockSeconds>0&&timeSegment.queueSpeed>0?timeSegment.queueSpeed:0;
@@ -677,11 +677,11 @@
         if(!Number.isFinite(cadence)||cadence>simulationStepSeconds+epsilon)throw Error('在线自动化时钟无效，输入保留');
         const result={processedSeconds:0,resourceGains:Object.fromEntries(fixedKeys().map(k=>[k,ZERO])),operations:0,gainedPearls:ZERO,clockCommitted:true,compatibilitySubsteps:0};
         let rates={...WIS.tmp.rates},candidateTick=WIS.tmp.tick;
-        const transients=()=>[WIS.Core.Registries.getActivePower(candidate)?.snapshotTreasureTransient?.(),WIS.Core.Registries.getActiveCultivation(candidate)?.snapshotTreasureTransient?.()];
+        const transients=()=>[WIS.Core.Registries.getActivePower(candidate)?.snapshotTreasureTransient?.(),WIS.Core.Registries.getSettlementCultivation(candidate)?.snapshotTreasureTransient?.()];
         let transient=transients(),sliceDeadline=Infinity,activePreparation=null,activeCommit=null;
         const inputTick=candidateTick,inputRates={...rates},inputTransient=transient,inputSegment={...timeSegment};
         const exportInput=()=>transferInput(original,seconds,inputSegment,inputTick,inputRates,inputTransient);
-        function restoreTransient(values){WIS.Core.Registries.getActivePower(candidate)?.restoreTreasureTransient?.(values[0]);WIS.Core.Registries.getActiveCultivation(candidate)?.restoreTreasureTransient?.(values[1]);}
+        function restoreTransient(values){WIS.Core.Registries.getActivePower(candidate)?.restoreTreasureTransient?.(values[0]);WIS.Core.Registries.getSettlementCultivation(candidate)?.restoreTreasureTransient?.(values[1]);}
 
 
 
@@ -794,7 +794,7 @@
         Object.assign(state,{core:value.candidate.core,powerSystem:value.candidate.powerSystem,cultivation:value.candidate.cultivation,meta:value.candidate.meta});
         WIS.tmp.tick=value.candidateTick;Object.assign(WIS.tmp.rates,value.rates);
         WIS.Core.Registries.getActivePower(state)?.restoreTreasureTransient?.(value.transient[0]);
-        WIS.Core.Registries.getActiveCultivation(state)?.restoreTreasureTransient?.(value.transient[1]);
+        WIS.Core.Registries.getSettlementCultivation(state)?.restoreTreasureTransient?.(value.transient[1]);
         if(value.offlineSource)WIS.Simulation.FixedSegment.confirm({seconds:value.result.processedSeconds,options:{offline:true}},value.result,value.workMs);
         else {
           WIS.Simulation.FixedSegment.confirmOnlineSegment(value.result.processedSeconds,value.result,value.workMs);
@@ -851,7 +851,7 @@
         const rates = { ...WIS.tmp.rates }, previousTick = WIS.tmp.tick;
         const amounts = Object.fromEntries(fixedKeys().map(key => [key, WIS.Simulation.ResourceGroups.read(original,key)]));
         const power = WIS.Core.Registries.getActivePower(original);
-        const cultivation = WIS.Core.Registries.getActiveCultivation(original);
+        const cultivation = WIS.Core.Registries.getSettlementCultivation(original);
         const transient = [power?.snapshotTreasureTransient?.(), cultivation?.snapshotTreasureTransient?.()];
         const savedDeferred = deferredSaveRequested;
         const fixedConfirmed = WIS.Simulation.FixedSegment.confirmed();

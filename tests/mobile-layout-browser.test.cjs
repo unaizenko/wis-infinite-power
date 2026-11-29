@@ -41,7 +41,11 @@ for(const native of [false,true])test(`mobile layout and touch targets (${native
   const before=await h.page.evaluate(()=>JSON.stringify(WIS.Core.State.toSerializable(WIS.Game.getState())));
   await h.page.locator('[data-page="achievements"]').tap();assert(await h.page.locator('#achievements-page').isVisible());assert(Number(await h.page.locator('#achievement-total-count').textContent())>0);
   await h.page.locator('[data-page="statistics"]').click();assert(await h.page.locator('#statistics-page').isVisible());await h.page.locator('[data-page="actions"]').click();
-  await h.page.locator('#toggle-resource-panel').click();assert.equal(await h.page.locator('#toggle-resource-panel').getAttribute('aria-expanded'),'false');assert(await h.page.locator('#primary-resources').isHidden());await h.page.locator('#toggle-resource-panel').click();
+  const resourceToggle=h.page.locator('#toggle-resource-panel');
+  assert.equal(await resourceToggle.getAttribute('aria-expanded'),'false');
+  assert.equal(await h.page.locator('.resource-panel .resource-row:visible').count(),2);
+  await resourceToggle.click();assert.equal(await resourceToggle.getAttribute('aria-expanded'),'true');
+  assert(await h.page.locator('.resource-panel .resource-row:visible').count()>2);
   const stress=await h.page.evaluate(()=>{
    const panel=document.querySelector('.resource-panel'),items=document.getElementById('primary-resources'),sample=items.querySelector('.resource-row'),clones=[];
    for(let i=0;i<12;i++){const e=sample.cloneNode(true);e.removeAttribute('id');e.querySelectorAll('[id]').forEach(n=>n.removeAttribute('id'));e.querySelector('strong').textContent='1.234567890123456789e123456789';items.appendChild(e);clones.push(e);}

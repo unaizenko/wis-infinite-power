@@ -8,21 +8,26 @@
     const actionNames = Object.freeze({ qi: "凝气", body: "锻体", heart: "炼心", soul: "神魂" });
     const families = [["golden", "金古黄梁"], ["human", "国术—人仙"], ["devour", "宇宙流"], ["shroud", "秘境流"]];
     const rows = [], abilities = [], challengeRows = [], summaryValues = [], heartRows = [], tabs = [], panels = [];
+    let heartGroup, huntianGroup;
     let mounted = false, pending = false, activeFamily = "golden";
     const f = value => context.format(value, 3);
-    const active = s => s.cultivation.active === "martial";
+    const active = s => WIS.Core.Registries.isCultivationActive(s,"martial");
     const locked = () => pending || Boolean(context.getCatchUpStatus?.().locked);
+    function positiveEntries(resources) {
+      return Object.entries(resources || {}).filter(([, value]) => B.gt(value, 0));
+    }
     function el(tag, text = "", className = "") {
       const node = document.createElement(tag); node.textContent = text; node.className = className; return node;
     }
     function button(text, id, handler) {
       const node = el("button", text, "primary-button"); node.type = "button"; node.id = id;
-      node.addEventListener("click", handler); return node;
+      if (handler) node.addEventListener("click", handler);
+      return node;
     }
     async function perform(action, render) {
-      if (locked() || !active(R.getState())) return;
+      if (locked() || !active(R.getState())) return false;
       pending = true;
-      try { await context.performSavedAction(() => action(R.getState()), render); }
+      try { return await context.performSavedAction(() => action(R.getState()), render); }
       finally { pending = false; render(); renderSummary(); }
     }
     function item(parent, name, description) {
@@ -32,9 +37,10 @@
     }
     function group(parent, name, description, open = false) {
       const details = el("details", "", "upgrade-group"), summary = el("summary"), copy = el("span");
-      copy.append(el("b", name), el("small", description)); summary.append(copy);
+      const subtitle = el("small", description);
+      copy.append(el("b", name), subtitle); summary.append(copy);
       const list = el("div", "", "item-list"); details.append(summary, list); details.open = open; parent.append(details);
-      return { details, list };
+      return { details, list, subtitle };
     }
     function switchFamily(key, focus = false) {
       activeFamily = key;
@@ -53,13 +59,16 @@
       if (mounted) return; mounted = true;
       const actions = el("div", "", "upgrade-groups martial-section"); actions.id = "martial-actions"; actions.hidden = true;
       const actionGroup = group(actions, "武道行动", "自动转换可在设置中开启。", true);
-      actionGroup.list.append(el("p", "气、体、心、神魂越高，后续获取逐渐减慢；气、体过度领先心，或心过度领先神魂时进一步减慢。预计收益已包含本次增长产生的减速。", "martial-note"));
       const descriptions = { qi: "将J凝练为气。", body: "将战力转为体。", heart: "以气、体炼心。", soul: "以气、体、心凝练神魂。" };
       for (const key of M.resourceKeys) {
         const row = item(actionGroup.list, actionNames[key], descriptions[key]); row.article.id = "martial-action-" + key;
         row.control.className = "action-control";
         const amount = el("span"), costs = el("small"), gain = el("p", "", "martial-action-preview");
-        const convert = button(actionNames[key], "martial-convert-" + key, () => perform(s => M.convert(s, key), renderActions));
+        const convert = button(actionNames[key], "martial-convert-" + key);
+        context.bindHoldButton(convert, () => perform(s => M.convert(s, key), renderActions), {
+          managedCommit: true,
+          canRepeat: () => !locked() && active(R.getState()) && context.isControlVisible(convert)
+        });
         row.content.append(gain); row.control.append(amount, costs, convert);
         rows.push({ key, ...row, amount, costs, gain, convert });
       }
@@ -72,11 +81,20 @@
       const finalSources = el("p", "", "martial-note"); finalSources.id = "martial-final-sources";
       finalSources.title = "按当前状态分别结算各项武道来源，包含倍率、挑战限制与软上限；各项预览不代表全部来源合并后的总收益。";
       overview.append(finalSources);
-      const heart = group(overview, "心 · 量级软上限", "阈值前最多弱化60%，越接近阈值弱化越快；达标后完全解除。");
-      heart.list.classList.add("martial-heart-table"); heart.list.id = "martial-heart-table";
-      for (const name of ["爆墙", "爆屋", "爆楼", "爆街", "爆城"]) {
-        const value = el("div"); heart.list.append(value); heartRows.push({ name, value });
+      heartGroup = group(overview, "心 · 量级软上限", "");
+      heartGroup.list.classList.add("martial-heart-table"); heartGroup.list.id = "martial-heart-table";
+      heartGroup.list.append(el("p", "按当前库存判定，需求按整心显示。阈值前最多弱化60%，达标后完全解除。"));
+      for (const stage of WIS.Core.Config.softcaps) {
+        const need = M.heartRequirement(stage);
+        const whole = Math.ceil(B.toNumber(need));
+        const target = Number.isSafeInteger(whole) ? whole.toLocaleString("en-US") : "约 " + f(need);
+        const value = el("div");
+        heartGroup.list.append(value);
+        heartRows.push({ stage, target, value });
       }
+      heartGroup.details.addEventListener("toggle", () => {
+        if (heartGroup.details.open && active(R.getState())) renderHeart(R.getState());
+      });
       cultivation.append(overview);
       const tablist = el("div", "", "cultivation-tabs"); tablist.setAttribute("role", "tablist"); tablist.setAttribute("aria-label", "武道界面"); cultivation.append(tablist);
       for (const [key, name] of families) {
@@ -96,11 +114,12 @@
           const slots = el("p", "", "martial-note"); slots.id = "martial-slots"; panel.prepend(slots);
         }
         const categories = key === "golden"
-          ? [["inner", "内功", "首次解锁占用名额，升级不再占用；太玄经不占名额。"], ["moves", "招式", "提升武道来源与转换效率。"], ["jueji", "绝技", "各项能力按自身效果生效。"], ["shengong", "神功", "长生诀、天魔策、慈航剑典、战神图录"], ["special", "特殊能力", "挑战资格与内功名额。"]]
+          ? [["inner", "内功", "首次解锁占用名额，升级不再占用；太玄经不占名额。"], ["moves", "招式", "提升武道来源与转换效率。"], ["jueji", "绝技", "各项能力按自身效果生效。"], ["shengong", "神功", "长生诀、天魔策、慈航剑典、战神图录"], ["special", "特殊能力", "挑战资格与内功名额。"], ["huntian", "浑天宝鉴", "气越多，对应量级强化的收益加成越高，最高增加50%。"]]
           : key === "devour" ? [["devour", "宇宙流", "基因与精神修炼，提升武道资源获取。"]]
           : key === "shroud" ? [["shroud", "秘境流", "根据气、体、心增强已有强化。"],["special","特殊","挑战资格与五境修行。"]]
           : [["strength", "劲力", "明劲、暗劲、化劲、罡劲、丹劲"], ["body", "肉身", "易筋、易骨、易髓"], ["boxing", "国术", "拳法与武道修行"], ["special", "特殊能力", "挑战资格与特殊功法"]];
         const categoryLists = new Map(categories.map(([category, name, description], index) => [category, group(groups, name, description, index === 0).list]));
+        if (key === "golden") huntianGroup = categoryLists.get("huntian").closest("details");
         for (const a of C.abilities.filter(a => (a.family || a.group || a.branch) === key)) {
           const category = a.key==="emperorTribulation" ? "special" : key !== "human" ? a.branch : ["mingJin", "anJin", "huaJin", "gangJin", "danJin"].includes(a.key) ? "strength" : ["yiJin", "yiGu", "yiSui"].includes(a.key) ? "body" : ["stealHeaven", "innerHarmony", "reverseArt", "innate"].includes(a.key) ? "special" : "boxing";
           const row = item(categoryLists.get(category), a.name, a.description);
@@ -171,14 +190,17 @@
         row.amount.textContent = "当前" + labels[row.key] + "：" + f(M.amount(s, row.key));
         const p = busy ? null : M.preview(s, row.key);
         if (busy || p.precisionLimited) {
+          row.costs.hidden = true;
           row.costs.textContent = "";
           row.gain.textContent = busy ? "结算期间暂停收益预览。" : p.reason;
           row.convert.disabled = true;
           continue;
         }
-        row.costs.textContent = M.grandHarmony(s) ? "大三合 · 免消耗" : "本次消耗：" + Object.entries(p.costs || p.consumed || {}).map(([key, value]) => `${f(value)} ${labels[key] || key}`).join("、");
+        const costs = positiveEntries(p.costs || p.consumed).map(([key, value]) => `${f(value)} ${labels[key] || key}`);
+        row.costs.textContent = M.grandHarmony(s) ? "大三合 · 免消耗" : costs.length ? "本次消耗：" + costs.join("、") : "";
+        row.costs.hidden = !row.costs.textContent;
         row.gain.textContent = `预计 +${f(p.gain)} ${labels[row.key]}` + (p.reason ? ` · ${p.reason}` : "");
-        const rewards = Object.entries(p.heartRewards || {}).filter(([,value]) => B.gt(value,0));
+        const rewards = positiveEntries(p.heartRewards);
         if (rewards.length) row.gain.textContent += "；消耗心额外获得：" + rewards.map(([key,value]) => `+${f(value)} ${labels[key]}`).join("、");
         row.convert.disabled = locked() || !enabled || !p.allowed || !B.gt(p.gain, B.ZERO);
       }
@@ -188,8 +210,13 @@
       const running = s.meta?.challenges?.activeChallenge ?? s.activeChallenge;
       const qualification = { stealHeaven: "盗天机挑战", innerHarmony: "三合挑战", innate: "任督二脉挑战" }[key];
       if (qualification) return `${qualification}资格${level || s.meta?.martialQualifications?.[key] ? "已获得" : "未获得"}`;
+      if (WIS.Cultivation.Martial.essenceKeys.includes(key))
+        return level ? "永久解锁烙印·"+(key==='dragonEssence'?'龙元':'凤元') : "未解锁";
       if (!level) return "未解锁";
       if(!M.abilityEnabled(s,key))return "化龙挑战期间禁用";
+      const tier = C.huntianForms.findIndex(([id]) => id === key) + 1;
+      if (tier) return "对应强化收益增加 " + f(100 * (M.huntianFactor(s,tier,true) - 1)) + "%";
+      if (key === "wind" || key === "cloud") return "额外"+(key === "wind" ? "气" : "体")+"的衰减前比例 "+f(B.mul(100,M.windCloudRatio(s)))+"%";
       if(key==='dragonTransform')return "打岩来源倍率 ×"+f(M.abilityMultiplier(s,key,level));
       if(key==='fiveRealms')return "当前每秒获得的单体宇宙系数 N："+f(M.fiveRealmsRate(s));
       if(key==='immortalPlatform')return "神魂转换指数 "+f(M.abilityMultiplier(s,key,level));
@@ -229,6 +256,22 @@
       }[key];
       return `${target} ×${f(M.abilityMultiplier(s, key, level))}` + (key === "lingXi" && !s.intuitionPurchased ? "（需拥有直感）" : "");
     }
+    function renderHeart(s) {
+      const enabled = M.heartReliefEnabled(s);
+      let next;
+      for (const row of heartRows) {
+        const reached = enabled && M.heartRemovesStage(s, row.stage);
+        if (!reached && !next) next = row;
+        if (!heartGroup.details.open) {
+          if (next) break;
+          continue;
+        }
+        const status = !enabled ? "挑战中停用" : reached ? "已解除" : `已弱化 ${f(B.mul(M.heartExponent(s, row.stage, 0), 100))}%`;
+        row.value.textContent = `${row.stage.name}：心 ${row.target} · ${status}`;
+      }
+      heartGroup.subtitle.textContent = !enabled ? "当前挑战停用心的软上限效果"
+        : next ? `下一档 · ${next.stage.name}，需 ${next.target} 心` : "普通量级软上限已全部解除";
+    }
     function renderCultivation() {
       mount(); const s = R.getState(), enabled = active(s);
       $("martial-progress").hidden = !enabled;
@@ -238,19 +281,19 @@
       $("martial-sources").textContent = `武道来源：+${f(sources.joules)} J/秒；体 +${f(sources.power)} 战力/秒；招式 +${f(sources.qiPower)} 战力/秒。`;
       const finals = WIS.UI.SourcePreview.query(["martialQiJ", "martialBodyPower", "martialQiPower"], s);
       $("martial-final-sources").textContent = `最终获取：气 +${f(finals[0].final)} J/秒；体 +${f(finals[1].final)} 战力/秒；招式 +${f(finals[2].final)} 战力/秒。`;
-      for (const row of heartRows) {
-        const need = M.heartRequirement(row.name), reached = B.gte(M.amount(s, "heart"), need);
-        const status = ["martialStealHeaven","martialAutumn"].includes(s.activeChallenge) ? "挑战中停用" : reached ? "已解除" : `已弱化 ${f(B.mul(M.heartExponent(s, row.name, 0), 100))}%`;
-        row.value.textContent = `${row.name}：心 ${f(need)} · ${status}`;
-      }
+      renderHeart(s);
+      huntianGroup.hidden = !s.unlockedAchievements.martialMiddleEra;
       for (const row of abilities) {
         const v = M.abilityView(s, row.definition.key);
+        if (v.key === 'wind' || v.key === 'cloud' || WIS.Cultivation.Martial.essenceKeys.includes(v.key)) row.article.hidden = !s.unlockedAchievements.martialMiddleEra;
         row.level.textContent = `层级：${v.level}/${v.maxLevel}`;
         row.level.hidden = row.definition.branch === "shengong";
         row.effect.textContent = "当前：" + abilityEffect(s, v.key, v.level);
         row.nextEffect.hidden = row.definition.branch === "shengong" || v.level >= v.maxLevel || Boolean(s.meta?.martialQualifications?.[v.key]);
         row.nextEffect.textContent = row.nextEffect.hidden ? "" : `${v.level ? v.key === "longXiang" ? "下级修炼效果" : "升级后" : "解锁后"}：${abilityEffect(s, v.key, v.level + 1)}`;
-        row.requirements.textContent = "当前值前置（不扣除）：" + Object.entries(v.requirements || {}).map(([key, value]) => `${labels[key] || key}≥${f(value)}`).join("、");
+        const requirements = positiveEntries(v.requirements).map(([key, value]) => `${labels[key] || key}≥${f(value)}`);
+        row.requirements.textContent = requirements.length ? "资源要求：" + requirements.join("、") : "";
+        row.requirements.hidden = requirements.length === 0;
         row.price.textContent = `${labels[v.costResource] || "神魂"}价格：${f(v.cost)}`;
         row.reason.textContent = v.reason || ""; row.buy.textContent = v.level >= v.maxLevel ? "已满级" : v.level ? "升级" : "解锁";
         row.buy.disabled = locked() || !v.allowed; row.article.classList.toggle("purchased", v.level > 0);

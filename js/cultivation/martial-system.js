@@ -50,7 +50,7 @@
           Object.assign(e,A.boundedFieldParts(value),A[sign>0?'boundedFieldParts':'fieldParts'](A.add(A.field(e,sign>0?'total':'spent'),change),sign>0?'total':'spent'));
           if(A.compare(value,A.field(e,'peak'))>0)Object.assign(e,A.boundedFieldParts(value,'peak'));
           if(shortName==='heart'&&sign<0)M.applyHeartSpendRewards(s,m,change);
-          install(s,m,{reward:true,credit:sign>0||shortName==='heart'?{key:shortName,value:change}:null});return e.amount;
+          install(s,m,{reward:true,credit:sign>0||shortName==='heart'?{key:sign<0?'heartSpent':shortName,value:change}:null});return e.amount;
         }
         if (!terms && !B.parseFinite(delta)) throw Error("武道新增资源非法");
         if (!terms && B.eq(delta,0)) return entry(s).amount;
@@ -60,7 +60,7 @@
         const total=B.sub(next,e.amount);
         e.amount=next;e.total=B.add(e.total,B.max(0,total));e.spent=B.add(e.spent,B.max(0,B.mul(total,-1)));e.peak=B.max(e.peak,next);
         if (shortName === "heart" && B.lt(total,0)) M.applyHeartSpendRewards(s,m,B.mul(total,-1));
-        install(s,m,{reward:true,credit:B.gt(total,0)||shortName==='heart'?{key:shortName,value:B.max(total,B.mul(total,-1))}:null});return next;
+        install(s,m,{reward:true,credit:B.gt(total,0)||shortName==='heart'?{key:B.lt(total,0)?'heartSpent':shortName,value:B.max(total,B.mul(total,-1))}:null});return next;
       }
     });
   }

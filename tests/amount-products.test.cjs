@@ -1,6 +1,23 @@
  'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),{setupAmount}=require('./amount-fixture.cjs');
 function setup(){const {W}=setupAmount({model:75});return {W,A:W.Core.Amount};}
+test('wide arithmetic coefficients preserve the last digit through division, multiplication and reload',()=>{
+  const {W,A}=setup(),P=W.Core.AmountProducts;
+  const n=BigInt('9'.repeat(2047)+'7'),denominator=11065772383725956n;
+  for(const factors of [[],[['ee30.12345','1']]]){
+    const page=(value,e)=>'@product:1:'+JSON.stringify({n:String(value),d:'1',e:String(e),f:factors});
+    const original=[page(n,40),page(-1,-3000)];
+    const quotient=P.divide(original,[denominator+'e-28']);
+    const amount=A.fromParts(0,quotient);
+    assert.equal(A.compare(A.read(JSON.parse(JSON.stringify(A.serialize(amount)))),amount),0);
+    const persisted=JSON.parse(JSON.stringify(quotient));
+    const restored=P.multiply(persisted,[denominator+'e-28']);
+    assert.equal(P.sign([...restored,...original.map(word=>'-'+word)]),0);
+    const product=P.multiply([page(n,0)],['7']);
+    const expected=n*7n,base=10n**2048n;
+    assert.equal(P.sign([...product,'-'+page(expected/base,2048),'-'+page(expected%base,0)]),0);
+  }
+});
 test('a huge decimal factor multiplies every original quantity term and cancels exactly',()=>{const {A}=setup(),original=A.fromParts('ee36.853205823783036',[37]),factor='1.1863661590503345e21447335029960',scaled=A.scale(original,factor);assert.equal(A.compare(A.divide(scaled,factor),original),0);assert.equal(A.compare(A.read(A.serialize(scaled)),scaled),0);assert(A.compare(scaled,original)>0);});
 test('opaque products distribute and common positive factors cancel before projection',()=>{const {A}=setup(),atom=A.from('ee30.12345'),value=A.add(atom,37),product=A.multiply(value,atom);assert.equal(A.compare(A.divide(product,atom),value),0);const squared=A.multiply(atom,atom);assert.equal(A.compare(A.subtract(product,squared),A.scale(atom,37)),0);});
 test('mixed product comparisons prove tiny deficient and sufficient balances',()=>{const {W,A}=setup(),base=A.multiply('ee30.12345','1e5000'),cost=A.add(base,'2e-120');assert(A.compare(A.add(base,'1e-120'),cost)<0);assert.equal(A.compare(A.subtract(A.add(base,'3e-120'),cost),'1e-120'),0);});

@@ -7,6 +7,7 @@
   const measure=(name,fn)=>WIS.Simulation?.Profiler?WIS.Simulation.Profiler.measure('scale.'+name,fn):fn();
   const snapshotMemo=(name,fn)=>WIS.Core.Effects.memoFrozen('scale.'+name,()=>measure(name,fn),state);
 
+  const huntian = (tier,value,base=1,source=state) => WIS.Cultivation.Martial?.huntianValue?.(source,tier,value,base) ?? value;
   const CONFIG = WIS.Core.Config;
   const TREASURE_RULES = WIS.Meta.TreasureRules;
   const {
@@ -165,15 +166,14 @@
       ONE,
       mul(
         sub(ONE, exponent),
-        STAR_ENHANCEMENT_CONFIG.spaceQuake.remainingPressureMultiplier
+        huntian(10,STAR_ENHANCEMENT_CONFIG.spaceQuake.remainingPressureMultiplier)
       )
     ));
   }
 
   function resourceSoftcapStageActive(stage, realmLevel = resourceSoftcapRealmLevel(), normalLayer = true, sourceKind = "normal") {
     const martial = WIS.Cultivation.Martial;
-    if (normalLayer && sourceKind === "normal" && martial?.active(state) && state.activeChallenge !== "martialStealHeaven" &&
-        gte(martial.amount(state, "heart"), martial.heartRequirement(stage))) return false;
+    if (normalLayer && sourceKind === "normal" && martial?.heartRemovesStage(state,stage)) return false;
     if (normalLayer && WIS.Cultivation.Xiuzhen?.softcapRemoved(state, stage)) return false;
     return stage.removedAtRealm === null || realmLevel < stage.removedAtRealm;
   }
@@ -184,11 +184,13 @@
       : retainedPressure === 1 ? baseSoftcapStageExponent(currentAmount, stage)
       : sub(ONE, mul(retainedPressure, sub(ONE, baseSoftcapStageExponent(currentAmount, stage))));
     const martial = WIS.Cultivation.Martial;
-    if (sourceKind === "normal" && martial?.active(state)) return martial.heartExponent(state, stage, base);
+    const heartAdjusted = sourceKind === "normal" && martial?.active(state)
+      ? martial.heartExponent(state, stage, base) : base;
+    if (sourceKind === "normal" && martial?.active(state) && !WIS.Core.Registries.isCultivationActive(state,"immortal")) return heartAdjusted;
     const immortal = WIS.Cultivation?.ImmortalLogic;
     const daoAdjusted = typeof immortal?.daoAdjustedSoftcapExponent === "function"
-      ? immortal.daoAdjustedSoftcapExponent(base)
-      : base;
+      ? immortal.daoAdjustedSoftcapExponent(heartAdjusted)
+      : heartAdjusted;
     return typeof immortal?.qiAdjustedSoftcapExponent === "function"
       ? immortal.qiAdjustedSoftcapExponent(daoAdjusted, sourceKind === "mana")
       : daoAdjusted;
@@ -242,7 +244,7 @@
   function utmostPuritySoftcapExponent(exponent, elapsedSeconds = state.currentScaleElapsedSeconds) {
     const originalExponent = minBN(ONE, maxBN(ZERO, exponent));
     const selectedCultivation = state.cultivation?.active ?? state.cultivationSystem;
-    const immortalCultivationSelected = selectedCultivation === "immortal" || selectedCultivation === "仙道";
+    const immortalCultivationSelected = WIS.Core.Registries.isCultivationActive(state,"immortal") || selectedCultivation === "仙道";
     if (!hasAchievement("utmostPurity") || (selectedCultivation && !immortalCultivationSelected)) {
       return compatibleSoftcapExponent(originalExponent);
     }
@@ -277,7 +279,7 @@
     const baseExponent = baseSoftcapStageExponent(virtualAmount, starStage);
     let remainingPressure = 1 - baseExponent;
     if (state.spaceQuakePurchased) {
-      remainingPressure *= STAR_ENHANCEMENT_CONFIG.spaceQuake.remainingPressureMultiplier;
+      remainingPressure *= huntian(10,STAR_ENHANCEMENT_CONFIG.spaceQuake.remainingPressureMultiplier);
     }
     if (hasAchievement("scale10")) {
       remainingPressure *= STAR_SOFTCAP_ACHIEVEMENT_CONFIG.remainingPressureMultiplier;
@@ -1056,7 +1058,7 @@
   }
 
   function sonicMovementPotentialMultiplier(source = state) {
-    return mul(sonicMovementMultiplierForExponent(godspeedExponent(source)),source.godspeedPurchased ? WIS.Cultivation.Martial.abilityMultiplier(source,'otherShore') : ONE);
+    return mul(pow(huntian(3,3.8,1,source),godspeedExponent(source)),source.godspeedPurchased ? WIS.Cultivation.Martial.abilityMultiplier(source,'otherShore') : ONE);
   }
 
   function sonicMovementMultiplier(source = state) {
@@ -1064,7 +1066,7 @@
   }
 
   function godspeedExponent(source = state) {
-    return source.godspeedPurchased ? godspeedPotentialExponent(source) : ONE;
+    return source.godspeedPurchased ? huntian(6,godspeedPotentialExponent(source),1,source) : ONE;
   }
 
   function godspeedPotentialExponent(source = state) {
@@ -1075,7 +1077,7 @@
   }
 
   function breathingMethodGymMultiplier(source = state) {
-    return source.breathingMethodPurchased ? mul("1.5", WIS.Cultivation.Martial?.abilityMultiplier(source,"kuHai") ?? ONE) : ONE;
+    return source.breathingMethodPurchased ? mul(huntian(1,1.5,1,source), WIS.Cultivation.Martial?.abilityMultiplier(source,"kuHai") ?? ONE) : ONE;
   }
 
   function scaleIndexForPower(power) {
@@ -1128,6 +1130,7 @@
     WIS.Core.State.maxStatistic(state,"highestPower",WIS.Core.Amount?.enabled() ? currentPower : peak);
     if(WIS.Core.Amount?.enabled()&&powerPeak?.owner===state.powerSystem.systems.scale.progress)WIS.Core.State.maxStatistic(state,"highestPower",powerPeak.exactValue||powerPeak.value);
     state.highestScaleIndex = Math.max(state.highestScaleIndex, scaleIndexForPower(currentPower));
+    WIS.Cultivation.Martial?.recordEraAchievements(state);
     if (state.highestScaleIndex > previousScaleIndex) state.currentScaleElapsedSeconds = 0;
     state.brickUnlocked = state.highestScaleIndex >= 1;
     state.wallUnlocked = state.highestScaleIndex >= 2;
@@ -1331,7 +1334,7 @@
   }
 
   function extremeExerciseEffectMultiplier(source = state) {
-    return source.extremeExercisePurchased ? mul("1.5", WIS.Cultivation.Martial?.abilityMultiplier(source,"mingQuan") ?? ONE) : ONE;
+    return source.extremeExercisePurchased ? mul(huntian(1,1.5,1,source), WIS.Cultivation.Martial?.abilityMultiplier(source,"mingQuan") ?? ONE) : ONE;
   }
 
   function ghostBackJMultiplier(source = state, activated = source.ghostBackActive) {
@@ -1430,9 +1433,9 @@
     return order[currentPowerMilestone()] >= order[target];
   }
 
-  function superpowerExponent() {
-    if (!state.superpowerPurchased) return 1;
-    return state.superpowerEvolutionPurchased ? 1.06 : 1.05;
+  function superpowerExponent(source = state) {
+    if (!source.superpowerPurchased) return 1;
+    return huntian(5,1.05,1,source) + (source.superpowerEvolutionPurchased ? huntian(6,.01,0,source) : 0);
   }
 
   function fitnessSourceExponent() {
@@ -1595,7 +1598,10 @@
     };
   }
 
-  const martialFinalRate=value=>WIS.Cultivation.Martial.limitPositiveRate(runtime.getState(),value);
+  function martialFinalRate(value) {
+    const owner = runtime.getState();
+    return WIS.Core.Penalties.cultivationGain(owner, WIS.Cultivation.Martial.limitPositiveRate(owner, value));
+  }
   function quantityRateAt(key,value,profile,settled){
     const A=WIS.Core.Amount,S=WIS.Core.State,Q=WIS.Core.Resources,base=runtime.getState(),q=A.from(value),id='core.'+key;
     const current=Q.readExact(id,base),highest=key==='power'?S.readStatistic(base,'highestPower'):null;
@@ -1686,7 +1692,7 @@
   function elementalizationJSource(){return snapshotMemo("elementalizationJSource",elementalizationJSourceUncached);}
   function elementalizationJSourceUncached() {
     if (!state.elementalizationPurchased) return ZERO;
-    const base = mul("1e12", pow(div(maxBN(ZERO, fitnessJBonus()), "1e12"), 1.4));
+    const base = huntian(8,mul("1e12", pow(div(maxBN(ZERO, fitnessJBonus()), "1e12"), 1.4)),0);
     return calculateSourceGain({
       base,
       multipliers: WIS.Core.Effects.values("elementalization", "sourceMultiplier", state),
@@ -1732,7 +1738,7 @@
   }
 
   function lifePowerFitnessMultiplier() {
-    return state.lifePowerPurchased ? 1.5 : 1;
+    return state.lifePowerPurchased ? huntian(2,1.5) : 1;
   }
 
   function myStylePotentialFitnessMultiplier(source = state) {
@@ -1741,7 +1747,7 @@
   }
 
   function myStyleFitnessMultiplier(source = state) {
-    return source.myStylePurchased ? myStylePotentialFitnessMultiplier(source) : ONE;
+    return source.myStylePurchased ? huntian(3,myStylePotentialFitnessMultiplier(source),1,source) : ONE;
   }
 
   function carbonLimitPotentialFitnessBonus(source = state) {
@@ -1750,16 +1756,16 @@
   }
 
   function carbonLimitFitnessBonus(source = state) {
-    return source.carbonLimitPurchased ? carbonLimitPotentialFitnessBonus(source) : ZERO;
+    return source.carbonLimitPurchased ? huntian(3,carbonLimitPotentialFitnessBonus(source),0,source) : ZERO;
   }
 
   function regenerationFitnessMultiplier() {
     if (!state.regenerationPurchased) return 1;
-    return state.hyperRegenerationPurchased ? 15 : 5;
+    return huntian(5,5) + (state.hyperRegenerationPurchased ? huntian(6,10,0) : 0);
   }
 
   function enduranceEnhancementFitnessMultiplier() {
-    return state.enduranceEnhancementPurchased ? 2 : 1;
+    return state.enduranceEnhancementPurchased ? huntian(4,2) : 1;
   }
 
   function fitnessMembershipCardCount() {
@@ -1796,7 +1802,7 @@
   }
 
   function effectiveFitnessLevel() {
-    return state.runningLevel + (state.humanGhostTransformationPurchased ? state.rockLevel : 0);
+    return state.runningLevel + (state.humanGhostTransformationPurchased ? Math.floor(huntian(7,state.rockLevel,0)) : 0);
   }
 
   function waterPotentialJMultiplier(source = state) {
@@ -1814,8 +1820,8 @@
   function fitnessLevelCap() {
     const trueBrickBonus = hasAchievement("trueBrick") ? 20 : 0;
     return 10 + trueBrickBonus +
-      (state.enduranceEnhancementPurchased ? 20 : 0) +
-      (state.hyperRegenerationPurchased ? 20 : 0) +
+      (state.enduranceEnhancementPurchased ? Math.floor(huntian(4,20,0)) : 0) +
+      (state.hyperRegenerationPurchased ? Math.floor(huntian(6,20,0)) : 0) +
       WIS.Core.Effects.values("fitnessLevelCap", "sourceAdditive", state)
         .reduce((total, value) => total + value, 0);
   }
@@ -1823,9 +1829,9 @@
   function rockLevelCap() {
     return ROCK_BASE_LEVEL_CAP +
       (hasAchievement("trueScale2") ? 20 : 0) +
-      (state.rockStrikePurchased ? 20 : 0) +
-      (state.mountainCollapsePurchased ? 20 : 0) +
-      (state.earthSplitPurchased ? 20 : 0) +
+      (state.rockStrikePurchased ? Math.floor(huntian(4,20,0)) : 0) +
+      (state.mountainCollapsePurchased ? Math.floor(huntian(5,20,0)) : 0) +
+      (state.earthSplitPurchased ? Math.floor(huntian(6,20,0)) : 0) +
       WIS.Core.Effects.values("rockLevelCap", "sourceAdditive", state)
         .reduce((total, value) => total + value, 0);
   }
@@ -1905,7 +1911,7 @@
 
   function ghostBrainPowerBonus() {
     return state.ghostBrainPurchased
-      ? mul(ghostBrainPotentialPowerBonus(), WIS.Core.Effects.product("ghostBrain", "sourceMultiplier", state))
+      ? mul(huntian(2,ghostBrainPotentialPowerBonus(),0), WIS.Core.Effects.product("ghostBrain", "sourceMultiplier", state))
       : ZERO;
   }
 
@@ -1939,7 +1945,7 @@
   function brainDomainDevelopmentExponent(){return snapshotMemo("brainDomainDevelopmentExponent",brainDomainDevelopmentExponentUncached);}
   function brainDomainDevelopmentExponentUncached() {
     return state.brainDomainDevelopmentPurchased
-      ? brainDomainDevelopmentPotentialExponent()
+      ? huntian(8,brainDomainDevelopmentPotentialExponent())
       : ONE;
   }
 
@@ -2001,7 +2007,7 @@
 
   function killingIntentJBonus(){return snapshotMemo("killingIntentJBonus",killingIntentJBonusUncached);}
   function killingIntentJBonusUncached() {
-    return state.killingIntentPurchased ? killingIntentPotentialJBonus() : 0;
+    return state.killingIntentPurchased ? huntian(3,killingIntentPotentialJBonus(),0) : 0;
   }
 
   function rawKillingIntentPotentialJBonus() {
@@ -2011,7 +2017,7 @@
   }
 
   function killingIntentExtractionRatio() {
-    return state.killingIntentPerceptionPurchased ? 5e-4 : 5e-7;
+    return state.killingIntentPerceptionPurchased ? huntian(8,5e-4,5e-7) : 5e-7;
   }
 
   function killingIntentWavePotentialExponent(source = state) {
@@ -2019,7 +2025,7 @@
   }
 
   function killingIntentWaveExponent() {
-    return state.killingIntentWavePurchased ? killingIntentWavePotentialExponent() : ONE;
+    return state.killingIntentWavePurchased ? huntian(8,killingIntentWavePotentialExponent()) : ONE;
   }
 
   function superSpeedThinkingMultiplier() {
@@ -2039,7 +2045,7 @@
 
   function intuitionPotentialFocusMultiplier(source = state) {
     const dynamicBonus = mul("0.1", resourceMagnitudeAt(source,"power"));
-    return add(ONE, mul(dynamicBonus, source.superPerceptionPurchased ? "1.5" : ONE));
+    return add(ONE, mul(dynamicBonus, source.superPerceptionPurchased ? huntian(5,1.5,1,source) : ONE));
   }
 
   function intuitionFocusMultiplier() {
@@ -2103,8 +2109,8 @@
 
   function effectiveRockLevel() {
     const originalEffectiveLevel = hasAchievement("scale7") ? Math.floor(state.rockLevel * 1.2) : state.rockLevel;
-    const continentSplitBonus = state.continentSplitPurchased ? Math.pow(state.rockLevel, 1.8) : 0;
-    return Math.floor(originalEffectiveLevel + (state.ghostManTransformationPurchased ? state.runningLevel : 0) + continentSplitBonus);
+    const continentSplitBonus = state.continentSplitPurchased ? huntian(8,Math.pow(state.rockLevel, 1.8),0) : 0;
+    return Math.floor(originalEffectiveLevel + (state.ghostManTransformationPurchased ? huntian(7,state.runningLevel,0) : 0) + continentSplitBonus);
   }
 
   function starShatterRockMultiplier() {
@@ -2357,7 +2363,7 @@
         stellarTreasureSeeking: () => BN(STAR_ENHANCEMENT_CONFIG.stellarTreasureSeeking.progressMultiplier),
         supernaturalFire: supernaturalFirePowerMultiplier
       };
-      return { purchased, layers, value: candidate.powerSystem.active === "scale" ? BN(values[id]()) : ONE };
+      return { purchased, layers, value: candidate.powerSystem.active === "scale" ? BN(huntian(10,values[id](),1,candidate)) : ONE };
     });
   }
 
@@ -2365,7 +2371,8 @@
     const starSpiritMultiplier = source.starSpiritPurchased
       ? pow(STAR_ENHANCEMENT_CONFIG.starSpirit.perChallengeMultiplier, completedChallengeLayers())
       : ONE;
-    return mul(starSpiritMultiplier, source.stellarTreasureSeekingPurchased ? STAR_ENHANCEMENT_CONFIG.stellarTreasureSeeking.progressMultiplier : 1);
+    const seeking = source.stellarTreasureSeekingPurchased ? huntian(11,STAR_ENHANCEMENT_CONFIG.stellarTreasureSeeking.progressMultiplier,1,source) : 1;
+    return mul(huntian(10,starSpiritMultiplier,1,source),seeking);
   }
 
   function treasureAwardMultiplier(source = state) {
@@ -2413,7 +2420,7 @@
   function ultimateIntentPowerSource(){return snapshotMemo("ultimateIntentPowerSource",ultimateIntentPowerSourceUncached);}
   function ultimateIntentPowerSourceUncached() {
     if (!state.ultimateIntentPurchased) return ZERO;
-    const base = mul("1e12", pow(div(maxBN(ZERO, focusPowerPerSecond()), "1e12"), 1.4));
+    const base = huntian(8,mul("1e12", pow(div(maxBN(ZERO, focusPowerPerSecond()), "1e12"), 1.4)),0);
     return calculateSourceGain({
       base,
       multipliers: WIS.Core.Effects.values("ultimateIntent", "sourceMultiplier", state),
@@ -2667,6 +2674,8 @@
     WIS.Core.State.addStatistic(state,"lifetimeTotalPower",gained);
     WIS.Core.State.addStatistic(state,"currentRebirthTotalPower",gained);
     WIS.Core.State.maxStatistic(state,"maxSinglePowerGain",gained);
+    if(WIS.Cultivation.Martial.essenceUnlocked(state,'phoenixEssence'))
+      WIS.Meta.TreasureProgress.advance(state,'phoenixEssence',1);
     updateScaleProgress();
     WIS.Meta.Achievements.recordCurrent();
     saveState();

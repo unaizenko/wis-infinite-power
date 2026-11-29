@@ -1,6 +1,21 @@
 "use strict";
 const test=require('node:test'),assert=require('node:assert/strict'),{setupFuture}=require('./rank-schema-fixture.cjs'),{ready,contractInputs}=require('./rank-runtime-fixture.cjs');
 const contracts=require('./fixtures/rank-runtime-contracts.json'),plain=x=>JSON.parse(JSON.stringify(x));
+// The captured rank oracle predates the independent infinite-box resource.
+for(const {input,expected} of contracts.cases)for(const state of [input,expected]){
+ const resources=state.cultivation.systems.immortal.xiuzhen.resources;
+ assert(!Object.hasOwn(resources,'infiniteBoxCoefficient'));
+ // The combat and treasure defaults were added after the rank oracle was captured.
+ state.core.preferences.martialAbilityAutomationEnabled=false;
+ state.meta.statistics.martialConversionAchievementsVersion=1;
+ for(const key of ['willImprint','dragonEssence','phoenixEssence','moheImprint','skyCrystalImprint']) state.meta.treasures[key]='0';
+ resources.infiniteBoxCoefficient={amount:'0',residual:[],total:'0',totalResidual:[],spent:'0',spentResidual:[],peak:'0'};
+ state.meta.challenges.challengeCompletions.martialEmperor=0;
+ state.meta.universeCoefficients={};
+ for(const k of ['universeCoefficient','multiverseCoefficient','infiniteBoxCoefficient']){
+   state.meta.universeCoefficients[k]=resources[k];delete resources[k];
+ }
+}
 function drain(job,maximumOperations=256){let r,slices=0;do{r=job.advance({maximumOperations,deadline:Infinity});assert(++slices<100000);}while(!r.done);return job.result();}
 test('prepare_initializes_once_across_many_slices and g64_and_tree_phase_partition_match_sync',()=>{
  for(const operations of [1,32,256]){const metrics={detach:0},transformSource=(f,s)=>f.endsWith('rank-settlement.js')?s.replace('function* detachSteps(n){','function* detachSteps(n){globalThis.__init.detach++;'):s;

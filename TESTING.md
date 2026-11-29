@@ -1,3 +1,19 @@
+## 2026-11-29 浑天宝鉴
+
+运行 node --test tests/martial-huntian.test.cjs tests/martial-will.test.cjs tests/martial-wind-cloud.test.cjs，检查十式、爆星以上分组、手动及自动炼心、烙印结算和读档。
+
+## 2026-11-29 武道龙元与凤元
+
+运行 node --test tests/martial-essences.test.cjs，覆盖单独购买、转生与圆环、读档、锻炼预览与提交、在线和冻结离线来源。
+
+## 2026-11-29 风云与摩珂无量
+
+运行 node --test tests/martial-wind-cloud.test.cjs 检查购买、按衰减后的实收计入进度、绝对与相对门槛、战神图录、存档回读及极高库存下的在线和冻结离线收益。
+
+## 2026-11-28 武道单体宇宙量级
+
+运行 node --test tests/emperor-universe.test.cjs tests/infinity-ring-playtime.test.cjs，并用 Edge 运行 tests/responsive-progress-browser.test.cjs 中的 five realms 用例，检查购买前后资格、转生后的历史量级和三种屏宽的页首与统计。
+
 ## 2026-11-24 旧武道存档分片迁移
 
 运行 `node --test tests/martial-will.test.cjs`。旧版心账本的相邻高层数及有理数尾项会触发可中断比较。用每片 1、16、256 次操作对照同步迁移，检查心魂成就、库存和迁移标记。
