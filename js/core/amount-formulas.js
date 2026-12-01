@@ -51,6 +51,17 @@
   if(sum.lo<=0n)fail('formula sum needs further refinement');const ln=yield ()=>c.ln(sum),ln10=yield ()=>c.logFraction(10n,1n),out=c.add(origin,c.div(ln,ln10));
   if(!anchorValue.negative&&(out.lo===origin.lo||out.hi===origin.hi)){const rest=rows.filter(row=>row!==anchorValue).map(row=>row.raw);const direction=yield ()=>L.sign(rest);if(direction>0&&out.lo===origin.lo)out.openLo=true;if(direction<0&&out.hi===origin.hi)out.openHi=true;}return out;
  }
+ // A small tail can put a stock strictly above or below 10^k while
+ // its logarithm still encloses k at every available precision.
+ function* powerBaseLog(value,c){
+  const log=yield ()=>logarithm(value,c);
+  if(log.lo===log.hi||log.hi-log.lo>=c.scale)return log;
+  const decade=log.lo/c.scale+(log.lo%c.scale>0n?1n:0n),edge=decade*c.scale;
+  if(edge>log.hi||abs(decade)>=9000000000000000n)return log;
+  const side=yield ()=>A.compare(value,A.from('1e'+decade));
+  if(side===0)return c.fraction(decade);
+  return side>0?{...log,lo:edge,openLo:true}:{...log,hi:edge,openHi:true};
+ }
  function* fromLog(log,c,sign=1){
   if(log.lo>=-17n*c.scale&&log.hi<=17n*c.scale){const v=yield ()=>c.pow10(log),number=c.roundScalarComponent(v);if(number>0&&number>=1/9e15&&number<9e15)return B.Decimal.fromComponents_noNormalize(sign,0,number);}
   const magnitude=c.roundLayerOneExponent(log);if(Number.isFinite(magnitude)&&Math.abs(magnitude)<9e15)return B.Decimal.fromComponents(sign,1,magnitude);
@@ -379,7 +390,7 @@
       if(log.lo<=1n&&log.hi>=-1n)return yield ()=>closeRatio(input);
       return yield* fromInterval(log,c);
     }
-    if(input.operation==='power'||input.operation==='powerRatio'){log=yield ()=>logarithm(input.value,c);if(yield ()=>A.compare(input.divisor,1)!==0){const divisorLog=yield ()=>logarithm(input.divisor,c);log=subtractLog(log,divisorLog,c);}log=scaleLog(log,input.q.n,input.q.d,c);return yield* fromLog(log,c);}
+    if(input.operation==='power'||input.operation==='powerRatio'){log=yield* powerBaseLog(input.value,c);if(yield ()=>A.compare(input.divisor,1)!==0){const divisorLog=yield ()=>logarithm(input.divisor,c);log=subtractLog(log,divisorLog,c);}log=scaleLog(log,input.q.n,input.q.d,c);return yield* fromLog(log,c);}
     if(input.operation==='logOnePlusRatio'||input.operation==='powerOnePlusRatio'){try{const ratio=yield* ratioLog(input,c);
       if(ratio.hi < -BigInt(Math.floor(places/2))*c.scale)return yield* tinyOnePlus(input,ratio,c);
       const candidate=yield* largeOnePlusLog(input,c,ratio);if(candidate)return input.operation==='powerOnePlusRatio'?yield* fromLog(scaleLog(candidate,input.q.n,input.q.d,c),c):yield* fromInterval(candidate,c);}catch(error){if(!['rank-cost-unresolved','amount-formula-unresolved','amount-unresolved'].includes(error.code))throw error;}log=yield ()=>logarithm(sum||A.add(input.value,input.divisor),c);const d=yield ()=>logarithm(input.divisor,c),result=subtractLog(log,d,c);return input.operation==='powerOnePlusRatio'?yield* fromLog(scaleLog(result,input.q.n,input.q.d,c),c):yield* fromInterval(result,c);}

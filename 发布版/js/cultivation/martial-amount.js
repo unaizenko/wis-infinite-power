@@ -23,7 +23,7 @@
  function publish(value){let out=q(A.project(value));if(A.compare(out,value)>0)out=previous(value);if(!positive(out)&&positive(value))throw Object.assign(Error('Positive martial gain has no confirmed representation'),{code:'amount-formula-unresolved'});return out;}
  function* findAffordableGain(s,budget,high){
   const cap=yield ()=>A.project(high);
-  if(cap.layer===0||cap.mag===0)return zero();
+  if(cap.mag===0)return zero();
   const bits=new DataView(new ArrayBuffer(8));
   const signBit=1n<<63n;
   // Represent signed binary64 magnitudes by a single ordered integer index.
@@ -42,11 +42,12 @@
   // Large magnitudes can have a grid too coarse for quantity-space halving.
   // Bracket using representable magnitudes, then check the original cost at
   // each probe before accepting any gain.
+  const floor=cap.layer===0?zeroIndex:0n;
   for(;;stride*=2n){
-   const index=upper>stride?upper-stride:0n;
+   const index=upper-floor>stride?upper-stride:floor;
    const probe=yield ()=>at(index);
    if(yield ()=>affordable(probe)){lower=index;gain=probe;break;}
-   if(index===0n)return zero();
+   if(index===floor)return zero();
    upper=index;
   }
   while(upper-lower>1n){
@@ -64,6 +65,17 @@
   if(B.gte(s.p,1)&&B.gte(s.r,1)){const tangent=yield ()=>s.slope(s.start);if(yield ()=>positive(tangent))high=yield ()=>min(high,product([budget],[tangent]));}if(limit)high=yield ()=>min(high,limit);
   let low=zero();for(let i=0;i<80;i++){
    const cost=yield ()=>s.cost(high);if(yield ()=>A.compare(cost,budget)<=0)return yield ()=>publish(high);
+   // A small gain can be representable even when adding it leaves the
+   // stock's Decimal coordinate unchanged. For a convex segment the
+   // tangent already bounds the root. Test adjacent gain coordinates
+   // against the full cost without forming a derivative at stock + gain.
+   if(i===0 && B.gte(s.p,1) && B.gte(s.r,1)){
+    const start=A.project(s.start),cap=A.project(high);
+    if(start.layer===1 && start.mag>0 && B.eq(B.add(start,cap),start)){
+     const gain=yield* findAffordableGain(s,budget,high);
+     if(positive(gain))return gain;
+    }
+   }
    const slope=yield ()=>s.slope(A.add(s.start,high)),step=yield ()=>product([A.subtract(cost,budget)],[slope]);
    let next=yield ()=>A.compare(high,step)>=0?A.subtract(high,step):zero();
    // The root is published at Decimal precision. An exact Newton correction
@@ -85,7 +97,7 @@
   return A.add(potential(threshold),segment(threshold,1,c.power,q(B.pow(c.threshold,-c.power))).cost(A.subtract(value,threshold)));
  }
  function thresholds(s,key){const absolute=config.balance.absolute[key],relative=config.balance.relative[key],rows=[{value:q(absolute.threshold),power:absolute.power*M().attenuationFactor(s)}];
-  if(relative)rows.push({value:A.add(relative.floor,A.scale(absoluteInvestment(relative.support,stock(s,relative.support)),relative.factor)),power:relative.power*M().attenuationFactor(s)});return rows.sort((a,b)=>A.compare(a.value,b.value));
+  if(relative)rows.push({value:A.add(relative.floor,A.scale(absoluteInvestment(relative.support,supportStock(s,relative.support)),relative.factor)),power:relative.power*M().attenuationFactor(s)});return rows.sort((a,b)=>A.compare(a.value,b.value));
  }
  function inverseStock(current,exponent){
   const inverse=B.div(1,exponent);
@@ -115,6 +127,7 @@
   });
  }
  const stateIds=new WeakMap();let nextStateId=0;
+ const supportStock = (s,key) => key === "heart" && M().heartDisabled(s) ? zero() : stock(s,key);
  function emptyPreview(key,reason='当前未选择武道'){const result={key,gain:B.ZERO,gainQuantity:zero(),costs:{},costQuantities:{},allowed:false,reason,efficiency:B.ONE,heartExponent:B.ONE};result.consumed=result.costs;return result;}
  function preview(s,key){if(!M().active(s)||!M().resourceKeys.includes(key))return emptyPreview(key);return C.withWork(()=>{if(!stateIds.has(s))stateIds.set(s,++nextStateId);const signature=stateIds.get(s)+'|'+JSON.stringify(W.Core.State.toSerializable(s));
   return C.task('martial-preview|'+key+'|'+signature,()=>previewSteps(s,key));
@@ -122,10 +135,10 @@
  function* previewSteps(s,key){
   const m=M(),initial=()=>{const result=emptyPreview(key);
    if(!m.active(s)||!m.resourceKeys.includes(key))return {result};
-   const free=m.grandHarmony(s), inputs=free ? {} : result.costQuantities;
+   const free=m.freeConversion(s,key), inputs=free ? {} : result.costQuantities;
    let input=zero();
    if(['qi','body'].includes(key)){const k=key==='qi'?'joules':'power';inputs[k]=core(s,k);input=A.divide(inputs[k],key==='qi'?10000:1000);}
-   else if(key==='heart'){for(const k of ['qi','body']){const value=stock(s,k);inputs[k]= !free && m.harmony(s)?A.subtract(value,min(value,stock(s,'heart'))):value;}input=A.divide(min(inputs.qi,inputs.body),5);}
+   else if(key==='heart'){for(const k of ['qi','body']){const value=stock(s,k);inputs[k]= !free && m.harmony(s)?A.subtract(value,min(value,supportStock(s,'heart'))):value;}input=A.divide(min(inputs.qi,inputs.body),5);}
    else {for(const k of ['qi','body','heart'])inputs[k]=stock(s,k);input=min(A.divide(inputs.qi,10),min(A.divide(inputs.body,10),inputs.heart));}
    const exponent=['qi','body'].includes(key)?m.conversionExponent(s):key==='soul'?m.soulExponent(s):B.ONE,efficiency=m.efficiency(s,key),investment=A.multiply(input,efficiency),current=stock(s,key);
    return {result,input,exponent,efficiency,investment,current};
@@ -135,7 +148,7 @@
   result.gainQuantity=(yield ()=>positive(input))?yield ()=>{
    const proof=key==='soul'&&A.project(current).layer>=3?integralInputs(s,key,investment,1,1):null;
    return coarseGainCell(current,exponent,proof,1)??balanced(s,key,current,investment,exponent);
-  }:zero();return yield ()=>{if(m.emperorActive(s))result.gainQuantity=m.emperorGain(result.gainQuantity);result.gainQuantity=W.Core.Penalties.cultivationGain(s,result.gainQuantity);result.gainQuantity=W.Core.Penalties.settleGoogolGain(key,current,result.gainQuantity,s);result.gain=A.project(result.gainQuantity);result.costs=Object.fromEntries(Object.entries(result.costQuantities).map(([k,v])=>[k,A.project(v)]));result.consumed=result.costs;
+  }:zero();return yield ()=>{result.gainQuantity=m.powerGain(result.gainQuantity,m.gainExponent(s,key));result.gainQuantity=W.Core.Penalties.cultivationGain(s,result.gainQuantity);result.gainQuantity=W.Core.Penalties.settleGoogolGain(key,current,result.gainQuantity,s);result.gain=A.project(result.gainQuantity);result.costs=Object.fromEntries(Object.entries(result.costQuantities).map(([k,v])=>[k,A.project(v)]));result.consumed=result.costs;
   result.allowed=positive(input)&&positive(result.gainQuantity);result.reason=result.allowed?'':'投入不足或没有可表示的收益';result.heartRewards={qi:B.ZERO,body:B.ZERO};return result;};
  }
  function naturalGain(profile,seconds,{frozen=false}={}){
@@ -166,7 +179,7 @@
  // powers. All exponents below are logarithms in units of log10(anchor).
  function integralInputs(s,key,source,power,multiplier){
   const absolute=config.balance.absolute[key],relative=config.balance.relative[key],supportKey=relative?.support;
-  return {source,power,multiplier,absolute,relative,support:supportKey?stock(s,supportKey):null,
+  return {source,power,multiplier,absolute,relative,support:supportKey?supportStock(s,supportKey):null,
    supportPower:supportKey?config.balance.absolute[supportKey].power:0,attenuation:M().attenuationFactor(s)};
  }
  function coarseGainCell(current,exponent,inputs,seconds,instantaneous=false,natural=false){
@@ -271,14 +284,14 @@
  }
  function capturePassive(s){
   const m=M(),owned={mindPlanet:m.level(s,'mindPlanet'),innerWorld:m.level(s,'innerWorld')};if(!m.active(s)||(!owned.mindPlanet&&!owned.innerWorld))return {};
-  const inputs={};if(owned.mindPlanet){const base=A.scale(power(A.add(1,stock(s,'heart')),.5),2*owned.mindPlanet);inputs.qi=base;inputs.body=base;}
+  const inputs={};if(owned.mindPlanet){const base=A.scale(power(A.add(1,supportStock(s,'heart')),.5),2*owned.mindPlanet);inputs.qi=base;inputs.body=base;}
   if(owned.innerWorld){const least=min(stock(s,'qi'),stock(s,'body'));inputs.heart=A.scale(least,.5);inputs.soul=A.scale(least,.05);}
   const result={};for(const [key,input]of Object.entries(inputs)){
    const acquisition=m.acquisitionMultiplier(s,key),base=W.Core.Penalties.cultivationGain(s,A.multiply(input,acquisition)),current=stock(s,key),exponent=['qi','body'].includes(key)?m.conversionExponent(s):key==='soul'?m.soulExponent(s):B.ONE,rows=thresholds(s,key);
    let integralInput;
    if(A.project(current).layer>=3 && W.Core.Penalties.cultivationGainExponent(s)===1){
     const mind=key==='qi'||key==='body';
-    const source=mind?A.add(1,stock(s,'heart')):min(stock(s,'qi'),stock(s,'body'));
+    const source=mind?A.add(1,supportStock(s,'heart')):min(stock(s,'qi'),stock(s,'body'));
     const factor=mind?2*owned.mindPlanet:key==='heart'?.5:.05;
     integralInput=integralInputs(s,key,source,mind?.5:1,A.scale(acquisition,factor));
    }
@@ -288,16 +301,16 @@
     for(const t of rows)if(A.compare(current,t.value)>0){attenuation+=t.power;coefficient=product([coefficient],[power(t.value,t.power)]);}
     rate=!positive(current)&&B.gt(exponent,1)?zero():product([base],[segment(current,exponent,attenuation,coefficient).slope(current)]);
    }
-   const emperor=m.emperorActive(s);
-   if(emperor)rate=m.emperorGain(rate);
+   const gainExponent=m.gainExponent(s,key);
+   rate=m.powerGain(rate,gainExponent);
    rate=W.Core.Penalties.settleGoogolGain(key,current,rate,s,{frozen:true});
-   result[key]={emperor,base,current,exponent,thresholds:rows,rate,integralInput};
+   result[key]={gainExponent,base,current,exponent,thresholds:rows,rate,integralInput};
   }return result;
  }
  function passiveGains(profile,seconds,{frozen=false,state=W.Core.Runtime.getState()}={}){
   const result={};for(const key of M().resourceKeys){const p=profile?.[key];result[key]=!p?zero():frozen?A.multiply(p.rate,seconds):(coarseGainCell(p.current,p.exponent,p.integralInput,seconds)??balanced(null,key,p.current,A.multiply(p.base,seconds),p.exponent,p.thresholds));
    if(!frozen&&p&&B.gt(seconds,0)){
-    if(p.emperor)result[key]=A.multiply(M().emperorGain(A.divide(result[key],seconds)),seconds);
+    if(p.gainExponent && p.gainExponent!==1)result[key]=A.multiply(M().powerGain(A.divide(result[key],seconds),p.gainExponent),seconds);
     result[key]=W.Core.Penalties.settleGoogolGain(key,p.current,result[key],state);
    }
   }return result;

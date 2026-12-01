@@ -267,7 +267,7 @@
     for(const key of T.keys) if(!meta.treasureProgressFinite[key]) {
       const old=meta.treasureCredits?.[key];
       const words=old?[L.Credit.value(L.Credit.actual(old))]:L.progress(state,key);
-      const hadTail=Object.hasOwn(meta.treasureProgressResidualTail||{},key);
+      const hadTail=Object.prototype.hasOwnProperty.call(meta.treasureProgressResidualTail||{},key);
       L.write(state,key,words);
       // Migrating a previously unknown treasure must match reloading its sparse ledger.
       if(!hadTail && !meta.treasureProgressResidualTail[key]?.length)delete meta.treasureProgressResidualTail[key];

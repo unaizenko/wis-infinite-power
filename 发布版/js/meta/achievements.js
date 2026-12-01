@@ -128,7 +128,7 @@
       {key:'martialWindCloud',system:'武道',name:'风云',description:'同时学会风和云。',reward:'解锁武道宝物烙印·摩珂无量',completed:completedAchievement('martialWindCloud',false)},
       {key:'martialHighEra',system:'武道',name:'高武时代',description:'选择武道时，本轮量级达到爆星。',reward:'解锁武道能力自动升级，优先购买费用最低的能力',completed:completedAchievement('martialHighEra',false)},
       {key:'martialInnerMastery',system:'武道',name:'内功娴熟',description:'同时拥有 5 门不同的内功。',reward:'永久增加 1 个内功名额',completed:completedAchievement('martialInnerMastery',false)},
-      {key:'martialGrandHarmony',system:'武道',name:'大三合',description:'同时持有至少 10,000 气、10,000 体、1,000 心和 100 神魂。',reward:'凝气、锻体、炼心、神魂免消耗；炼心按完整气、体库存计算',completed:completedAchievement('martialGrandHarmony',false)},
+      {key:'martialGrandHarmony',system:'武道',name:'大三合',description:'同时持有至少 10,000 气、10,000 体、1,000 心和 100 神魂。',reward:'凝气、锻体免消耗，解锁武道挑战·无心、神伤',completed:completedAchievement('martialGrandHarmony',false)},
       {key:'martialHeart',system:'武道',name:'心',description:'首次成功炼心。',reward:'凝气、锻体兑换效率 ×1.25',completed:completedAchievement('martialHeart',false)},
       {key:'martialSoul',system:'武道',name:'魂',description:'首次成功凝练神魂。',reward:'解锁武道烙印·意志',completed:completedAchievement('martialSoul',false)},
       {key:'martialGodBody',system:'武道',name:'打破虚空，见神不坏',description:'解锁神劲。',reward:'解锁武道挑战·秋风未动蝉先觉',completed:completedAchievement('martialGodBody',(WIS.Cultivation.Martial.get(state).abilities.shenJin||0)>0)},

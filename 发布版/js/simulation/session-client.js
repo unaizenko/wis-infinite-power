@@ -48,7 +48,7 @@
   // Keep observed lifecycle boundaries until the journal and checkpoint confirm
   // them. Several notifications or saves can await the same command receipt.
   function observeLifecycle(type){
-   if(pendingLifecycle.at(-1)?.type!==type)pendingLifecycle.push({type,at:Date.now(),receipt:null});
+   if(pendingLifecycle[pendingLifecycle.length-1]?.type!==type)pendingLifecycle.push({type,at:Date.now(),receipt:null});
   }
   async function flushLifecycle(){
    while(pendingLifecycle.length){

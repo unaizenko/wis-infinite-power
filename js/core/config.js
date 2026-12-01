@@ -98,6 +98,8 @@
 
   const challenges = Object.freeze({
     martialDragon:Object.freeze({name:'化龙',system:'martial',catalogSystem:'武道',martialPrerequisite:'dragonTransform',unlockAchievementKey:'martialDragon',maxCompletions:1,targetMartialAbility:'dragonTransform',targetMartialAbilityLevel:1,resourceName:'仅秘境流能力生效且可购买；保留基础转换',rewardDescription:'持有的体越多，化龙九变给打岩的倍率越高'}),
+    martialHeartless:Object.freeze({name:'无心',system:'martial',catalogSystem:'武道',unlockAchievementKey:'martialGrandHarmony',maxCompletions:1,targetMartialScale:6,resourceName:'心的加成和支撑失效',rewardDescription:'炼心不再消耗气、体'}),
+    martialSoulWound:Object.freeze({name:'神伤',system:'martial',catalogSystem:'武道',unlockAchievementKey:'martialGrandHarmony',maxCompletions:1,targetMartialScale:7,resourceName:'神魂获取指数为 0.5',rewardDescription:'神魂兑换不再消耗气、体、心'}),
     martialEmperor:Object.freeze({name:'大帝劫',system:'martial',catalogSystem:'武道',martialPrerequisite:'emperorTribulation',maxCompletions:1,targetMartialPower:scales.find(s=>s.name==='宇宙结构').powerLiteral,resourceName:'气、体、心和神魂的获取量受到压制（获取指数 0.75）',rewardDescription:'解锁秘境流·5境合一'}),
     martialSeverDao:Object.freeze({name:'仙三斩道',system:'martial',catalogSystem:'武道',martialPrerequisite:'immortalPlatform',unlockAchievementKey:'martialImmortalPlatform',maxCompletions:1,targetMartialPower:scales.find(s=>s.name==='地表').powerLiteral,resourceName:'J 和战力的正向获取速率下降，原速率越高，受到的削弱比例越大',rewardDescription:'心对登仙台神魂兑换指数的加成提升 60%'}),
     martialAutumn: Object.freeze({name:'秋风未动蝉先觉',system:'martial',catalogSystem:'武道',martialPrerequisite:'shenJin',unlockAchievementKey:'martialGodBody',maxCompletions:1,targetMartialBody:20000,targetMartialHeart:2000,targetMartialJ:3.033e16,targetMartialPower:3.033e15,resourceName:'心不再弱化或解除普通J/战力量级软上限；其它心效果保持',rewardDescription:'心获取×50'}),
@@ -166,7 +168,7 @@
   ]);
 
   WIS.Core.Config = Object.freeze({
-    saveKey: "wis-infinite-power-save-v2", gameVersion: "0.3.1.0", saveVersion: 76,
+    saveKey: "wis-infinite-power-save-v2", gameVersion: "0.3.1.1", saveVersion: 76,
     closedBatchVersion: 2,
     costs, realms, scales, softcaps, challenges, scatterRetainedUpgradeTiers, reincarnationRoots, breathingRealms,
     rockBaseLevelCap: 10, minorTribulationBaseTriggerLoad: 150,

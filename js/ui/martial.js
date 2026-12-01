@@ -153,6 +153,8 @@
       const list = challenges.querySelector(".item-list") || el("div", "", "item-list"); challenges.append(list);
       for (const [key, name, description, reward] of [
         ['martialDragon','化龙','仅秘境流能力生效且可购买；基础资源转换保留。目标：挑战内解锁化龙九变1级。','体越多，化龙九变对打岩的加成越强。'],
+        ['martialHeartless','无心','心的加成和支撑失效。目标：达到爆城量级。','炼心不再消耗气、体。'],
+        ['martialSoulWound','神伤','神魂获取指数为 0.5。目标：达到爆国量级。','神魂兑换不再消耗气、体、心。'],
         ['martialEmperor','大帝劫','气、体、心、神魂获取指数为0.75。目标：战力达到宇宙结构。','解锁秘境流·5境合一。'],
         ['martialSeverDao','仙三斩道','J和战力获取减慢，原本的收益越高，削弱越明显。目标：战力达到地表（'+f(WIS.Core.Config.challenges.martialSeverDao.targetMartialPower)+'）。','心对登仙台炼化神魂的加成增强。'],
         ['martialAutumn','秋风未动蝉先觉','心不再弱化或解除普通J/战力软上限。目标：体≥20000、心≥2000、J≥3.033e16、战力≥3.033e15。','心获取×50。'],
@@ -166,7 +168,8 @@
         row.article.id = "martial-challenge-" + key;
         const prerequisiteKey = WIS.Core.Config.challenges[key]?.martialPrerequisite;
         const prerequisite = C.abilities.find(a => a.key === prerequisiteKey);
-        if(key==='martialAutumn')row.content.append(el('p','开启资格：成就·打破虚空，见神不坏；资格获得后永久保留。'));
+        if (WIS.Core.Config.challenges[key]?.unlockAchievementKey === 'martialGrandHarmony') row.content.append(el('p','开启资格：取得武道成就·大三合。'));
+        else if(key==='martialAutumn')row.content.append(el('p','开启资格：成就·打破虚空，见神不坏；资格获得后永久保留。'));
         else if (prerequisite) row.content.append(el("p", `开启资格：解锁${prerequisite.name}；资格获得后永久保留。`));
         const rewardText = el("p", "奖励：" + reward); row.content.append(rewardText);
         const status = el("span");
@@ -197,7 +200,7 @@
           continue;
         }
         const costs = positiveEntries(p.costs || p.consumed).map(([key, value]) => `${f(value)} ${labels[key] || key}`);
-        row.costs.textContent = M.grandHarmony(s) ? "大三合 · 免消耗" : costs.length ? "本次消耗：" + costs.join("、") : "";
+        row.costs.textContent = M.freeConversion(s,row.key) ? "本次免消耗" : costs.length ? "本次消耗：" + costs.join("、") : "";
         row.costs.hidden = !row.costs.textContent;
         row.gain.textContent = `预计 +${f(p.gain)} ${labels[row.key]}` + (p.reason ? ` · ${p.reason}` : "");
         const rewards = positiveEntries(p.heartRewards);

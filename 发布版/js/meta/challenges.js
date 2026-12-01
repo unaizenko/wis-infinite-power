@@ -244,7 +244,7 @@
     const requiredCultivationSystem = definitions[challengeKey]?.system;
     if (requiredCultivationSystem === "martial") {
       const prerequisite = definitions[challengeKey].martialPrerequisite;
-      state.meta.martialQualifications = {...state.meta.martialQualifications, [prerequisite]:true};
+      if (prerequisite) state.meta.martialQualifications = {...state.meta.martialQualifications, [prerequisite]:true};
     }
     const nextState = WIS.Core.Reset.apply("challenge", state, freshDefaultState, { overrides: {
       activeChallenge: challengeKey,
@@ -413,6 +413,7 @@
 
   function martialGoalReached(current, definition) {
     const M=WIS.Cultivation.Martial, B=WIS.Core.BigNum;
+    if (definition.targetMartialScale !== undefined && current.highestScaleIndex < definition.targetMartialScale) return false;
     if(definition.targetMartialAbility && (M.get(current).abilities[definition.targetMartialAbility]||0)<definition.targetMartialAbilityLevel)return false;
     for (const [field,key] of [["targetMartialQi","qi"],["targetMartialBody","body"],["targetMartialHeart","heart"]])
       if (definition[field] !== undefined && !resourceReached(current,"cultivation.martial."+key,definition[field])) return false;

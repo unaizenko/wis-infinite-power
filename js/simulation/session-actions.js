@@ -194,15 +194,15 @@ const definitions={
     false
   ]
 };
-function accepts(group,method){return Object.hasOwn(definitions,group)&&definitions[group][0].includes(method);}
+function accepts(group,method){return Object.prototype.hasOwnProperty.call(definitions,group)&&definitions[group][0].includes(method);}
 function target(group){return definitions[group][1].split('.').reduce((x,k)=>x[k],W);}
 function invoke(command){const {group,method,args=[],manual}=command;if(!accepts(group,method)||!Array.isArray(args)||args.length>8)throw Error('unsupported resource command');
  const run=()=>target(group)[method](...(definitions[group][2]?[W.Core.Runtime.getState(),...args]:args));
  const I=W.Cultivation.ImmortalLogic;
  if(manual?.kind==='realm')return I.recordManualRealmBreakthrough(run);
- if(manual){if(!['scale','immortal'].includes(manual.kind)||typeof manual.key!=='string'||!Object.hasOwn(W.Core.State.toFlat(W.Core.Runtime.getState()),manual.key))throw Error('invalid manual history');return I.recordManualProgress(manual.kind==='scale'?W.Power.ScaleLogic.manualScaleUpgradeHistory:I.manualImmortalAbilityHistory,manual.key,run);}
+ if(manual){if(!['scale','immortal'].includes(manual.kind)||typeof manual.key!=='string'||!Object.prototype.hasOwnProperty.call(W.Core.State.toFlat(W.Core.Runtime.getState()),manual.key))throw Error('invalid manual history');return I.recordManualProgress(manual.kind==='scale'?W.Power.ScaleLogic.manualScaleUpgradeHistory:I.manualImmortalAbilityHistory,manual.key,run);}
  return run();
 }
-function facade(group,original,dispatch){const out={...original};if(!Object.hasOwn(definitions,group))throw Error('unknown action group');for(const method of definitions[group][0])out[method]=(...args)=>dispatch({type:'action',group,method,args:definitions[group][2]?args.slice(1):args});return Object.freeze(out);}
+function facade(group,original,dispatch){const out={...original};if(!Object.prototype.hasOwnProperty.call(definitions,group))throw Error('unknown action group');for(const method of definitions[group][0])out[method]=(...args)=>dispatch({type:'action',group,method,args:definitions[group][2]?args.slice(1):args});return Object.freeze(out);}
 W.Simulation.SessionActions=Object.freeze({accepts,invoke,facade,definitions:Object.freeze(definitions)});
 }(window.WIS));

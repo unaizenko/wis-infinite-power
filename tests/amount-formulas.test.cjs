@@ -156,3 +156,10 @@ test('exact fractional exponent work resumes with every denominator digit',()=>{
   while(!work.advance({maximumOperations:1}).done)assert(++slices<100000);
   assert.equal(work.result().toNumber(),99);
 });
+
+test('a remote martial gain or loss selects the correct side of a power midpoint', () => {
+  const {A,F}=setup(), exponent=0.1206896551724137;
+  const above=A.fromParts('1e1000',[1]), below=A.fromParts('1e1000',[-1]);
+  assert.equal(F.power(above,exponent).mag,120.68965517241371);
+  assert.equal(F.power(below,exponent).mag,120.6896551724137);
+});

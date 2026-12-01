@@ -1,3 +1,11 @@
+## 2026-12-01 武道高库存自动化
+
+运行 node --test tests/martial-automation-large-stock.test.cjs tests/amount-formulas.test.cjs。覆盖 e1000、e10000 的四项自动兑换实收、识海星球与内天地同时开启时的连续在线结算、保存回读，以及幂运算中点两侧的尾数。
+
+## 2026-11-30 大三合挑战
+
+运行 node --test tests/martial-grand-harmony.test.cjs 检查两项挑战资格、当轮量级、独立奖励、心效果及神魂获取指数。
+
 ## 2026-11-29 浑天宝鉴
 
 运行 node --test tests/martial-huntian.test.cjs tests/martial-will.test.cjs tests/martial-wind-cloud.test.cjs，检查十式、爆星以上分组、手动及自动炼心、烙印结算和读档。

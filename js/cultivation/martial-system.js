@@ -45,7 +45,7 @@
         WIS.Core.Runtime.assertMutable();
         if(WIS.Core.Amount?.enabled()){
           const A=WIS.Core.Amount,L=WIS.Core.AmountLedger,original=L.safeNormalize(terms||[delta]),sign=L.strict.sign(original);
-          const income=sign>0&&M.emperorActive(s)?A.words(M.emperorGain(A.fromParts(0,original))):original;if(!sign)return entry(s).amount;
+          const income=sign>0&&M.gainExponent(s,shortName)!==1?A.words(M.powerGain(A.fromParts(0,original),M.gainExponent(s,shortName))):original;if(!sign)return entry(s).amount;
           const m=M.normalize(M.get(s)),e=m.resources[shortName],change=A.fromParts(0,sign>0?income:L.negate(income)),value=A.fromParts(0,[...A.words(A.field(e)),...income]);
           Object.assign(e,A.boundedFieldParts(value),A[sign>0?'boundedFieldParts':'fieldParts'](A.add(A.field(e,sign>0?'total':'spent'),change),sign>0?'total':'spent'));
           if(A.compare(value,A.field(e,'peak'))>0)Object.assign(e,A.boundedFieldParts(value,'peak'));
@@ -55,7 +55,7 @@
         if (!terms && !B.parseFinite(delta)) throw Error("武道新增资源非法");
         if (!terms && B.eq(delta,0)) return entry(s).amount;
         const m=M.normalize(M.get(s)),e=m.resources[shortName];
-        if(M.emperorActive(s)&&B.gt(delta,0)){delta=M.emperorGain(delta);terms=null;}
+        if(M.gainExponent(s,shortName)!==1&&B.gt(delta,0)){delta=M.powerGain(delta,M.gainExponent(s,shortName));terms=null;}
         const next=WIS.Core.Resources.prepareTerms({amount:e.amount},"amount",terms||[delta]).amount;
         const total=B.sub(next,e.amount);
         e.amount=next;e.total=B.add(e.total,B.max(0,total));e.spent=B.add(e.spent,B.max(0,B.mul(total,-1)));e.peak=B.max(e.peak,next);

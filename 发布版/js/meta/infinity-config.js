@@ -36,7 +36,7 @@
     ['D11-1','numbers','超构造推进-1',49,['D10'],null,null,'superTimeBoost',10,0,'根据本次超构造时间提升超构造倍率，退出超构造重置。'],
     ['D11-2','numbers','超构造推进-2',49,['D10'],null,null,'superUpgradeBoost',10,1,'解锁树构造强化4·超构造增幅：每级超构造倍率×1.2。'],
     ['D11-3','numbers','超构造推进-3',49,['D10'],null,null,'superRankBoost',10,2,'每完成一阶 TREE，超构造倍率就再乘以 1.2。'],
-    ['D12','numbers','超超分形',500,['D11-1','D11-2','D11-3'],null,null,'superFractalAll',11,0,'除了 Y↑↑↑↑Y，前四种分形库存也会加快 G 进度。相同库存下，每高一阶提供的额外加成为前一阶的 10 倍。离线期间按离线开始时的库存计算。'],
+    ['D12','numbers','超超分形',500,['D11-1','D11-2','D11-3'],null,null,'superFractalAll',11,0,'五级分形库存分别加快 G 进度。一级（Y）的强化基数为 0.025，二至五级分别取一级的 2、3、4、5 倍。每级倍率为 1 + 基数 × log10(1 + 该级库存)，五级倍率相乘。离线期间按离线开始时的库存计算。'],
     ['E1','tempo','快速',3,[],null,null,'quick',0,0,'J与战力获取 ×100。'],
     ['E2-1','tempo','在线-1',5,['E1'],'tempo','online','tempoGain',1,0,'J、战力倍率从10000衰减至50，约92分钟衰减至最低。'],
     ['E2-2','tempo','常规-1',5,['E1'],'tempo','steady','tempoGain',1,1,'J与战力固定 ×2000。'],
@@ -57,7 +57,7 @@
       'B5-2':Object.freeze(['solarPower','galaxy','blackHole'])
     }),
     gRankMinimum:42,
-    superFractalWeights:Object.freeze([0.0001,0.001,0.01,0.1]),
+    superFractalWeights:Object.freeze([0.025,0.05,0.075,0.1,0.125]),
     fractalLogOffset:1,fractalPower:.5,fractalReward:10,gTreeDivisor:8,gTreePower:2,
     gRequirement:100,gChallengeCoefficient:.01,gRewardExponent:.95,treeChallengeExponent:1.10,treeReward:3,
     gCapacityStart:64,gCapacityDivisor:8,gCapacityPower:2,

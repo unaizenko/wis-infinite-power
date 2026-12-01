@@ -116,9 +116,57 @@ test('martial auto-upgrade buys the cheapest eligible next level each cadence al
   assert(!tick());
   assert.equal(JSON.stringify(owned()),snapshot);
 });
-test('all four conversions retain their inputs and heart uses the entire smaller stock',()=>{
+test('both challenge entries unlock from the saved achievement and require this run to reach their own scale',()=>{
+  for(const [id,tier] of [['martialHeartless',6],['martialSoulWound',7]]){
+    const h=W.Simulation.OfflineHeadless.create({domain:ready()},{checkpoint(){},yield:()=>Promise.resolve()});
+    const s=h.getState(),C=W.Meta.Challenges;
+    assert(!C.challengeStartable(id));
+    put(s,'soul',100);
+    assert(C.challengeStartable(id));
+    s.activeChallenge=id;
+    s.lifetimeHighestScaleIndex=14;
+    s.highestScaleIndex=tier-1;
+    assert(!C.checkActiveChallengeCompletion());
+    s.highestScaleIndex=tier;
+    assert(C.checkActiveChallengeCompletion());
+    assert.equal(s.challengeCompletions[id],1);
+    const loaded=S.normalizeDomain(S.toSerializable(s));
+    assert.equal(loaded.challengeCompletions[id],1);
+  }
+});
+test('grand harmony unlocks two independent challenge rewards',()=>{
+  const s=ready();put(s,'soul',100);
+  for(const k of M.resourceKeys) assert.equal(M.freeConversion(s,k),['qi','body'].includes(k));
+  assert.deepEqual(Object.keys(M.preview(s,'heart').costs).sort(),['body','qi']);
+  assert.deepEqual(Object.keys(M.preview(s,'soul').costs).sort(),['body','heart','qi']);
+  for(const [challenge,conversion] of [['martialHeartless','heart'],['martialSoulWound','soul']]){
+    s.challengeCompletions[challenge]=1;
+    assert.deepEqual(Object.keys(M.preview(s,conversion).costs),[]);
+    const other=conversion==='heart'?'soul':'heart';
+    assert(Object.keys(M.preview(s,other).costs).length>0);
+    s.challengeCompletions[challenge]=0;
+  }
+});
+test('heartless suppresses heart benefits without changing inventory and soul wound transforms soul income',()=>{
+  const s=ready();put(s,'soul',100);
+  s.challengeCompletions.martialStealHeaven=1;
+  const exponent=M.conversionExponent(s);
+  assert(B.gt(exponent,1));
+  s.activeChallenge='martialHeartless';
+  assert(!M.heartReliefEnabled(s));
+  assert(B.eq(M.conversionExponent(s),1));
+  assert.equal(A.compare(M.quantity(s,'heart'),1000),0);
+  s.activeChallenge=null;
+  const base=M.preview(s,'soul').gainQuantity;
+  s.activeChallenge='martialSoulWound';
+  assert.equal(A.compare(M.preview(s,'soul').gainQuantity,M.powerGain(base,.5)),0);
+  Q.creditExact('cultivation.martial.soul',100,s);
+  assert.equal(A.compare(M.quantity(s,'soul'),110),0);
+});
+test('after both challenge rewards all four conversions retain their inputs and heart uses the entire smaller stock',()=>{
   const s=ready();
   s.unlockedAchievements.martialHarmony=s.unlockedAchievements.martialSoul=true;
+  s.challengeCompletions.martialHeartless=s.challengeCompletions.martialSoulWound=1;
   M.get(s).abilities.tianMo=M.get(s).abilities.ciHang=1;
   put(s,'soul',100);
   Q.replaceExact('core.joules',A.fromParts(10000,['1e-30']),s);
@@ -148,6 +196,7 @@ test('all four conversions retain their inputs and heart uses the entire smaller
 test('automatic free conversions still need positive inputs and a cadence opportunity',()=>{
   const s=ready();put(s,'soul',100);
   s.unlockedAchievements.martialHarmony=true;
+  s.challengeCompletions.martialSoulWound=1;
   assert(M.setAutomation(s,'soul',true));
   const before=M.quantity(s,'heart');
   assert(!M.automate(s));

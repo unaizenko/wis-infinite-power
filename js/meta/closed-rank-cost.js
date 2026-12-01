@@ -98,7 +98,7 @@
   for(let i=0;i<2&&!rawFee(first,rules).gt(d);i++){const next=first.add(1);if(next.eq(first))break;first=next;}
   cuts.push(first);return cuts.filter(x=>x.gt(0)).sort((a,b)=>a.cmp(b));
  }
- function parts(origin,rules){const d=B.pow10(rules.treeDelta??0),starts=[origin,...rewardCuts(rules).filter(x=>x.gt(origin))],out=[];for(const start of starts){const active=!gated(rules)||rawFee(start,rules).gt(d),spec=active?rules:{...rules,reward:false};if(out.length&&out.at(-1).rules.reward===spec.reward)continue;if(out.length)out.at(-1).end=start;out.push({start,end:null,rules:spec});}return out;}
+ function parts(origin,rules){const d=B.pow10(rules.treeDelta??0),starts=[origin,...rewardCuts(rules).filter(x=>x.gt(origin))],out=[];for(const start of starts){const active=!gated(rules)||rawFee(start,rules).gt(d),spec=active?rules:{...rules,reward:false};if(out.length&&out[out.length-1].rules.reward===spec.reward)continue;if(out.length)out[out.length-1].end=start;out.push({start,end:null,rules:spec});}return out;}
  function cost(origin,count,rules){origin=B.BN(origin);count=B.BN(count).floor();if(!gated(rules))return legacyCost(origin,count,rules);let total=B.ZERO,left=count;for(const part of parts(origin,rules)){if(left.lte(0))break;const size=part.end?B.min(left,part.end.sub(part.start)):left;total=total.add(legacyCost(part.start,size,part.rules));left=left.sub(size);}return total;}
  function model(origin,rules){
   origin=B.BN(origin);if(!gated(rules))return legacyModel(origin,rules);
@@ -109,7 +109,7 @@
   const spans=pieces.map(p=>p.end?p.end.sub(p.start):null),prices=pieces.map((p,i)=>spans[i]?p.curve.cost(spans[i]):null);
   const first=pieces[0].curve;
   return {...first,key:JSON.stringify(['g-reward-above-one',String(origin),rules]),
-   upperBound:f=>pieces.reduce((max,p)=>B.max(max,p.curve.upperBound(f)),B.ZERO).add(pieces.at(-1).start.sub(origin)),
+   upperBound:f=>pieces.reduce((max,p)=>B.max(max,p.curve.upperBound(f)),B.ZERO).add(pieces[pieces.length-1].start.sub(origin)),
    cost:n=>{let left=B.BN(n),total=B.ZERO;for(let i=0;i<pieces.length&&left.gt(0);i++){const take=spans[i]?B.min(left,spans[i]):left;total=total.add(spans[i]&&take.eq(spans[i])?prices[i]:pieces[i].curve.cost(take));left=left.sub(take);}return total;},
    fee:n=>{const rank=origin.add(n),p=pieces.find(p=>!p.end||rank.lt(p.end));return p.curve.fee(rank.sub(p.start));},
    seed:f=>{let money=f,offset=B.ZERO;for(let i=0;i<pieces.length;i++){if(prices[i]&&money.gte(prices[i])){money=money.sub(prices[i]);offset=offset.add(spans[i]);}else return offset.add(pieces[i].curve.seed(money));}return offset;}

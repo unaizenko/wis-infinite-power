@@ -184,12 +184,12 @@
   function gSpeedMultiplier(s){
     if(!has(s,'D12'))return B.ONE;
     const N=WIS.Meta.BigNumbers,A=WIS.Core.Amount,F=WIS.Core.AmountFormulas,whole=A?.enabled();
-    // The four lower stocks are sampled at the online step's start. Offline
+    // All five fractal stocks are sampled at the online step's start. Offline
     // captures this factor in the existing frozen G income, exactly once.
     // The fourth-arrow exposure integral stays in BigNumbers unchanged.
     return C.superFractalWeights.reduce((total,weight,order)=>{
       const log=whole?F.logOnePlusRatio(N.quantity(s,order)):B.log10(B.add(1,N.amount(s,order)));
-      return B.add(total,B.mul(weight,log));
+      return B.mul(total,B.add(1,B.mul(weight,log)));
     },B.ONE);
   }
   const treeGainMultiplier=s=>B.mul(has(s,'D2-2')?WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.power(WIS.Core.Amount.add(1,WIS.Core.Amount.divide(ranks().rankQuantity(ranks().get(s).gIndex),C.gTreeDivisor)),C.gTreePower):B.pow(B.add(1,B.div(exact()?projected(ranks().get(s).gIndex):ranks().get(s).gIndex,C.gTreeDivisor)),C.gTreePower):1,rewardUnlocked(s,'trueTree3')?C.treeReward:1);

@@ -150,7 +150,7 @@
     if(activeAction!==null||loop.beforePlayerAction()===false)throw Error('请等待当前操作完成');
     const preferences=h.getState().core.preferences;
     if(m.key==='treeSuperAutomationMultiplier'){const value=W.Core.BigNum.parseFinite(m.value);if(!value||value.lt(1))throw Error('invalid automation multiplier');preferences[m.key]=value;publish();return {status:'done',value:String(value)};}
-    if(!Object.hasOwn(preferences,m.key)||!['boolean','string'].includes(typeof preferences[m.key])||typeof m.value!==typeof preferences[m.key])throw Error('invalid preference');
+    if(!Object.prototype.hasOwnProperty.call(preferences,m.key)||!['boolean','string'].includes(typeof preferences[m.key])||typeof m.value!==typeof preferences[m.key])throw Error('invalid preference');
     preferences[m.key]=m.value;host.changed();return {status:'done',value:m.value};
    }
    if(m.type==='rebirth'){

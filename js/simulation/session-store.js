@@ -56,7 +56,7 @@ async function open({name,mode='delta',maxRecords=16,maxBytes=262144}={}){
    if(ref&&!validRef(ref))throw Error('save reference');if(exportInput?.slot===slot){const b=exportInput.blob;if(ref!==b.id||b.id!==root.epoch+':'+value.revision||typeof b.text!=='string'||ref===old?.saveRef)throw Error('save version mismatch');exportRow={...b,hash:await hash(b)};}else if(ref!==(old?.saveRef||null))throw Error('missing new saved export');
    if(changed){const serial=(old?.head.serial||0)+1,ops=old?D.diff(old.value,value):null,row={previous:serial-1,serial,ops},size=D.bytes(row),full=!old||!!old.head.integrity||mode==='full'||old.head.count>=maxRecords||old.head.bytes+size>maxBytes;const head={serial,baseSerial:full?serial:old.head.baseSerial,count:full?0:old.head.count+1,bytes:full?0:old.head.bytes+size,hash:await hash(value,text)};state={row,full,head};}
    // Legacy layout has no separate command record even if its text is unchanged.
-   const commandsChanged=old?.commandText!==commandText||Object.hasOwn(old?.value||{},'journal')||!old;
+   const commandsChanged=old?.commandText!==commandText||Object.prototype.hasOwnProperty.call(old?.value||{},'journal')||!old;
    const commandRow=commandsChanged?{value:commands,hash:await hash(commands,commandText)}:null;changes.push({slot,value,text,commands,commandText,old,state,commandRow,saveRef:ref});
   }
   const prep=performance.now()-start;metrics.prepareMs+=prep;metrics.maxPrepareMs=Math.max(metrics.maxPrepareMs,prep);

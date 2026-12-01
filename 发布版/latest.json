@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.1.0",
-  "versionCode": 30100,
+  "version": "0.3.1.1",
+  "versionCode": 30102,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.1.0/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.1.1/wis.apk",
     "mirror": null,
-    "sha256": "7c6916bed9ecca652986e69b16db1126ef10be0c2968ba9fb333e59eda99463e",
-    "sizeBytes": 6638609
+    "sha256": "fb8cfc2f5f5066710956bbc0acdb11918fff1326784ffa0e5fccbe556335b327",
+    "sizeBytes": 6594298
   },
-  "notes": "新增体系大成与仙武兼修、中武和高武时代、风云、浑天宝鉴十式及四项武道烙印。新增武道长按、能力自动升级和内功娴熟，加强夺命十三剑。调整单体宇宙系数与武道古戈尔惩罚，修复单体宇宙量级显示及高进度锻炼中断。",
-  "publishedAt": "2026-11-29T03:11:18Z"
+  "notes": "调整大三合，新增无心、神伤挑战。五级超超分形改为乘算。修复部分高库存武道自动获取停滞及旧 WebView 启动失败。",
+  "publishedAt": "2026-12-01T09:06:33Z"
 }
