@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.1.1",
-  "versionCode": 30102,
+  "version": "0.3.2.0",
+  "versionCode": 30200,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.1.1/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.2.0/wis.apk",
     "mirror": null,
-    "sha256": "fb8cfc2f5f5066710956bbc0acdb11918fff1326784ffa0e5fccbe556335b327",
-    "sizeBytes": 6594298
+    "sha256": "fbe92f3dfa4351086e7d83ae8c1e3489f9c4de4479b093fccf6de975d817403c",
+    "sizeBytes": 6697450
   },
-  "notes": "调整大三合，新增无心、神伤挑战。五级超超分形改为乘算。修复部分高库存武道自动获取停滞及旧 WebView 启动失败。",
-  "publishedAt": "2026-12-01T09:06:33Z"
+  "notes": "新增兼修成就、大罗兼修挑战、按键确认和竖屏切页。改善后期武道结算和在线积压，修复体内世界升级卡死及旧 WebView 启动失败。",
+  "publishedAt": "2026-12-06T09:14:47Z"
 }

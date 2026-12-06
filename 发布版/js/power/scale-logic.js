@@ -272,7 +272,8 @@
     const starStage = RESOURCE_SOFTCAP_STAGES.find((stage) => stage.name === "爆星");
     if (!gt(threshold, ZERO) || !starStage) return 1;
     const amount = stockAmount(currentAmount);
-    const progress = Math.max(0, Math.min(1,
+    const saturated = isQuantity(amount) ? WIS.Core.Amount.compare(amount, threshold) >= 0 : gte(amount, threshold);
+    const progress = saturated ? 1 : Math.max(0, Math.min(1,
       toNumber(div((isQuantity(amount)?WIS.Core.AmountFormulas.logOnePlusRatio(amount,1):log10(add(ONE, amount))), log10(add(ONE, threshold))), 0)
     ));
     const virtualAmount = mul(threshold, pow10(1 + 4 * progress));
@@ -520,6 +521,8 @@
     const logarithm = toNumber(isQuantity(amount)?WIS.Core.AmountFormulas.log10(amount):log10(amount),NaN);
     if (!Number.isFinite(logarithm)) return null;
     const scaledLog = logarithm / RESOURCE_SOFTCAP_INTEGRATION_LOG_STEP;
+    // Adjacent grid indexes must stay distinct. Stage thresholds still apply beyond this grid.
+    if (Math.abs(scaledLog) >= Number.MAX_SAFE_INTEGER) return null;
     const nearestInteger = Math.round(scaledLog);
     const tolerance = Math.max(1, Math.abs(scaledLog)) * Number.EPSILON * 32;
     return Math.abs(scaledLog - nearestInteger) <= tolerance
@@ -576,6 +579,7 @@
       nextLogIndex += 1;
       nextLogBoundary = resourceSoftcapLogBoundary(nextLogIndex);
     }
+    if (whole ? A.compare(nextLogBoundary, amount) <= 0 : !gt(nextLogBoundary, amount)) return nextThreshold;
     return nextThreshold ? minimum(nextThreshold,nextLogBoundary) : nextLogBoundary;
   }
 
@@ -848,10 +852,10 @@
         finally{deferredDynamicRateScope=previous;}
       },
       acquire(args){
-        const A=WIS.Core.Amount,whole=A?.enabled(),initial=whole?A.from(args[1]):BN(args[1]),raw=args[4]?.constantGoogolRawRate;
+        const A=WIS.Core.Amount,whole=A?.enabled(),initial=whole?A.from(args[1]):BN(args[1]),raw=args[4]?.constantGoogolRawRate??args[4]?.diminishingGoogolRawRate;
         const constantKey=raw==null?'':whole?JSON.stringify(A.serialize(A.from(raw))):(()=>{const n=BN(raw);return [n.sign,n.layer,n.mag].join(':');})();
         const inputKey=whole?JSON.stringify(A.serialize(initial)):[initial.sign,initial.layer,initial.mag].join(':');
-        const signature=[inputKey,Number(args[2]),args[4]?.foreground===true,args[4]?.googolResource??'',constantKey].join(':');
+        const signature=[inputKey,Number(args[2]),args[4]?.foreground===true,args[4]?.googolResource??'',args[4]?.diminishingGoogolRawRate!=null,args[4]?.steppedRate===true,constantKey].join(':');
         let record=records[cursor++];
         if(record&&record.signature!==signature)throw Error("积分候选输入改变，旧候选失效");
         if(!record){
@@ -884,7 +888,7 @@
   function createResourceSoftcapDynamicRateWork(
     rawRateAtAmount, currentAmount, elapsedSeconds,
     settleRateAtAmount = applyResourceSoftcapSettlement,
-    { foreground = false, memoizeSamples = false, googolResource = null, constantGoogolRawRate = null } = {}
+    { foreground = false, memoizeSamples = false, googolResource = null, constantGoogolRawRate = null, diminishingGoogolRawRate = null, steppedRate=false } = {}
   ) {
     const A=WIS.Core.Amount,whole=A?.enabled(),initialQuantity=whole?A.from(currentAmount):null;
     const seconds=Number(elapsedSeconds), initial=whole?A.project(initialQuantity):maxBN(ZERO,currentAmount);
@@ -918,12 +922,14 @@
     let additionalOperations=0,additionalSlices=0,additionalBudget=0,inverseRefusal=null;
     const budgetCount=d=>d.budgetOperations??d.workOperations??0;
     const constantQuantity=whole&&constantGoogolRawRate!==null?A.from(constantGoogolRawRate):null;
-    const certificateRaw=constantQuantity?A.project(constantQuantity):constantGoogolRawRate;
-    const mayInvert=!!evaluationState&&!!googolResource&&constantGoogolRawRate!==null;
+    const diminishingQuantity=whole&&diminishingGoogolRawRate!==null?A.from(diminishingGoogolRawRate):null;
+    const inverseQuantity=constantQuantity??diminishingQuantity;
+    const certificateRaw=inverseQuantity?A.project(inverseQuantity):constantGoogolRawRate;
+    const mayInvert=!!evaluationState&&!!googolResource&&certificateRaw!==null;
     // An operation checkpoint is deterministic across sync/async slice sizes.
     // It selects another certified solver; it never grants a result or changes
     // the action budget. Ordinary formal solves which finish before it are kept.
-    const inverseCheckpoint=1024;
+    const inverseCheckpoint=diminishingQuantity?1:1024;
     const snapshot=()=>{
       if(!mayInvert)return work.snapshot();
       const rawValue=work.snapshot(),value=whole&&rawValue.done&&!rawValue.quantities?{...rawValue,quantities:{gains:{amount:A.from(rawValue.gains.amount)},final:{amount:A.add(initialQuantity,rawValue.gains.amount)}}}:rawValue,d=value.diagnostics;
@@ -953,13 +959,27 @@
           boundaryFailure=error;
           result={done:false,status:error.code,diagnostics:{...work.diagnostics(),diagnosis:{code:error.code,reason:error.reason,message:error.message}}};
         }
-        // Only the domain's structurally audited constant-raw factory may enter
-        // the positive-action inverse. Autonomous/memoized alone is insufficient.
+        // The domain supplies either a constant rate or an audited nonincreasing
+        // rate. The latter must prove its entire reachable interval is constant.
         if(!fallbackAttempted&&mayInvert&&!result.done&&
            (boundaryFailure||result.status==='precision-stalled'||result.diagnostics.workOperations>=inverseCheckpoint)){
           fallbackAttempted=true;
           const details=WIS.Core.Penalties.googolPenaltyDetails(googolResource,initial,evaluationState);
-          const fallback=WIS.Core.Integration.createGoogolScalarEndpointWork(whole?initialQuantity:initial,seconds,whole?constantQuantity:certificateRaw,{
+          const stepFactors=new Map();
+          const rateAtDecimal=steppedRate&&delayed&&diminishingQuantity?(stock,order)=>{
+            // A gain-coordinate sample may straddle a B6 boundary by one
+            // signed tail. Price the complete stock with the normal rule.
+            if(order===null)return settleRateAtAmount(rawRateAtAmount(stock),stock);
+            // Decimal grid stock is an exact coefficient times ten to an
+            // integer power. B6's multiplier changes only between these bins.
+            const threshold=Math.floor(log10(WIS.Core.Config.googolPenalty.threshold).toNumber());
+            const steps=order<=BigInt(threshold)?0n:(order-BigInt(threshold))/10n;
+            let factor=stepFactors.get(steps);
+            if(!factor){factor=WIS.Core.Penalties.googolPenaltyMultiplier(googolResource,stock,evaluationState);stepFactors.set(steps,factor);}
+            return WIS.Core.Penalties.applyQuantityGoogolMultiplier(A.from(rawRateAtAmount(stock)),factor,true);
+          }:null;
+          const fallback=WIS.Core.Integration.createGoogolScalarEndpointWork(whole?initialQuantity:initial,seconds,whole?inverseQuantity:certificateRaw,{
+            rateAtUpperBound:diminishingQuantity?rawRateAtAmount:null,rateAtDecimal,
             q:details.baseQ,strength:details.strength,highScaleBase:WIS.Core.Config.googolPenalty.highScaleBase,
             threshold:WIS.Core.Config.googolPenalty.threshold,delayed,
             contextCurrent:()=>runtime.isEvaluating()&&runtime.getState()===evaluationState});
@@ -1529,14 +1549,22 @@
   function quantityPreSoftcap(values,kind){
     return WIS.Core.Effects.runFrozenSteps(null,null,()=>quantityPreSoftcapSteps(values,kind));
   }
-  function* quantityPreSoftcapSteps(values,kind){
+  function* quantityRegionSteps(values,kind){
     const F=WIS.Core.Formulas;
     const stages=yield ()=>({multipliers:[kind==='joules'?jMultiplier():powerMultiplier()],exponents:[kind==='joules'?jGainExponent():powerGainExponent()]});
-    let value=yield* F.regionQuantitySteps(values,stages);
+    return yield* F.regionQuantitySteps(values,stages);
+  }
+  function* quantityAfterRegionSteps(value){
+    const F=WIS.Core.Formulas;
     const decline=yield ()=>celestialDeclineExponent();
-    value=yield* F.regionQuantitySteps([value],{exponents:[decline]});
+    // The region already produced a validated nonnegative Amount with its full tail.
+    value=yield* F.quantityStageSteps(value,{exponents:[decline]});
     const dao=yield ()=>WIS.Cultivation.ImmortalLogic.daoTimeLawExponent();
-    return yield* F.regionQuantitySteps([value],{exponents:[dao]});
+    return yield* F.quantityStageSteps(value,{exponents:[dao]});
+  }
+  function* quantityPreSoftcapSteps(values,kind){
+    const region=yield* quantityRegionSteps(values,kind);
+    return yield* quantityAfterRegionSteps(region);
   }
   function quantityPowerSource(value,id){const A=WIS.Core.Amount,gain=A.from(value),exponent=activePowerSourceChallengeExponent(id);return exponent>=1?gain:A.from(WIS.Core.AmountFormulas.powerOnePlusMinusOne(gain,exponent));}
 
@@ -1577,7 +1605,38 @@
         const normalRaw = manaSources.some(value=>!eq(value,ZERO)) ? preSoftcapJGainFromSources(normalSources) : totalRaw;
         return { normalRaw, manaRaw: maxBN(ZERO, sub(totalRaw, normalRaw)) };
     };
-    const componentQuantities=()=>quantityOnce('components',()=>{const A=WIS.Core.Amount,value=source=>interval&&source.dynamicResources.length?source.quantityAt(state):source.quantity,normalSources=quantityOnce('normalSources',()=>Object.freeze([1,fitnessJQuantityBonus(),fixedSources.achievement,killingIntentJBonus(),elementalizationJSource(),...normalDescriptors.map(value)])),mana=manaDescriptors.map(value),total=quantityOnce.steps('total',()=>quantityPreSoftcapSteps([...normalSources,...mana],'joules')),normal=quantityOnce.steps('normal',function*(){const hasMana=yield ()=>mana.some(v=>A.compare(v,0)>0);return hasMana?yield* quantityPreSoftcapSteps(normalSources,'joules'):total;});return Object.freeze({normal,mana:A.subtract(total,normal)});});
+    const componentQuantities=()=>quantityOnce('components',()=>{
+      const A=WIS.Core.Amount;
+      const value=source=>interval&&source.dynamicResources.length?source.quantityAt(state):source.quantity;
+      const normalSources=quantityOnce('normalSources',()=>Object.freeze([
+        1,fitnessJQuantityBonus(),fixedSources.achievement,killingIntentJBonus(),
+        elementalizationJSource(),...normalDescriptors.map(value)
+      ]));
+      const mana=manaDescriptors.map(value);
+      const total=quantityOnce.steps('total',function*(){
+        const region=yield* quantityRegionSteps([...normalSources,...mana],'joules');
+        return {region,amount:yield* quantityAfterRegionSteps(region)};
+      });
+      const normal=quantityOnce.steps('normal',function*(){
+        const hasMana=yield ()=>mana.some(v=>A.compare(v,0)>0);
+        if(!hasMana)return total.amount;
+        const region=yield* quantityRegionSteps(normalSources,'joules');
+        if(!WIS.Cultivation.ImmortalLogic.qiRefiningChallengeActive?.()){
+          // The first exponent can round both complete sums into the same cell.
+          // Identical canonical words then feed every remaining stage, including
+          // its rounding. A shared displayed main alone does not prove equality.
+          const combined=A.wordView(total.region),ordinary=A.wordView(region);
+          if(combined===ordinary)return total.amount;
+          // A prepared product can print as an ordinary decimal while retaining
+          // a different factorization. Distinct prepared inputs must be evaluated.
+          const products=WIS.Core.AmountProducts;
+          if(combined.length===ordinary.length&&!products.preparedView(combined)&&!products.preparedView(ordinary)&&
+              combined.every((word,i)=>word===ordinary[i]))return total.amount;
+        }
+        return yield* quantityAfterRegionSteps(region);
+      });
+      return Object.freeze({normal,mana:A.subtract(total.amount,normal)});
+    });
     const rawQuantity=()=>quantityOnce('raw',()=>{const q=componentQuantities();return WIS.Core.Amount.add(q.normal,q.mana);});
     const settledQuantity=()=>quantityOnce('settled',()=>{const q=componentQuantities();return quantitySoftcapComponents(q.normal,q.mana,WIS.Core.Resources.readExact('core.joules',state));});
     return {rawQuantity,settledQuantity,

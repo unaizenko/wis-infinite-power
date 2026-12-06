@@ -6,8 +6,7 @@
     if(typeof Worker!=='function'||!WIS.Simulation.MathWorkerBundle)throw Error('Worker unavailable');
     const bundle=WIS.Simulation.MathWorkerBundle;
     if(cachedBundle!==bundle){cachedScript=new Blob([bundle.source],{type:'text/javascript'});cachedBundle=bundle;}
-    const url=URL.createObjectURL(cachedScript);
-    try{return new Worker(url,{name:'wis-pure-math'});}finally{URL.revokeObjectURL(url);}
+    return WIS.Simulation.WorkerClient.spawnBlob(cachedScript,{name:'wis-pure-math'});
   }
   // Each job owns its worker and immutable input. No cross-candidate result cache.
   function createWork(kind,snapshot,request={}, {local,isCurrent=()=>true,factory=spawn}={}){
@@ -52,7 +51,7 @@
           catch(_){fallback();}
         }
         if(phase==='error')throw error;
-        if(phase==='local'){localWork||=local();const next=localWork.advance(options);if(next.done){value=localWork.result();phase='done';}return next;}
+        if(phase==='local'){if (!localWork) localWork = local();const next=localWork.advance(options);if(next.done){value=localWork.result();phase='done';}return next;}
         return {done:phase==='done'};
       },
       result(){check();if(phase!=='done')throw Error('计算尚未完成');return value;},

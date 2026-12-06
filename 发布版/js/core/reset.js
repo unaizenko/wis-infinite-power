@@ -20,7 +20,7 @@
   const setPath = (root, path, value) => {
     const keys = path.split(".");
     const finalKey = keys.pop();
-    const parent = keys.reduce((target, key) => (target[key] ||= {}), root);
+    const parent = keys.reduce((target, key) => (target[key] || (target[key] = {})), root);
     parent[finalKey] = clone(value);
   };
 
@@ -123,6 +123,7 @@
       const history = martial.archiveStatistics(currentDomain);
       if (history) result.meta.statistics.martialHistory = history;
       result.cultivation.systems.martial = martial.fresh();
+      Object.assign(result.cultivation.systems.martial.automation, martial.get(currentDomain).automation);
     }
     const normalized = WIS.Core.State.normalizeDomain(WIS.Core.State.toSerializable(result));
     // Match Save.finishMigration at this committed reset boundary.

@@ -3,8 +3,7 @@
   function browserWorker() {
     const bundle=WIS.Simulation.OfflineWorkerBundle;
     if(typeof Worker!=='function'||!bundle||bundle.build!==WIS.Core.Build.buildId)throw Error('当前浏览器无法启动离线计算线程；剩余时间已保留');
-    const url=URL.createObjectURL(new Blob([bundle.source],{type:'text/javascript'}));
-    try{return new Worker(url,{name:'WIS offline settlement'});}finally{URL.revokeObjectURL(url);}
+    return WIS.Simulation.WorkerClient.spawnBlob(new Blob([bundle.source],{type:'text/javascript'}),{name:'WIS offline settlement'});
   }
   function create(context) {
     const P=WIS.Simulation.WorkerProtocol,S=WIS.Core.State;
@@ -71,16 +70,27 @@
           if(next.protocol!==1||!next.snapshot?.domain?.core||!next.status||typeof next.saveText!=='string')throw Error('离线检查点内容无效');
           WIS.Core.Save.validateRecovery(next.recovery);
           const prepared={...next.snapshot,domain:S.cloneForSimulation(next.snapshot.domain)};
-          // These UI-only preferences may change while the private Worker is
-          // running. Merge before BOTH durable write and install; its numerical
-          // inputs, resources, clocks and recovery debt remain Worker-owned.
+          // Foreground registration continues while this worker owns the older
+          // recovery FIFO. Preserve its newer clock and unprocessed suffix in
+          // the same durable record as the incoming rewards and remaining recovery.
+          const liveClock=context.getState().core.runtime.timeLedger;
+          const clock=prepared.domain.core.runtime.timeLedger;
+          const clockChanged=liveClock.pendingContinuousTime.length>0||clock.pendingContinuousTime.length>0||
+            liveClock.boundaryAt>clock.boundaryAt||liveClock.registeredUntil>clock.registeredUntil;
+          if(clockChanged){
+            clock.pendingContinuousTime=liveClock.pendingContinuousTime.map(part=>({...part}));
+            clock.boundaryAt=Math.max(clock.boundaryAt,liveClock.boundaryAt);
+            clock.registeredUntil=Math.max(clock.registeredUntil,liveClock.registeredUntil);
+            clock.version=Math.max(clock.version,liveClock.version);
+          }
           const preferences=context.getState().core.preferences;
-          const changed=['theme','autoCloseOfflineDialogEnabled'].filter(key=>prepared.domain.core.preferences[key]!==preferences[key]);
-          if(changed.length){
+          const changed=['theme','autoCloseOfflineDialogEnabled','buttonConfirmationEnabled'].filter(key=>prepared.domain.core.preferences[key]!==preferences[key]);
+          if(changed.length||clockChanged){
             const saved=JSON.parse(next.saveText);
             if(!saved.data?.core)throw Error('离线检查点存档内容无效');
             saved.data.core.preferences={...saved.data.core.preferences};
             for(const key of changed){prepared.domain.core.preferences[key]=preferences[key];saved.data.core.preferences[key]=preferences[key];}
+            if(clockChanged)saved.data.core.runtime.timeLedger=clock;
             next.snapshot=prepared;next.saveText=JSON.stringify(saved);
             // Retrying from a durable checkpoint must retain the same settings.
             payload=P.encode(next);
@@ -107,7 +117,7 @@
           persist();publish();
         },onFailure:failed,onDone(){
           const report=latest.status.report;
-          retire();context.setLastTickAt?.(Date.now());
+          retire();
           if(completed&&report)context.showNotice?.(report,6000);
         }});
       try{persist();client.start({build:WIS.Core.Build.buildId,retries:recovery.workerRecovery?.retries||0,payload:P.encode(latest)});}
@@ -141,7 +151,12 @@
       suspendForAway:(...args)=>delegate('suspendForAway',...args),
       returnFromAway(run=true){local.returnFromAway(false);return run?start():Promise.resolve('');},
       invalidateSourceModels(){if(internal)return;retire();local.invalidateSourceModels();},
-      availableCompensationClockSeconds:()=>active?0:local.availableCompensationClockSeconds(),
+      availableCompensationClockSeconds:()=>{
+        if(!active)return local.availableCompensationClockSeconds();
+        const tasks=latest.recovery?.tasks||[];
+        const reserved=tasks.reduce((total,task)=>total+(task.source==='online'&&task.compensationEligible?task.clockSeconds:0),0);
+        return Math.max(0,context.getState().core.runtime.compensation.balance-reserved);
+      },
       isInternalWork:()=>internal||active||local.isInternalWork(),getPersistenceSnapshot:snapshot,
       claimPauseNotice:view=>notices.claim(view),
       restorePersistenceSnapshot:(...args)=>delegate('restorePersistenceSnapshot',...args),getCatchUpStatus:status,

@@ -20,6 +20,8 @@
     WIS.Core.Resources.bind(()=>state);resetTransient();
     function restore(snapshot) {
       const restored = S.cloneForSimulation(snapshot.domain);
+      // Existing session checkpoints bypass file migration and can predate this preference.
+      restored.buttonConfirmationEnabled = restored.buttonConfirmationEnabled !== false;
       WIS.Cultivation.Xiuzhen.restoreCheckpointResources(restored);
       setState(restored);
       WIS.Core.Registries.getActivePower(state)?.restoreTreasureTransient?.(snapshot.powerTransient);

@@ -165,10 +165,10 @@
   }
 
   function commitAutomaticGains(state,result,options={}){const steps=commitAutomaticGainsParts(state,result,options);let next=steps.next();while(!next.done)next=steps.next(next.value());return next.value;}
-  function* commitAutomaticGainsParts(state, result, { writeRates = true, powerPeak } = {}) {
+  function* commitAutomaticGainsParts(state, result, { writeRates = true, powerPeak, onCoreImprint } = {}) {
     const plan = result || { joules: ZERO, power: ZERO, rates: {} };
     if (writeRates) Object.assign(WIS.tmp.rates, plan.rates);
-    if(WIS.Core.Amount?.enabled()&&plan.quantities)yield WIS.Core.Resources.creditExactOperation("core.joules",plan.quantities.joules||0,state);
+    if(WIS.Core.Amount?.enabled()&&plan.quantities)yield WIS.Core.Resources.creditExactOperation("core.joules",plan.quantities.joules||0,state,onCoreImprint);
     else yield ()=>{if (plan.repeatJoules) {
       const { term, count } = plan.repeatJoules;
       if (!Number.isSafeInteger(count) || count < 1 || !WIS.Core.BigNum.isFiniteBN(term) ||
@@ -176,7 +176,7 @@
         throw Error("J重复收益计划无效，未提交");
       Object.assign(state.core.resources, WIS.Core.Resources.prepareTerms(state.core.resources,"joules",[`${term}*${count}`]));
     } else WIS.Core.Resources.add("joules", plan.joules);};
-    if(WIS.Core.Amount?.enabled()&&plan.quantities)yield WIS.Core.Resources.creditExactOperation("core.power",plan.quantities.power||0,state);else yield ()=>WIS.Core.Resources.add("power", plan.power);
+    if(WIS.Core.Amount?.enabled()&&plan.quantities)yield WIS.Core.Resources.creditExactOperation("core.power",plan.quantities.power||0,state,onCoreImprint);else yield ()=>WIS.Core.Resources.add("power", plan.power);
     yield ()=>{if (powerPeak) {
       // Unit-local observation of credited stock, never a published statistic.
       const owner = state.powerSystem.systems.scale.progress;

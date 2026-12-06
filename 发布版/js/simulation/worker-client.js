@@ -1,6 +1,23 @@
 (function defineWorkerClient(WIS) {
   'use strict';
   let nextJob=0;
+  function spawnBlob(script,options) {
+    let url=URL.createObjectURL(script);
+    // Older file:// renderers fetch the Blob after new Worker() returns.
+    function release() {
+      if(url===null)return;
+      URL.revokeObjectURL(url);
+      url=null;
+    }
+    try {
+      const worker=new Worker(url,options);
+      worker.addEventListener('message',release,{once:true});
+      worker.addEventListener('error',release,{once:true});
+      const terminate=worker.terminate.bind(worker);
+      worker.terminate=()=>{try{return terminate();}finally{release();}};
+      return worker;
+    } catch(error) {release();throw error;}
+  }
   function create(options) {
     const clock=options.clock||(()=>performance.now()),hidden=options.hidden||(()=>document.hidden);
     const timeout=options.heartbeatTimeoutMs||5000,progressTimeout=options.progressTimeoutMs||30000,maxRetries=options.maxRetries??2;
@@ -75,5 +92,5 @@
     return Object.freeze({start(value){stop();request=value;jobId=Date.now().toString(36)+'-'+(++nextJob);sequence=0;version=0;retries=value.retries||0;launch();},
       cancel(){generation++;stop();},checkHealth,status:()=>({running,jobId,generation,sequence,baseStateVersion:version,retries,calculation:calculation?{...calculation}:null})});
   }
-  WIS.Simulation.WorkerClient=Object.freeze({create});
+  WIS.Simulation.WorkerClient=Object.freeze({create,spawnBlob});
 }(window.WIS));

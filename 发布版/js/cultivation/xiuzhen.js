@@ -176,7 +176,7 @@
     e[field] = value; e[tailKey(field)] = rest;
   }
   function validate(state) {
-    const n = state.cultivation.systems.immortal.xiuzhen ||= fresh();
+    const n = state.cultivation.systems.immortal.xiuzhen || (state.cultivation.systems.immortal.xiuzhen = fresh());
     for (const key of resourceKeys) for (const field of ["amount", "total", "spent"])
       write(resourceEntry(state,key), L().normalize([resourceEntry(state,key)[field],...(resourceEntry(state,key)[tailKey(field)]||[])]), field);
     const mana = WIS.Core.Resources.prepare(state.cultivation.systems.immortal.resources, "mana", B.ZERO);
@@ -400,7 +400,7 @@
         // includes every prior low word; only equal full inputs share work.
         const completed=new Map();let emptyPoint=null;
         for(const key of frozen.keys){if(!shengKeys.includes(key))throw Error('Unknown Sheng reward');
-          const point=n.shengProgress[key]||(emptyPoint ||= F.create(1)),prior=F.quantity(point);
+          const point=n.shengProgress[key]||(emptyPoint || (emptyPoint = F.create(1))),prior=F.quantity(point);
           let result=completed.get(prior);
           if(!result){const total=A.add(prior,gain),whole=A.integerPart(total);result={whole,fraction:A.subtract(total,whole),point:null};}
           if(A.compare(result.whole,0)>0)WIS.Meta.Treasures.add(state,key,result.whole,{applyAwardMultiplier:false});

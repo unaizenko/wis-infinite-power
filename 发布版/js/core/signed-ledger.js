@@ -14,9 +14,18 @@
   // projection is used only for display; signed comparisons refine its words.
   // Each page has <= 64 entries and immutable length-prefixed text, so caches
   // reuse old pages without re-expanding every historic source on every tick.
-  function page(text) {
-    const negative=String(text).startsWith('-'),body=negative?String(text).slice(1):String(text);
-    if(!body.startsWith('@sum:'))return null;
+  const pageCache = new Map(), pageCharacterLimit = 256 * 1024;
+  let pageCharacters = 0;
+  function page(raw) {
+    const text = String(raw), negative = text.startsWith('-');
+    if(!text.startsWith('@sum:',negative ? 1 : 0))return null;
+    const saved = pageCache.get(text);
+    if(saved)return saved.children;
+    // A short page may be a substring of a much larger archive. On admission
+    // own its UTF-16 units before retaining either the key or its child slices.
+    const cacheable = text.length <= 16384;
+    const owned = cacheable ? text.split('').join('') : text;
+    const body = negative ? owned.slice(1) : owned;
     const words=[];let cursor=5;
     while(cursor<body.length){
       const colon=body.indexOf(':',cursor),sizeText=body.slice(cursor,colon);
@@ -26,7 +35,18 @@
       words.push(body.slice(colon+1,colon+1+size));cursor=colon+1+size;
     }
     if(!words.length)throw new LedgerError('账本压缩页为空');
-    return negative?words.map(w=>w.startsWith('-')?w.slice(1):'-'+w):words;
+    const children = negative ? words.map(w=>w.startsWith('-') ? w.slice(1) : '-'+w) : words;
+    if(cacheable){
+      // Full key, child text (including inverted signs), and any later unit word share one budget.
+      const characters = text.length * 2 + children.length;
+      if(pageCache.size >= 256 || pageCharacters + characters > pageCharacterLimit){
+        pageCache.clear();
+        pageCharacters = 0;
+      }
+      pageCache.set(owned,{children:Object.freeze(children),unit:null});
+      pageCharacters += characters;
+    }
+    return children;
   }
   const packPage=words=>'@sum:'+words.map(w=>String(w).length+':'+w).join('');
   const depths=new Map();
@@ -65,7 +85,16 @@
   }
   function repeatWord(raw,n){
     const item=counted(raw),children=page(item.term);
-    if(children)return packPage(children.map(w=>repeatWord(w,n*item.count)));
+    if(children){
+      const count = n * item.count, entry = count === 1n ? pageCache.get(item.term) : null;
+      if(entry && entry.unit !== null)return entry.unit;
+      const result = packPage(children.map(w=>repeatWord(w,count)));
+      if(entry && pageCache.get(item.term) === entry && pageCharacters + result.length <= pageCharacterLimit){
+        entry.unit = result;
+        pageCharacters += result.length;
+      }
+      return result;
+    }
     const count=n*item.count;return item.term+(count===1n?'':'*'+count);
   }
   function uncached_project(raw) {
@@ -299,29 +328,53 @@
   function intervalSign(atoms){
     // Opaque tower logs with a manageable represented coordinate can be
     // refined locally. Higher towers normally have already proved dominance.
-    let extra=0;
-    for(const raw of atoms){const item=counted(raw);if(exactWord(item.term))continue;
-      const v=project(item.term).abs();if(v.layer!==2||v.mag<0||v.mag>8192)return null;
-      extra=Math.max(extra,Math.ceil(v.mag));}
+    let extra=0,reciprocalExtra=0,largestCountDigits=0,anchorLogLower=0;
+    const reciprocalTerms=new Set();
+    for(const raw of atoms){
+      const item=counted(raw);if(exactWord(item.term))continue;
+      const v=project(item.term).abs();if(v.layer!==2||Math.abs(v.mag)>8192)return null;
+      if(v.mag<0){
+        reciprocalTerms.add(raw);
+        reciprocalExtra=Math.max(reciprocalExtra,Math.ceil(-v.mag));
+        largestCountDigits=Math.max(largestCountDigits,String(item.count).length);
+      }else{
+        extra=Math.max(extra,Math.ceil(v.mag));
+        // Exact small integer lower bound for log10 of this tower.
+        anchorLogLower=Math.max(anchorLogLower,10**Math.min(12,Math.floor(v.mag)));
+      }
+    }
+    // A reciprocal atom has magnitude <1 even when its coordinate is huge.
+    // If its entire multiplicity is below the last precision window of a
+    // proven anchor, reserve one outward unit for it in every trial.
+    const skipReciprocals=reciprocalTerms.size>0&&anchorLogLower>extra+retryGuardDigits+largestCountDigits+1;
+    if(!skipReciprocals)extra=Math.max(extra,reciprocalExtra);
     const precisions=[80,160,320,640,1280,2560,4096];
     for(let p=8192;p<=retryGuardDigits;p*=2)precisions.push(p);
     for(const guards of precisions){
       const c=comparisonPrecision(extra+guards),logs=[];
+      let tinyPositive=0n,tinyNegative=0n;
       for(const raw of atoms){const item=counted(raw),w=exactWord(item.term);
+        if(skipReciprocals&&reciprocalTerms.has(raw)){
+          if(item.term.startsWith('-'))tinyNegative++;else tinyPositive++;
+          continue;
+        }
         const cached=c.logs.get(String(raw));if(cached){logs.push(cached);continue;}
         let log,negative;
         if(w){const coefficient=(w.c<0n?-w.c:w.c)*item.count;if(!coefficient)continue;
           log=c.add(c.point(w.e*c.Q),c.div(c.lnInteger(coefficient),c.ln10));negative=w.c<0n;
         }else{
-          const value=project(item.term),m=exactWord(String(value.mag));
-          log=c.add(c.exp(c.mul(c.fixedWord(m),c.ln10)),c.div(c.lnInteger(item.count),c.ln10));negative=value.sign<0;
+          const value=project(item.term),m=exactWord(String(Math.abs(value.mag)));
+          const magnitude=c.exp(c.mul(c.fixedWord(m),c.ln10));
+          // A negative layer-two coordinate represents a reciprocal tower.
+          const exponent=value.mag<0?[-magnitude[1],-magnitude[0]]:magnitude;
+          log=c.add(exponent,c.div(c.lnInteger(item.count),c.ln10));negative=value.sign<0;
         }
         const row={log,negative};logs.push(row);
         if(c.logs.size>=8192)c.logs.delete(c.logs.keys().next().value);c.logs.set(String(raw),row);
       }
       if(!logs.length)return 0;
       const anchor=logs.reduce((a,r)=>a>r.log[1]?a:r.log[1],logs[0].log[1]);
-      let sum=[0n,0n];
+      let sum=[-tinyNegative,tinyPositive];
       for(const row of logs){const delta=c.sub(row.log,c.point(anchor));
         // Each term below the precision window contributes strictly < 1 ulp.
         const value=delta[1]<-BigInt(extra+guards)*c.Q?[0n,1n]:c.exp(c.mul(delta,c.ln10));

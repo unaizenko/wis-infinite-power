@@ -26,7 +26,7 @@
   let value=Q.read(data);if(m[1])value=Q.negate(value);if(m[3])value=Q.multiply(value,Q.decimal(m[3]));if(cache)cache.set(raw,value);rememberRatio(raw,value);return value;
  }
  function validate(raw){if(P.isProduct(raw)){P.validate(raw);return String(raw);}if(isRatio(raw)){readRatio(raw);return String(raw);}for(const word of L.expand([raw])){if(isRatio(word)){readRatio(word);continue;}const m=/^(.*?)(?:\*([1-9]\d*))?$/.exec(String(word));if(!m||m[2]?.length>2048||!B.isNumericText(m[1])||!(B.parseFinite(m[1])||B.isFiniteBN(L.project(m[1]))))fail('quantity numeric word invalid');}return String(raw);}
- const hasRatio=values=>{const kinds=P.wordKinds(values);return kinds===null?[...L.expand(values)].some(isRatio):!!(kinds&2);};
+ const hasRatio=values=>!!(P.wordKinds(values)&2);
  function toQ(values){
   if(P.hasProduct(values))fail('Product quantity cannot be read as a plain rational','amount-unresolved');
   const key=P.inputKey(values),cache=key===null?null:P.workMemo('amount-to-q');
@@ -37,7 +37,13 @@
   if(cache)cache.set(key,result);return result;
  }
  function packed(value){value=Q.read(value);if(W.Core.RankExact.is(value)||!Array.isArray(value.terms)||typeof value.denominator!=='string')fail('Quantity rational expression requires a certified nonlinear projection','amount-unresolved');return value.denominator==='1'?value.terms.slice():[PREFIX+JSON.stringify(value)];}
- const normalize=values=>P.extended(values)===true?P.copyPrepared(values):P.hasProduct(values)||hasRatio(values)?P.normalize(values):L.safeNormalize(values);
+ function normalizer(values){return P.extended(values)===true?P.copyPrepared:P.hasProduct(values)||hasRatio(values)?P.normalize:L.safeNormalize;}
+ const normalize=values=>normalizer(values)(values);
+ // The owner keeps this input unchanged until its one normalization finishes.
+ function prepareNormalization(values){
+  const apply=normalizer(values);
+  return apply===P.normalize?P.prepareNormalization(values):()=>apply(values);
+ }
  const negate=values=>P.extended(values)===true?P.copyPrepared(P.sumView([],values,true)):L.negate(values);
  const add=(a,b)=>P.extended(a)===true||P.extended(b)===true?P.copyPrepared(P.sumView(a,b)):normalize([...a,...b]);
  const subtract=(a,b)=>P.extended(a)===true||P.extended(b)===true?P.copyPrepared(P.sumView(a,b,true)):add(a,negate(b));
@@ -53,6 +59,6 @@
  }
  const multiply=(a,b)=>P.multiply(a,b);
  const divide=(a,b)=>{if(P.hasProduct(a)||P.hasProduct(b))return P.divide(a,b);const denominator=[...L.expand(b)];if(denominator.length===1&&!isRatio(denominator[0])&&!String(denominator[0]).startsWith('-'))return P.divide(a,b);try{return packed(Q.dividePlain(toQ(a),toQ(b)));}catch(e){if(e.code!=='rank-cost-unresolved'&&e.code!=='amount-unresolved'&&!(e instanceof L.LedgerError))throw e;return P.divide(a,b);}};
- const api={...L,ratioValue:readRatio,isProduct:P.isProduct,hasProduct:P.hasProduct,productLogarithm:P.logarithm,multiply,divide,isRatio,hasRatio,validate,toQ,fromQ:packed,normalize,safeNormalize:normalize,sign,compare,add,subtract,negate,value,scale,project:raw=>isRatio(String(raw))||P.isProduct(String(raw))?value([String(raw)]):L.project(raw)};
+ const api={...L,ratioValue:readRatio,isProduct:P.isProduct,hasProduct:P.hasProduct,productLogarithm:P.logarithm,multiply,divide,isRatio,hasRatio,validate,toQ,fromQ:packed,normalize,prepareNormalization,safeNormalize:normalize,sign,compare,add,subtract,negate,value,scale,project:raw=>isRatio(String(raw))||P.isProduct(String(raw))?value([String(raw)]):L.project(raw)};
  api.strict=Object.freeze({normalize,sign,compare,add,subtract});api.bounded=()=>api;W.Core.AmountLedger=Object.freeze(api);
 }(window.WIS));

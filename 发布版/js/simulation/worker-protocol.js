@@ -2,20 +2,127 @@
   'use strict';
   // Transfer normalized Decimal components, never its structured-cloned plain
   // object or a rounded display string. Ordinary JSON saves remain compatible.
-  function pack(value) {
+  function pack(value, checkpoint) {
+    if(typeof value==='string'){
+      if(checkpoint?.deferText)checkpoint.minimumLength+=value.length;
+      return value;
+    }
     if(value?.kind==='wis-amount')return WIS.Core.Amount.serialize(WIS.Core.Amount.read(value));
     if(WIS.Core.BigNum.isDecimal(value)) {
       if(!value.isFinite()||value.isNan())throw Error('Worker Decimal 非有限');
-      return {$wisDecimal:[value.sign,value.layer,value.mag]};
+      return {$wisDecimal:[value.sign || 0,value.layer || 0,value.mag || 0]};
     }
-    if(Array.isArray(value))return value.map(pack);
-    if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,pack(v)]));
+    if(Array.isArray(value)){
+      if(!checkpoint)return value.map(item=>pack(item));
+      const result=[];
+      for(let i=0;i<value.length;i++)result.push(pack(value[i],checkpoint) ?? null);
+      return result;
+    }
+    if(value&&typeof value==='object'){
+      if(!checkpoint)return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,pack(v)]));
+      // An enumerable custom JSON hook observes its receiver and property key.
+      // Preserve the ordinary encoder for that subtree and defer to the wire text.
+      if(Object.prototype.propertyIsEnumerable.call(value,'toJSON') && typeof value.toJSON==='function'){
+        checkpoint.customJSON=true;
+        return pack(value);
+      }
+      const result=Object.create(null);
+      for(const key of Object.keys(value)){
+        const item=pack(value[key],checkpoint);
+        if(item!==undefined)result[key]=item;
+      }
+      return result;
+    }
+    if(checkpoint){
+      if(typeof value==='bigint')throw TypeError('Worker checkpoint contains BigInt');
+      if(typeof value==='function'||typeof value==='symbol')return undefined;
+      if(value===0)return 0;
+    }
     if(typeof value==='number'&&!Number.isFinite(value))throw Error('Worker 数值非有限');
     return value;
   }
-  function unpack(value) {
+  function encodeCheckpoint(value,deferText=false) {
+    const mode={customJSON:false,deferText,minimumLength:0},packed=pack(value,mode);
+    if(!deferText||mode.customJSON){
+      const text=JSON.stringify(packed);
+      return {text,packed:mode.customJSON?JSON.parse(text):packed,minimumLength:text?.length||0};
+    }
+    // Unescaped string contents alone bound the full JSON length from below.
+    let text;
+    return {packed,minimumLength:mode.minimumLength,get text(){return text??(text=JSON.stringify(packed));}};
+  }
+  function validateWords(words) {
+    const ledger=WIS.Core.AmountLedger;
+    for(const word of ledger.expand(words))ledger.validate(word);
+  }
+
+  // Proofs are private to one confirmed owner and one successful frame.
+  // Compare the original word text, including packed-page framing and signs.
+  function createConfirmedDecoder() {
+    let previous=[];
+    return function decodeConfirmed(value) {
+      const next=[];
+      let remainingWords=16384,remainingChars=2*1024*1024;
+      function verify(words,source,field) {
+        if(typeof source!=='string'||source.length>64||words.length<64||words.length>remainingWords||next.length>=32){
+          validateWords(words);return;
+        }
+        let chars=0;
+        for(const word of words){
+          chars+=word.length;
+          if(chars>remainingChars||word.length>16384){validateWords(words);return;}
+        }
+        remainingWords-=words.length;remainingChars-=chars;
+        const prior=previous[next.length],old=prior?.source===source&&prior.field===field?prior.words:null;
+        let start=0,end=words.length;
+        if(old){
+          while(start<end&&start<old.length&&words[start]===old[start])start++;
+          let oldEnd=old.length;
+          while(end>start&&oldEnd>start&&words[end-1]===old[oldEnd-1]){end--;oldEnd--;}
+        }
+        if(start<end){
+          const changed=old?words.slice(start,end).filter((word,i)=>word!==old[start+i]):words;
+          validateWords(changed);
+        }
+        if(start===words.length&&old?.length===words.length){next.push(prior);return;}
+        // A parsed word may be a slice of a much larger JSON message. Own the
+        // string data on admission and keep it private from the mutable view.
+        const owned=words.map((word,i)=>{
+          const j=old&&i>=end?old.length-(words.length-i):i;
+          return old&&old[j]===word?old[j]:word.split('').join('');
+        });
+        next.push({source:source.split('').join(''),field,words:owned});
+      }
+      const result=unpack(value,verify);
+      previous=next;
+      return result;
+    };
+  }
+  function closedWords(words,verify,source,field) {
+    if(!Array.isArray(words))throw Error('Worker 闭式账本词项无效');
+    for(const word of words)if(typeof word!=='string')throw Error('Worker 闭式账本词项无效');
+    if(verify)verify(words,source,field);else validateWords(words);
+    return words;
+  }
+  function readClosed(decoded,verify) {
+    const record=WIS.Core.ClosedFormBatch.read(decoded);
+    // All objects and arrays in decoded already belong to this transfer.
+    // G and TREE funding can also carry an exact signed residual.
+    if(decoded.fundingTail!==undefined)record.fundingTail=closedWords(decoded.fundingTail,verify,record.context?.key,'fundingTail');
+    if(decoded.sourcePrefix!==undefined){
+      const prefix=decoded.sourcePrefix, B=WIS.Core.BigNum;
+      if(!WIS.Meta.Treasures.isTreasure(record.context?.key) || !prefix || prefix.record?.kind!=='wis-closed-batch' ||
+          prefix.record.context?.key!==record.context.key || prefix.record.sourcePrefix!==undefined)throw Error('Worker 宝物来源前缀无效');
+      const units=closedWords(prefix.units,verify,record.context.key,'units'), count=B.parseFinite(prefix.count), balance=B.parseFinite(prefix.balance), gain=B.parseFinite(prefix.gain);
+      if(!units.length || !count || count.lt(0) || !count.floor().eq(count) || !balance || balance.lt(0) || !gain || gain.lte(0))throw Error('Worker 宝物来源前缀数值无效');
+      // Ownership, pending source units and the paid anchor are checked together by ClosedTreasures.validate.
+      record.sourcePrefix={units,count:prefix.count,balance:prefix.balance,gain:prefix.gain,record:prefix.record};
+    }
+    return record;
+  }
+  function unpack(value,verify) {
     if(value?.kind==='wis-amount')return WIS.Core.Amount.read(value);
-    if(Array.isArray(value))return value.map(unpack);
+    if(Array.isArray(value))return value.map(item=>unpack(item,verify));
     if(value&&typeof value==='object') {
       if(Object.prototype.hasOwnProperty.call(value,'$wisDecimal')) {
         const c=value.$wisDecimal;
@@ -25,12 +132,12 @@
         if(!n.isFinite()||n.isNan())throw Error('Worker Decimal 无效');
         return n;
       }
-      const decoded=Object.fromEntries(Object.entries(value).map(([k,v])=>[k,unpack(v)]));
+      const decoded=Object.fromEntries(Object.entries(value).map(([k,v])=>[k,unpack(v,verify)]));
       // Component transfer preserves binary values; restore the closed record's
       // local JSON boundary before its Worker result is cloned or saved.
-      return decoded.kind==='wis-closed-batch'?WIS.Core.ClosedFormBatch.read(decoded):decoded;
+      return decoded.kind==='wis-closed-batch'?readClosed(decoded,verify):decoded;
     }
     return value;
   }
-  WIS.Simulation.WorkerProtocol=Object.freeze({version:1,encode:value=>JSON.stringify(pack(value)),decode:text=>unpack(JSON.parse(text)),decodeValue:unpack});
+  WIS.Simulation.WorkerProtocol=Object.freeze({version:1,createConfirmedDecoder,encodeCheckpoint,encode:value=>JSON.stringify(pack(value)),decode:text=>unpack(JSON.parse(text)),decodeValue:value=>unpack(value)});
 }(window.WIS));

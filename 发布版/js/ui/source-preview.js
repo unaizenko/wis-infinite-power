@@ -34,15 +34,15 @@
       if (unlocks[id]) state[unlocks[id]] = true;
       if (["xianForce", "yuanForce"].includes(id)) {
         const domain = state.cultivation.systems.immortal;
-        (domain.xiuzhen ||= WIS.Cultivation.Xiuzhen.fresh()).abilities[id] = true;
+        (domain.xiuzhen || (domain.xiuzhen = WIS.Cultivation.Xiuzhen.fresh())).abilities[id] = true;
       }
     }
     return R.withProjection(() => R.withEvaluationState(state, () => {
       let external, exploration;
-      const externalSources = () => external ||= [
+      const externalSources = () => external || (external = [
         ...WIS.Core.Sources.collect("joules", state),
         ...WIS.Core.Sources.collect("power", state, { fitnessJBonus: S.fitnessJBonus() })
-      ];
+      ]);
       const explorationSources = () => {
         if (exploration) return exploration;
         const cost = I.explorationPowerCost(), enabled = I.explorationEnabled() && B.gte(cost, "1e6");

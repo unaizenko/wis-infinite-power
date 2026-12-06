@@ -27,7 +27,7 @@
   }
 
   let resourceLedger;
-  const ledger = () => exactEnabled()?WIS.Core.AmountLedger:(resourceLedger ||= WIS.Core.SignedLedger.bounded(8192));
+  const ledger = () => exactEnabled()?WIS.Core.AmountLedger:(resourceLedger || (resourceLedger = WIS.Core.SignedLedger.bounded(8192)));
   const exactEnabled=()=>WIS.Core.Amount?.enabled()===true;
   function balance(container, key) {
     return exactEnabled()?WIS.Core.Amount.words(storedQuantity(container,key)):[String(BN(container[key] ?? ZERO))];
@@ -154,9 +154,20 @@
     const keys=Object.keys(value),current=numericInputCurrent(value,keys);
     return ()=>{const next=Object.keys(value);return next.length===keys.length&&next.every((key,i)=>key===keys[i])&&current();};
   }
-  function creditExactOperation(id,value,explicit){
+  function creditExactOperation(id,value,explicit,onCoreImprint){
     const owner=state(explicit),perform=()=>creditExact(id,value,owner),definition=resolve(id),adapter=storageAdapters.get(definition?.getExact);
-    if(!exactEnabled()||!adapter||["core.joules","core.power"].includes(id)&&WIS.Cultivation.Martial?.hasCoreGainRewards(owner))return perform;
+    if(!exactEnabled()||!adapter)return perform;
+    if(["core.joules","core.power"].includes(id)&&WIS.Cultivation.Martial?.hasCoreGainRewards(owner)){
+      if(!onCoreImprint)return perform;
+      const imprint=id==='core.power'?'emperorImprint':'sourceStoneImprint';
+      return ()=>{
+        const previous=owner.meta.treasures?.[imprint],result=perform(),posted=owner.meta.treasures?.[imprint];
+        // A successful closed publish replaces the count leaf even when its value stays put.
+        // A grant, failed/zero credit, or legacy ledger cannot certify a no-op retry.
+        if(previous&&posted!==previous&&WIS.Core.BigNum.eq(posted,previous))onCoreImprint(imprint);
+        return result;
+      };
+    }
     const container=adapter.box(owner),key=adapter.key,current=numericInputCurrent(container,[key,key+'GainResidual',key+'GainResidualTail']),valueCurrent=quantityInputCurrent(value);
     return privateOperation(owner,perform,()=>{
       const A=WIS.Core.Amount,a=A.from(value);if(A.compare(a,0)===0)return {zero:true,value:exactDefinitionValue(definition,owner,id)};
@@ -298,8 +309,8 @@
       const raw = definition.get(s);
       if (raw === undefined) continue;
       if (definition.kind === "meta") {
-        result.meta ||= {};
-        (result.meta[definition.owner] ||= { resources: {} }).resources[definition.shortName] = sanitize(raw);
+        if (!result.meta) result.meta = {};
+        (result.meta[definition.owner] || (result.meta[definition.owner] = { resources: {} })).resources[definition.shortName] = sanitize(raw);
         continue;
       }
       if (definition.kind === "cultivation" && !Object.prototype.hasOwnProperty.call(result.cultivation.systems, definition.owner))

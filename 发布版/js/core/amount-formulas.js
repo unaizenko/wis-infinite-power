@@ -13,7 +13,7 @@
  const subtractLog=(a,b,c)=>({...c.sub(a,b),openLo:!!(a.openLo||b.openHi),openHi:!!(a.openHi||b.openLo)});
  const scaleLog=(a,n,d,c)=>({...c.times(a,n,d),openLo:!!(n>0n&&a.openLo||n<0n&&a.openHi),openHi:!!(n>0n&&a.openHi||n<0n&&a.openLo)});
  function decimal(text){const m=/^(-?)(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text);if(!m)return null;return {n:BigInt(m[1]+m[2]+(m[3]||'')),e:BigInt(m[4]||0)-BigInt((m[3]||'').length)};}
- function rational(text){const a=decimal(String(text));if(!a||abs(a.e)>2048n)fail('formula coordinate capacity');return a.e<0n?{n:a.n,d:10n**(-a.e)}:{n:a.n*10n**a.e,d:1n};}
+ function rational(text,a=decimal(String(text))){if(!a||abs(a.e)>2048n)fail('formula coordinate capacity');return a.e<0n?{n:a.n,d:10n**(-a.e)}:{n:a.n*10n**a.e,d:1n};}
  function wordLog(raw,c){return W.Core.AmountProducts.numericLog(c,'word|'+raw,()=>wordLogSteps(raw,c));}
  function* wordLogSteps(raw,c){const m=/^(.*?)(?:\*([1-9]\d*))?$/.exec(raw),d=decimal(m[1]),count=BigInt(m[2]||1);let log,negative;
   if(d){if(!d.n)return null;negative=d.n<0n;const coefficient=String(abs(d.n)*count);if(/^10*$/.test(coefficient))return {log:c.fraction(d.e+BigInt(coefficient.length-1)),negative};const ln=yield ()=>c.logFraction(abs(d.n)*count,1n),ln10=yield ()=>c.logFraction(10n,1n);log=c.add(c.fraction(d.e),c.div(ln,ln10));}
@@ -84,7 +84,21 @@
    return {operation:'powerOnePlusMinusOne',value:A.from(args[0]),divisor:A.from(1),q:{n,d},exactFraction:true};
   }
   if(operation==='productPower'){const exponent=capturedExponent(args[1]),q=typeof exponent==='number'?C.binaryFraction(exponent):rational(String(exponent));if(q.n<0n)fail('negative power unsupported','amount-formula-domain');return {operation,numerators:args[0].map(A.from),denominators:[],exponent,q};}
-  if(operation==='power'||operation==='powerRatio'||operation==='powerOnePlusRatio'||operation==='powerOnePlusMinusOne'){const exponent=capturedExponent(args[1]),q=typeof exponent==='number'?C.binaryFraction(exponent):rational(String(exponent));let a=abs(q.n),b=q.d;while(b){const t=a%b;a=b;b=t;}q.n/=a||1n;q.d/=a||1n;if(q.n<0n)fail('negative power unsupported','amount-formula-domain');return {operation,value:A.from(args[0]),exponent,q,divisor:operation==='powerRatio'||operation==='powerOnePlusRatio'?A.from(args[2]):A.from(1)};}
+  if(operation==='power'||operation==='powerRatio'||operation==='powerOnePlusRatio'||operation==='powerOnePlusMinusOne'){
+   const exponent=capturedExponent(args[1]),native=typeof exponent==='number',literal=native?null:decimal(String(exponent));
+   // A finite layered exponent can exceed the dense rational limit before
+   // formula evaluation starts. Use the existing high-coordinate policy.
+   if(!native&&(!literal||abs(literal.e)>2048n)&&(operation==='power'||operation==='powerOnePlusMinusOne')){
+    const p=B.parseFinite(exponent);
+    if(!p||p.sign<0)fail('invalid power exponent','amount-formula-domain');
+    if(operation==='power')return {operation:'powerWithExponent',value:A.from(args[0]),exponentValue:A.from(exponent)};
+    return {operation,value:A.from(args[0]),exponent,capacityExponent:true};
+   }
+   const q=native?C.binaryFraction(exponent):rational(exponent,literal);
+   let a=abs(q.n),b=q.d;while(b){const t=a%b;a=b;b=t;}q.n/=a||1n;q.d/=a||1n;
+   if(q.n<0n)fail('negative power unsupported','amount-formula-domain');
+   return {operation,value:A.from(args[0]),exponent,q,divisor:operation==='powerRatio'||operation==='powerOnePlusRatio'?A.from(args[2]):A.from(1)};
+  }
   if(operation==='powerIncrement'){const exponent=capturedExponent(args[2]),q=typeof exponent==='number'?C.binaryFraction(exponent):rational(String(exponent));return {operation,value:A.from(args[0]),delta:A.from(args[1]),exponent,q};}
   if(operation==='powerWithExponent')return {operation,value:A.from(args[0]),exponentValue:A.from(args[1])};
   if(operation==='log10')return {operation,value:A.from(args[0])};
@@ -93,6 +107,28 @@
   fail('unknown formula operation','amount-formula-domain');
  }
  function formulaIdentity(value,ownerMemo){return W.Core.AmountProducts.numericIdentity('amount-inputs',value,()=>W.Core.AmountProducts.inputKey(A.wordView(value))??JSON.stringify(A.wordView(value)),ownerMemo);}
+ // The ordinary product branch uses Decimal in the supplied order. Small
+ // positive atoms need no proof identity or resumable task to run that branch.
+ function multiplyAtoms(numerators,denominators){
+  let out=B.ONE;
+  for(const v of numerators)out=B.mul(out,A.project(v));
+  for(const v of denominators)out=B.div(out,A.project(v));
+  return out;
+ }
+ function singlePositiveWord(value){
+  const words=A.wordView(value);
+  return words.length===1 && /^[1-9e]/.test(words[0]);
+ }
+ function productQuotient(numerators,denominators=[]){
+  const input=capture('productQuotient',[numerators,denominators]);
+  const n=input.numerators,d=input.denominators;
+  // Check all words before asking for a projection. Zero and extended
+  // balances keep the existing domain checks and precision error order.
+  if(n.length+d.length<=4 && d.every(singlePositiveWord) && n.every(singlePositiveWord) &&
+     d.every(v=>!v.tail.length) && n.every(v=>!v.tail.length))
+   return Object.freeze(multiplyAtoms(n,d));
+  return evaluate(input);
+ }
  function evaluate(input){return C.withWork(()=>evaluateInWork(input));}
  function evaluateInWork(input){
   // Formula results are pure immutable components. A rank owner spans the
@@ -132,7 +168,7 @@
     if(sign>0&&!scaledExponent(input)&&A.compare(input.value,'1e-16')<0)
       return {done:true,value:evaluate(capture('powerIncrement',[1,input.value,input.exponent]))};
   }
-  else if(input.operation==='power'||input.operation==='powerRatio'){if(A.compare(input.divisor,0)===0)fail('division by zero','amount-formula-domain');if(input.q.n===input.q.d&&A.compare(input.divisor,1)===0)return {done:true,value:A.project(input.value)};if(input.q.n===0n)return {done:true,value:B.ONE};if(A.compare(input.value,0)===0)return {done:true,value:B.ZERO};if(!hasTail(input.value)&&!hasTail(input.divisor))return {done:true,value:B.pow(B.div(A.project(input.value),A.project(input.divisor)),input.exponent)};}
+  else if(input.operation==='power'||input.operation==='powerRatio'){if(A.compare(input.divisor,0)===0)fail('division by zero','amount-formula-domain');if(input.q.n===input.q.d&&A.compare(input.divisor,1)===0)return {done:true,value:A.project(input.value)};if(input.q.n===0n)return {done:true,value:B.ONE};if(A.compare(input.value,0)===0)return {done:true,value:B.ZERO};if(!input.boundedRounding&&!hasTail(input.value)&&!hasTail(input.divisor))return {done:true,value:B.pow(B.div(A.project(input.value),A.project(input.divisor)),input.exponent)};}
   else if(input.operation==='logRatio'){if(A.compare(input.value,0)===0||A.compare(input.divisor,0)===0)fail('log ratio requires positive operands','amount-formula-domain');if(A.compare(input.value,input.divisor)===0)return {done:true,value:B.ZERO};if(!hasTail(input.value)&&!hasTail(input.divisor)){
     const ratio=B.div(A.project(input.value),A.project(input.divisor));
     if(!ratio.eq(1))return {done:true,value:B.log10(ratio)};
@@ -140,7 +176,7 @@
   else if(input.operation==='logOnePlusRatio'){if(A.compare(input.divisor,0)===0)fail('division by zero','amount-formula-domain');if(A.compare(input.value,0)===0)return {done:true,value:B.ZERO};if(!hasTail(input.value)&&!hasTail(input.divisor)&&!B.add(1,B.div(A.project(input.value),A.project(input.divisor))).eq(1))return {done:true,value:B.log10(B.add(1,B.div(A.project(input.value),A.project(input.divisor))))};}
   else if(input.operation==='log10'){if(A.compare(input.value,0)===0)fail('logarithm of zero','amount-formula-domain');if(!hasTail(input.value))return {done:true,value:B.log10(A.project(input.value))};}
   else {numerators=input.numerators.slice();denominators=input.denominators.slice();if(denominators.some(v=>A.compare(v,0)===0))fail('division by zero','amount-formula-domain');if(numerators.some(v=>A.compare(v,0)===0))return {done:true,value:B.ZERO};
-   if([...numerators,...denominators].every(v=>!hasTail(v))){let out=B.ONE;for(const v of numerators)out=B.mul(out,A.project(v));for(const v of denominators)out=B.div(out,A.project(v));return {done:true,value:out};}
+   if(!input.boundedRounding&&[...numerators,...denominators].every(v=>!hasTail(v)))return {done:true,value:multiplyAtoms(numerators,denominators)};
    for(let i=numerators.length-1;i>=0;i--){const j=denominators.findIndex(v=>A.compare(v,numerators[i])===0);if(j>=0){numerators.splice(i,1);denominators.splice(j,1);}}
    // Exact monomial cancellation does not need a tower coordinate expansion.
    if(numerators.length===1&&denominators.length===1&&W.Core.AmountProducts.termCount(A.wordView(denominators[0]))===1){
@@ -293,6 +329,7 @@
  function* steps(input){
   // Projection and comparison can themselves suspend. Keep them in an ordinary
   // thunk so a child proof never throws through (and closes) this iterator.
+  if(input.capacityExponent)return yield ()=>capacityFormula(input);
   const prepared=yield ()=>prepareSteps(input);if(prepared.done)return prepared.value;
   const {numerators,denominators,sum}=prepared;let lastFailure=null;
   for(const places of (W.Core.Amount?.enabled()?[32,80,160,320,512]:[80,160,320,512])){const c=C.context(places);try{let log;
@@ -397,6 +434,8 @@
     if(input.operation==='log10'){log=yield ()=>logarithm(input.value,c);return yield* fromInterval(log,c);}
     log=c.fraction(0n);for(const v of numerators){const part=yield ()=>logarithm(v,c);log=input.operation==='productPower'?addLog(log,part,c):c.add(log,part);}for(const v of denominators){const part=yield ()=>logarithm(v,c);log=c.sub(log,part);}if(input.operation==='productPower')log=scaleLog(log,input.q.n,input.q.d,c);return yield* fromLog(log,c);
    }catch(e){if(e.capacity===true){
+     // An endpoint enclosure must never consume a projected fallback.
+     if(input.boundedRounding)throw e;
      if(input.operation==='logOnePlusRatio'){const remote=yield ()=>remoteTinyLog(input,c);if(remote)return remote;}
      if(input.operation==='logRatio'&&(yield ()=>A.project(input.value).eq(A.project(input.divisor))))return yield ()=>closeRatio(input);
      return yield ()=>capacityFormula(input);
@@ -423,19 +462,56 @@
    fail('full logarithm bucket unresolved');
   }));
  }
+ // Test the original stock against divisor * k^(d/n). Scaling the integer
+ // threshold preserves a sparse input tail even when raising that input to n
+ // would require expanding an enormous rational numerator.
+ function compareIntegerPowerBoundary(input,k){
+  if(k===0n)return A.compare(input.value,0);
+  const {n,d}=input.q,target=k**d;
+  for(const places of [0,16,32,64,128,256,512]){
+   const radicand=target*10n**(BigInt(places)*n);
+   let root=1n<<BigInt(Math.ceil(radicand.toString(2).length/Number(n)));
+   for(;;){
+    const next=((n-1n)*root+radicand/root**(n-1n))/n;
+    if(next>=root)break;
+    root=next;
+   }
+   const scaled=r=>A.scale(input.divisor,String(r)+'e-'+places);
+   const lower=A.compare(input.value,scaled(root));
+   if(root**n===radicand)return lower;
+   if(lower<=0)return -1;
+   if(A.compare(input.value,scaled(root+1n))>=0)return 1;
+  }
+  // A densely specified rational can fall inside even the last enclosure.
+  const Q=W.Core.RankBudget.Q,ratio=Q.divide(L.toQ(A.words(input.value)),L.toQ(A.words(input.divisor)));
+  return Q.compare(Q.power(ratio,String(n)),Q.decimal(String(target)));
+ }
  function floorPowerRatio(value,divisor,exponent){return C.withWork(()=>{
   const input=capture('powerRatio',[value,exponent,divisor]),result=evaluate(input);
   // At large magnitudes the nonlinear output remains the established confirmed
   // Decimal. Within exact integer output capacity, prove the original input
   // boundary before flooring; rounding to 1 must not manufacture a unit.
-  if(result.gte('1e15'))return result.floor();
+  // Decimal normalizes integers at 9e15. Include the transition decade so
+  // a rounded estimate just above the boundary cannot lose a layer-zero unit.
+  if(!input.q.n||result.gte('1e16'))return result.floor();
   if(input.q.n>64n||input.q.d>64n)fail('discrete exponent capacity');
-  const Q=W.Core.RankBudget.Q,x=L.toQ?L.toQ(A.words(input.value)):Q.read({terms:A.words(input.value),denominator:'1'}),d=L.toQ?L.toQ(A.words(input.divisor)):Q.read({terms:A.words(input.divisor),denominator:'1'}),left=Q.power(Q.divide(x,d),String(input.q.n));
-  let n=BigInt(Math.max(0,Math.floor(result.toNumber()))),steps=0;
-  const compare=k=>Q.compare(left,Q.power(Q.decimal(String(k)),String(input.q.d)));
-  while(n>0n&&compare(n)<0){if(++steps>4)fail('integer estimate outside proof neighborhood');n--;}
-  while(compare(n+1n)>=0){if(++steps>4)fail('integer estimate outside proof neighborhood');n++;}
-  return B.BN(String(n));
+  const limit=9000000000000000n;
+  const compare=k=>compareIntegerPowerBoundary(input,k);
+  const estimate=BigInt(Math.max(0,Math.min(Number(limit),Math.floor(result.toNumber()))));
+  let lo=estimate,hi=estimate+1n,stride=1n;
+  if(compare(lo)<0){
+   hi=lo;
+   while(lo>0n&&compare(lo)<0){hi=lo;lo=lo>stride?lo-stride:0n;stride*=2n;}
+  }else{
+   if(lo===limit)return B.max(result,B.BN(Number(limit))).floor();
+   while(compare(hi)>=0){
+    lo=hi;
+    if(lo===limit)return B.max(result,B.BN(Number(limit))).floor();
+    stride*=2n;hi=lo+stride<limit?lo+stride:limit;
+   }
+  }
+  while(hi-lo>1n){const mid=(lo+hi)/2n;if(compare(mid)<0)hi=mid;else lo=mid;}
+  return B.BN(Number(lo));
  });}
  // Private, bounded support for repeated comparison probes with one exponent.
  // The returned list contains EVERY possible scalar rounded by fromInterval.
@@ -526,5 +602,5 @@
    const log=c.log10(m);anchor={m,log};return candidates(order,log);
   };
  }
- W.Core.AmountFormulas=Object.freeze({powerOnePlusMinusOneFraction:(v,n,d)=>evaluate(capture('powerOnePlusMinusOneFraction',[v,n,d])),createPowerOnePlusMinusOneCandidates,createPowerOnePlusMinusOneLogCandidates,capacityDiagnostics:()=>({calls:capacityCounts.calls,operations:{...capacityCounts.operations}}),powerOnePlusRatio:(v,d,e)=>evaluate(capture('powerOnePlusRatio',[v,e,d])),productPower:(factors,e)=>evaluate(capture('productPower',[factors,e])),logarithmBucket,powerWithExponent:(v,e)=>evaluate(capture('powerWithExponent',[v,e])),powerIncrement:(s,d,p)=>evaluate(capture('powerIncrement',[s,d,p])),floorPowerRatio,logRatio:(v,d=1)=>evaluate(capture("logRatio",[v,d])),powerOnePlusMinusOne:(v,e)=>evaluate(capture("powerOnePlusMinusOne",[v,e])),logOnePlusRatio:(v,d=1)=>evaluate(capture("logOnePlusRatio",[v,d])),powerRatio:(v,d,e)=>evaluate(capture('powerRatio',[v,e,d])),power:(v,e)=>evaluate(capture('power',[v,e])),log10:v=>evaluate(capture('log10',[v])),productQuotient:(n,d=[])=>evaluate(capture('productQuotient',[n,d])),prepareWork:(operation,args,options)=>{const input=capture(operation,args);return C.createWork(()=>evaluate(input),options);}});
+ W.Core.AmountFormulas=Object.freeze({powerOnePlusMinusOneFraction:(v,n,d)=>evaluate(capture('powerOnePlusMinusOneFraction',[v,n,d])),createPowerOnePlusMinusOneCandidates,createPowerOnePlusMinusOneLogCandidates,capacityDiagnostics:()=>({calls:capacityCounts.calls,operations:{...capacityCounts.operations}}),powerOnePlusRatio:(v,d,e)=>evaluate(capture('powerOnePlusRatio',[v,e,d])),productPower:(factors,e)=>evaluate(capture('productPower',[factors,e])),logarithmBucket,powerWithExponent:(v,e)=>evaluate(capture('powerWithExponent',[v,e])),powerIncrement:(s,d,p)=>evaluate(capture('powerIncrement',[s,d,p])),floorPowerRatio,logRatio:(v,d=1)=>evaluate(capture("logRatio",[v,d])),powerOnePlusMinusOne:(v,e)=>evaluate(capture("powerOnePlusMinusOne",[v,e])),logOnePlusRatio:(v,d=1)=>evaluate(capture("logOnePlusRatio",[v,d])),powerRatio:(v,d,e)=>evaluate(capture('powerRatio',[v,e,d])),boundedPowerRatio:(v,d,e)=>evaluate({...capture('powerRatio',[v,e,d]),boundedRounding:true}),power:(v,e)=>evaluate(capture('power',[v,e])),log10:v=>evaluate(capture('log10',[v])),productQuotient,boundedProductQuotient:(n,d=[])=>evaluate({...capture('productQuotient',[n,d]),boundedRounding:true}),prepareWork:(operation,args,options)=>{const input=capture(operation,args);return C.createWork(()=>evaluate(input),options);}});
 }(window.WIS));

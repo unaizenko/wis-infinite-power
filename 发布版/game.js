@@ -56,6 +56,13 @@
   } = Immortal;
 
   let savedOfflineRecovery = null, saveReadError = null;
+  let session=null, hasActiveSlot=false;
+  session=WIS.Simulation.SessionClient.create({
+    onFirstOnlineSettlement:()=>UI.onFirstOnlineSettlement(),
+    install(snapshot,tick,rates,owner){const next=session.readonly(WIS.Core.State.cloneForSimulation(snapshot.domain));previewOwners.set(next,owner);setStateDirect(next);WIS.Power.Scale.restoreTreasureTransient(snapshot.powerTransient);WIS.Cultivation.Immortal.restoreTreasureTransient(snapshot.cultivationTransient);WIS.tmp.tick=tick;WIS.tmp.rates=rates;},
+    render(){requestRender();scheduleRender(Date.now());},notice:message=>showNotice(message,6000)
+  });
+  abortStartup = () => session?.close();
   const loadedState = await loadState();
   BOOT.enter("initialize");
   await paintOpportunity();
@@ -70,7 +77,6 @@
   let stepSimulation;
   let offlineSimulation;
   let simulationLoop;
-  let session=null;
   abortStartup = () => {
     const hadConfirmedStartup=initialLoadComplete;
     initialLoadComplete=false;
@@ -130,8 +136,28 @@
   }
 
   async function loadState() {
+    // Observe the mirror before any asynchronous lookup. Future writes must
+    // still detect if another page replaced it while this page was starting.
+    let work;
+    try { work=WIS.Core.Save.readWork(); }
+    catch {
+      // A transient storage error may clear on the next task. Until a read
+      // succeeds, neither a fresh session nor a mirror write is safe.
+      await new Promise(resolve=>window.setTimeout(resolve,0));
+      assertBootHealthy();
+      work=WIS.Core.Save.readWork();
+    }
+    hasActiveSlot=await session.hasCheckpoint();
+    if(hasActiveSlot){
+      work.cancel();
+      const placeholder=freshDefaultState(),theme=session.checkpointTheme();
+      if(theme){
+        placeholder.theme=theme;
+        document.documentElement.dataset.theme=theme;
+      }
+      return placeholder;
+    }
     try {
-      const work=WIS.Core.Save.readWork();
       while(!work.advance({maximumOperations:512,deadline:performance.now()+3}).done){await new Promise(resolve=>window.setTimeout(resolve,0));assertBootHealthy();}
       const saved = work.result();
       savedOfflineRecovery = saved?.offlineRecovery ?? null;
@@ -177,6 +203,32 @@
     return signature;
   }
 
+  function preparePageRender(pageName) {
+    if (pageName === "treasures") {
+      const nextTreasureSignature = [
+        state.heavenlyTreasureLevel, state.mysticHeavenlyTreasureLevel,
+        state.fiveElementsTreasureUnlocked, state.fiveSpiritStonePurchased,
+        recordSignature(state.treasureImprints, WIS.Meta.Treasures.keys)
+      ].join("|");
+      if (nextTreasureSignature !== lastTreasureSignature) {
+        lastTreasureSignature = nextTreasureSignature;
+        markPagesDirty("treasures");
+      }
+    } else if (pageName === "upgrades") {
+      const nextUpgradeCostSortSignature = upgradeCostSortSignature();
+      if (nextUpgradeCostSortSignature !== lastUpgradeCostSortSignature) {
+        lastUpgradeCostSortSignature = nextUpgradeCostSortSignature;
+        markCostGroupsDirty("upgrades");
+      }
+    } else if (pageName === "cultivation") {
+      const nextCultivationCostSortSignature = cultivationCostSortSignature();
+      if (nextCultivationCostSortSignature !== lastCultivationCostSortSignature) {
+        lastCultivationCostSortSignature = nextCultivationCostSortSignature;
+        markCostGroupsDirty("cultivation");
+      }
+    }
+  }
+
   function requestRender(pageName) {
     if (WIS.Core.Runtime.isProjection()) return;
     markGlobalDirty();
@@ -198,29 +250,10 @@
       markPagesDirty("cultivation");
       if (state.advancedRealmLevel !== previousRealmLevel) ensureAdvancedRealmAbilityGroups();
     }
-    const nextTreasureSignature = [
-      state.heavenlyTreasureLevel, state.mysticHeavenlyTreasureLevel,
-      state.fiveElementsTreasureUnlocked, state.fiveSpiritStonePurchased,
-      recordSignature(state.treasureImprints, WIS.Meta.Treasures.keys)
-    ].join("|");
-    if (nextTreasureSignature !== lastTreasureSignature) {
-      lastTreasureSignature = nextTreasureSignature;
-      markPagesDirty("treasures");
-    }
     const nextChallengeSignature = `${state.activeChallenge}|${state.threeCorpseChallengesUnlocked}|${recordSignature(state.challengeCompletions, challengeKeys)}`;
     if (nextChallengeSignature !== lastChallengeSignature) {
       lastChallengeSignature = nextChallengeSignature;
       markPagesDirty("challenges");
-    }
-    const nextUpgradeCostSortSignature = upgradeCostSortSignature();
-    if (nextUpgradeCostSortSignature !== lastUpgradeCostSortSignature) {
-      lastUpgradeCostSortSignature = nextUpgradeCostSortSignature;
-      markCostGroupsDirty("upgrades");
-    }
-    const nextCultivationCostSortSignature = cultivationCostSortSignature();
-    if (nextCultivationCostSortSignature !== lastCultivationCostSortSignature) {
-      lastCultivationCostSortSignature = nextCultivationCostSortSignature;
-      markCostGroupsDirty("cultivation");
     }
     renderPending = true;
   }
@@ -229,7 +262,7 @@
   // and an asynchronous action completion can request the same publication.
   function scheduleRender(now = Date.now(), { force = false } = {}) {
     if (!renderPending && !force) return false;
-    queuedRenderForce ||= force;
+    if (!queuedRenderForce) queuedRenderForce = force;
     if (queuedRender !== null) return true;
     const handle = window.setTimeout(() => {
       if (queuedRender !== handle) return;
@@ -395,8 +428,8 @@
     let previous;
     const next=WIS.Meta.Infinity.commitRebirth(options,{
       getState:()=>state,capture:()=>previous=captureImportStateSnapshot(),
-      cancel:()=>{cancelCatchUp();simulationLoop.resetAccumulators();},
-      install:next=>{setStateDirect(next);simulationLoop.resetAccumulators({preservePending:WIS.Core.Reset.preservesContent("infinity",next)&&!WIS.Meta.Infinity.isInfinityChallenge(next.activeChallenge)});WIS.Power.Scale.resetTransient?.();WIS.Cultivation.Immortal.resetTransient?.();},
+      cancel:()=>{cancelCatchUp();simulationLoop.invalidateOnlineScheduler();},
+      install:next=>{setStateDirect(next);simulationLoop.restoreAfterActionReset(previous.online,previous.state.core.runtime.timeLedger);WIS.Power.Scale.resetTransient?.();WIS.Cultivation.Immortal.resetTransient?.();},
       save:()=>saveState({importCommit:true,storageTransaction:previous.storage}),restore:restoreImportStateSnapshot
     });
     WIS.Core.Save.finishStorageTransaction(previous.storage);
@@ -435,13 +468,8 @@
     return result;
   }
 
-  session=WIS.Simulation.SessionClient.create({
-    onFirstOnlineSettlement:()=>UI.onFirstOnlineSettlement(),
-    install(snapshot,tick,rates,owner){const next=session.readonly(WIS.Core.State.cloneForSimulation(snapshot.domain));previewOwners.set(next,owner);setStateDirect(next);WIS.Power.Scale.restoreTreasureTransient(snapshot.powerTransient);WIS.Cultivation.Immortal.restoreTreasureTransient(snapshot.cultivationTransient);WIS.tmp.tick=tick;WIS.tmp.rates=rates;},
-    render(){requestRender();scheduleRender(Date.now());},notice:message=>showNotice(message,6000)
-  });
   const protectedMirror=!WIS.Core.Save.sessionPolicy().persistenceAllowed;
-  if(protectedMirror&&!(await session.hasCheckpoint())){
+  if(protectedMirror&&!hasActiveSlot){
     session.close();
     session=null;
     console.error("WIS save load failed; original storage is protected. Running a temporary in-memory fallback with autosave disabled.",saveReadError);
@@ -461,9 +489,10 @@
     planetSuppressionSoftcapExponent, formatSoftcapExponent, activeSoftcapStages, removedSoftcapStages,
     achievementDefinitions, achievementsUnlocked, upgradesUnlocked, cultivationUnlocked, treasuresUnlocked,
     challengesUnlocked, statisticsUnlocked, hasAchievement, startChallenge: (...args)=>session?session.dispatch({type:'action',group:'challenges',method:'startChallenge',args}):playerAction(startChallenge)(...args), exitChallenge: (...args)=>session?session.dispatch({type:'action',group:'challenges',method:'exitChallenge',args}):playerAction(exitChallenge)(...args), setLastTickAt,
-    previewOwner,
+    previewOwner, preparePageRender,
     getCommittedRates:()=>session?.active()?session.view().publishedRates:simulationLoop?.getCommittedRates(),
     onNativeAppState: active => session?session.nativeActive(active):simulationLoop?.setNativeAppActive(active),
+    canChangeForegroundSpeed:()=>simulationLoop?.canChangeForegroundSpeed?.()!==false,
     captureForegroundTime: (now = Date.now()) => simulationLoop?.captureForegroundTime?.(now) ?? 0,
     requestDeferredAction:job=>simulationLoop?.requestDeferredAction(job),
     isDeferredActionPending:()=>session?.active()?session.busy():simulationLoop?.isDeferredActionPending?.()===true,
@@ -569,17 +598,16 @@
     advanceGameStep: stepSimulation.advanceGameStep,
     prepareOnlineWork: onlineCandidateExecutor?.prepareOnlineWork || stepSimulation.prepareOnlineWork,
     onlineStateKey: stepSimulation.onlineStateKey,
-    onlineFailureKey: value => JSON.stringify({core:value.core,powerSystem:value.powerSystem,cultivation:value.cultivation,meta:value.meta},(key,v)=>['timeLedger','lastUpdateAt','discardedElapsedSeconds','discardedRunElapsed','theme','hideUnlockedAchievements','hideCompletedChallenges','hideUnlockedUpgrades','hideUnlockedInfinityUpgrades','hideUnlockedImmortalAbilities','autoCloseOfflineDialogEnabled'].includes(key)?undefined:v),
+    onlineFailureKey: WIS.Simulation.Loop.onlineFailureKey,
     commitDiscard: (parts,reason) => {
       const candidate=WIS.Core.State.cloneForSimulation(state);
       const result=WIS.Simulation.DiscardEffects.apply(candidate,parts,reason);
-      candidate.core.runtime.timeLedger.pendingDiscard=null;
       setStateDirect(candidate, { presentationContinuation: result.events.length === 0 });
       if(result.events.length)try{showNotice('挑战期限已到，本次挑战结束。');}catch(_){}
       return true;
     },
     onFirstOnlineSettlement: () => UI.onFirstOnlineSettlement?.(),
-    onOnlineSettlementError: error => error?.code==='online-candidate-timeout'?WIS.Core.Runtime.call('showNotice','在线计算暂时无进展，已保留完成收益，稍后自动重试。'):WIS.Core.Runtime.call('showNotice','自动结算已停止：'+(error?.message||'计算未能完成')+'。已完成收益保留，可调整玩法后重试或在设置中导出存档。'),
+    onOnlineSettlementError: error => error?.code==='online-candidate-timeout'?WIS.Core.Runtime.call('showNotice','在线计算暂时无进展，待结时间已保留，稍后自动重试。'):WIS.Core.Runtime.call('showNotice','自动结算已停止：'+(error?.message||'计算未能完成')+'。待结时间已保留，可在设置中重试或导出存档。'),
     invalidateDeferredQi: stepSimulation.invalidateDeferredQi,
     hasDeferredQi: stepSimulation.hasDeferredQi,
     beginTransaction: stepSimulation.beginTransaction,
@@ -660,6 +688,7 @@
     version: GAME_VERSION,
     beforePlayerAction:options=>session?.active()?!session.busy():simulationLoop.beforePlayerAction(options),
     getSettlementStatus:()=>session?.active()?session.view().settlement:simulationLoop.settlementStatus(),
+    retryOnlineSettlement:()=>session?.active()?session.recovery('retryOnlineSettlement'):simulationLoop.retryOnlineSettlement(),
     canPerformSavedAction, canPersistConfirmedState,
     getState: () => state,
     getDomainState: () => WIS.Core.State.domainView(state),
@@ -691,8 +720,8 @@
   applyTheme();
   BOOT.enter("first-view");
   // Stock-only view avoids source/preview evaluation before a paint opportunity.
-  document.getElementById("joules").textContent=format(state.joules);
-  document.getElementById("power").textContent=format(state.power);
+  document.getElementById("joules").textContent=hasActiveSlot?"读取中":format(state.joules);
+  document.getElementById("power").textContent=hasActiveSlot?"读取中":format(state.power);
   document.getElementById("joules-rate").textContent="等待恢复";
   await paintOpportunity(); // first-view
   assertBootHealthy();

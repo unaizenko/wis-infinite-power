@@ -42,7 +42,7 @@
   }
 
   function challengesUnlocked() {
-    return hasAchievement("scale4") || WIS.Core.Registries.isCultivationActive(state,"martial") &&
+    return hasAchievement("scale4") || hasAchievement("dualCultivation") || WIS.Core.Registries.isCultivationActive(state,"martial") &&
       ["stealHeaven", "innerHarmony", "innate", "shenJin", "dragonTransform", "immortalPlatform", "emperorTribulation"].some(key=>state.meta.martialQualifications?.[key] === true ||
         (WIS.Cultivation.Martial.get(state).abilities[key] || 0)>0);
   }
@@ -82,10 +82,14 @@
       : WIS.Core.BigNum.ONE;
   }
   function ordinaryTreasureRequirementDivisor(current) {
-    const B=WIS.Core.BigNum;
-    if(WIS.Core.Amount?.enabled())return WIS.Meta.Achievements.has(current,'universe')?B.pow(B.add(1,WIS.Core.AmountFormulas.logOnePlusRatio(WIS.Meta.Treasures.quantity(current,'cosmicWill'))),.5):B.ONE;
-    return WIS.Meta.Achievements.has(current,"universe")
-      ? B.pow(B.add(1,B.log10(B.add(1,WIS.Meta.Treasures.count(current,"cosmicWill")))),.5) : B.ONE;
+    return WIS.Core.Effects.memoFrozen('ordinaryTreasureRequirementDivisor',()=>{
+      const B=WIS.Core.BigNum;
+      if(!WIS.Meta.Achievements.has(current,'universe'))return B.ONE;
+      const log=WIS.Core.Amount?.enabled()
+        ? WIS.Core.AmountFormulas.logOnePlusRatio(WIS.Meta.Treasures.quantity(current,'cosmicWill'))
+        : B.log10(B.add(1,WIS.Meta.Treasures.count(current,'cosmicWill')));
+      return B.pow(B.add(1,log),.5);
+    },current);
   }
   function multiverseAchievementMultiplier(current,key) {
     return WIS.Meta.Achievements.has(current,key)
@@ -108,7 +112,8 @@
       ? rate : WIS.Core.AmountFormulas.powerOnePlusMinusOne(rate, exponent);
   }
 
-  function achievementDefinitions() {
+  // Numeric settlement only reads eligibility; reward and progress text belongs to the catalog.
+  function achievementRows(includeDetails) {
     const A = WIS.Core.Amount;
     const full = A?.enabled();
     const totalPower = full ? WIS.Core.State.readStatistic(state,"totalPower") : state.totalPower;
@@ -117,13 +122,14 @@
       : WIS.Meta.UniverseCoefficients.amount(state,"universeCoefficient");
     const reached = (amount, threshold) => full ? A.compare(amount, threshold) >= 0 : gte(amount, threshold);
     const definitions = [
-      { key:"infiniteMultiverse", name:"无限多元", description:"抵达N³。", reward:'无限点数获取×当前N的阶位；当前 ×'+format(multiverseAchievementMultiplier(state,"infiniteMultiverse"),2), completed:completedAchievement("infiniteMultiverse",BigInt(WIS.Meta.HighMultiverse.highest(state).order)>=3n) },
+      { key:"infiniteMultiverse", name:"无限多元", description:"抵达N³。", reward:includeDetails ? '无限点数获取×当前N的阶位；当前 ×'+format(multiverseAchievementMultiplier(state,"infiniteMultiverse"),2) : '', completed:completedAchievement("infiniteMultiverse",BigInt(WIS.Meta.HighMultiverse.highest(state).order)>=3n) },
       { key:"silverSea", name:"银海", description:"抵达N^99。", reward:"当前达到单体宇宙且TREE≥3时，每秒自动获得当前无限转生收益的1%。", completed:completedAchievement("silverSea",BigInt(WIS.Meta.HighMultiverse.highest(state).order)>=99n) },
-      { key:"systemMastery", name:"体系大成", description:"抵达无限盒子量级。", reward:"可同时修行多个体系。每多修一个体系，资源收益的指数乘以 0.4。无限点数豁免。", completed:completedAchievement("systemMastery",hasAchievement("infiniteBox") || WIS.Cultivation.Xiuzhen.reachedInfiniteBox(state)) },
+      { key:"dualCultivation", name:"兼修", description:"同时修行两个体系。", reward:"解锁无限挑战·大罗兼修。", completed:completedAchievement("dualCultivation",!!state.cultivation.additional?.length) },
+      { key:"systemMastery", name:"体系大成", description:"抵达无限盒子量级。", reward:"可同时修行多个体系。每多修一个体系，资源收益的指数乘以基础值 0.4，可通过大罗兼修提升。无限点数豁免。", completed:completedAchievement("systemMastery",hasAchievement("infiniteBox") || WIS.Cultivation.Xiuzhen.reachedInfiniteBox(state)) },
       { key:"infiniteBox", name:"无限盒子", description:"抵达无限盒子量级。",
-        reward:`根据当前 N^N 库存提升 N、N²、N^k 获取指数。当前 ^${format(infiniteBoxExponent(state),4)}`,
+        reward:includeDetails ? `根据当前 N^N 库存提升 N、N²、N^k 获取指数。当前 ^${format(infiniteBoxExponent(state),4)}` : '',
         completed:completedAchievement("infiniteBox",WIS.Cultivation.Xiuzhen.reachedInfiniteBox(state)) },
-      { key:"thickEarth", system:"仙道", name:"厚土", description:"抵达仙道·修真道·第九步。", reward:'本源自然奖励数量×当前N的阶位，与道源叠加；当前 ×'+format(multiverseAchievementMultiplier(state,"thickEarth"),2), completed:completedAchievement("thickEarth",(WIS.Cultivation.Xiuzhen.get(state).highestRealm||0)>=16) },
+      { key:"thickEarth", system:"仙道", name:"厚土", description:"抵达仙道·修真道·第九步。", reward:includeDetails ? '本源自然奖励数量×当前N的阶位，与道源叠加；当前 ×'+format(multiverseAchievementMultiplier(state,"thickEarth"),2) : '', completed:completedAchievement("thickEarth",(WIS.Cultivation.Xiuzhen.get(state).highestRealm||0)>=16) },
       {key:'martialMiddleEra',system:'武道',name:'中武时代',description:'选择武道时，本轮量级达到爆城。',reward:'解锁金古黄梁强化·风、云、龙元、凤元、浑天宝鉴十式及武道宝物烙印·天晶',completed:completedAchievement('martialMiddleEra',false)},
       {key:'martialWindCloud',system:'武道',name:'风云',description:'同时学会风和云。',reward:'解锁武道宝物烙印·摩珂无量',completed:completedAchievement('martialWindCloud',false)},
       {key:'martialHighEra',system:'武道',name:'高武时代',description:'选择武道时，本轮量级达到爆星。',reward:'解锁武道能力自动升级，优先购买费用最低的能力',completed:completedAchievement('martialHighEra',false)},
@@ -139,8 +145,8 @@
       { key:"martialHarmony", system:"武道", name:"内三合", description:"完成意与气合、心与意合、气与力合三项武道挑战。", reward:"炼心保留相当于炼心前当前心的气、体，不足时按现有数量保留；解锁自动神魂", completed:completedAchievement("martialHarmony",["martialIntentQi","martialHeartIntent","martialQiPower"].every(key=>challengeCompletionCount(key)>0)) },
       { key:"martialInnate", system:"武道", name:"先天", description:"完成任督二脉挑战。", reward:"气获取×2", completed:completedAchievement("martialInnate",challengeCompletionCount("martialMeridians")>0) },
       { key:"yuan", system:"仙道", name:"元", description:"突破仙道境界·第二步·碎涅。", reward:"解锁仙道宝物烙印·元晶", completed:completedAchievement("yuan",(WIS.Cultivation.Xiuzhen.get(state).highestRealm || 0)>=6) },
-      { key:"greatHeavenlyVenerable", system:"仙道", name:"大天尊", description:"突破第三步·空劫。", reward:`根据本源数量提升法力、仙灵力、仙力、元力、涅力获取；当前 ×${format(greatHeavenlyVenerableMultiplier(state),4)}`, completed:completedAchievement("greatHeavenlyVenerable",(WIS.Cultivation.Xiuzhen.get(state).highestRealm || 0)>=10) },
-      { key:"universe", name:"宇宙", description:"抵达单体宇宙量级。", reward:`根据宇宙意志数量降低普通宝物进度需求；当前 ÷${format(ordinaryTreasureRequirementDivisor(state),4)}`, completed:completedAchievement("universe",(WIS.Cultivation.Xiuzhen.get(state).highestRealm || 0)>=7 || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state)) },
+      { key:"greatHeavenlyVenerable", system:"仙道", name:"大天尊", description:"突破第三步·空劫。", reward:includeDetails ? `根据本源数量提升法力、仙灵力、仙力、元力、涅力获取；当前 ×${format(greatHeavenlyVenerableMultiplier(state),4)}` : '', completed:completedAchievement("greatHeavenlyVenerable",(WIS.Cultivation.Xiuzhen.get(state).highestRealm || 0)>=10) },
+      { key:"universe", name:"宇宙", description:"抵达单体宇宙量级。", reward:includeDetails ? `根据宇宙意志数量降低普通宝物进度需求；当前 ÷${format(ordinaryTreasureRequirementDivisor(state),4)}` : '', completed:completedAchievement("universe",(WIS.Cultivation.Xiuzhen.get(state).highestRealm || 0)>=7 || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state)) },
       { key:"infinityPower", name:"无限之力", description:"拥有至少1000单体宇宙系数N。", reward:"无限点数获取基础值+3（参与获取倍率计算）", completed:completedAchievement("infinityPower",reached(coefficient,1000)) },
       { key:"eternalWitness", name:"一证永证", description:"完成无限挑战·圆环之理。", reward:"无限转生及以下等级转生，不再重置体系挑战", completed:completedAchievement("eternalWitness",challengeCompletionCount("infinityRing")>0) },
       { key: "infantTransformationImmortal", system: "仙道", name: "婴变为仙", description: "解锁仙道·修真道·婴变。", reward: "解锁仙道挑战·阴虚阳实", completed: completedAchievement("infantTransformationImmortal", (WIS.Cultivation.Xiuzhen?.get(state).highestRealm || 0) >= 2) },
@@ -166,7 +172,7 @@
       { key: "qiPathComplete", system: "仙道", name: "炼气已全", description: "解锁炼气道所有境界。", reward: "开启修真道，解锁仙道挑战·化凡", completed: completedAchievement("qiPathComplete", state.advancedRealmLevel >= 10 || state.lifetimeHighestCultivationRealmLevel >= 13 || hasAchievement("selfSeveringSlash")) },
       { key: "threeDeficiencies", name: "三缺", description: "福、禄、寿三种挑战各完成1次。", reward: "非挑战转生类重置后获得1000 战力", completed: completedAchievement("threeDeficiencies", threeDeficienciesCompleted()) },
       { key: "fiveMisfortunesThreeDeficiencies", name: "五弊三缺", description: "福、禄、寿、五弊挑战全部完成3次。", reward: "纪念性成就", completed: completedAchievement("fiveMisfortunesThreeDeficiencies", allFortuneChallengesCompleted()) },
-      { key: "seizeFoundation", system: "仙道", name: "夺基", description: `累计 100 有效探寻量触发一次，保留小数；当前 ${format(WIS.Cultivation.ExplorationProgress.math.project(state.explorationRewards?.seize || []), 4)}/100。`, reward: "下品灵根失效，获得中品灵根", completed: completedAchievement("seizeFoundation", false) }
+      { key: "seizeFoundation", system: "仙道", name: "夺基", description: includeDetails ? `累计 100 有效探寻量触发一次，保留小数；当前 ${format(WIS.Cultivation.ExplorationProgress.math.project(state.explorationRewards?.seize || []), 4)}/100。` : '', reward: "下品灵根失效，获得中品灵根", completed: completedAchievement("seizeFoundation", false) }
     ];
 
     SCALE_THRESHOLDS.slice(2).forEach((scale, offset) => {
@@ -175,7 +181,7 @@
         {
           key: `scale${scaleIndex}`,
           name: scale.name,
-          description: `拥有 ${format(scale.power, 0)} 战力。`,
+          description: includeDetails ? `拥有 ${format(scale.power, 0)} 战力。` : '',
           reward: scaleIndex === 2
             ? "解锁体系界面"
             : scaleIndex === 3
@@ -208,7 +214,7 @@
         {
           key: `trueScale${scaleIndex}`,
           name: `真${scale.name}`,
-          description: `一次锻炼获得 ${format(scale.power, 0)} 战力。`,
+          description: includeDetails ? `一次锻炼获得 ${format(scale.power, 0)} 战力。` : '',
           reward: scaleIndex === 2
             ? "打岩等级上限 +20"
             : scaleIndex === 3
@@ -242,7 +248,7 @@
     });
 
     definitions.push(
-      { key: "beyondFractal", name: "超越分形", description: "完成分形-5，进入 G1。", reward: beyondFractalReward(), completed: completedAchievement("beyondFractal", state.meta.bigNumbers?.fractalLevel === 5) },
+      { key: "beyondFractal", name: "超越分形", description: "完成分形-5，进入 G1。", reward: includeDetails ? beyondFractalReward() : '', completed: completedAchievement("beyondFractal", state.meta.bigNumbers?.fractalLevel === 5) },
       { key: "googol", name: "古戈尔", description: "战力达到 1e100。", reward: "纪念性成就", completed: completedAchievement("googol", reachedPowerMilestone("googol")) },
       { key: "graham64", name: "葛立恒", description: "战力达到 G64。", reward: "纪念性成就", completed: completedAchievement("graham64", reachedPowerMilestone("graham64")) },
       { key: "tree3", name: "树", description: "完成 TREE(3) 超构造。", reward: "解锁 行动 → 无限", completed: completedAchievement("tree3", WIS.Meta.BigNumbers.rankCompare(state.meta.bigNumbers?.tree?.rank??0,3)>=0) },
@@ -257,7 +263,7 @@
       "powerOne","five","brick","trueBrick","lightningFiveWhip","trainingUp",
       ...SCALE_THRESHOLDS.slice(2).flatMap((_scale,i)=>[`scale${i+2}`,`trueScale${i+2}`]),
       "threeDeficiencies","fiveMisfortunesThreeDeficiencies","beyondFractal","googol","trueG1","graham64","trueGraham","tree3","trueTree3","seventhTree",
-      "universe","infinityPower","infiniteMultiverse","silverSea","infiniteBox","systemMastery","eternalWitness",
+      "universe","infinityPower","infiniteMultiverse","silverSea","infiniteBox","systemMastery","dualCultivation","eternalWitness",
       "aspireImmortality","daoFoundation","seizeFoundation","goldenCore","infantSpirit","humanRealmDominance","refineTheVoid","bodyIntegration","mahayana",
       "ascendImmortal","goldenNature","utmostPurity","greatLuo","selfSeveringSlash","qiPathComplete","infantTransformationImmortal","yuan","greatHeavenlyVenerable","thickEarth"
     ];
@@ -265,13 +271,15 @@
     return definitions.sort((a,b)=>(positions.get(a.key)??order.length)-(positions.get(b.key)??order.length));
   }
 
+  function achievementDefinitions() { return achievementRows(true); }
+
   function achievementStates() {
-    return Object.fromEntries(achievementDefinitions().map((achievement) => [achievement.key, achievement.completed]));
+    return Object.fromEntries(achievementRows(false).map((achievement) => [achievement.key, achievement.completed]));
   }
 
   function recordCurrentAchievements() {
     let changed = false;
-    achievementDefinitions().forEach((achievement) => {
+    achievementRows(false).forEach((achievement) => {
       if (!achievement.completed || hasAchievement(achievement.key)) return;
       WIS.Meta.Achievements.record(state, achievement.key);
       changed = true;

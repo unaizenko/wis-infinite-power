@@ -1,3 +1,47 @@
+(function defineSaveCompatibility(WIS) {
+  "use strict";
+
+  // Formats 2 and 3 are the original and ordered-time IndexedDB readers.
+  // Format 4 also understands exact treasure balances and the newer gameplay state.
+  // Check containers only. Funding and inventory words can number in the thousands.
+  const newerChallenges = ["martialHeartless", "martialSoulWound", "daluoCultivation"];
+  function readerFormat(domain, recovery) {
+    const meta = domain?.meta;
+    const infinity = meta?.infinity;
+    const challenges = meta?.challenges;
+    if (infinity?.daluoPath || infinity?.daluoVictories?.length ||
+        newerChallenges.some(key => challenges?.activeChallenge === key || challenges?.challengeCompletions?.[key] > 0)) return 4;
+    const batches = meta?.treasureBatch;
+    if (batches) for (const key of Object.keys(batches)) {
+      const batch = batches[key];
+      if (batch && (batch.fundingTail?.length || batch.sourcePrefix || meta.treasureStockResidual?.[key]?.length ||
+          meta.treasureProgressResidualTail?.[key]?.length || meta.treasureProgressPending?.[key]?.length)) return 4;
+    }
+
+    // The published engine retains only 0.1 wall seconds of waiting online income.
+    // Offline recovery can span days and does not consume this waiting allowance.
+    const ledger = domain?.core?.runtime?.timeLedger;
+    let onlineClock = 0;
+    let ordered = ledger?.version === 2;
+    for (const part of ledger?.pendingContinuousTime || []) {
+      if (part.source === "discard") ordered = true;
+      if (!part.source || part.source === "online") onlineClock += part.clock;
+    }
+    for (const task of recovery?.tasks || []) {
+      if (task.source === "discard") ordered = true;
+      // The released recovery worker may discard even a sub-tick online task
+      // on its CPU deadline, or immediately when a trailing discard is present.
+      if (task.source === "online" && task.gameSeconds > 0) return 4;
+    }
+    if (onlineClock > 0.1 + 1e-12 || (onlineClock > 0 && ledger?.pendingDiscard)) return 4;
+    return ordered ? 3 : 2;
+  }
+  WIS.Core.SaveCompatibility = Object.freeze({
+    readerFormat,
+    requiresNewReader: (domain, recovery) => readerFormat(domain, recovery) > 2
+  });
+}(window.WIS));
+
 (function defineSaveStorage(WIS) {
   "use strict";
 
@@ -79,7 +123,11 @@
         if (task.clockSeconds > 0 && Math.abs(task.gameSeconds / task.clockSeconds - task.speed) > 1e-9 * Math.max(1, task.speed))
           throw Error("时间片段倍率不一致");
       }
-      if(recovery.version===2&&(!['online','offline'].includes(task.source)||
+      if(task.originalCompensationEligible!==undefined&&(task.source!=='discard'||typeof task.originalCompensationEligible!=='boolean'))
+        throw Error("恢复舍弃片段的原补偿资格无效");
+      if(task.source==='discard'&&(recovery.version!==2||task.compensationEligible!==false||task.sealed!==true||task.randomMode!=='state'||!Number.isFinite(task.clockSeconds)||task.clockSeconds<=0||typeof task.reason!=='string'||!task.reason.length||task.reason.length>120))
+        throw Error("恢复舍弃时间片段无效");
+      if(recovery.version===2&&(!['online','offline','discard'].includes(task.source)||
           !['state','legacy'].includes(task.randomMode)||typeof task.sealed!=='boolean'||
           typeof task.compensationEligible!=='boolean'||!Number.isFinite(task.speed)||task.speed<=0||
           !Number.isFinite(task.clockCursor)||task.clockCursor<0))throw Error("时间片段来源或游标无效");
@@ -113,12 +161,36 @@
       fastForwardUsed: false, fastForwardMetrics: null,
       tasks: validated.tasks.map(({ random, ...task }) => ({ ...task, fastForward: null })) };
   }
+  const martialAutoKeys = ['qi','body','heart','soul'];
+  function setHistoricalMartialDefaults(defaults, data, schemaVersion) {
+    const automation = data.cultivation.systems?.martial?.automation;
+    const flags = [data.core.preferences?.martialAbilityAutomationEnabled, ...martialAutoKeys.map(key => automation?.[key])];
+    if (flags.every(value => typeof value === 'boolean')) return;
+    // Published writers omitted false, older development writers omitted true.
+    // Published readers can re-export an untouched funding tail but reject a
+    // closed batch with an inventory tail. Unmarked files also occur in production.
+    const infinity = data.meta.infinity;
+    const challenges = data.meta.challenges;
+    const development = schemaVersion === 77 || (schemaVersion === 76 && !flags.includes(true) && (
+      flags.includes(false) || data.core.runtime?.timeLedger?.version === 2 || Boolean(infinity?.daluoPath) ||
+      Boolean(infinity?.daluoVictories?.length) || challenges?.activeChallenge === 'daluoCultivation' ||
+      challenges?.challengeCompletions?.daluoCultivation > 0 ||
+      Object.keys(data.meta.treasureBatch || {}).some(key => data.meta.treasureStockResidual?.[key]?.length)
+    ));
+    defaults.core.preferences.martialAbilityAutomationEnabled = development;
+    for (const key of martialAutoKeys) defaults.cultivation.systems.martial.automation[key] = development;
+  }
   function prepare(parsed) {return prepareInput(parsed,null);}
   function prepareInput(parsed,preparation) {return WIS.Core.State.normalizationTask('save-input',[parsed,preparation],()=>prepareInputSteps(parsed,preparation));}
   function* prepareInputSteps(parsed,preparation) {
     if (!isRecord(parsed) || (parsed.game !== undefined && parsed.game !== "WIS-无限战力系统"))
       throw Error("不是WIS存档");
-    const schemaVersion = Number(parsed.schemaVersion ?? parsed.version ?? 36);
+    const fileVersion = Number(parsed.schemaVersion ?? parsed.version ?? 36);
+    // Schema 77 adds a reader floor. Its payload still uses the complete
+    // schema-76, numeric-model-2, rule-4 validation and migration path.
+    const protectedFile = WIS.Core.Config.saveVersion === 76 && fileVersion === 77;
+    if (protectedFile && (parsed.schemaVersion !== 77 || parsed.version !== 77)) throw Error('受保护存档的版本标识不一致');
+    const schemaVersion = protectedFile ? 76 : fileVersion;
     // User-authorized legacy load policy: abandon old unprocessed time only
     // at a complete, private load boundary; native model2/rule3 debt is retained.
     if (!Number.isInteger(schemaVersion) || schemaVersion < 36 || schemaVersion > WIS.Core.Config.saveVersion)throw Error('不支持的存档版本');
@@ -142,6 +214,9 @@
       if(parsed.encoding!=='sparse-v1'||schemaVersion<61||!data?.core?.resources||!data.powerSystem||!data.cultivation||!data.meta)throw Error('稀疏存档格式无效');
       const fresh=()=>{const create=()=>WIS.Core.State.toSerializable(WIS.Core.State.fresh());return WIS.Core.Amount?.enabled()&&schemaVersion<75?WIS.Core.Amount.withLegacy(create):create();};
       const defaults=yield ()=>schemaVersion<74&&WIS.Meta.BigNumbers?.withLegacyRanks?WIS.Meta.BigNumbers.withLegacyRanks(fresh):fresh();
+      // Schema 70 introduced martial automation. Earlier archives receive the same
+      // new-system defaults as their equivalent complete-domain saves.
+      if(WIS.Core.Config.saveVersion>=76 && fileVersion>=70)setHistoricalMartialDefaults(defaults,data,fileVersion);
       // The source schema owns whether a precision context existed. Future
       // defaults must not fabricate metadata before legacy validation/migration.
       if(schemaVersion<74&&defaults.meta?.bigNumbers)delete defaults.meta.bigNumbers.rankBasis;
@@ -194,7 +269,7 @@
       rt.lastUpdateAt=loadedAt;
       delete rt.onlineCadenceRemaining;
     }
-    return { schemaVersion, state: candidate, data, offlineRecovery, ...(legacyBacklogDiscarded?{legacyBacklogDiscarded}:{}) };
+    return { schemaVersion: fileVersion, state: candidate, data, offlineRecovery, ...(legacyBacklogDiscarded?{legacyBacklogDiscarded}:{}) };
   }
   // Candidate migration may restart its pure outer preparation after an inner
   // proof suspends. Completed arithmetic tasks remain private to this work.
@@ -371,7 +446,7 @@
 
   function sparseData(state) {
     const S=WIS.Core.State;
-    persistenceDefaults ||= S.fresh();
+    if (!persistenceDefaults) persistenceDefaults = S.fresh();
     // envelope owns this validated private snapshot; never passed a live domain.
     const data={core:state.core,powerSystem:state.powerSystem,cultivation:state.cultivation,meta:state.meta};
     const meta=data.meta;
@@ -386,7 +461,11 @@
       return Object.fromEntries(Object.entries(value).filter(([key])=>!['closedLedger','closedProgress','stockRoundingSensitivity','batchesSensitivity','sensitivity','boundScope','policy','progressBefore','progressAfter','tailBoundary'].includes(key)).map(([k,v])=>[k,strip(v)]));
     };
     meta.treasureProgressStatus=strip(meta.treasureProgressStatus);
+    const martialAutomation = data.cultivation.systems?.martial?.automation;
     function prune(value,defaults,key='') {
+      // Older channels used opposite defaults for these five switches.
+      if(WIS.Core.Config.saveVersion>=76 && (key==='martialAbilityAutomationEnabled' ||
+          key==='automation' && value===martialAutomation)) return value;
       // Required numerical context must not be reconstructed from fresh defaults.
       if(key==='martialConversionAchievementsVersion')return value;
       if(key==='rankBasis'&&WIS.Core.Config.saveVersion>=74)return value;
@@ -414,11 +493,13 @@
     const offlineRecovery = Object.prototype.hasOwnProperty.call(options, 'offlineRecoveryOverride')
       ? options.offlineRecoveryOverride
       : (offlineRecoveryProvider?.(options) ?? null);
+    const fileVersion = WIS.Core.Config.saveVersion === 76 && WIS.Core.SaveCompatibility.requiresNewReader(state, offlineRecovery)
+      ? 77 : WIS.Core.Config.saveVersion;
     return {
       game: "WIS-无限战力系统",
       encoding: "sparse-v1",
-      schemaVersion: WIS.Core.Config.saveVersion,
-      version: WIS.Core.Config.saveVersion,
+      schemaVersion: fileVersion,
+      version: fileVersion,
       ...(WIS.Core.Amount?.enabled()?{numericModelVersion:state.meta.closedBatchModel===2?2:1,numericTailPolicyVersion:WIS.Core.AmountProducts.tailPolicy.version,numericEconomyPolicyVersion:WIS.Core.AmountProducts.economyPolicy.version,...(state.meta.closedBatchModel===2?{settlementRule:WIS.Core.Config.fixedSettlement.version}:{})}:{}),
       ...(includeExportMetadata ? { exportedAt: new Date().toISOString() } : {}),
       ...(offlineRecovery ? { offlineRecovery } : {}),

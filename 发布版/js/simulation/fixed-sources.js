@@ -34,13 +34,13 @@
   // The supplied domain is a single start snapshot. This entry never advances
   // clocks, buys anything, reads tmp.rates, or integrates through new balances.
   let quantityProfileTaskId=0n;
-  function query(snapshot, {resourcesOnly=false,resourceProfile=null}={}) {
+  function query(snapshot, {resourcesOnly=false,resourceProfile=null,includeFrozenMartialRates=true,scaleSample=null}={}) {
     evaluations++;
     return R.withState(snapshot, () => E.withFrozenState(snapshot, () => {
       const S = WIS.Power.ScaleLogic, I = WIS.Cultivation.ImmortalLogic;
       const X = WIS.Cultivation.Xiuzhen, T = WIS.Meta.Treasures, P = WIS.Meta.TreasureProgress;
       const factor = WIS.Simulation.Compensation.factor();
-      const continuation=WIS.Core.Amount?.enabled()?E.continuationMemo?.(snapshot):null,cacheKey='fixed-source-query|'+factor+'|'+resourcesOnly;
+      const continuation=WIS.Core.Amount?.enabled()?E.continuationMemo?.(snapshot):null,cacheKey='fixed-source-query|'+factor+'|'+resourcesOnly+'|'+includeFrozenMartialRates;
       let entry=continuation?.get(cacheKey);if(continuation&&(!entry||entry.resourceProfile!==resourceProfile)){entry={resourceProfile,values:new Map(),taskKey:"quantity-source-profile|"+(++quantityProfileTaskId)};continuation.set(cacheKey,entry);}
       const once=(key,compute)=>{if(!entry)return compute();if(entry.values.has(key))return entry.values.get(key);const value=compute();entry.values.set(key,value);return value;};
       const steps=function*(){
@@ -49,7 +49,7 @@
         throw Error("当前体系尚无固定来源适配；资产和剩余时间保留");
       // Resource-only offline evolution already validated these rates at this
       // exact snapshot. Reuse that profile while sampling progress sources.
-      const evaluated=yield ()=>once('resources',()=>resourceProfile||WIS.Simulation.ResourceGroups.evaluate(snapshot,{factor}));
+      const evaluated=yield ()=>once('resources',()=>resourceProfile||WIS.Simulation.ResourceGroups.evaluate(snapshot,{factor,scaleSample}));
       const {rates,cultivation}=evaluated;
       const profile={kind:"ContinuousRateProfile",...(WIS.Core.Amount?.enabled()?{numericModelVersion:1}:{}),rates,...(evaluated.quantities?{quantities:evaluated.quantities}:{}),cultivation,groups:evaluated.groups.map(g=>g.keys)};
       if(resourcesOnly)return profile;
@@ -80,8 +80,8 @@
       const XP=WIS.Cultivation.ExplorationProgress, cap=yield ()=>once('natural-cap',()=>XP.capWords(snapshot));
       const silverSeaQuantityRate=whole?yield ()=>once('silver-sea-quantity',()=>WIS.Meta.Infinity.silverSeaQuantityRate(snapshot)):null;
       const silverSeaRate=yield ()=>once('silver-sea-rate',()=>whole?A.project(silverSeaQuantityRate):WIS.Meta.Infinity.silverSeaRate(snapshot));
-      const sheng=yield ()=>once('sheng',()=>X.captureSheng(snapshot)),changSheng=yield ()=>once('chang-sheng',()=>WIS.Cultivation.Martial.captureChangSheng(snapshot));
-      const martialPassive=yield ()=>once('martial-passive',()=>WIS.Cultivation.Martial.capturePassive(snapshot));
+      const sheng=yield ()=>once('sheng',()=>X.captureSheng(snapshot)),changSheng=yield ()=>once('chang-sheng',()=>WIS.Cultivation.Martial.captureChangSheng(snapshot,{includeFrozenRates:includeFrozenMartialRates}));
+      const martialPassive=yield ()=>once('martial-passive',()=>WIS.Cultivation.Martial.capturePassive(snapshot,{includeFrozenRates:includeFrozenMartialRates}));
       return { ...profile, martialPassive, rewards, silverSeaRate,...(whole?{silverSeaQuantityRate}:{}), sheng,changSheng,
         natural: { eligible: immortal && snapshot.goldenCoreUnlocked, cap },
         seizeEligible: immortal && !snapshot.unlockedAchievements?.seizeFoundation,
@@ -202,7 +202,7 @@
     return {advance({maximumEvaluations=48,deadline=Infinity}={}){
       const begin=evaluations;
       while(index<boundaries.length&&evaluations-begin<maximumEvaluations&&performance.now()<deadline){
-        work ||= WIS.Core.Integration.createAdaptiveWork(values,boundaries[index]-elapsed,rateAt,options);
+        if (!work) work = WIS.Core.Integration.createAdaptiveWork(values,boundaries[index]-elapsed,rateAt,options);
         const previous=work.snapshot().diagnostics.evaluations;
         result=work.advance({maximumEvaluations:maximumEvaluations-(evaluations-begin),deadline});
         evaluations+=result.diagnostics.evaluations-previous;

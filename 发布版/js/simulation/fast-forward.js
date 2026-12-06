@@ -308,12 +308,12 @@ global.__jointRevision={count(){},timed(_key,fn,receiver,args){return Reflect.ap
 const ledgerCache=load('percent/ledger-cache').create();let bulk=null;
 WIS.Core.SignedLedger.setCache(ledgerCache);
 function applyTreasure(state,key,units,gain,ordinary,fixedAward){
-    bulk??=load('percent/bulk-progress').create();
+    if (bulk == null) bulk = load('percent/bulk-progress').create();
     const run=()=>bulk.apply(state,key,units,gain,ordinary,fixedAward);
     return global.__progressAudit?global.__progressAudit.advance(state,key,units,gain,run):run();
   }
 function treasureRecoverySteps(state,key,award){
-    bulk??=load('percent/bulk-progress').create();
+    if (bulk == null) bulk = load('percent/bulk-progress').create();
     const P=WIS.Meta.TreasureProgress;
     function* ordinary(){
       const queue=state.meta.treasureProgressPending[key];state.meta.treasureProgressPending[key]=[];

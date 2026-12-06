@@ -115,7 +115,7 @@
   function treeQuantity(t,key){const A=WIS.Core.Amount;return key==='construction'?A.fromParts(t.construction??0,[t.constructionGainResidual??0,...(t.constructionGainResidualTail??[])]):A.field(t,key);}
   function setTreeQuantity(t,key,value){if(key==='construction')Object.assign(t,WIS.Core.Resources.prepareTerms({},key,WIS.Core.Amount.words(value)));else Object.assign(t,WIS.Core.Amount.fieldParts(value,key));}
   function addTreeQuantity(t,key,gain){if(WIS.Core.Amount?.enabled())setTreeQuantity(t,key,WIS.Core.Amount.add(treeQuantity(t,key),gain));else t[key]=nonnegative(B.add(t[key],gain));}
-  const cloneTree = t => ({ ...t,...(t.batch?{batch:WIS.Core.ClosedFormBatch.read(t.batch)}:{}), upgrades: { ...t.upgrades },...(t.rankBudget?{rankBudget:WIS.Core.RankBudget.Budget.prepare(t.rankBudget)}:{}),...(t.elapsedBudget?{elapsedBudget:WIS.Core.RankBudget.Q.read(t.elapsedBudget)}:{}) });
+  const cloneTree = t => ({ ...t,...(t.batch?{batch:(WIS.Meta.ClosedRankSettlement?.readFunding||WIS.Core.ClosedFormBatch.read)(t.batch)}:{}), upgrades: { ...t.upgrades },...(t.rankBudget?{rankBudget:WIS.Core.RankBudget.Budget.prepare(t.rankBudget)}:{}),...(t.elapsedBudget?{elapsedBudget:WIS.Core.RankBudget.Q.read(t.elapsedBudget)}:{}) });
   const SYMBOLS = Object.freeze(["Y", "Y↑Y", "Y↑↑Y", "Y↑↑↑Y", "Y↑↑↑↑Y"]);
   const COSTS = Object.freeze([1, 300, 600, 1200, 2400]);
   const MILESTONES = Object.freeze([2, 4, 8, 16, 32, 64]);
@@ -148,8 +148,8 @@
       for(let i=0;i<SYMBOLS.length;i++)if(raw.resources[i]!==undefined && (!raw.resources[i] || typeof raw.resources[i]!=="object" || Array.isArray(raw.resources[i]) || B.isDecimal(raw.resources[i])))invalid('resources.'+i);
     }
     n.tree = normalizeTree(raw?.tree, legacyTreeComplete);
-    if(raw?.tree?.batch)n.tree.batch=WIS.Core.ClosedFormBatch.read(raw.tree.batch);
-    if(raw?.gBatch)n.gBatch=WIS.Core.ClosedFormBatch.read(raw.gBatch);
+    if(raw?.tree?.batch)n.tree.batch=(WIS.Meta.ClosedRankSettlement?.readFunding||WIS.Core.ClosedFormBatch.read)(raw.tree.batch);
+    if(raw?.gBatch)n.gBatch=(WIS.Meta.ClosedRankSettlement?.readFunding||WIS.Core.ClosedFormBatch.read)(raw.gBatch);
     if (!raw || typeof raw !== "object") return n;
     const integer = (v, cap) => Math.max(0, Math.min(cap, Math.floor(Number(v) || 0)));
     n.unlocked = raw.unlocked === true;
@@ -516,8 +516,9 @@
   // Stored progress uses the current target's requirement as one unit. Offline
   // may bank more than one unit; online consumes geometric rank costs with
   // the native integer solver or a bounded BigNum search above its range.
-  function advanceContinuousTree(t, seconds, speed, maximum, stopAtTarget = false, state = null) {
-    if(rankSchema()){if(!state)throw Object.assign(Error('精确TREE需要候选上下文'),{code:'rank-cost-unresolved'});return WIS.Meta.RankSettlement.advanceTreeRaw(state,seconds,maximum,stopAtTarget);}
+  function advanceContinuousTree(state, seconds, maximum, stopAtTarget = false) {
+    if(rankSchema())return WIS.Meta.RankSettlement.advanceTreeRaw(state,seconds,maximum,stopAtTarget);
+    const t=treeState(state),speed=seconds?treeSuperSpeed(state):B.ZERO;
     const target=B.lt(t.rank,3)?3:rankAdd(t.rank,1), limit=stopAtTarget?1:maximum===null?SAFE_RANK:maximum-Number(target)+1;
     const available=nonnegative(B.add(t.superProgress,B.mul(speed,seconds)));
     if(B.lt(available,1)){t.superProgress=available;return;}
@@ -541,7 +542,7 @@
     const t=treeState(state),maximum=maximumTree(state);
     // Previously earned work (including frozen offline income) pays raw TREE
     // requirements first. Never multiply it again by newly acquired boosts.
-    advanceContinuousTree(t,0,B.ZERO,maximum,stopAtTarget);
+    advanceContinuousTree(state,0,maximum,stopAtTarget);
     if(t.phase!=="super")return;
     const target=targetTreeRank(state),limit=stopAtTarget?1:maximum===null?SAFE_RANK:maximum-Number(target)+1;
     const rankGrowth=I.has(state,'D11-3')?IC.treeRankBoost:1;
@@ -578,20 +579,23 @@
       addTreeQuantity(t,'sequenceWork',WIS.Core.Amount?.enabled()?treeSequenceQuantityGain(state,gain):treeSequenceGain(state,gain));
     } else if (t.phase === "super") {
       if(rankSchema()&&!I.has(state,'D10'))return WIS.Meta.RankSettlement.advanceTreeSingle(state,seconds,maximumTree(state));
-      const remaining=B.toNumber(B.div(B.mul(B.max(0,B.sub(1,t.superProgress)),treeSuperRequirement(state,targetTreeRank(state))),t.superEntryMultiplier),Infinity);
+      // Continuous super construction earns D8 points for the full interval.
+      // Its settlement prices the batch directly in the archived funding units.
+      const continuous=I.has(state,'D10');
+      const remaining=continuous?seconds:B.toNumber(B.div(B.mul(B.max(0,B.sub(1,t.superProgress)),treeSuperRequirement(state,targetTreeRank(state))),t.superEntryMultiplier),Infinity);
       if(I.has(state,"D8")){
-        const duration=I.has(state,'D10')?seconds:Math.min(seconds,remaining),gain=WIS.Core.Amount?.enabled()?treeConstructionQuantityGain(state,duration):treeConstructionGain(state,duration);
+        const duration=Math.min(seconds,remaining),gain=WIS.Core.Amount?.enabled()?treeConstructionQuantityGain(state,duration):treeConstructionGain(state,duration);
         addTreeQuantity(t,'construction',gain);
         addTreeQuantity(t,'totalConstruction',gain);
       }
-      if(I.has(state,"D10")){
+      if(continuous){
         const stopAtTarget = !state.treeSuperAutomationEnabled;
         if(stopAtTarget && B.gte(t.superProgress,1)){
-          advanceContinuousTree(t,0,B.ZERO,maximumTree(state),true,state);
-          return;
+          advanceContinuousTree(state,0,maximumTree(state),true);
+          if(t.phase!=='super'||seconds===0||!WIS.Meta.ClosedRankSettlement?.enabled(state))return;
         }
         if(['D11-1','D11-2','D11-3'].some(id=>I.has(state,id)))advanceBoostedTree(state,seconds,stopAtTarget);
-        else {advanceContinuousTree(t,seconds,treeSuperSpeed(state),maximumTree(state),stopAtTarget,state);if(!rankSchema()&&(!stopAtTarget||t.phase==="super"))t.superElapsedSeconds=nonnegative(B.add(t.superElapsedSeconds,seconds));}
+        else {advanceContinuousTree(state,seconds,maximumTree(state),stopAtTarget);if(!rankSchema()&&(!stopAtTarget||t.phase==="super"))t.superElapsedSeconds=nonnegative(B.add(t.superElapsedSeconds,seconds));}
         return;
       }
       t.superElapsedSeconds=nonnegative(B.add(t.superElapsedSeconds,Math.min(seconds,remaining)));
@@ -620,7 +624,8 @@
       thresholdIndex, decayIndex, nextDecayIndex, unlockProgress: B.toNumber(B.min(1, B.max(0, B.div(sequenceIndex, thresholdIndex))), 0),
       constructionRate: unlocked && (t.phase === "explicit" || t.phase === "super" && I.has(state,"D8")) && (maximumTree(state)===null || rankCompare(target,maximumTree(state))<=0) ? treeConstructionRate(state) : B.ZERO,
       superMultiplier: treeEffectiveSuperMultiplier(state),
-      superRequirement: requirement, superCompleted: B.mul(t.superProgress,requirement),
+      superRequirement: requirement, superCompleted: t.phase==="super" && t.batch && requirement.layer>=2 && WIS.Meta.ClosedRankSettlement?.enabled(state)
+        ? WIS.Meta.ClosedRankSettlement.completedTreeWork(t) : B.mul(t.superProgress,requirement),
       superProgressFraction: B.toNumber(B.min(1,t.superProgress),0),
       superPointIncome: I.has(state,"D8"), superUpgrades: I.has(state,"D9"), continuousSuper: I.has(state,"D10"),
       superSources: treeSuperSources(state),
@@ -808,15 +813,19 @@
       const startingRates = options.fixedSources && !WIS.Core.Amount?.enabled() ? rates(state) : null;
       const modified = gModifiersActive(state);
       const earlyTree=I.has(state,'D5') && rankCompare(oldIndex,1)>=0;
-      let crossingSeconds=seconds;
-      if(modified && !earlyTree && rankCompare(oldIndex,0)>0 && rankCompare(oldIndex,64)<0){
-        const probe={...n};yield ()=>{if(rankSchema())WIS.Meta.RankSettlement.advanceG(probe,seconds,q,state,options,64);else advanceGrahamInfinity(probe,seconds,q,state,options,64);};
-        if(probe.gIndex>=64){let lo=0,hi=seconds;for(let j=0;j<52;j++){const mid=(lo+hi)/2,p={...n};yield ()=>{if(rankSchema())WIS.Meta.RankSettlement.advanceG(p,mid,q,state,options,64);else advanceGrahamInfinity(p,mid,q,state,options,64);};if(p.gIndex>=64)hi=mid;else lo=mid;}crossingSeconds=hi;}
+      const findCrossing=modified&&!earlyTree&&rankCompare(oldIndex,0)>0&&rankCompare(oldIndex,64)<0;
+      let crossingSeconds=seconds,milestoneCrossings;
+      if(rankSchema()&&WIS.Meta.ClosedRankSettlement?.enabled(state)){
+        const result=yield* WIS.Meta.ClosedRankSettlement.advanceGSteps(n,seconds,q,state,options,maximumG(state),findCrossing);
+        crossingSeconds=result.crossingSeconds;milestoneCrossings=result.milestoneCrossings;
+      }else{
+        if(findCrossing){
+          const probe={...n};yield ()=>{if(rankSchema())WIS.Meta.RankSettlement.advanceG(probe,seconds,q,state,options,64);else advanceGrahamInfinity(probe,seconds,q,state,options,64);};
+          if(probe.gIndex>=64){let lo=0,hi=seconds;for(let j=0;j<52;j++){const mid=(lo+hi)/2,p={...n};yield ()=>{if(rankSchema())WIS.Meta.RankSettlement.advanceG(p,mid,q,state,options,64);else advanceGrahamInfinity(p,mid,q,state,options,64);};if(p.gIndex>=64)hi=mid;else lo=mid;}crossingSeconds=hi;}
+        }
+        milestoneCrossings=yield ()=>rankSchema()?WIS.Meta.RankSettlement.advanceG(get(state),seconds,q,state,options):atomic(()=>modified ? advanceGrahamInfinity(get(state),seconds,q,state,options) : options.fixedSources
+          ? advanceGrahamFixed(get(state), seconds, q) : advanceGraham(get(state), seconds, q));
       }
-      // The rank adapter prepares all fields privately and assigns them only after
-      // its proof completes. It needs no second meta transaction on each retry.
-      const milestoneCrossings = yield ()=>rankSchema()?WIS.Meta.RankSettlement.advanceG(get(state),seconds,q,state,options):atomic(()=>modified ? advanceGrahamInfinity(get(state),seconds,q,state,options) : options.fixedSources
-        ? advanceGrahamFixed(get(state), seconds, q) : advanceGraham(get(state), seconds, q));
       n=get(state);
       let treeSeconds = 0;
       if (earlyTree) treeSeconds = seconds;
@@ -1049,7 +1058,8 @@
     // on iterations keeps cost independent of seconds, rank and TREE position.
     let elapsed = Math.min(limit, B.toNumber(B.div(work, B.mul(BASE_SUPER_SPEED, fractalMultiplier(q))), limit));
     for (let iteration = 0; iteration < 8 && elapsed > 0; iteration++) {
-      const derivative = B.mul(BASE_SUPER_SPEED, fractalMultiplier(B.add(q, elapsed)));
+      const stock = WIS.Core.Amount?.isAmount(q) ? WIS.Core.Amount.add(q, elapsed) : B.add(q, elapsed);
+      const derivative = B.mul(BASE_SUPER_SPEED, fractalMultiplier(stock));
       const correction = B.toNumber(B.div(B.sub(exposure(q, elapsed), work), derivative), 0);
       const next = Math.max(0, Math.min(limit, elapsed - correction));
       if (next === elapsed) break;
@@ -1142,6 +1152,11 @@
     const gQuantity=whole?unlocked&&rankCompare(n.gIndex,0)>0?A.multiply(A.scale(A.from(I.gSpeedMultiplier(state)),BASE_SUPER_SPEED*milestoneMultiplier(n.gIndex)),fractalMultiplier(quantity(state,4),n.beyondFractal)):A.from(0):null;
     const treeQuantities=whole?{construction:activeTree&&(t.phase==='explicit'||t.phase==='super'&&I.has(state,'D8'))?treeConstructionQuantityRate(state):A.from(0),super:A.from(activeTree&&t.phase==='super'?treeSuperSpeed(state):B.ZERO)}:null;
     if(treeQuantities)treeQuantities.sequence=activeTree&&t.phase==='explicit'?treeSequenceQuantityGain(state,treeQuantities.construction):A.from(0);
+    // With a tower-sized fee the projected fraction loses ordinary multipliers.
+    // Freeze the income in the same units as the closed TREE ledger as well.
+    if (treeQuantities && activeTree && t.phase==='super' && A.project(treeQuantities.super).layer>=2 && WIS.Meta.ClosedRankSettlement?.enabled(state)) {
+      treeQuantities.funding=A.from(treeSuperSources(state).reduce((raw,source)=>source.factor?raw:B.mul(raw,source.multiplier),B.ONE));
+    }
     const fullRates=whole?quantityRates(rateState):null;
     return {kind:'FrozenBigNumbersProfile',unlocked,rates:whole?fullRates.map(A.project):rates(rateState),...(whole?{numericModelVersion:1,quantities:fullRates}:{}),
       g:{active:unlocked&&rankCompare(n.gIndex,0)>0,maximum:maximumG(state),requirementState,...(whole?{quantityRate:gQuantity}:{}),
@@ -1150,6 +1165,7 @@
       tree:{active:activeTree,phase:t.phase,rank:rankSchema()?WIS.Core.Rank.serialize(t.rank):t.rank,target:targetTreeRank(state),...(whole?{quantities:treeQuantities}:{}),
         constructionRate:whole?A.project(treeQuantities.construction):activeTree&&(t.phase==='explicit'||t.phase==='super'&&I.has(state,'D8'))?treeConstructionRate(state):B.ZERO,
         sequenceRate:whole?A.project(treeQuantities.sequence):activeTree&&t.phase==='explicit'?treeSequenceGain(state,treeConstructionRate(state)):B.ZERO,
+        ...(treeQuantities?.funding?{fundingRate:A.project(treeQuantities.funding)}:{}),
         superRate:whole?A.project(treeQuantities.super):activeTree&&t.phase==='super'?treeSuperSpeed(state):B.ZERO}};
   }
   function quantityFrozenProfile(profile){
@@ -1157,7 +1173,11 @@
     const invalid=()=>{throw Object.assign(Error('完整大数冻结来源无效'),{code:'amount-frozen-profile'});};
     if(profile?.kind!=='FrozenBigNumbersProfile'||profile.numericModelVersion!==1||!Array.isArray(profile.quantities)||profile.quantities.length!==5||!Array.isArray(profile.rates)||profile.rates.length!==5||!profile.g||!profile.tree?.quantities)invalid();
     const read=(value,shadow)=>{if(!A.isAmount(value)&&value?.kind!=='wis-amount')invalid();let full;try{full=A.from(value);}catch(error){if(WIS.Core.CertifiedRankMath.isSuspension(error))throw error;invalid();}const projected=B.parseFinite(shadow);if(!projected||!B.eq(projected,A.project(full)))invalid();return full;};
-    return {...profile,quantities:profile.quantities.map((value,i)=>read(value,profile.rates[i])),g:{...profile.g,quantityRate:read(profile.g.quantityRate,profile.g.rate)},tree:{...profile.tree,quantities:{construction:read(profile.tree.quantities.construction,profile.tree.constructionRate),sequence:read(profile.tree.quantities.sequence,profile.tree.sequenceRate),super:read(profile.tree.quantities.super,profile.tree.superRate)}}};
+    const hasFunding=Object.prototype.hasOwnProperty.call(profile.tree.quantities,'funding');
+    if(hasFunding!==Object.prototype.hasOwnProperty.call(profile.tree,'fundingRate'))invalid();
+    const funding=hasFunding?read(profile.tree.quantities.funding,profile.tree.fundingRate):null;
+    if(funding&&A.compare(funding,0)<0)invalid();
+    return {...profile,quantities:profile.quantities.map((value,i)=>read(value,profile.rates[i])),g:{...profile.g,quantityRate:read(profile.g.quantityRate,profile.g.rate)},tree:{...profile.tree,quantities:{...(funding?{funding}:{}),construction:read(profile.tree.quantities.construction,profile.tree.constructionRate),sequence:read(profile.tree.quantities.sequence,profile.tree.sequenceRate),super:read(profile.tree.quantities.super,profile.tree.superRate)}}};
   }
   function advanceFrozenGraham(n,seconds,profile) {
     if(rankSchema())return WIS.Meta.RankSettlement.frozenG(n,seconds,profile);

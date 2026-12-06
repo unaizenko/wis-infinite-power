@@ -521,6 +521,9 @@
       const onlinePrepared=new WeakMap();
       const onlineMetrics={segments:0,gameSeconds:0,compatibilitySubsteps:0,continuousSegments:0,domainClones:0,workMs:0,maxWorkMs:0};
       function onlineStateKey(state=getState()) {return JSON.stringify({core:state.core,powerSystem:state.powerSystem,cultivation:state.cultivation,meta:state.meta},function(key,value){if(key==='timeLedger'||key==='lastUpdateAt')return undefined;const original=this[key];if(original&&typeof original==='object'){const tag=Object.prototype.toString.call(original),boxed=tag==='[object String]'||tag==='[object Number]'||tag==='[object Boolean]'||tag==='[object BigInt]';if((boxed||typeof value!=='object'||typeof original.toJSON==='function'&&!Object.prototype.hasOwnProperty.call(original,'toJSON'))&&!WIS.Core.BigNum.isDecimal(original))return {...original};}return value;});}
+      // These checks run for every stored field on every resume of the same step.
+      const prototypeOf=Object.getPrototypeOf, sameValue=Object.is;
+      const owns=Function.prototype.call.bind(Object.prototype.hasOwnProperty);
       function quantityInputCheck(state) {
         // A private work owns these exact containers. Compare all stored data
         // directly; unfamiliar JS objects keep the defensive serializer.
@@ -528,7 +531,7 @@
         function capture(owner,key){
           const value=owner[key];if(value===null||typeof value==='string'||typeof value==='boolean'||typeof value==='number'&&Number.isFinite(value))return;
           if(!value||typeof value!=='object')throw unsupported;
-          const prototype=Object.getPrototypeOf(value);
+          const prototype=prototypeOf(value);
           if(B.isDecimal(value)){rows.push({owner,key,value,prototype,decimal:true,sign:value.sign,layer:value.layer,mag:value.mag});return;}
           if(WIS.Core.Amount?.isCanonicalTail?.(value)||WIS.Core.FiniteProgress?.isCanonical(value)){rows.push({owner,key,value,prototype,immutable:true});return;}
           if(active.has(value))throw unsupported;if(visited.has(value))return;visited.add(value);active.add(value);
@@ -540,12 +543,12 @@
         }
         try{for(const key of ['core','powerSystem','cultivation','meta'])capture(state,key);}catch(error){if(error!==unsupported)throw error;const key=onlineStateKey(state);return ()=>onlineStateKey(state)===key;}
         return ()=>{
-          for(const row of rows){const value=row.owner[row.key];if(value!==row.value||Object.getPrototypeOf(value)!==row.prototype)return false;
+          for(const row of rows){const value=row.owner[row.key];if(value!==row.value||prototypeOf(value)!==row.prototype)return false;
             if(row.immutable)continue;
-            if(row.decimal){if(!Object.is(value.sign,row.sign)||!Object.is(value.layer,row.layer)||!Object.is(value.mag,row.mag))return false;continue;}
+            if(row.decimal){if(!sameValue(value.sign,row.sign)||!sameValue(value.layer,row.layer)||!sameValue(value.mag,row.mag))return false;continue;}
             if(row.array&&value.length!==row.length||typeof value.toJSON==='function')return false;
-            let index=0;for(const key in value){if(!Object.prototype.hasOwnProperty.call(value,key)||skip(key))continue;
-              if(key!==row.keys[index]||!Object.is(value[key],row.values[index]))return false;index++;}
+            let index=0;for(const key in value){if(!owns(value,key)||skip(key))continue;
+              if(key!==row.keys[index]||!sameValue(value[key],row.values[index]))return false;index++;}
             if(index!==row.keys.length)return false;
           }return true;
         };
@@ -686,7 +689,23 @@
 
 
         
-        function prepareCadence(dt,defer,boundary,covered){return C.withFactor(covered?2:1,()=>F.prepareWork(candidate,dt,{borrowSources:true,runAchievementAutomations:defer?undefined:runAchievementAutomations,automationOpportunities:boundary.continuous?Math.max(1,Math.ceil(dt/simulationStepSeconds-1e-9)):1,offline:false}));}
+        // This sample belongs to this candidate only. Source evaluation still runs for each
+        // phase, but stable scale rates can be sampled less often during admitted backlog.
+        const sampleScaleRates=timeSegment.sampleScaleRates===true && timeSegment.atomicCadence===false &&
+          WIS.Core.Amount?.enabled() && seconds>simulationStepSeconds+epsilon;
+        let scaleSample=null;
+        function prepareCadence(dt,defer,boundary,covered){
+          if(sampleScaleRates){
+            if(boundary.continuous||candidate.activeChallenge||dt>0.5+epsilon)scaleSample=null;
+            else if(!scaleSample||result.processedSeconds+dt-scaleSample.start>0.5+epsilon)
+              scaleSample={start:result.processedSeconds,rules:null,output:null};
+          }
+          return C.withFactor(covered?2:1,()=>F.prepareWork(candidate,dt,{
+            borrowSources:true,scaleSample,runAchievementAutomations:defer?undefined:runAchievementAutomations,
+            automationOpportunities:boundary.continuous?Math.max(1,Math.ceil(dt/simulationStepSeconds-1e-9)):1,
+            offline:false
+          }));
+        }
         function* run(){
           while((queueSpeed&&!cadenceEnd?queueClockRemaining*queueSpeed:remaining)>epsilon){
             if(queueSpeed&&!(cadence>epsilon))cadence=simulationStepSeconds;
@@ -724,6 +743,7 @@
             const iterator=F.commitParts(candidate,unit,{projection:true,powerPeak,rewardDeadline:()=>sliceDeadline,...(WIS.Core.Amount?.enabled()?{privateResources:callback=>WIS.Core.Resources.withPrivateCandidate(candidate,callback)}:{})});activeCommit=iterator;let part;
             do {part=C.withFactor(covered?2:1,()=>iterator.next());if(!part.done)yield;}while(!part.done);
             activeCommit=null;progress++;const value=part.value;
+            if(value.operations>0)scaleSample=null;
             projectStepTimes(candidate,dt);
             WIS.Core.Registries.getActivePower(candidate)?.afterStep?.(candidate,dt,powerPeak);
             updateLifetimeStatistics();recordCurrentAchievements();WIS.Meta.BigNumbers?.syncUnlock(candidate);checkActiveChallengeCompletion();
@@ -752,7 +772,8 @@
             yield;
             if(timeSegment.atomicCadence===true)break;
           }
-          if(timeSegment.atomicCadence!==true)result.processedSeconds=seconds;result.remainingSeconds=Math.max(0,seconds-result.processedSeconds);
+          if(timeSegment.atomicCadence!==true&&!sampleScaleRates)result.processedSeconds=seconds;
+          result.remainingSeconds=Math.max(0,seconds-result.processedSeconds);
           if(queueSpeed)result.queueRemainingClockSeconds=queueClockRemaining;
           result.logicalTickRemaining=cadence===simulationStepSeconds?0:cadence;
           

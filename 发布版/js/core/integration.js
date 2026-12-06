@@ -92,7 +92,15 @@
     const consumeBudget=value=>{if(!amountContext){remaining=B.max(0,B.sub(remaining,value));return;}const change=A.from(value);if(A.compare(change,amountRemaining)>0)throw Object.assign(Error('Internal action budget overrun'),{code:'amount-budget-unresolved'});amountRemaining=A.subtract(amountRemaining,change);remaining=A.project(amountRemaining);};
     const budgetKey=()=>amountContext?JSON.stringify(A.serialize(amountRemaining)):exact(remaining);
     const exactSkipped={evaluations:0n,accepted:0n,rejected:0n,cycles:0n};
-    const logicalCount=(ordinary,extra)=>{const value=BigInt(ordinary)+extra;return value<=BigInt(Number.MAX_SAFE_INTEGER)?Number(value):String(value);};
+    const sparseSkipped=[];
+    const logicalCount=(ordinary,extra,perEvaluation=false)=>{
+      const value=BigInt(ordinary)+extra;
+      if(!sparseSkipped.length)return value<=BigInt(Number.MAX_SAFE_INTEGER)?Number(value):String(value);
+      // Diagnostics retain the exact logical count without emitting millions
+      // of digits. Each parenthesized sum is an integer in ledger notation.
+      return [String(value),...sparseSkipped.map(({count,evaluations})=>
+        perEvaluation?'('+count+') * '+evaluations:'('+count+')')].join(' + ');
+    };
     let midpointAccepted=false;
     let boundaryAmount=null,boundaryLog=null;
     let evaluations=0,accepted=0,rejected=0,slices=0,last=null,classification='finite',diagnosis=null;
@@ -191,7 +199,7 @@
       return {y:end,time,start:a,end:e};
     }
     function diagnostics(){return {evaluations,accepted,rejected,slices,diagnosis,arc:String(arc),
-          actualEvaluations:evaluations,logicalEvaluations:amountContext?logicalCount(evaluations,exactSkipped.evaluations):evaluations+skippedEvaluations,
+          actualEvaluations:evaluations,logicalEvaluations:amountContext?logicalCount(evaluations,exactSkipped.evaluations,true):evaluations+skippedEvaluations,
           logicalAccepted:amountContext?logicalCount(accepted,exactSkipped.accepted):accepted+skippedAccepted,logicalRejected:amountContext?logicalCount(rejected,exactSkipped.rejected):rejected+skippedRejected,
           cycleFastForwardCount,cycleFastForwardLogicalCycles:amountContext?logicalCount(0,exactSkipped.cycles):cycleFastForwardLogicalCycles,workOperations,cycleBookkeepingOperations};}
     function result(){
@@ -293,6 +301,15 @@
         },B.ZERO);
         const endpointAccepted=B.lte(B.abs(B.sub(ratio,1)),1e-7)&&B.lte(endpointError,1);
         if(B.gt(ratio,1)&&!endpointAccepted){
+          // The entire trial is inside one represented scalar coordinate.
+          // Every shorter positive arc samples that same stock and rate. Its
+          // constant time density covers this exact remaining clock without
+          // another rounded attempt at an indistinguishable endpoint.
+          if(amountContext && cycleFastForwardCount && keys.length===1 &&
+             boundaryAmount===null && !B.eq(y[0],initialLog[0]) &&
+             B.eq(B.add(y[0],arc),y[0]) && (yield ()=>A.compare(amountRemaining,time))<=0){
+            closeBudget();done=true;break;
+          }
           // Invert the exponential time density to locate this tick's endpoint.
           const slope=B.div(B.log10(B.div(half2.end.inverse,a.inverse)),arc);
           const coordinateBudget=amountContext?yield ()=>divideBudget(a.inverse):B.div(remaining,a.inverse),term=B.mul(coordinateBudget,B.mul(slope,LN10));
@@ -346,11 +363,33 @@
           const reserve=B.mul(time,4);
           if(amountContext){
             const skipped=yield ()=>{
-              const Q=WIS.Core.RankBudget.Q,L=WIS.Core.AmountLedger,R=WIS.Core.Rank,rank=A.floor(A.divide(amountRemaining,time)),pair=Q.fractionPair(L.toQ(R.difference(rank,0))),count=BigInt(pair.n)/BigInt(pair.d)-4n;
-              if(count<=0n)return 0n;const spent=A.fromParts(0,L.fromQ(Q.multiply(Q.decimal(String(time)),Q.decimal(String(count))))),next=A.subtract(amountRemaining,spent);
-              amountRemaining=next;remaining=A.project(next);return count;
+              const quotient=A.divide(amountRemaining,time);
+              if(A.compare(quotient,5)<0)return null;
+              const {whole,fraction}=A.splitInteger(quotient),count=A.subtract(whole,4);
+              // The original clock minus (floor(quotient)-4) complete cycles
+              // equals (4+fraction)*time, even for a signed sub-ULP clock tail.
+              const next=A.multiply(A.add(4,fraction),time);
+              let dense=null;
+              if(B.lt(A.project(count),'1e128')){
+                const Q=WIS.Core.RankBudget.Q,L=WIS.Core.AmountLedger;
+                try{
+                  const pair=Q.fractionPair(L.toQ(A.wordView(count)));
+                  dense=BigInt(pair.n)/BigInt(pair.d);
+                }catch(error){
+                  if(!['rank-cost-unresolved','amount-unresolved'].includes(error.code))throw error;
+                }
+              }
+              const result=dense??A.wordView(count).join(' + ');
+              remaining=A.project(next);amountRemaining=next;return result;
             };
-            if(skipped){cycleFastForwardCount++;cycleBookkeepingOperations++;exactSkipped.cycles+=skipped;exactSkipped.evaluations+=skipped*BigInt(failedTrial.count+evaluations-trialEvaluations);exactSkipped.accepted+=skipped;exactSkipped.rejected+=skipped;}
+            if(skipped!==null){
+              const samplesPerCycle=failedTrial.count+evaluations-trialEvaluations;
+              cycleFastForwardCount++;cycleBookkeepingOperations++;
+              if(typeof skipped==='bigint'){
+                exactSkipped.cycles+=skipped;exactSkipped.evaluations+=skipped*BigInt(samplesPerCycle);
+                exactSkipped.accepted+=skipped;exactSkipped.rejected+=skipped;
+              }else sparseSkipped.push({count:skipped,evaluations:samplesPerCycle});
+            }
           }else {
           let count=0;
           const limit=Math.floor(B.toNumber(B.div(remaining,time),NaN));
@@ -479,14 +518,18 @@
       yield;
       // A failed round-to-one proof stays an explicit failure. Never pick an
       // arbitrary adjacent endpoint or consume the unfinished action budget.
-      if(root<20n*unit){rejected=true;return;}
-      const model=root<64n*unit?tenF(4n*unit-root):1n;
+      // root is log10(z) at layer two, but log10(log10(z)) at layer three.
+      // At still higher layers it bounds log10(log10(z)) from below as well.
+      // log10(z) >= 100 makes both 1e4/z and 100/z smaller than 1e-60.
+      if(root<(raw.layer===2?20n:2n)*unit){rejected=true;return;}
+      const boundedLog=raw.layer===2?root:100n*unit;
+      const model=boundedLog<64n*unit?tenF(4n*unit-boundedLog):1n;
       const rounding=(unit+abs(root))/(10n**38n)+abs(residual);
       // Complete rate is proved between half and twice the central raw budget.
       // Its log10 perturbation is <1 order. The root in log10(log10 M)
       // moves by <1/z (the positive primitive derivative is >=1).
       // Charge 100/z separately; it must still round to ONE identical component.
-      const inputEnvelope=options[amountInverseEnvelope]?(root<64n*unit?tenF(2n*unit-root):1n):0n;
+      const inputEnvelope=options[amountInverseEnvelope]?(boundedLog<64n*unit?tenF(2n*unit-boundedLog):1n):0n;
       const radius=model+rounding+inputEnvelope;
       const lower=Number(textF(root-radius)),upper=Number(textF(root+radius));
       if(!Number.isFinite(lower)||lower!==upper){rejected=true;return;}
@@ -537,14 +580,203 @@
     const before=readOperations();try{return work.advance(budget);}finally{charge(readOperations()-before);}
   }
 
+  // B6 holds its penalty constant for each ten complete decimal orders. For
+  // a nonincreasing positive effective rate, the action cost is the integral
+  // of 1/r(stock). Monotone rectangle bounds include every jump, even when
+  // the endpoint is trillions of orders beyond the starting inventory.
+  function createMonotoneStepEndpoint(start,seconds,upperExponent,options){
+    const A=WIS.Core.Amount,B=WIS.Core.BigNum,C=WIS.Core.CertifiedRankMath;
+    const clock=10n**15n,width=10n**18n,cache=new Map(),plateaus=new Map(),c=C.context(64);
+    let done=false,refused=false,cancelled=false,result=null,operations=0,evaluations=0,slices=0,proof=null,input;
+    const current=()=>!cancelled&&options.contextCurrent();
+    const point=(n,e)=>A.from(String(n)+'e'+e);
+    // The absolute-stock mesh is cheaper when the starting stock is small.
+    // Close to that stock, integrate in gained units G with r(start + G).
+    let gainCoordinates=false;
+    function sample(n,e){
+      const value=point(n,e),order=e+BigInt(String(n).length-1);
+      const rate=A.scale(gainCoordinates
+        ?options.rateAtDecimal(A.add(start,value),null)
+        :options.rateAtDecimal(value,order),seconds);
+      const words=A.wordView(rate),word=words.length===1?words[0]:null,match=word&&/^(\d+)e(-?\d+)$/.exec(word);
+      return match?{n:BigInt(match[1]),e:BigInt(match[2]),word}:{rate,word};
+    }
+    const quantity=r=>r.rate??point(r.n,r.e);
+    function* classify(e){
+      const value=point(1n,e),left=point(1n,e-1n);
+      if(!gainCoordinates && A.compare(left,start)<0)return null;
+      const at=yield ()=>sample(1n,e);evaluations++;
+      if((yield ()=>A.compare(gainCoordinates?value:A.subtract(value,start),quantity(at)))<=0)return -1;
+      const before=yield ()=>sample(1n,e-1n);evaluations++;
+      return (yield ()=>A.compare(A.subtract(value,left),quantity(before)))>=0?1:0;
+    }
+    // Floor of rectangle time in clock ticks. Only values up to one whole
+    // action matter. Opaque rates use strict comparisons for the outer cases.
+    function timeFloor(count,e,rate){
+      if(!rate.n){
+        const numerator=point(count*clock,e);
+        if(A.compare(numerator,rate.rate)<0)return 0n;
+        if(A.compare(point(count,e),rate.rate)>=0)return clock;
+        let lo=0n,hi=clock;while(hi-lo>1n){
+          const mid=(hi+lo)/2n;
+          if(A.compare(numerator,A.scale(rate.rate,String(mid)))>=0)lo=mid;else hi=mid;
+        }
+        return lo;
+      }
+      const num=count*clock,shift=e-rate.e,order=BigInt(String(num).length-String(rate.n).length)+shift;
+      if(order< -1n)return 0n;
+      if(order>16n)return clock;
+      return shift<0n?num/(rate.n*10n**(-shift)):(num*10n**shift)/rate.n;
+    }
+    function component(n,e){
+      let z=c.add(c.fraction(e),c.div(c.logFraction(n,1n),c.logFraction(10n,1n)));
+      const transition=9000000000000000n*c.scale;
+      if(z.lo<transition&&z.hi>=transition)return null;
+      const layer=z.lo>=transition?2:1;
+      if(layer===2)z=c.log10(z);
+      try{return B.Decimal.fromComponents(1,layer,c.round(z));}
+      catch(error){if(error.code!=='rank-cost-unresolved')throw error;return null;}
+    }
+    const rounded=(lo,hi)=>lo&&hi&&B.eq(lo,hi)?lo:null;
+    function* solve(){
+      const projected=A.project(start),startLog=B.toNumber(B.log10(B.max(projected,1)),Infinity);
+      if(!Number.isFinite(startLog))return null;
+      // Try a lower endpoint close to the stock. Both the decimal grid margin
+      // and the projected exponent's native rounding are checked by classify.
+      const margin=Math.max(20,Math.ceil(Math.abs(startLog)*Number.EPSILON*4));
+      let lo=BigInt(Math.ceil(Math.max(0,startLog)))+BigInt(margin);
+      let hi=BigInt(upperExponent)*2n+20n;
+      if(lo>=hi || (yield* classify(lo))!==-1){
+        // The start can dominate the endpoint or its gain. Bound the gain
+        // directly so subtraction of two rounded stocks never loses income.
+        gainCoordinates=true;lo=20n;
+        if(lo>=hi || (yield* classify(lo))!==-1)return null;
+      }
+      if((yield* classify(hi))!==1)return null;
+      let bisections=0;
+      while(hi-lo>1n){
+        // At high layers many integer decades share one stored component.
+        // Once both interval ends round identically, its interior is proven.
+        if(++bisections>=40 && bisections%4===0 &&
+           (gainCoordinates||(yield ()=>A.compare(start,point(1n,lo-1n)))<=0)){
+          const same=rounded(yield ()=>component(1n,gainCoordinates?lo:lo-1n),yield ()=>component(1n,hi));
+          if(same)return same;
+        }
+        const mid=(lo+hi)/2n,side=yield* classify(mid);
+        if(side===-1)lo=mid;else if(side===1)hi=mid;
+        else{
+          if(side===null||(yield* classify(mid-1n))!==-1||(yield* classify(mid+1n))!==1)return null;
+          lo=mid-1n;hi=mid+1n;break;
+        }
+      }
+      // In absolute coordinates one unit encloses the starting stock. A
+      // gain-coordinate cell already bounds G and needs no such adjustment.
+      const origin=hi-18n,stockAllowance=gainCoordinates?0n:1n;
+      if(!gainCoordinates && (yield ()=>A.compare(start,point(1n,origin)))>0)return null;
+      const leftUnits=10n**(lo-origin);
+      const broad=rounded(yield ()=>component(leftUnits-stockAllowance,origin),yield ()=>component(width,origin));
+      if(broad)return broad;
+      const initialRate=gainCoordinates?(yield ()=>sample(0n,origin)):null;
+      let maximum=width;
+      for(let cells=16n;cells<=2n*width;cells*=2n){
+        let lowerTime=0n,upperTime=0n,lastBelow=0n,firstAbove=maximum,previous=initialRate;
+        for(let from=0n;from<maximum;){
+          const sameUntil=plateaus.get(from)??from;
+          // Nested dyadic edges remain aligned after decimal grid units
+          // stop dividing evenly. A refined row can reuse every proved plateau.
+          const cell=((from+1n)*cells+width-1n)/width;
+          const endpoint=sameUntil>from?sameUntil:cell*width/cells;
+          const next=endpoint<maximum?endpoint:maximum;
+          let rate=cache.get(next);
+          if(!rate){
+            rate=yield ()=>sample(next,origin);evaluations++;
+            if(cache.size>=32768)return null;
+            cache.set(next,rate);
+          }
+          const count=next-from;
+          // For an absolute mesh, discard the first lower rectangle and
+          // extend its upper one to zero. A gain mesh knows r(start).
+          if(previous&&previous.word&&previous.word===rate.word)plateaus.set(from,next);
+          const clockAt=(distance,r)=>timeFloor(distance,origin,r);
+          const right=rate.n?clockAt(count,rate):yield ()=>clockAt(count,rate);
+          const beforeUpper=upperTime;
+          upperTime+=right+1n;
+          if(upperTime<=clock)lastBelow=next;
+          else if(beforeUpper<clock){
+            // The same endpoint rate encloses every prefix of its rectangle.
+            // Locate the crossing inside a long constant-rate cell directly.
+            let low=0n,high=count;
+            while(high-low>1n){
+              const mid=(low+high)/2n,t=rate.n?clockAt(mid,rate):yield ()=>clockAt(mid,rate);
+              if(beforeUpper+t+1n<=clock)low=mid;else high=mid;
+            }
+            lastBelow=from+low;
+          }
+          if(previous){
+            const beforeLower=lowerTime;
+            lowerTime+=previous.n?clockAt(count,previous):yield ()=>clockAt(count,previous);
+            if(lowerTime>=clock){
+              let low=0n,high=count;
+              while(high-low>1n){
+                const mid=(low+high)/2n,t=previous.n?clockAt(mid,previous):yield ()=>clockAt(mid,previous);
+                if(beforeLower+t>=clock)high=mid;else low=mid;
+              }
+              firstAbove=from+high;break;
+            }
+          }
+          previous=rate;from=next;
+          // Cached rows still consume cooperative work during mesh refinement.
+          if(++meshOperations%64===0)yield;
+        }
+        maximum=firstAbove;
+        if(lastBelow>1n){
+          const exact=rounded(yield ()=>component(lastBelow-stockAllowance,origin),yield ()=>component(firstAbove,origin));
+          if(exact)return exact;
+        }
+      }
+      return null;
+    }
+    let meshOperations=0;const iterator=solve();
+    function snapshot(){
+      const gain=result??B.ZERO,diagnostics={evaluations,actualEvaluations:evaluations,logicalEvaluations:evaluations,
+        accepted:done?1:0,rejected:refused?1:0,slices,workOperations:operations,budgetOperations:operations};
+      return {done,status:done?'completed':refused?'precision-stalled':'pending',classification:'finite',
+        remainingSeconds:done?'0':String(seconds),remainingQuantity:A.serialize(A.from(done?0:seconds)),
+        final:{amount:done?A.project(A.add(start,gain)):A.project(start)},gains:{amount:gain},
+        ...(done?{quantities:{gains:{amount:A.from(gain)},final:{amount:A.add(start,gain)}}}:{}),diagnostics:{...diagnostics,
+        ...(done?{completionCertificate:{method:'monotone-step-action-enclosure',wholeBudget:true,roundingCertified:true}}:{})}};
+    }
+    return {snapshot,advance(options={}){
+      if(!current())throw Object.assign(Error('Endpoint candidate owner changed'),{code:'amount-work-stale'});
+      const budget=certifiedSliceBudget(options);let available=budget.maximumOperations;slices++;
+      while(!done&&!refused&&available>0&&performance.now()<budget.deadline){
+        if(proof){const active=proof,before=active.diagnostics().totalOperations;
+          try{const next=proof.advance({...budget,maximumOperations:available});if(!next.done)break;input=proof.result();proof=null;}
+          finally{const used=active.diagnostics().totalOperations-before;operations+=used;available-=used;}
+          if(available<=0)break;
+        }
+        available--;operations++;
+        const next=iterator.next(input);input=undefined;
+        if(next.done){result=next.value;done=result!==null;refused=!done;cache.clear();plateaus.clear();}
+        else if(typeof next.value==='function')proof=C.createWork(next.value,{isCurrent:current});
+      }
+      return snapshot();
+    },cancel(){cancelled=true;proof?.cancel();proof=null;iterator.return();cache.clear();plateaus.clear();}};
+  }
+
   function createAmountGoogolEndpointWork(initial,seconds,rawRate,options){
     const A=WIS.Core.Amount,B=WIS.Core.BigNum,C=WIS.Core.CertifiedRankMath;
     if(!A.enabled()||!Number.isFinite(seconds)||seconds<=0||typeof options.contextCurrent!=='function')return null;
     const start=A.from(initial),rate=A.from(rawRate);let native=null,post=null,completed=null,cancelled=false,refused=false,proofOperations=0,proofSlices=0,budgetOperations=0;
     const current=()=>!cancelled&&options.contextCurrent();
+    if(options.rateAtDecimal){
+      const exponent=B.toNumber(B.log10(B.mul(A.project(rate),seconds)),Infinity);
+      if(Number.isFinite(exponent)&&exponent>=1e9)
+        return createMonotoneStepEndpoint(start,seconds,Math.ceil(exponent),options);
+    }
     const preparation=C.createWork(()=>{
       const head=A.project(rate),raw=B.mul(head,seconds),whole=A.scale(rate,seconds),center=A.from(raw);
-      if(!B.isFiniteBN(raw)||raw.layer<2||raw.mag<20||A.compare(whole,A.scale(center,.5))<0||A.compare(whole,A.scale(center,2))>0)return false;
+      if(!B.isFiniteBN(raw)||raw.layer<2||(raw.layer===2&&raw.mag<20)||A.compare(whole,A.scale(center,.5))<0||A.compare(whole,A.scale(center,2))>0)return false;
       native=createGoogolScalarEndpointWork(A.project(start),seconds,head,{...options,[amountInverseEnvelope]:true});return !!native;
     },{isCurrent:current});
     let prepared=false;
@@ -565,6 +797,14 @@
           // complete input, not merely its central Decimal projection.
           if(A.compare(A.divide(gain,10),start)<=0)return null;
           const final=A.add(start,gain),d=next.diagnostics;
+          if(options.rateAtUpperBound){
+            // The constant start rate bounds the nonincreasing rate from above,
+            // so its certified final stock bounds the whole candidate path.
+            // Step past the entire rounded component (including its far edge).
+            const head=A.project(final),margin=Math.abs(head.mag)*Number.EPSILON*4;
+            const guard=B.Decimal.fromComponents(1,head.layer,head.mag+margin);
+            if(!B.isFiniteBN(guard)||!B.gt(guard,head)||A.compare(options.rateAtUpperBound(A.from(guard)),rate)!==0)return null;
+          }
           return {...next,remainingQuantity:A.serialize(A.from(0)),quantities:{gains:{amount:gain},final:{amount:final}},final:{amount:A.project(final)},diagnostics:{...d,workOperations:d.workOperations+proofOperations,slices:d.slices+proofSlices,completionCertificate:{...d.completionCertificate,completeInputEnclosed:true,rawEnvelope:'[central/2,central*2]',inputCorrection:'100/z'}}};
         },{isCurrent:current});return snapshot();
       }

@@ -122,20 +122,26 @@
       nextExponent:exponent+10n};
   }
 
-  function googolPenaltyDetails(resource, currentAmount, currentState = WIS.Core.Runtime?.getState?.()) {
+  function evaluateGoogolPenalty(resource, currentAmount, currentState = WIS.Core.Runtime?.getState?.(), includeDetails) {
     const key = resourceKey(resource);
     const baseQ = CONFIG.resources[key];
     const strength = getGoogolPenaltyStrength(currentState);
     if (!baseQ) {
+      if (!includeDetails) return ONE;
       return Object.freeze({ resource: key, baseQ: ONE, excess: ZERO, strength, highScaleStrength: ONE, multiplier: ONE, active: false });
     }
     const A=WIS.Core.Amount,whole=A?.isAmount(currentAmount)?A.from(currentAmount):null;
     const amount = whole?A.project(whole):max(ZERO, BN(currentAmount));
     const aboveThreshold = whole?A.compare(whole,CONFIG.threshold)>0:gt(amount, CONFIG.threshold);
-    const amountLog10 = aboveThreshold ? whole?WIS.Core.AmountFormulas.log10(whole):log10(amount) : thresholdLog10;
-    const excess = aboveThreshold ? whole?WIS.Core.AmountFormulas.logRatio(whole,CONFIG.threshold):max(ZERO, sub(amountLog10, thresholdLog10)) : ZERO;
     const delayed=WIS.Meta.Infinity?.has(currentState,'B6')===true;
-    let penaltySteps=delayed?div(excess,10).floor():excess;
+    // A full B6 stock takes its multiplier entirely from the certified decade.
+    // Its continuous logarithms are only needed when displaying the excess.
+    let amountLog10=thresholdLog10,excess=ZERO;
+    if(aboveThreshold && (includeDetails || !delayed || !whole)){
+      amountLog10=whole?WIS.Core.AmountFormulas.log10(whole):log10(amount);
+      excess=whole?WIS.Core.AmountFormulas.logRatio(whole,CONFIG.threshold):max(ZERO,sub(amountLog10,thresholdLog10));
+    }
+    let penaltySteps;
     let penaltyCount=null;
     if(delayed&&whole){
       const origin=thresholdLog10.toNumber();
@@ -144,8 +150,11 @@
       penaltySteps=decade.steps;
       if(leftBoundary?.resource===key && decade.atBoundary && A.compare(whole,leftBoundary.amount)===0 && gt(penaltySteps,0))
         penaltySteps=decade.count===undefined ? sub(penaltySteps,1) : BN(String(BigInt(decade.count)-1n));
-    }else if(delayed && leftBoundary?.resource===key && (A?.isAmount(leftBoundary.amount)?A.compare(amount,leftBoundary.amount)===0:amount.eq(leftBoundary.amount)) &&
-       div(excess,10).eq(penaltySteps))penaltySteps=max(ZERO,sub(penaltySteps,1));
+    }else{
+      penaltySteps=delayed?div(excess,10).floor():excess;
+      if(delayed && leftBoundary?.resource===key && (A?.isAmount(leftBoundary.amount)?A.compare(amount,leftBoundary.amount)===0:amount.eq(leftBoundary.amount)) &&
+         div(excess,10).eq(penaltySteps))penaltySteps=max(ZERO,sub(penaltySteps,1));
+    }
     const evaluatedLog=delayed?add(thresholdLog10,mul(penaltySteps,10)):amountLog10;
     // B6 holds both the penalty count and high-scale strength until the next
     // full ten-order boundary. Other players retain the continuous formula.
@@ -153,6 +162,7 @@
       ? pow(CONFIG.highScaleBase, log10(div(evaluatedLog, thresholdLog10))) : ONE;
     const active = gt(penaltySteps, ZERO) && gt(strength, ZERO);
     const multiplier = active ? pow(baseQ, mul(mul(penaltySteps, strength), highScaleStrength)) : ONE;
+    if (!includeDetails) return multiplier;
     return Object.freeze({ resource: key, baseQ, excess, penaltySteps, ...(penaltyCount===null?{}:{penaltyCount}), strength, highScaleStrength, multiplier, active });
   }
 
@@ -170,14 +180,23 @@
     return gt(boundary,currentAmount)?boundary:null;
   }
 
-  function googolPenaltyMultiplier(resource, currentAmount, currentState) {
-    return googolPenaltyDetails(resource, currentAmount, currentState).multiplier;
+  function googolPenaltyDetails(resource, currentAmount, currentState) {
+    return evaluateGoogolPenalty(resource, currentAmount, currentState, true);
   }
 
-  function applyGoogolPenalty(resource, currentAmount, automaticRate, currentState) {
+  function googolPenaltyMultiplier(resource, currentAmount, currentState) {
+    return evaluateGoogolPenalty(resource, currentAmount, currentState, false);
+  }
+
+  function applyQuantityGoogolMultiplier(rate,factor,bounded=false){
+    if(bounded)return WIS.Core.Amount.from(WIS.Core.AmountFormulas.boundedProductQuotient([rate,factor]));
+    return factor.eq(1)?rate:WIS.Core.Amount.from(WIS.Core.AmountFormulas.productQuotient([rate,factor],[]));
+  }
+
+  function applyGoogolPenalty(resource, currentAmount, automaticRate, currentState,bounded=false) {
     const A=WIS.Core.Amount;if(A?.isAmount(automaticRate)){
       const key=resourceKey(resource),rate=A.from(automaticRate),same=!A.isAmount(currentAmount)&&currentState&&WIS.Core.BigNum.eq(currentAmount,currentState[key]),stock=A.isAmount(currentAmount)?A.from(currentAmount):same?WIS.Simulation.ResourceGroups.readExact(currentState,key):A.from(currentAmount),factor=googolPenaltyMultiplier(resource,stock,currentState);
-      return factor.eq(1)?rate:A.from(WIS.Core.AmountFormulas.productQuotient([rate,factor],[]));
+      return applyQuantityGoogolMultiplier(rate,factor,bounded);
     }
     return mul(max(ZERO, BN(automaticRate)), googolPenaltyMultiplier(resource, currentAmount, currentState));
   }
@@ -187,11 +206,65 @@
   // Using the affordable END size prevents a single large conversion from
   // skipping the penalty, without an unbounded integration inside a UI quote.
   function settleGoogolGain(resource, current, gain, owner, {frozen=false}={}) {
+    return settleGoogol(resource,current,gain,owner,frozen,null);
+  }
+
+  // A yielded passive-income proof retries its thunk with the same frozen
+  // owner and complete Amounts. Only this thunk owns its completed prices.
+  function prepareGoogolGain(resource,current,gain,owner,strengthGroup=null) {
+    const completed={probes:[],strengthGroup};
+    return ()=>settleGoogol(resource,current,gain,owner,false,completed);
+  }
+
+  // The smooth projected cost at tower magnitudes is suitable for a secant
+  // estimate. This returns a hint only; it cannot certify an affordable gain.
+  function projectedHeartMagnitude(highMag,budgetMag,price){
+    const B=WIS.Core.BigNum;
+    const needed=mag=>{
+      const amount=B.Decimal.fromComponents(1,2,mag);
+      const cost=B.div(amount,price(amount));
+      return cost.sign>0 && cost.layer===2?cost.mag:NaN;
+    };
+    let previous=highMag-1, guess=highMag;
+    let previousCost=needed(previous),cost=needed(guess);
+    for(let i=0;i<4 && cost!==previousCost;i++){
+      const next=guess+(budgetMag-cost)*(guess-previous)/(cost-previousCost);
+      if(!(next>0 && next<=highMag) || next===guess)break;
+      previous=guess;
+      previousCost=cost;
+      guess=next;
+      cost=needed(next);
+    }
+    return guess;
+  }
+
+  function settleGoogol(resource,current,gain,owner,frozen,completed) {
     const A=WIS.Core.Amount, B=WIS.Core.BigNum, exact=!!A?.isAmount(gain);
     const plus=exact?A.add:B.add, minus=exact?A.subtract:B.sub;
     const compare=exact?A.compare:(a,b)=>B.BN(a).cmp(b);
     if(compare(gain,0)<=0 || compare(frozen?current:plus(current,gain),CONFIG.threshold)<=0)return gain;
+    let free, start=current, budget=gain, delayed;
     return WIS.Core.Runtime.withEvaluationState(owner,()=>{
+      delayed=WIS.Meta.Infinity?.has(owner,'B6')===true;
+      if(!frozen){
+        const threshold=exact?A.from(CONFIG.threshold):CONFIG.threshold;
+        const anchor=nextGoogolPenaltyBoundary(resource,threshold,owner)??threshold;
+        free=exact?A.from(0):B.ZERO;
+        if(compare(current,anchor)<0){
+          free=minus(anchor,current);
+          if(compare(gain,free)<=0)return gain;
+          budget=minus(gain,free);
+          start=anchor;
+        }
+      }
+      const group=completed?.strengthGroup;
+      if(!group)return priceGain();
+      // All members use one immutable step-start owner. Each price still owns
+      // its resource, endpoint, boundary side and resumption history.
+      if (group.scope == null) group.scope = prepareImmutableScope(owner);
+      return group.scope.run(priceGain);
+    });
+    function priceGain(){
       function scale(value,factor){
         if(B.eq(factor,1))return value;
         if(!exact)return B.mul(value,factor);
@@ -202,7 +275,6 @@
         }
         return A.from(WIS.Core.AmountFormulas.productQuotient([value,factor],[]));
       }
-      const delayed=WIS.Meta.Infinity?.has(owner,'B6')===true;
       function multiplier(stock){
         if(exact && delayed && A.project(stock).layer>=2){
           // B6's effective stock (including its left limit) lies between
@@ -222,23 +294,24 @@
       }
       if(frozen)return scale(gain,multiplier(current));
 
-      const threshold=exact?A.from(CONFIG.threshold):CONFIG.threshold;
-      const anchor=nextGoogolPenaltyBoundary(resource,threshold,owner)??threshold;
-      let free=exact?A.from(0):B.ZERO, start=current, budget=gain;
-      if(compare(current,anchor)<0){
-        free=minus(anchor,current);
-        if(compare(gain,free)<=0)return gain;
-        budget=minus(gain,free);
-        start=anchor;
-      }
-      const factor=multiplier(start);
-      const first=scale(budget,factor);
-      const affordable=value=>{
+      const factor=completed?.factor ?? multiplier(start);
+      if(completed)completed.factor=factor;
+      const first=completed?.first ?? scale(budget,factor);
+      if(completed)completed.first=first;
+      const testPrice=value=>{
         const end=plus(start,value);
         if(compare(end,start)<=0)return true;
         const price=delayed?withGoogolPenaltyLeftLimit(resource,end,()=>multiplier(end)):multiplier(end);
         return B.gte(price,factor) || compare(value,scale(budget,price))<=0;
       };
+      // Same exact inputs and earlier results imply the same next probe.
+      // A suspended test never appends an entry. On retry only that probe
+      // (and subsequent new probes) has to evaluate its price again.
+      let probeIndex=0;
+      const affordable=completed ? value=>{
+        if(probeIndex===completed.probes.length)completed.probes.push(testPrice(value));
+        return completed.probes[probeIndex++];
+      } : testPrice;
       if(affordable(first))return plus(free,first);
 
       // Search the finite binary64 component grid of the published Decimal.
@@ -267,11 +340,32 @@
       // cell against the complete inputs, then refine the bracket if needed.
       const projectedStart=exact?A.project(start):start, projectedBudget=exact?A.project(budget):budget;
       let left=low,right=high;
-      while(left<=right){
-        const mid=(left+right)/2n, v=B.Decimal.fromComponents(1,layer,coordinate(mid));
-        const price=googolPenaltyMultiplier(resource,B.add(projectedStart,v),owner);
-        if(B.lte(v,B.mul(projectedBudget,price)))left=mid+1n;
-        else right=mid-1n;
+      if(completed?.projectedIndex!==undefined)right=completed.projectedIndex;
+      else {
+        const projectedPrice=v=>googolPenaltyMultiplier(resource,B.add(projectedStart,v),owner);
+        const probe=index=>{
+          const v=B.Decimal.fromComponents(1,layer,coordinate(index));
+          const fits=B.lte(v,B.mul(projectedBudget,projectedPrice(v)));
+          if(fits)left=index+1n;
+          else right=index-1n;
+          return fits;
+        };
+        if(resource==='heart' && layer===2 && projectedBudget.layer===2 && highMag>18 && highMag<1e6){
+          // Interpolate in the log-log coordinate of the projected budget.
+          // Actual affordability and full-quantity neighbours remain authoritative.
+          const upper=projectedHeartMagnitude(highMag,projectedBudget.mag,projectedPrice);
+          bits.setFloat64(0,upper);
+          const seed=signBit+bits.getBigUint64(0);
+          if(seed>=left && seed<=right){
+            const fits=probe(seed);
+            for(let offset=1n;offset<=16n && left<=right;offset*=2n){
+              const index=fits?seed+offset:seed-offset;
+              if(index<left || index>right || probe(index)!==fits)break;
+            }
+          }
+        }
+        while(left<=right)probe((left+right)/2n);
+        if(completed)completed.projectedIndex=right;
       }
       let best=exact?A.from(0):B.ZERO;
       const check=index=>{
@@ -286,7 +380,7 @@
       }
       while(low<=high)check((low+high)/2n);
       return plus(free,best);
-    });
+    }
   }
   const cultivationGainBase = 0.4;
 
@@ -301,7 +395,7 @@
     // Single-system saves are the common path and can be evaluated during startup.
     const cultivation = state?.cultivation;
     if (!cultivation?.active || !cultivation.additional?.length) return 1;
-    return cultivationCountExponent(1 + cultivation.additional.length, cultivationGainBase);
+    return cultivationCountExponent(1 + cultivation.additional.length, cultivationGainBase + 0.05 * (state.meta?.infinity?.daluoVictories?.length || 0));
   }
 
   function applyCultivationGain(value, exponent) {
@@ -329,6 +423,6 @@
     googolPenaltyDetails,
     nextGoogolPenaltyBoundary,
     googolPenaltyMultiplier,
-    applyGoogolPenalty, settleGoogolGain
+    applyQuantityGoogolMultiplier,applyGoogolPenalty, settleGoogolGain, prepareGoogolGain
   });
 }(window.WIS));

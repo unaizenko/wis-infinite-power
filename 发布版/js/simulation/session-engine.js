@@ -1,6 +1,12 @@
 // Session authority. Main-thread consumers receive only durable published snapshots.
 (function(W){
  'use strict';
+ const recoverableSettlementCodes=new Set([
+  'amount-unresolved','amount-formula-unresolved','amount-boundary-unresolved','amount-budget-unresolved',
+  'amount-integer-unresolved','amount-compaction-unresolved','rank-unresolved','rank-cost-unresolved',
+  'economic-policy-unresolved','signed-interval','precision-stalled','finite-time-singularity',
+  'online-no-progress','online-candidate-timeout'
+ ]);
  function create(initial,host){
   const P=W.Simulation.WorkerProtocol,S=W.Core.State,R=W.Core.Runtime,A=W.Simulation.SessionActions,copy=x=>P.decode(P.encode(x));
   let loop,reservation=null,activeAction=null,frozen=initial.frozen===true,saveText=initial.saveText||null;
@@ -11,6 +17,17 @@
   function rateOwner(state){if(!rateOwners.has(state))rateOwners.set(state,{id:++ownerSerial});return rateOwners.get(state);}
   let committed={tick:initial.tick||0,rates:copy(initial.rates||{})};
   host.setNow(initial.now);
+  const savedLedger=initial.snapshot?.domain?.core?.runtime?.timeLedger;
+  const savedParts=initial.loop?.onlineIntervals;
+  if((savedLedger&&savedLedger.version!==1)||savedParts?.some(part=>part.source==='discard')||savedLedger?.pendingContinuousTime?.some(part=>part.source==='discard')){
+   const normalized=S.normalizeTimeLedger(savedLedger);
+   if(savedParts){
+    const checked=S.normalizeTimeLedger({...savedLedger,pendingContinuousTime:savedParts});
+    const clock=checked.pendingContinuousTime.reduce((sum,p)=>sum+(p.source==='online'?p.clock:0),0);
+    if(!Number.isFinite(initial.loop.onlineAccumulator)||Math.abs(clock-initial.loop.onlineAccumulator)>1e-9)throw Error('在线检查点等待时长无效');
+    if(P.encode(checked.pendingContinuousTime)!==P.encode(normalized.pendingContinuousTime))throw Error('有序时间检查点不一致');
+   }
+  }
   const h=W.Simulation.OfflineHeadless.create(initial.snapshot,{
    checkpoint(){host.changed();return true;},
    yield(){publish();return host.yield();}
@@ -28,14 +45,18 @@
    return {...job,close(){job.close();if(reservation===saved)reservation=null;W.tmp.tick=committed.tick;W.tmp.rates=copy(committed.rates);}};
   };
   loop=W.Simulation.Loop.create({
-   getState:h.getState,rateIdentity:()=>{const state=h.getState();return [rateOwner(state),state.powerSystem.active,state.cultivation.active,state.cultivation.additional?.join(","),state.activeChallenge];},offline:h.offline,epsilon:1e-10,simulationStepSeconds:.1,onlineSliceBudgetMs:12,maxOnlineStepsPerFrame:8,
+   getState:h.getState,rateIdentity:()=>{const state=h.getState();return [rateOwner(state),state.powerSystem.active,state.cultivation.active,state.cultivation.additional?.join(","),state.activeChallenge];},offline:h.offline,epsilon:1e-10,simulationStepSeconds:.1,onlineBatchSeconds:.5,onlineSliceBudgetMs:12,maxOnlineStepsPerFrame:8,
    onFirstOnlineSettlement(){onlineSettled=true;host.changed();},
    effectiveDevSpeed:()=>devSpeed,isInitialLoadComplete:()=>true,isStateReady:()=>true,
    requestRender(){host.changed();},flushRender(){},scheduleRender(){},saveState(){host.changed();},
    prepareOnlineWork:prepare,advanceGameStep(...args){const result=h.step.advanceGameStep(...args);reservation=null;publish();return result;},
-   onlineStateKey:h.step.onlineStateKey,
-   commitDiscard(parts,reason){const before=h.getState(),state=S.cloneForSimulation(before),result=W.Simulation.DiscardEffects.apply(state,parts,reason);state.core.runtime.timeLedger.pendingDiscard=null;if(result.events.length===0)rateOwners.set(state,rateOwner(before));R.setState(state);host.changed();return true;},
-   onOnlineSettlementError(error){throw error;}
+   onlineStateKey:h.step.onlineStateKey,onlineFailureKey:W.Simulation.Loop.onlineFailureKey,
+   commitDiscard(parts,reason){const before=h.getState(),state=S.cloneForSimulation(before),result=W.Simulation.DiscardEffects.apply(state,parts,reason);if(result.events.length===0)rateOwners.set(state,rateOwner(before));R.setState(state);host.changed();return true;},
+   onOnlineSettlementError(error,source){
+    if(source!=='candidate'||!recoverableSettlementCodes.has(error?.code))throw error;
+    // The Loop already closed the candidate and recorded the pause in its checkpoint.
+    host.changed();
+   }
   });
   if(initial.loop)loop.restore(initial.loop);else if(initial.fromSave){loop.setLastTickAt(h.getState().lastUpdateAt);loop.restoreClosedTime(initial.recovery);if(initial.imported)h.offline.holdCatchUpUntilUserStart('import');}else loop.setLastTickAt(initial.now);
   if(initial.importHeld)importHold=loop.beginImportHold(initial.now);
@@ -51,8 +72,8 @@
    const before=h.snapshot(),recovery=h.offline.getPersistenceSnapshot(),online=loop.snapshot();
    return W.Meta.Infinity.commitRebirth(options,{
     getState:h.getState,capture:()=>({before,recovery,online}),
-    cancel(){h.offline.cancelCatchUp();loop.resetAccumulators();},
-    install(next){R.setState(next);loop.resetAccumulators({preservePending:W.Core.Reset.preservesContent('infinity',next)&&!W.Meta.Infinity.isInfinityChallenge(next.activeChallenge)});W.Power.Scale.resetTransient();W.Cultivation.Immortal.resetTransient();},
+    cancel(){h.offline.cancelCatchUp();loop.invalidateOnlineScheduler();},
+    install(next){R.setState(next);loop.restoreAfterActionReset(online,before.domain.core.runtime.timeLedger);W.Power.Scale.resetTransient();W.Cultivation.Immortal.resetTransient();},
     save(){if(finishProgress)updateActionProgress(h.getState());host.changed();},
     restore(saved){restore(saved.before);h.offline.restorePersistenceSnapshot(saved.recovery,0,{checkpoint:false});loop.restore(saved.online);}
    });
@@ -76,11 +97,38 @@
    saveText=JSON.stringify(W.Core.Save.envelope(state,false,{offlineRecoveryOverride:h.offline.getPersistenceSnapshot()}));return saveText;
   }
   function finish(id,status,value){if(activeAction===id)activeAction=null;host.completed(id,status,value);publish();}
+  function captureActionTime(m){
+   // Older journal entries have no observation timestamp. Their last clock is authoritative.
+   const when=m.at===undefined?host.now():m.at;
+   at(when);loop.captureForegroundTime(when);
+  }
+  function afterForeground(m,id,run){
+   if(activeAction!==null||loop.isDeferredActionPending()||h.offline.getCatchUpStatus().locked)return {status:'cancelled',value:false};
+   captureActionTime(m);
+   let immediate=true,result;
+   activeAction=id;
+   let accepted;
+   function applyAtBoundary(){
+    activeAction=null;
+    if(immediate){result=run();return;}
+    try{const done=run();finish(id,done.status,done.value);}
+    catch(error){finish(id,'failed',String(error.message||error));}
+   }
+   function cancelled(){
+    activeAction=null;
+    if(immediate)result={status:'cancelled',value:false};else finish(id,'cancelled',false);
+   }
+   try{accepted=loop.requestActionBoundary(applyAtBoundary,cancelled);}
+   catch(error){activeAction=null;throw error;}
+   immediate=false;
+   if(!accepted){activeAction=null;return {status:'cancelled',value:false};}
+   return result||{status:'pending'};
+  }
   function action(m,id){
    if(!A.accepts(m.group,m.method))throw Error('unsupported resource command');
    if(activeAction!==null||loop.isDeferredActionPending()||h.offline.getCatchUpStatus().locked)throw Error('action already pending');
    const cooperative=m.group==='scale'&&m.method==='train'||m.group==='immortal'&&['breathe','explore'].includes(m.method);
-   if(!cooperative){
+   if(!cooperative)return afterForeground(m,id,()=>{
     if(loop.beforePlayerAction()===false)return {status:'cancelled',value:false};
     loop.invalidateOnlineScheduler();
     const before=h.snapshot(),online=loop.snapshot(),recovery=h.offline.getPersistenceSnapshot(),previousConfirm=window.confirm;
@@ -88,7 +136,8 @@
      const result=A.invoke(m);if(m.group==='xiuzhen')W.Meta.Challenges.checkActiveChallengeCompletion();completeAction();return {status:'done',value:result===false?false:true};
     }catch(error){restore(before);h.offline.restorePersistenceSnapshot(recovery,0,{checkpoint:false});loop.restore(online);throw error;}
     finally{window.confirm=previousConfirm;}
-   }
+   });
+   captureActionTime(m);
    activeAction=id;
    const promise=loop.requestDeferredAction(state=>{
     const I=W.Cultivation.ImmortalLogic;
@@ -123,13 +172,29 @@
    promise.then(value=>finish(id,value===false?'cancelled':'done',value),error=>finish(id,'failed',String(error.message||error)));
    host.changed();return {status:'pending'};
   }
+  function changePreference(m){
+   if(activeAction!==null||loop.isDeferredActionPending())throw Error('请等待当前操作完成');
+   const preferences=h.getState().core.preferences;
+   if(m.key==='treeSuperAutomationMultiplier'){
+    const value=W.Core.BigNum.parseFinite(m.value);
+    if(!value||value.lt(1))throw Error('invalid automation multiplier');
+    preferences[m.key]=value;publish();return {status:'done',value:String(value)};
+   }
+   if(!Object.prototype.hasOwnProperty.call(preferences,m.key)||!['boolean','string'].includes(typeof preferences[m.key])||typeof m.value!==typeof preferences[m.key])throw Error('invalid preference');
+   // A display-only change can keep the same fractional queue. Retire a private
+   // candidate before changing its preferences so its snapshot cannot undo the choice.
+   if(reservation&&preferences[m.key]!==m.value)loop.invalidateOnlineScheduler();
+   preferences[m.key]=m.value;host.changed();return {status:'done',value:m.value};
+  }
   function command(m,id){
    if(!m||typeof m.type!=='string')throw Error('unsupported command');
    if(importHold&&!['importRelease','save'].includes(m.type))throw Error('import session held');
    if(frozen&&!['return','save','freeze'].includes(m.type))throw Error('session frozen');
    if(m.type==='devSpeed'){
     if(!W.Core.Build.enableSpeedControls||![1,5,20,100].includes(m.value))throw Error('无效的调试倍率');
-    at(m.at);loop.captureForegroundTime(m.at);devSpeed=m.value;host.changed();return {status:'done'};
+    at(m.at);loop.captureForegroundTime(m.at);host.changed();
+    if(m.value!==devSpeed&&!loop.canChangeForegroundSpeed())return {status:'cancelled',value:false};
+    devSpeed=m.value;return {status:'done'};
    }
    if(m.type==='clock'){at(m.at);loop.runMainTick();host.changed();return {status:'done'};}
    if(m.type==='save'){at(m.at);loop.prepareSave({captureOnly:true});exportSave();host.changed();return {status:'done'};}
@@ -146,23 +211,19 @@
    }
    if(m.type==='cancel'){loop.cancelDeferredAction(m.reason||'cancelled');publish();return {status:'done'};}
    if(m.type==='action')return action(m,id);
-   if(m.type==='preference'){
-    if(activeAction!==null||loop.beforePlayerAction()===false)throw Error('请等待当前操作完成');
-    const preferences=h.getState().core.preferences;
-    if(m.key==='treeSuperAutomationMultiplier'){const value=W.Core.BigNum.parseFinite(m.value);if(!value||value.lt(1))throw Error('invalid automation multiplier');preferences[m.key]=value;publish();return {status:'done',value:String(value)};}
-    if(!Object.prototype.hasOwnProperty.call(preferences,m.key)||!['boolean','string'].includes(typeof preferences[m.key])||typeof m.value!==typeof preferences[m.key])throw Error('invalid preference');
-    preferences[m.key]=m.value;host.changed();return {status:'done',value:m.value};
-   }
-   if(m.type==='rebirth'){
+   if(m.type==='preference')return /Automation/.test(m.key)?afterForeground(m,id,()=>changePreference(m)):changePreference(m);
+   if(m.type==='rebirth')return afterForeground(m,id,()=>{
     if(activeAction!==null||h.offline.getCatchUpStatus().locked)throw Error('settlement pending');
     if(loop.beforePlayerAction()===false)throw Error('settlement pending');
     rebirth(m.options||{},{finishProgress:true});
     publishCompletedAction();
     return {status:'done',value:true};
-   }
+   });
    if(m.type==='recovery'){
+    if(m.method==='retryOnlineSettlement'){captureActionTime(m);return {status:'done',value:loop.retryOnlineSettlement()};}
     const allowed=['simulateOfflineProgress','retryCatchUp','startCatchUp','pauseCatchUpByPlayer','acknowledgeCatchUp','abandonCatchUp','convertOfflineToCompensation'];
     if(!allowed.includes(m.method))throw Error('unsupported recovery command');
+    captureActionTime(m);
     loop.invalidateOnlineScheduler();
     if(m.method==='convertOfflineToCompensation'){loop.prepareSave();h.offline.sealOnlineTail();}
     const result=h.offline[m.method](...(m.args||[]));

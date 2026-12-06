@@ -4,6 +4,7 @@
   const { BN, ZERO, ONE, isDecimal, isFiniteBN, isNaNBN, add, mul, div, pow, eq, lt, max: maxBN } = WIS.Core.BigNum;
 
   const providers = new Map();
+  const excludedProvidersByTarget = new Map();
   const highestPowerDependencies = new Map();
   function supportsHighestPowerEvaluation() {
     return providers.size > 0 && highestPowerDependencies.size === providers.size;
@@ -200,9 +201,14 @@
     return provider(dynamicReadState(effect, state));
   }
 
-  function register(id, provider, { highestPowerEffects = null } = {}) {
+  function register(id, provider, { highestPowerEffects = null, excludedTargets = [] } = {}) {
     if (!id || typeof provider !== "function" || providers.has(id)) throw new Error(`效果提供器无效或重复：${id}`);
     providers.set(id, provider);
+    for (const target of excludedTargets) {
+      const excluded = excludedProvidersByTarget.get(target) || new Set();
+      excluded.add(id);
+      excludedProvidersByTarget.set(target, excluded);
+    }
     if (Array.isArray(highestPowerEffects)) highestPowerDependencies.set(id, new Set(highestPowerEffects));
   }
 
@@ -294,7 +300,32 @@
     return tickSnapshot?.state === canonicalState ? tickSnapshot : null;
   }
 
-  function ensureSnapshot(state) {
+  function providerDescriptors(state, snapshot, providerId, provider) {
+    statistics.providerCalls++;
+    snapshot.providerCalls++;
+    let effects;
+    try {
+      effects = provider(state) || [];
+      if (!Array.isArray(effects)) throw new TypeError("效果提供器必须返回数组");
+    } catch (error) {
+      reportInvalidEffect({ provider: providerId, id: "provider", name: providerId }, undefined, error, "provider");
+      return [];
+    }
+    return effects.map(effect => {
+      const resolved=WIS.Core.Formulas.descriptor(effect,{provider:providerId,refresh:current=>provider(current)?.find(v=>v.id===effect.id)?.value});
+      resolved.declaredDynamicResources=resolved.dynamicResources;
+      resolved.dynamicResources=[...new Set([...(effect.dynamicResources||[]),...(effect.celestialFiveDecline?["immortalPower"]:[])])];
+      resolved._valueProvider = typeof effect.value === "function" ? effect.value : null;
+      resolved._dynamic = effect.dynamic === true || effect.celestialFiveDecline === true ||
+        effectDynamicResources(effect).length > 0;
+      resolved._dynamicState = null;
+      resolved._dynamicResolved = null;
+      resolved._resolved = false;
+      return resolved;
+    });
+  }
+
+  function ensureSnapshot(state, target, layer) {
     let snapshot = snapshotFor(state);
     if (!snapshot && !tickSnapshot && WIS.Core.Runtime?.isOfflineExecution?.()) {
       const canonicalState = state === WIS.Core.Runtime.state
@@ -309,40 +340,40 @@
       }
     }
     if (!snapshot || snapshot.ready) return snapshot;
-    const profileStart=performance.now();
-    for (const [providerId, provider] of (snapshot.providerEntries ||= [...providers.entries()])) {
-      if(snapshot.completedProviders.has(providerId))continue;
-      statistics.providerCalls += 1;
-      snapshot.providerCalls += 1;
-      let effects;
-      try {
-        effects = provider(state) || [];
-        if (!Array.isArray(effects)) throw new TypeError("效果提供器必须返回数组");
-      } catch (error) {
-        reportInvalidEffect({ provider: providerId, id: "provider", name: providerId }, undefined, error, "provider");
-        snapshot.completedProviders.add(providerId);continue;
+    const profileStart = performance.now();
+    const entries = snapshot.providerEntries || (snapshot.providerEntries = [...providers.entries()]);
+    // A live tick captures numeric descriptors together. Only an immutable
+    // candidate may defer unrelated providers until their first lookup.
+    const excluded = frozenState === canonical(state) && !snapshot.completedProviders.size
+      ? excludedProvidersByTarget.get(target) : null;
+    const key = target + "\u0000" + layer;
+    if (excluded && snapshot.byTargetLayer.has(key)) return snapshot;
+    if (!excluded && snapshot.routedProviders && !snapshot.completedProviders.size) snapshot.byTargetLayer.clear();
+    const selected = [];
+    for (const [providerId, provider] of entries) {
+      if (excluded?.has(providerId) || snapshot.completedProviders.has(providerId)) continue;
+      const rows = snapshot.routedProviders?.get(providerId) || providerDescriptors(state, snapshot, providerId, provider);
+      if (excluded) {
+        (snapshot.routedProviders || (snapshot.routedProviders = new Map())).set(providerId, rows);
+        for (const effect of rows) if (effect.target === target && effect.layer === layer) selected.push(effect);
+        continue;
       }
-      for (const effect of effects) {
-        const resolved=WIS.Core.Formulas.descriptor(effect,{provider:providerId,refresh:current=>provider(current)?.find(v=>v.id===effect.id)?.value});
-        resolved.declaredDynamicResources=resolved.dynamicResources;
-        resolved.dynamicResources=[...new Set([...(effect.dynamicResources||[]),...(effect.celestialFiveDecline?["immortalPower"]:[])])];
-        resolved._valueProvider = typeof effect.value === "function" ? effect.value : null;
-        resolved._dynamic = effect.dynamic === true || effect.celestialFiveDecline === true ||
-          effectDynamicResources(effect).length > 0;
-        resolved._dynamicState = null;
-        resolved._dynamicResolved = null;
-        resolved._resolved = false;
-        snapshot.all.push(resolved);
-        snapshot.byId.set(effect.id, resolved);
-        const key = `${effect.target}\u0000${effect.layer}`;
-        const bucket = snapshot.byTargetLayer.get(key) || [];
-        bucket.push(resolved);
-        snapshot.byTargetLayer.set(key, bucket);
+      for (const effect of rows) {
+        snapshot.all.push(effect);
+        snapshot.byId.set(effect.id, effect);
+        const bucketKey = effect.target + "\u0000" + effect.layer;
+        const bucket = snapshot.byTargetLayer.get(bucketKey) || [];
+        bucket.push(effect);
+        snapshot.byTargetLayer.set(bucketKey, bucket);
       }
       snapshot.completedProviders.add(providerId);
     }
+    if (excluded) snapshot.byTargetLayer.set(key, selected);
+    else {
+      snapshot.routedProviders = null;
+      snapshot.ready = true;
+    }
     WIS.Simulation?.Profiler?.record("effectsBuild",performance.now()-profileStart);
-    snapshot.ready = true;
     return snapshot;
   }
 
@@ -515,7 +546,7 @@
   }
   function collect(target, layer, state, { excludeIds = [] } = {}) {
     const excluded = excludeIds.length > 0 ? new Set(excludeIds) : null;
-    const snapshot = ensureSnapshot(state);
+    const snapshot = ensureSnapshot(state, target, layer);
     if (snapshot) {
       const effects = (snapshot.byTargetLayer.get(`${target}\u0000${layer}`) || [])
         .filter((effect) => !excluded?.has(effect.id));
@@ -525,7 +556,9 @@
           ? resolveDynamic(effect, state)
           : resolveBase(effect, state));
     }
+    const skipped = excludedProvidersByTarget.get(target);
     return [...providers.entries()].flatMap(([providerId, provider]) => {
+      if (skipped?.has(providerId)) return [];
       statistics.providerCalls += 1;
       let effects;
       try {
@@ -558,7 +591,7 @@
     if (snapshot && !evaluationState && (!dynamic || frozenState===snapshot.state) && snapshot.groups.has(key)) return Object.fromEntries(Object.entries(snapshot.groups.get(key)).map(([k,v])=>[k,v.slice()]));
     const result = collect(target, layer, state).reduce((result, effect) => {
       const group = effect.group || effect.provider;
-      (result[group] ||= []).push({
+      (result[group] || (result[group] = [])).push({
         provider: effect.provider,
         id: effect.id,
         name: effect.name || effect.id,

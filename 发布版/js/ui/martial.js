@@ -4,11 +4,24 @@
     const M = (context.session?context.session.facade('martial',WIS.Cultivation.Martial):WIS.Cultivation.Martial), C = WIS.Cultivation.MartialConfig;
     const R = WIS.Core.Runtime, B = WIS.Core.BigNum;
     const $ = id => document.getElementById(id);
+    const setText = context.setTextIfChanged;
     const labels = Object.freeze({ qi: "气", body: "体", heart: "心", soul: "神魂", joules: "J", power: "战力" });
     const actionNames = Object.freeze({ qi: "凝气", body: "锻体", heart: "炼心", soul: "神魂" });
     const families = [["golden", "金古黄梁"], ["human", "国术—人仙"], ["devour", "宇宙流"], ["shroud", "秘境流"]];
     const rows = [], abilities = [], challengeRows = [], summaryValues = [], heartRows = [], tabs = [], panels = [];
     let heartGroup, huntianGroup;
+    const settingsDialogs = [$("settings-dialog"), $("automation-dialog")];
+    const actionsVisible = () => !document.hidden && !settingsDialogs.some(dialog => dialog.open) &&
+      context.isControlVisible(rows[0].convert);
+    let lastQuoteBatch = null, pendingQuotes = null;
+    function cancelPendingQuotes() {
+      if (!pendingQuotes) return;
+      window.clearTimeout(pendingQuotes.timer);
+      pendingQuotes.work?.cancel();
+      pendingQuotes.effects.cancel();
+      pendingQuotes=null;
+    }
+    function invalidateActionQuotes() { cancelPendingQuotes(); lastQuoteBatch = null; }
     let mounted = false, pending = false, activeFamily = "golden";
     const f = value => context.format(value, 3);
     const active = s => WIS.Core.Registries.isCultivationActive(s,"martial");
@@ -28,7 +41,7 @@
       if (locked() || !active(R.getState())) return false;
       pending = true;
       try { return await context.performSavedAction(() => action(R.getState()), render); }
-      finally { pending = false; render(); renderSummary(); }
+      finally { pending = false; invalidateActionQuotes(); render(); renderSummary(); }
     }
     function item(parent, name, description) {
       const article = el("article", "", "item-row"), content = el("div", "", "item-content"), control = el("div", "", "purchase-control");
@@ -43,6 +56,7 @@
       return { details, list, subtitle };
     }
     function switchFamily(key, focus = false) {
+      const changed = activeFamily !== key;
       activeFamily = key;
       for (const tab of tabs) {
         const selected = tab.dataset.martialPage === key;
@@ -54,6 +68,7 @@
         const selected = panel.dataset.martialBranch === key;
         panel.hidden = !selected; panel.classList.toggle("active", selected);
       }
+      if (changed) renderCultivation();
     }
     function mount() {
       if (mounted) return; mounted = true;
@@ -73,6 +88,13 @@
         rows.push({ key, ...row, amount, costs, gain, convert });
       }
       $("ordinary-actions-panel").append(actions);
+      // The settings dialog hands off directly to automation. Observe their final
+      // open state together, including Escape and the legacy dialog fallback.
+      const settingsVisibility = new MutationObserver(() => {
+        if (actionsVisible()) renderActions();
+        else invalidateActionQuotes();
+      });
+      for (const dialog of settingsDialogs) settingsVisibility.observe(dialog, {attributes:true, attributeFilter:["open"]});
 
       const cultivation = $("martial-progress");
       const overview = el("div", "", "martial-overview");
@@ -140,7 +162,7 @@
       const summary = el("div", "", "martial-summary"); summary.id = "martial-summary"; summary.hidden = true;
       for (const key of M.resourceKeys) {
         const row = el("div", "", "resource-row"), wrap = el("div", "", "resource-value"), value = el("strong"); value.id = "martial-summary-" + key;
-        wrap.append(value); row.append(el("span", labels[key]), wrap); summary.append(row); summaryValues.push({ key, value });
+        wrap.append(value); row.append(el("span", labels[key]), wrap); summary.append(row); summaryValues.push({ key, value, row });
       }
       $("special-resources").append(summary);
 
@@ -181,32 +203,87 @@
         row.control.append(status, start); challengeRows.push({ key, ...row, status, start, rewardText });
       }
     }
-    function renderActions() {
-      mount(); const s = R.getState(), enabled = active(s);
-      $("martial-actions").hidden = !enabled;
-      // Disabled conversion quotes must not compete with the offline Worker.
-      // In particular a synchronous quote can delay queued heartbeats past the
-      // watchdog deadline even while the private settlement is healthy.
-      if (!enabled) { for (const row of rows) row.convert.disabled = true; return; }
-      const busy = locked();
+    function actionRules(s,stocks) {
+      return JSON.stringify([
+        s.cultivation.active,s.cultivation.additional,s.activeChallenge,s.meta.infinity?.rebirthCount,
+        M.get(s).abilities,s.challengeCompletions,Object.keys(s.meta.achievements),
+        [s.joules,s.power,...stocks].map(value=>B.gt(value,0))
+      ]);
+    }
+    const displayOwner=s=>context.session?.displayOwner() ?? s;
+    function pauseQuotes(message) {
       for (const row of rows) {
-        row.amount.textContent = "当前" + labels[row.key] + "：" + f(M.amount(s, row.key));
-        const p = busy ? null : M.preview(s, row.key);
-        if (busy || p.precisionLimited) {
-          row.costs.hidden = true;
-          row.costs.textContent = "";
-          row.gain.textContent = busy ? "结算期间暂停收益预览。" : p.reason;
-          row.convert.disabled = true;
-          continue;
-        }
-        const costs = positiveEntries(p.costs || p.consumed).map(([key, value]) => `${f(value)} ${labels[key] || key}`);
-        row.costs.textContent = M.freeConversion(s,row.key) ? "本次免消耗" : costs.length ? "本次消耗：" + costs.join("、") : "";
-        row.costs.hidden = !row.costs.textContent;
-        row.gain.textContent = `预计 +${f(p.gain)} ${labels[row.key]}` + (p.reason ? ` · ${p.reason}` : "");
-        const rewards = positiveEntries(p.heartRewards);
-        if (rewards.length) row.gain.textContent += "；消耗心额外获得：" + rewards.map(([key,value]) => `+${f(value)} ${labels[key]}`).join("、");
-        row.convert.disabled = locked() || !enabled || !p.allowed || !B.gt(p.gain, B.ZERO);
+        row.costs.hidden=true;
+        row.costs.textContent="";
+        row.gain.textContent=message;
+        row.convert.disabled=true;
       }
+    }
+    function publishQuote(row,s,p) {
+      if(p.precisionLimited) {
+        row.costs.hidden=true;
+        row.costs.textContent="";
+        row.gain.textContent=p.reason;
+        row.convert.disabled=true;
+        return;
+      }
+      const costs=positiveEntries(p.costs || p.consumed).map(([key,value])=>f(value)+" "+(labels[key] || key));
+      row.costs.textContent=M.freeConversion(s,row.key) ? "本次免消耗" : costs.length ? "本次消耗："+costs.join("、") : "";
+      row.costs.hidden=!row.costs.textContent;
+      row.gain.textContent="预计 +"+f(p.gain)+" "+labels[row.key]+(p.reason ? " · "+p.reason : "");
+      const rewards=positiveEntries(p.heartRewards);
+      if(rewards.length)row.gain.textContent+="；消耗心额外获得："+rewards.map(([key,value])=>"+"+f(value)+" "+labels[key]).join("、");
+      row.convert.disabled=!p.allowed || !B.gt(p.gain,B.ZERO);
+    }
+    function startQuotes(s,owner,rules) {
+      const snapshot=WIS.Core.State.cloneForSimulation(s);
+      const batch={owner,rules,effects:WIS.Core.Effects.createFrozenScope(snapshot),results:[],work:null,timer:null};
+      pendingQuotes=batch;
+      const run=()=>{
+        if(pendingQuotes!==batch)return;
+        const live=R.getState();
+        if(!actionsVisible()) { invalidateActionQuotes();return; }
+        if(locked() || !active(live) || displayOwner(live)!==owner) { invalidateActionQuotes();renderActions();return; }
+        try {
+          const row=rows[batch.results.length];
+          if (!batch.work) batch.work = WIS.Core.CertifiedRankMath.createWork(()=>
+            R.withEvaluationState(snapshot,()=>M.preview(snapshot,row.key),{effects:batch.effects.run}));
+          const result=batch.work.advance({maximumOperations:256,deadline:performance.now()+3});
+          if(result.done){batch.results.push(batch.work.result());batch.work=null;}
+          if(batch.results.length<rows.length){schedule();return;}
+          if(actionRules(live,rows.map(r=>M.amount(live,r.key)))!==rules){invalidateActionQuotes();renderActions();return;}
+          rows.forEach((r,i)=>publishQuote(r,snapshot,batch.results[i]));
+          lastQuoteBatch={owner,rules,at:Date.now()};
+        } finally {
+          // Pending work and its immutable snapshot live only until the next
+          // scheduled slice. Release them on completion or a failed quote.
+          if(pendingQuotes===batch && batch.timer===null)cancelPendingQuotes();
+        }
+      };
+      const schedule=()=>{batch.timer=window.setTimeout(()=>{batch.timer=null;run();},0);};
+      schedule();
+    }
+    function renderActions() {
+      mount(); const s=R.getState(), enabled=active(s);
+      $("martial-actions").hidden=!enabled;
+      if(!enabled || !actionsVisible()){
+        invalidateActionQuotes();
+        if(!enabled)for(const row of rows)row.convert.disabled=true;
+        return;
+      }
+      const stocks=rows.map(row=>M.amount(s,row.key));
+      for(const [i,row] of rows.entries()){
+        const inventory="当前"+labels[row.key]+"："+f(stocks[i]);
+        if(row.amount.textContent!==inventory)row.amount.textContent=inventory;
+      }
+      if(locked()){invalidateActionQuotes();pauseQuotes("结算期间暂停收益预览。");return;}
+      const owner=displayOwner(s), rules=actionRules(s,stocks), now=Date.now();
+      if(pendingQuotes?.owner===owner && pendingQuotes.rules===rules)return;
+      cancelPendingQuotes();
+      const reusable=lastQuoteBatch?.owner===owner && lastQuoteBatch.rules===rules;
+      if(reusable && now>=lastQuoteBatch.at && now-lastQuoteBatch.at<1000)return;
+      if(!reusable)pauseQuotes("正在计算收益…");
+      startQuotes(s,owner,rules);
     }
     // Values come from the same read-only helpers used by production effects.
     function abilityEffect(s, key, level) {
@@ -270,35 +347,41 @@
           continue;
         }
         const status = !enabled ? "挑战中停用" : reached ? "已解除" : `已弱化 ${f(B.mul(M.heartExponent(s, row.stage, 0), 100))}%`;
-        row.value.textContent = `${row.stage.name}：心 ${row.target} · ${status}`;
+        setText(row.value, `${row.stage.name}：心 ${row.target} · ${status}`);
       }
-      heartGroup.subtitle.textContent = !enabled ? "当前挑战停用心的软上限效果"
-        : next ? `下一档 · ${next.stage.name}，需 ${next.target} 心` : "普通量级软上限已全部解除";
+      setText(heartGroup.subtitle, !enabled ? "当前挑战停用心的软上限效果"
+        : next ? `下一档 · ${next.stage.name}，需 ${next.target} 心` : "普通量级软上限已全部解除");
+    }
+    const finalSourceIds = ["martialQiJ", "martialBodyPower", "martialQiPower"];
+    function publishFinalSources(element, finals) {
+      const text = `最终获取：气 +${f(finals[0].final)} J/秒；体 +${f(finals[1].final)} 战力/秒；招式 +${f(finals[2].final)} 战力/秒。`;
+      if (element.textContent !== text) element.textContent = text;
     }
     function renderCultivation() {
       mount(); const s = R.getState(), enabled = active(s);
-      $("martial-progress").hidden = !enabled;
-      if (!enabled) return;
-      $("martial-slots").textContent = `内功名额：已用 ${M.slotUsed(s)} / ${M.slots(s)}`;
+      if (!enabled || !context.isControlVisible($("martial-progress"))) return;
+      setText($("martial-slots"), `内功名额：已用 ${M.slotUsed(s)} / ${M.slots(s)}`);
       const sources = M.sources(s);
-      $("martial-sources").textContent = `武道来源：+${f(sources.joules)} J/秒；体 +${f(sources.power)} 战力/秒；招式 +${f(sources.qiPower)} 战力/秒。`;
-      const finals = WIS.UI.SourcePreview.query(["martialQiJ", "martialBodyPower", "martialQiPower"], s);
-      $("martial-final-sources").textContent = `最终获取：气 +${f(finals[0].final)} J/秒；体 +${f(finals[1].final)} 战力/秒；招式 +${f(finals[2].final)} 战力/秒。`;
+      setText($("martial-sources"), `武道来源：+${f(sources.joules)} J/秒；体 +${f(sources.power)} 战力/秒；招式 +${f(sources.qiPower)} 战力/秒。`);
+      context.writeSourcePreview("martial-final-sources", finalSourceIds, false, null, publishFinalSources);
       renderHeart(s);
       huntianGroup.hidden = !s.unlockedAchievements.martialMiddleEra;
       for (const row of abilities) {
-        const v = M.abilityView(s, row.definition.key);
-        if (v.key === 'wind' || v.key === 'cloud' || WIS.Cultivation.Martial.essenceKeys.includes(v.key)) row.article.hidden = !s.unlockedAchievements.martialMiddleEra;
-        row.level.textContent = `层级：${v.level}/${v.maxLevel}`;
+        const {key,family} = row.definition;
+        if (family !== activeFamily) continue;
+        if (key === 'wind' || key === 'cloud' || WIS.Cultivation.Martial.essenceKeys.includes(key)) row.article.hidden = !s.unlockedAchievements.martialMiddleEra;
+        if (!context.isControlVisible(row.article)) continue;
+        const v = M.abilityView(s, key);
+        setText(row.level, `层级：${v.level}/${v.maxLevel}`);
         row.level.hidden = row.definition.branch === "shengong";
-        row.effect.textContent = "当前：" + abilityEffect(s, v.key, v.level);
+        setText(row.effect, "当前：" + abilityEffect(s, v.key, v.level));
         row.nextEffect.hidden = row.definition.branch === "shengong" || v.level >= v.maxLevel || Boolean(s.meta?.martialQualifications?.[v.key]);
-        row.nextEffect.textContent = row.nextEffect.hidden ? "" : `${v.level ? v.key === "longXiang" ? "下级修炼效果" : "升级后" : "解锁后"}：${abilityEffect(s, v.key, v.level + 1)}`;
+        setText(row.nextEffect, row.nextEffect.hidden ? "" : `${v.level ? v.key === "longXiang" ? "下级修炼效果" : "升级后" : "解锁后"}：${abilityEffect(s, v.key, v.level + 1)}`);
         const requirements = positiveEntries(v.requirements).map(([key, value]) => `${labels[key] || key}≥${f(value)}`);
-        row.requirements.textContent = requirements.length ? "资源要求：" + requirements.join("、") : "";
+        setText(row.requirements, requirements.length ? "资源要求：" + requirements.join("、") : "");
         row.requirements.hidden = requirements.length === 0;
-        row.price.textContent = `${labels[v.costResource] || "神魂"}价格：${f(v.cost)}`;
-        row.reason.textContent = v.reason || ""; row.buy.textContent = v.level >= v.maxLevel ? "已满级" : v.level ? "升级" : "解锁";
+        setText(row.price, `${labels[v.costResource] || "神魂"}价格：${f(v.cost)}`);
+        setText(row.reason, v.reason || ""); setText(row.buy, v.level >= v.maxLevel ? "已满级" : v.level ? "升级" : "解锁");
         row.buy.disabled = locked() || !v.allowed; row.article.classList.toggle("purchased", v.level > 0);
       }
     }
@@ -311,23 +394,19 @@
         const unlocked = meta.challengeUnlocked(row.key); if (count) completed++;
         row.article.hidden = !running && (!meta.challengeVisible(row.key) || Boolean(count && s.hideCompletedChallenges));
         const reward = WIS.Core.Config.challenges[row.key]?.rewardDescription;
-        if (reward) row.rewardText.textContent = "奖励：" + reward;
-        row.status.textContent = running ? "挑战进行中" : count ? "已完成 · 奖励永久生效" : unlocked ? "资格已解锁" : "资格未解锁";
-        row.start.textContent = running ? "退出挑战" : count ? "重试（无额外奖励）" : "开启挑战";
+        if (reward) setText(row.rewardText, "奖励：" + reward);
+        setText(row.status, running ? "挑战进行中" : count ? "已完成 · 奖励永久生效" : unlocked ? "资格已解锁" : "资格未解锁");
+        setText(row.start, running ? "退出挑战" : count ? "重试（无额外奖励）" : "开启挑战");
         row.start.disabled = locked() || !enabled || (!running && !meta.challengeStartable(row.key));
       }
-      $("martial-challenge-count").textContent = `完成 ${completed}/${challengeRows.length}`;
+      setText($("martial-challenge-count"), `完成 ${completed}/${challengeRows.length}`);
     }
-    function renderSummary() {
-      mount(); const s = R.getState(), enabled = active(s); $("martial-summary").hidden = !enabled;
-      for (const row of summaryValues) row.value.textContent = f(M.amount(s, row.key));
-      if (enabled) {
-        for (const id of ["mana-resource", "immortal-power-resource", "xianForce-resource", "yuanForce-resource", "nieForce-resource"]) if ($(id)) $(id).hidden = true;
-        $("special-resources").hidden = false;
+    function renderSummary(focused) {
+      for (const {row,key,value} of summaryValues) {
+        if (!focused || row.classList.contains("focus-resource")) setText(value,f(M.amount(R.getState(),key)));
       }
-     
     }
     mount();
-    return Object.freeze({ renderActions, renderCultivation, renderChallenges, renderSummary });
+    return Object.freeze({ invalidateActionQuotes, renderActions, renderCultivation, renderChallenges, renderSummary });
   } });
 }(window.WIS));

@@ -119,7 +119,12 @@
       }
     }
     function bind() {
-      $("ordinary-actions-tab").addEventListener("click", () => { selected = false; render(); });
+      $("ordinary-actions-tab").addEventListener("click", () => {
+        const returning = Boolean(selected);
+        selected = false;
+        render();
+        if (returning) context.onReturnToActions?.();
+      });
       $("big-number-tab").addEventListener("click", () => { selected = M.isUnlocked(state); render(); });
       $("tree-tab").addEventListener("click", () => { selected = M.treeUnlocked(state) ? "tree" : false; render(); });
       const treeAction = action => {

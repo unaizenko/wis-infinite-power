@@ -588,12 +588,12 @@
   }
 
   function immortalTreasureChanceMultiplierBN() {
-    return productBN([
+    return WIS.Core.Effects.memoFrozen('immortal.treasureChanceMultiplier',()=>productBN([
       hasAchievement("humanRealmDominance") ? 2 : 1,
       WIS.Cultivation.Xiuzhen?.has(state, "kongNieZhang") ? 10 : 1,
       WIS.Core.Effects.product("immortalTreasureChance", "sourceMultiplier", state),
       WIS.Meta.Treasures?.getTreasureChanceMultiplier?.(state) ?? WIS.Power.ScaleLogic.treasureChanceMultiplier()
-    ]);
+    ]),state);
   }
 
   function activeRootRequirementMultiplier() {
@@ -794,19 +794,20 @@
     return minBN(10, add(ONE, mul("0.75", resourceMagnitude(currentPower, "8.368e22"))));
   }
 
-  function manaMultiplierGroups(currentMana = stockValue('mana')) {
+  function manaMultiplierGroups(currentMana = stockValue('mana'),boundedBottleneck=false) {
     const groups = WIS.Core.Effects.groups("mana", "regionMultiplier", state);
-    (groups["境界"] ||= []).push({ name: "当前境界瓶颈", value: cultivationBottleneckManaMultiplier(currentMana) });
+    (groups["境界"] || (groups["境界"] = [])).push({ name: "当前境界瓶颈", value: cultivationBottleneckManaMultiplier(currentMana,boundedBottleneck) });
     return groups;
   }
 
-  function manaGainMultiplier(currentMana = stockValue('mana')) {
-    return multiplyEffectGroups(manaMultiplierGroups(currentMana));
+  function manaGainMultiplier(currentMana = stockValue('mana'),boundedBottleneck=false) {
+    return multiplyEffectGroups(manaMultiplierGroups(currentMana,boundedBottleneck));
   }
 
-  function bottleneckManaMultiplier(requirement, active, currentMana = stockValue('mana')) {
+  function bottleneckManaMultiplier(requirement, active, currentMana = stockValue('mana'),bounded=false) {
     if (!active || !gt(requirement, ZERO)) return 1;
-    return div(ONE,add(ONE,mul(1.5,ratioPower(currentMana,requirement,4))));
+    const power=bounded?WIS.Core.AmountFormulas.boundedPowerRatio(currentMana,requirement,4):ratioPower(currentMana,requirement,4);
+    return div(ONE,add(ONE,mul(1.5,power)));
   }
 
   function immortalPowerUnlocked() {
@@ -1324,10 +1325,10 @@
       state.advancedRealmLevel < IMMORTAL_POWER_CONFIG.unlockAdvancedRealmLevel && gt(manaProgressReferenceCost(), ZERO);
   }
 
-  function cultivationBottleneckManaMultiplier(currentMana = stockValue('mana')) {
+  function cultivationBottleneckManaMultiplier(currentMana = stockValue('mana'),bounded=false) {
     if (!manaRealmBottleneckActive()) return 1;
     const requirement = manaProgressReferenceCost();
-    return gt(requirement, ZERO) ? bottleneckManaMultiplier(requirement, true, currentMana) : 1;
+    return gt(requirement, ZERO) ? bottleneckManaMultiplier(requirement, true, currentMana,bounded) : 1;
   }
 
   function scatterRebuildManaMultiplier() {
@@ -1533,10 +1534,10 @@
     return maxBN(3000, mul(3000, pow10(sub(curveTarget, ONE)))).ceil();
   }
 
-  function automaticBaseManaSources(currentMana = stockValue('mana')) {
+  function automaticBaseManaSources(currentMana) {
     if (!immortalCultivationActive() || !state.qiRefiningUnlocked) return [];
     const sourceGains = [];
-    const circulationSource = circulationManaSource(currentMana);
+    const circulationSource = currentMana===undefined ? currentCirculationManaSource() : circulationManaSource(currentMana);
     if (gt(circulationSource, ZERO)) sourceGains.push(circulationSource);
     if (hasAchievement("refineTheVoid")) sourceGains.push(1);
     return sourceGains;
@@ -1658,7 +1659,7 @@
   }
   function manualPreparationTask(key,factory){
     if(manualQuantityPreparation){const owner=manualQuantityPreparation;return WIS.Core.CertifiedRankMath.task(owner.id+'|'+key,function*(){
-      const iterator=factory();let next=iterator.next();while(!next.done){const callback=next.value;const value=yield ()=>{owner.effects??=WIS.Core.Effects.createFrozenScope(runtime.getState());return owner.effects.run(callback);};next=iterator.next(value);}return next.value;
+      const iterator=factory();let next=iterator.next();while(!next.done){const callback=next.value;const value=yield ()=>{if (owner.effects == null) owner.effects = WIS.Core.Effects.createFrozenScope(runtime.getState());return owner.effects.run(callback);};next=iterator.next(value);}return next.value;
     });}
     const iterator=factory();let next=iterator.next();while(!next.done)next=iterator.next(next.value());return next.value;
   }
@@ -1688,8 +1689,10 @@
           const snapshot=prepareRate?WIS.Core.State.cloneForSimulation(runtime.getState()):null;
           const rate=prepareRate?(yield ()=>runtime.withEvaluationState(snapshot,prepareRate)):calculateGain;
           const integrate=()=>WIS.Power.ScaleLogic.applyResourceSoftcapDynamicRateOverTime(amount=>normalize(rate(1,amount)).mana,current,budget,
-            (gain,amount)=>WIS.Core.Penalties.applyGoogolPenalty('mana',amount,gain,state),
-            {memoizeSamples:!!prepareRate,googolResource:'mana',constantGoogolRawRate:rate.constantRawRate??null});
+            (gain,amount)=>WIS.Core.Penalties.applyGoogolPenalty('mana',amount,gain,state,rate.steppedRate===true),
+            {memoizeSamples:!!prepareRate,googolResource:'mana',constantGoogolRawRate:rate.constantRawRate??null,steppedRate:rate.steppedRate===true,
+              diminishingGoogolRawRate:rate.diminishingRawRate && (A.project(initial).layer>=2 ||
+                (WIS.Meta.Infinity.has(state,'B6') && A.project(initial).gte('1e1000000000'))) ? normalize(rate(1,current)).mana : null});
           const gain=yield ()=>snapshot?runtime.withEvaluationState(snapshot,integrate):integrate();
           return yield ()=>A.boundContinuousGain(A.from(gain)).value;
         });
@@ -2669,8 +2672,12 @@
     return WIS.Core.Effects.product("circulation", "sourceExponent", state);
   }
 
+  function currentCirculationManaSource() {
+    return WIS.Core.Effects.memoFrozen('immortal.currentCirculationManaSource',()=>circulationManaSource(),state);
+  }
+
   function circulationManaPerSecond() {
-    const source = circulationManaSource();
+    const source = currentCirculationManaSource();
     return gt(source, ZERO) ? finalManaGainFromSources([source]) : ZERO;
   }
 
@@ -2709,9 +2716,14 @@
     ), fraction);
     // The shared source breakdown has only the explicit realm bottleneck as a
     // sampled-Mana dependency. Arbitrary external exponents receive no certificate.
-    Object.defineProperty(rate, "constantRawRate", {
-      value: !manaRealmBottleneckActive() && isFiniteBN(tribulationExponent) && gt(tribulationExponent, ZERO)
-        ? rate(1, stockValue('mana')) : null
+    const bottleneck = manaRealmBottleneckActive();
+    const positiveExponent = isFiniteBN(tribulationExponent) && gt(tribulationExponent, ZERO);
+    // The only varying raw multiplier is 1/(1+1.5*(mana/requirement)^4).
+    // All later powers of the gain are positive and monotone in this snapshot.
+    Object.defineProperties(rate, {
+      constantRawRate: {value: !bottleneck && positiveExponent ? rate(1, stockValue('mana')) : null},
+      steppedRate: {value:bottleneck && positiveExponent && boundedExplorationBottleneck(sources)},
+      diminishingRawRate: {value: bottleneck && positiveExponent}
     });
     return rate;
   }
@@ -2729,6 +2741,15 @@
     return [explorationSource, fuBaoSource];
   }
 
+  function boundedExplorationBottleneck(sources){
+    // This mesh represents decimal exponents as integers. Beyond a native
+    // finite bracket the independent tower endpoint certificate still applies.
+    if(!WIS.Core.Amount?.enabled() || !WIS.Meta.Infinity.has(state,'B6') ||
+       !sources.some(source=>gte(source,'1e1000000')))return false;
+    const finiteLog=value=>Number.isFinite(toNumber(log10(maxBN(1,value)),Infinity));
+    return sources.every(finiteLog) && finiteLog(WIS.Core.Amount.project(stockValue('mana')));
+  }
+
   function explorationManaGainFromSources(
     sources, currentMana = state.mana,
     tribulationExponent = minorTribulationExplorationManaExponent(),
@@ -2736,7 +2757,7 @@
   ) {
     if (!explorationEnabled()) return ZERO;
     const finalGain = mul(
-      finalManaGainFromSources(sources, currentMana, [], false, false),
+      finalManaGainFromSources(sources, currentMana, [], false, false, activeExploration&&boundedExplorationBottleneck(sources)),
       WIS.Core.Effects.product("exploration", "regionMultiplier", state)
     );
     const silverTadpoleScriptGain = applyGainExponent(
@@ -2766,9 +2787,9 @@
     return WIS.Core.Effects.value("spiritWorldAscension", state);
   }
 
-  function finalManaGainFromSources(sourceGains, currentMana = stockValue('mana'), additionalMultipliers = [], applyDecline = true, applyFourthStep = true) {
+  function finalManaGainFromSources(sourceGains, currentMana = stockValue('mana'), additionalMultipliers = [], applyDecline = true, applyFourthStep = true,boundedBottleneck=false) {
     const gain = calculateRegionGain(sourceGains, {
-      multipliers: [manaGainMultiplier(currentMana), ...additionalMultipliers],
+      multipliers: [manaGainMultiplier(currentMana,boundedBottleneck), ...additionalMultipliers],
       exponents: [add(
         WIS.Core.Effects.product("mana", "regionExponent", state),
         greatLuoManaExponentBonus()
@@ -3357,7 +3378,8 @@
     if (!state.immortalRealmAutomationEnabled || !hasAchievement("bodyIntegration") || !WIS.Core.Registries.isCultivationActive(state,"immortal")) return 0;
     if (qiRefiningChallengeActive()) {
       if (nextQiLayer(state.currentQiLayer) === null) {
-        if (runtime.isOfflineExecution()) throw qiLayerRepresentationError(state.currentQiLayer);
+        if (runtime.isOfflineExecution() && state.currentQiLayer !== Number.MAX_SAFE_INTEGER)
+          throw qiLayerRepresentationError(state.currentQiLayer);
         return 0;
       }
       const run = () => {
@@ -3419,6 +3441,8 @@
   function cultivationSelectionStatus(current,id) {
     if (!WIS.Meta.Achievements.has(current,"scale2")) return "locked";
     if (WIS.Core.Registries.isCultivationActive(current,id)) return "selected";
+    const path=current.meta.infinity?.daluoPath;
+    if(path && path!=="pending" && path!==id)return "challenge";
     const challenge = current.activeChallenge;
     if (challenge === "fiveMisfortunes" || (WIS.Core.Config.challenges[challenge]?.system &&
         WIS.Core.Config.challenges[challenge].system !== id)) return "challenge";
@@ -3440,6 +3464,8 @@
       if (!cultivation.paused.length) delete cultivation.paused;
     }
     current.cultivation = cultivation;
+    if(current.meta.infinity?.daluoPath==="pending")current.meta.infinity.daluoPath=id;
+    if(cultivation.additional?.length)WIS.Meta.Achievements.record(current,"dualCultivation");
     let granted=false;
     if(systemName==="仙道" && !resuming) { current.immortalSelectionCount+=1; granted=grantMahayanaReincarnationEffects(current); }
     WIS.Core.Effects.invalidate();
@@ -3638,7 +3664,7 @@
     while (qualifies(upper)) {
       lower = upper;
       if (upper === Number.MAX_SAFE_INTEGER)
-        return { layer: upper, status: "representation-limit" };
+        return { layer: upper, status: "ok" };
       upper = Math.min(Number.MAX_SAFE_INTEGER, currentLayer + 2 * (upper - currentLayer));
     }
     while (upper - lower > 1) {

@@ -148,8 +148,8 @@
       : list;
   }
 
-  WIS.Core.Effects.register("immortal", effects, { highestPowerEffects: [] });
-  WIS.Core.Effects.register("xiuzhen", state => WIS.Cultivation.Xiuzhen?.effects(state, { deferValues: true }) ?? [], { highestPowerEffects: [] });
+  WIS.Core.Effects.register("immortal", effects, { highestPowerEffects: [], excludedTargets: ["googolPenalty"] });
+  WIS.Core.Effects.register("xiuzhen", state => WIS.Cultivation.Xiuzhen?.effects(state, { deferValues: true }) ?? [], { highestPowerEffects: [], excludedTargets: ["googolPenalty"] });
 
   let passiveManaRollAccumulator = 0;
   let baLingChiRollAccumulator = 0;

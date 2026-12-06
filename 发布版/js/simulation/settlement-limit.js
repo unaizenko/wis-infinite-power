@@ -16,5 +16,5 @@
     if(!Number.isFinite(discardedClock)||!Number.isFinite(discardedGame))throw Error('舍弃时间累计溢出');
     return {keep,drop,discardedClock,discardedGame};
   }
-  WIS.Simulation.SettlementLimit=Object.freeze({planDiscard,waitingClock:0.1,candidateTimeoutMs:2000,recoveryBudgetMs:100});
+  WIS.Simulation.SettlementLimit=Object.freeze({planDiscard,maxForegroundParts:64,waitingClock:0.1,candidateTimeoutMs:2000,recoveryBudgetMs:100});
 }(window.WIS));

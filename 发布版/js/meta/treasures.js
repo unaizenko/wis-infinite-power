@@ -50,7 +50,7 @@
     balance(state,key) { return L.stock(state,key); },
     affineQuantity(state,key,factor=1,base=0){const A=WIS.Core.Amount;if(!A?.enabled())throw Object.assign(Error('Quantity treasure model disabled'),{code:'amount-model-disabled'});return A.add(base,A.scale(this.quantity(state,key),factor));},
     affineValue(state,key,factor=1,base=0){return WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.power(this.affineQuantity(state,key,factor,base),1):addBN(base,mul(this.count(state,key),factor));},
-    quantity(state,key){if(WIS.Meta.ClosedTreasures?.enabled(state))return WIS.Core.Amount.from(state.meta.treasures[key]||0);if(!this.isTreasure(key))throw Error('Unknown treasure');const A=WIS.Core.Amount,value=A.fromParts(0,L.stock(state,key));if(A.compare(value,A.integerPart(value))!==0)throw Error('Treasure inventory must be an integer');return value;},
+    quantity(state,key){if(WIS.Meta.ClosedTreasures?.enabled(state)&&!state.meta.treasureStockResidual?.[key]?.length)return WIS.Core.Amount.from(state.meta.treasures[key]||0);if(!this.isTreasure(key))throw Error('Unknown treasure');const A=WIS.Core.Amount,value=A.fromParts(0,L.stock(state,key));if(A.compare(value,A.integerPart(value))!==0)throw Error('Treasure inventory must be an integer');return value;},
     lastFailure() { return lastFailure; },
     add(state, key, amount = 1, { applyAwardMultiplier = true } = {}) {
       if(WIS.Meta.ClosedTreasures?.enabled(state))return WIS.Meta.ClosedTreasures.external(state,key,amount,applyAwardMultiplier?this.getTreasureAwardMultiplier(state,key):1,false);
@@ -235,7 +235,7 @@
     return stone * gift;
   }
   function unitGain(state, key) {
-    if(["dragonEssence","phoenixEssence","willImprint","skyCrystalImprint","moheImprint","lawImprint","emperorImprint","sacredBodyImprint","godBodyImprint","sourceStoneImprint"].includes(key))return WIS.Core.Penalties.cultivationGain(state,ONE);
+    if(["dragonEssence","phoenixEssence","willImprint","skyCrystalImprint","moheImprint","lawImprint","emperorImprint","sacredBodyImprint","godBodyImprint","sourceStoneImprint"].includes(key))return WIS.Core.Effects.memoFrozen('martial.treasureUnitGain',()=>WIS.Core.Penalties.cultivationGain(state,ONE),state);
     if (key === "originImprint") return WIS.Cultivation.Xiuzhen.originProgressGain(state);
     const r = rules[key];
     let multiplier = r.immortal ? WIS.Cultivation.ImmortalLogic.immortalTreasureChanceMultiplier()
@@ -246,7 +246,7 @@
     return WIS.Core.Penalties.cultivationGain(state,BN(multiplier).mul(r.coefficient).mul(requirementDivisor(state,key)));
   }
   function rememberQualifications(state) {
-    const q = state.meta.treasureQualifications ||= {};
+    const q = state.meta.treasureQualifications || (state.meta.treasureQualifications = {});
     if (state.fiveSpiritStonePurchased || (WIS.Core.Amount?.enabled()?WIS.Core.Amount.compare(held(state,'fiveSpiritStone'),0)>0:held(state,'fiveSpiritStone').gt(0))) q.fiveSpiritStone = true;
     if (state.fiveElementsTreasureUnlocked || (WIS.Core.Amount?.enabled()?WIS.Core.Amount.compare(held(state,'fiveElementsTreasure'),0)>0:held(state,'fiveElementsTreasure').gt(0))) q.fiveElementsTreasure = true;
     if (state.heavenlyTreasureLevel > (q.heavenlyTreasureLevel || 0)) q.heavenlyTreasureLevel = state.heavenlyTreasureLevel;
@@ -257,8 +257,8 @@
     if(WIS.Meta.ClosedTreasures?.enabled(state))return WIS.Meta.ClosedTreasures.ensure(state);
     const meta = state.meta;
     if(ensured.has(meta))return;
-    meta.treasureProgress ||= {};
-    meta.treasureProgressResidual ||= {};
+    if (!meta.treasureProgress) meta.treasureProgress = {};
+    if (!meta.treasureProgressResidual) meta.treasureProgressResidual = {};
     rememberQualifications(state);
     // Merge legacy progress/credit once. pendingInputs keep their original
     // gain, award, order and units and are processed by the existing dispatcher.
@@ -463,8 +463,8 @@
     }
     return reward;
   }
-  function applyInput(state, key, units, gain, fixedAward) {
-    if(WIS.Meta.ClosedTreasures?.enabled(state))return WIS.Meta.ClosedTreasures.advance(state,key,units,gain,fixedAward??T.getTreasureAwardMultiplier(state,key));
+  function applyInput(state, key, units, gain, fixedAward, capturePrivateWork) {
+    if(WIS.Meta.ClosedTreasures?.enabled(state))return WIS.Meta.ClosedTreasures.advance(state,key,units,gain,fixedAward??T.getTreasureAwardMultiplier(state,key),capturePrivateWork);
     ensure(state);
     const point=state.meta.treasureProgressFinite[key];
     // Saved finite demand is a cache, not rule authority. Rebase together with
@@ -589,8 +589,8 @@
         }
       }
       L.write(state,key,stock,true); L.write(state,key,p);
-      (state.meta.treasureProgressPending ||= {})[key]=pending;
-      (state.meta.treasureProgressStatus ||= {})[key]=precision;
+      (state.meta.treasureProgressPending || (state.meta.treasureProgressPending = {}))[key]=pending;
+      (state.meta.treasureProgressStatus || (state.meta.treasureProgressStatus = {}))[key]=precision;
       if(L.sign(rewards)>0) { WIS.Core.Effects?.invalidate?.(); rememberQualifications(state); }
       return L.value(rewards);
     });
@@ -601,12 +601,12 @@
     const point=state.meta.treasureProgressFinite?.[key];
     return credit ? BigInt(credit.n)!==0n : point ? B.gt(WIS.Core.FiniteProgress.value(point),0) : L.sign(L.progress(state,key))>0;
   }
-  function advanceFixed(state,key,units,input){return WIS.Core.Amount?.enabled()?WIS.Core.CertifiedRankMath.withWork(()=>advanceFixedInWork(state,key,units,input)):advanceFixedInWork(state,key,units,input);}
-  function advanceFixedInWork(state, key, units, input) {
+  function advanceFixed(state,key,units,input,capturePrivateWork){return WIS.Core.Amount?.enabled()?WIS.Core.CertifiedRankMath.withWork(()=>advanceFixedInWork(state,key,units,input,capturePrivateWork)):advanceFixedInWork(state,key,units,input,capturePrivateWork);}
+  function advanceFixedInWork(state, key, units, input, capturePrivateWork) {
     if (!input?.eligible) return ZERO;
     // The shared dispatcher must preserve the segment-start gain and award.
     const gain = BN(input.gain), award = BN(input.award);
-    return applyInput(state,key,units,gain,award);
+    return applyInput(state,key,units,gain,award,capturePrivateWork);
   }
   function advance(state, key, units, { available = true, prepareGain = null } = {}) {
     ensure(state);
@@ -667,18 +667,18 @@
       if(key==="skyCrystalImprint")sources.push("实际获得的心");
       if(key==="moheImprint")sources.push("风、云额外获得的气和体");
       if(key==="lawImprint")sources.push("实际获得气、体（转换与自动产出）");
-      if (key === "yuanCrystal") addSource("实际产生仙力", WIS.Cultivation.Xiuzhen.rates(state).xianForce.gt(0) ? 1 : 0);
-      if (key === "originImprint") addSource("涅力获取", WIS.Cultivation.Xiuzhen.rates(state).nieForce);
-      if (explorationKeys.includes(key)) addSource("有效探寻量", I.automaticExplorationAmountPerSecond());
-      if (["tianNiPearl", "baLingChi"].includes(key)) addSource("周天；成功吐纳另计", I.circulationManaPerSecond().gt(0) ? 1 : 0);
-      if (["fitnessMembershipCard", "superLollipop", "dragonEssence"].includes(key)) addSource("健身实际产生 J", S.fitnessJBonus().gt(0) ? 1 : 0);
+      if (key === "yuanCrystal") addSource("实际产生仙力", WIS.Core.Effects.memoFrozen("treasure.view.xiuzhen", () => WIS.Cultivation.Xiuzhen.rates(state),state).xianForce.gt(0) ? 1 : 0);
+      if (key === "originImprint") addSource("涅力获取", WIS.Core.Effects.memoFrozen("treasure.view.xiuzhen", () => WIS.Cultivation.Xiuzhen.rates(state),state).nieForce);
+      if (explorationKeys.includes(key)) addSource("有效探寻量", WIS.Core.Effects.memoFrozen("treasure.view.exploration", () => I.automaticExplorationAmountPerSecond(),state));
+      if (["tianNiPearl", "baLingChi"].includes(key)) addSource("周天；成功吐纳另计", WIS.Core.Effects.memoFrozen("treasure.view.circulation", () => I.circulationManaPerSecond(),state).gt(0) ? 1 : 0);
+      if (["fitnessMembershipCard", "superLollipop", "dragonEssence"].includes(key)) addSource("健身实际产生 J", WIS.Core.Effects.memoFrozen("treasure.view.fitness", () => S.fitnessJBonus(),state).gt(0) ? 1 : 0);
       if (key === "phoenixEssence") {
         sources.push("成功锻炼");
         addSource("集中实际产生战力", S.focusPowerPerSecond().gt(0) ? 1 : 0);
       }
       if (key === "skyCrystal") addSource("打岩实际产生战力", S.rockPowerPerSecond().gt(0) ? 1 : 0);
       if (key === "fiveSpiritStone") addSource("极意实际产生战力", S.ultimateIntentPowerSource().gt(0) ? 1 : 0);
-      if (["immortalCrystal", "fiveElementsTreasure"].includes(key)) addSource("实际产生仙灵力", I.immortalPowerPerSecond().gt(0) ? 1 : 0);
+      if (["immortalCrystal", "fiveElementsTreasure"].includes(key)) addSource("实际产生仙灵力", WIS.Core.Effects.memoFrozen("treasure.view.immortalPower", () => I.immortalPowerPerSecond(),state).gt(0) ? 1 : 0);
       if (["cosmicFiber", "cosmicWill"].includes(key)) addSource("当前量级有效时间", 1);
     }
     const progress = L.value(L.progress(state,key));
@@ -764,14 +764,18 @@
       rows.push(...WIS.Cultivation.ExplorationProgress.boundaries(state,once('exploration',()=>I.automaticExplorationAmountPerSecond())));
     return rows;
   }
+  // These are live closed-purse inputs. Retrying the affected purse owns
+  // their original gain and award; legacy whole-game recovery cannot pay them.
+  const liveFundingQueue=(state,key)=>WIS.Meta.ClosedTreasures?.enabled(state)&&state.meta.treasureProgressStatus?.[key]?.code==='closed-funding-capacity';
   function needsRecovery(state){
-    for(const list of Object.values(state.meta.treasureProgressPending||{})){
+    for(const [key,list] of Object.entries(state.meta.treasureProgressPending||{})){
+      if(liveFundingQueue(state,key))continue;
       if(list.length>=32)return true;
       for(const entry of list)if(entry.unitChunks||(entry.units||[]).length>=64||
         (entry.units||[]).some(w=>String(w).length>8192))return true;
     }
     for(const [key,list] of Object.entries(state.meta.treasureProgressPending||{}))
-      if(list.length&&state.meta.treasureProgressStatus?.[key]?.state==='blocked')return true;
+      if(list.length&&!liveFundingQueue(state,key)&&state.meta.treasureProgressStatus?.[key]?.state==='blocked')return true;
     return false;
   }
   function createRecovery(state){
@@ -779,7 +783,7 @@
     // Only treasure maps are writable. All nested entries remain immutable;
     // one final root swap commits the complete job, or discards it on failure.
     L.transaction(work,()=>{});
-    const keys=Object.keys(originalMeta.treasureProgressPending||{}).filter(k=>originalMeta.treasureProgressPending[k].length);
+    const keys=Object.keys(originalMeta.treasureProgressPending||{}).filter(k=>originalMeta.treasureProgressPending[k].length&&!liveFundingQueue(state,k));
     const stats={active:true,phase:'compact',processed:0,total:keys.reduce((n,k)=>n+originalMeta.treasureProgressPending[k].length,0),
       blocks:0,remainingBlocks:0,slices:0,maxSliceMs:0,maxOperationMs:0,compressionMs:0,settlementMs:0,stocks:{}};
     let finished=false,cancelled=false;

@@ -25,7 +25,7 @@
   // Martial raw sources depend on current balances and purchased levels only;
   // they never read highestPower or a collection-specific context.
   WIS.Core.Sources.register("martial",sources,{highestPowerIndependent:true,descriptorContextIndependent:true});
-  WIS.Core.Effects.register("martial",effects,{highestPowerEffects:[]});
+  WIS.Core.Effects.register("martial",effects,{highestPowerEffects:[],excludedTargets:["googolPenalty"]});
   function install(state,martial,{reward=false,credit=null}={}) {
     WIS.Core.Runtime.assertMutable();
     const rewardMeta=M.grandHarmonyMeta(state,martial,(reward && M.prepareGainRewards(state,martial,credit)) || state.meta);

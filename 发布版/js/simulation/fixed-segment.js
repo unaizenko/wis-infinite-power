@@ -11,7 +11,7 @@
     WIS.Simulation.Profiler?.record(name,elapsed);
     if(!profiling)return;
     if(!costRows[name]&&Object.keys(costRows).length>=64)return;
-    const row=costRows[name] ||= {calls:0,totalMs:0,maxMs:0};
+    const row=costRows[name] || (costRows[name] = {calls:0,totalMs:0,maxMs:0});
     row.calls++;row.totalMs+=elapsed;row.maxMs=Math.max(row.maxMs,elapsed);
   }
   const diagnostics=Object.freeze({
@@ -65,7 +65,7 @@
     const scope=scopes?E.createFrozenScope(snapshot):null;if(scope)scopes.push(scope);
     const read=scope?callback=>R.withState(snapshot,()=>scope.run(callback)):callback=>callback();
     const snapshotRead=scope?read:callback=>R.withState(snapshot,()=>E.withFrozenState(snapshot,callback));
-    const sources=yield ()=>read(()=>{options.onPhase?.('rates');return options.sourceProfile||WIS.Simulation.FixedSources.query(snapshot);}),groups=[];
+    const sources=yield ()=>read(()=>{options.onPhase?.('rates');return options.sourceProfile||WIS.Simulation.FixedSources.query(snapshot,{includeFrozenMartialRates:options.frozenOffline===true,scaleSample:options.scaleSample});}),groups=[];
     const plan=yield ()=>read(()=>{options.onPhase?.('gains');return WIS.Simulation.FixedSources.calculate(snapshot,sources.rates,seconds,sources.processes,sources.caps,sources.quantities);});
     yield ()=>snapshotRead(()=>{const previous=collecting;collecting=groups;try{if(!options.offline)options.runAchievementAutomations?.();}finally{collecting=previous;}});
     const cultivation=yield ()=>read(()=>{
@@ -92,14 +92,29 @@
     const bigNumbersState=bigNumbersUnlocked&&options.foregroundSource?options.foregroundSource():snapshot;
     const bigOptions=yield ()=>bigNumberOptions(bigNumbersState,sources,options);
     const createMathWork=()=>options.frozenOffline?WIS.Meta.BigNumbers.prepareFrozenWork(snapshot,seconds,WIS.Meta.BigNumbers.captureFrozen(snapshot),{isCurrent:()=>true}):bigNumbersUnlocked?WIS.Meta.BigNumbers.prepareWork(bigNumbersState,seconds,bigOptions,{isCurrent:()=>true}):null;
-    const finish=bigNumbers=>{
-    const changShengGain = WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,{state:snapshot,frozen:options.frozenOffline===true});
-    const martialPassiveGains=WIS.Cultivation.Martial.passiveGains(sources.martialPassive,seconds,{state:snapshot,frozen:options.frozenOffline===true});
+    function* finishStages(bigNumbers){
+    const gainOptions={state:snapshot,frozen:options.frozenOffline===true};
+    // This candidate owns one Chang Sheng award until its price completes or it is cancelled.
+    if(scopes && !gainOptions.frozen){
+      gainOptions.penaltyStrengthGroup={};
+      if(sources.changSheng?.kinds)gainOptions.changShengProgress={};
+    }
+    const changShengGain=yield ()=>WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,gainOptions);
+    const martialPassiveGains=yield* WIS.Cultivation.MartialAmount.passiveGainStages(sources.martialPassive,seconds,gainOptions);
     const sourceMs=clock()-started;statistics.sourceMs+=sourceMs;recordCost("sourcePreparation",sourceMs);
     return { snapshot, seconds, sources, groups, plan, cultivation, bigNumbers, changShengGain, martialPassiveGains, options, started,
       frozenStart:options.frozenOffline ? {activeChallenge:snapshot.activeChallenge,
         activeChallengeElapsedSeconds:snapshot.activeChallengeElapsedSeconds,discardedElapsedSeconds:snapshot.meta.challenges.discardedElapsedSeconds||0,power:snapshot.activeChallenge==='infinityFast'&&WIS.Core.Amount?.enabled()
           ? WIS.Core.Resources.readExact('core.power',snapshot) : B.BN(snapshot.power)} : null };
+    }
+    // Each quantity finish work owns one candidate and one duration. Its generator
+    // retains completed income stages when a deeper proof exhausts the slice.
+    const finish=bigNumbers=>{
+      if(scopes)return WIS.Core.CertifiedRankMath.task('quantity-source-finish',()=>finishStages(bigNumbers));
+      const stages=finishStages(bigNumbers);
+      let step=stages.next();
+      while(!step.done)step=stages.next(step.value());
+      return step.value;
     };
     if(scopes||options.deferRankMath===true)return {finish,createMathWork};
     const bigNumbers=yield ()=>options.frozenOffline?WIS.Meta.BigNumbers.prepareFrozen(snapshot,seconds,WIS.Meta.BigNumbers.captureFrozen(snapshot)):bigNumbersUnlocked?R.withState(bigNumbersState,()=>E.withFrozenState(bigNumbersState,()=>WIS.Meta.BigNumbers.prepare(bigNumbersState,seconds,bigOptions))):null;
@@ -111,12 +126,12 @@
     const cancel=()=>{closed=true;work?.cancel();sourceWork?.cancel();finishWork?.cancel();release();preparation=null;value=null;};
     return {advance(deadline=Infinity){if(closed)throw Error('preparation work closed');try{
       if(!preparation){
-        if(whole){sourceWork ||= math.createWork(()=>math.task('quantity-source-preparation',()=>prepareProfileStages(state,seconds,options,scopes)));const next=sourceWork.advance({deadline,minimumOperations:1,maximumOperations:65536});if(!next.done)return next;preparation=sourceWork.result();release();}
+        if(whole){if (!sourceWork) sourceWork = math.createWork(()=>math.task('quantity-source-preparation',()=>prepareProfileStages(state,seconds,options,scopes)));const next=sourceWork.advance({deadline,minimumOperations:1,maximumOperations:65536});if(!next.done)return next;preparation=sourceWork.result();release();}
         else preparation=WIS.Simulation.FixedSegment.prepare(state,seconds,{...options,deferRankMath:true});
         return {done:false};
       }
-      if(!work){work=preparation.createMathWork();if(!work){if(whole){finishWork ||= math.createWork(()=>preparation.finish(null));const next=finishWork.advance({deadline,maximumOperations:256});if(next.done)value=finishWork.result();return next;}value=preparation.finish(null);return {done:true};}}
-      const next=work.advance({deadline,maximumOperations:256});if(next.done){if(whole){finishWork ||= math.createWork(()=>preparation.finish(work.result()));const finished=finishWork.advance({deadline,maximumOperations:256});if(finished.done)value=finishWork.result();return finished;}value=preparation.finish(work.result());}return next;
+      if(!work){work=preparation.createMathWork();if(!work){if(whole){if (!finishWork) finishWork = math.createWork(()=>preparation.finish(null));const next=finishWork.advance({deadline,maximumOperations:256});if(next.done)value=finishWork.result();return next;}value=preparation.finish(null);return {done:true};}}
+      const next=work.advance({deadline,maximumOperations:256});if(next.done){if(whole){if (!finishWork) finishWork = math.createWork(()=>preparation.finish(work.result()));const finished=finishWork.advance({deadline,maximumOperations:256});if(finished.done)value=finishWork.result();return finished;}value=preparation.finish(work.result());}return next;
     }catch(error){cancel();throw error;}},result:()=>value,cancel};
   }
 
@@ -214,9 +229,8 @@
     }
     return count;
   }
-  // A private online reward may suspend only mathematical work. Create its
-  // COW trial once. Suspension resets private writes before reusing the trial;
-  // only a completed result replaces parent roots.
+  // Each closed reward owns one ledger cursor and one private draft. A suspended
+  // arithmetic operation resumes against those same funds and queue position.
   function createFixedRewardWork(state,key,units,input) {
     const C=WIS.Core.CertifiedRankMath,A=WIS.Core.Amount,T=WIS.Meta.TreasureProgress,keys=['core','powerSystem','cultivation','meta'],roots=keys.map(k=>state[k]);
     const copy=value=>{const n=B.BN(value);return B.Decimal.fromComponents_noNormalize(n.sign,n.layer,n.mag);};
@@ -224,14 +238,72 @@
     const randomUnsupported=Object.assign(Error('Reward requires its formal state RNG'),{code:'fixed-reward-rng-unsupported'}),rejectRandom=()=>{throw randomUnsupported;};
     let installed=false;
     const draft=S.createDraft(state,{replayable:true}),trial=draft.state;
+    let fundingWork=null;
+    function advanceReward(){
+      if(!fundingWork){
+        const gained=T.advanceFixed(trial,key,amount,quote,cursor=>{fundingWork=cursor;});
+        if(!fundingWork)return gained;
+      }
+      return fundingWork.advance();
+    }
     const work=C.createWork(function prepareFixedReward(){
-      try{const gained=R.withState(trial,()=>R.withRandomSource(rejectRandom,()=>E.withIsolatedState(trial,()=>T.advanceFixed(trial,key,amount,quote))));
+      try{
+        const gained=R.withState(trial,()=>R.withRandomSource(rejectRandom,()=>E.withIsolatedState(trial,advanceReward)));
+        fundingWork=null;
         return {next:draft.finish(),gained};
-      }catch(error){draft.reset();throw error;}
+      }catch(error){
+        // A suspension outside a yielded operation unwound its generator.
+        // Replay that case (and legacy rewards) from a clean private trial.
+        if(!C.isSuspension(error)||!fundingWork?.atOperation){fundingWork=null;draft.reset();}
+        throw error;
+      }
     },{isCurrent:()=>!installed&&R.getState()===state&&keys.every((k,i)=>state[k]===roots[i])});
     return {advance:deadline=>work.advance({deadline,minimumOperations:1,maximumOperations:65536}),
       install(){const result=work.result();if(!result)throw Error('Reward work incomplete');for(const key of keys)if(result.next[key]!==state[key])state[key]=result.next[key];installed=true;return result.gained;},
-      needsFormalRandom:error=>error===randomUnsupported,runFormal:()=>T.advanceFixed(state,key,amount,quote),cancel:()=>work.cancel()};
+      needsFormalRandom:error=>error===randomUnsupported,runFormal:()=>T.advanceFixed(state,key,amount,quote),cancel(){fundingWork=null;work.cancel();}};
+  }
+  // A positive core credit just verified this tier, or retried the blocked
+  // head of a full purse. The later zero-input scan can use that result only
+  // inside the same fixed unit while its complete inputs still agree.
+  function coreImprintReceipt(state,key) {
+    const A=WIS.Core.Amount;
+    const meta=state.meta,record=meta.treasureBatch?.[key];
+    if(!record||record.kind!=='wis-closed-batch'||record.version!==1)return null;
+    const status=meta.treasureProgressStatus?.[key];
+    const blocked=status?.code==='closed-funding-capacity';
+    const pending=meta.treasureProgressPending?.[key];
+    const rule=WIS.Meta.TreasureRules[key];
+    const checkQueue=blocked&&WIS.Meta.ClosedTreasures.checkedBlockedQueue(record.funding);
+    if(blocked&&(!checkQueue||record.fundingTail?.length!==4094||rule.immortal))return null;
+    const message=status?.message;
+    function samePosting(meta) {
+      const status=meta.treasureProgressStatus?.[key],queue=meta.treasureProgressPending?.[key];
+      const absent=table=>!table||!Object.prototype.hasOwnProperty.call(table,key);
+      const expected=blocked
+        ? status?.state==='blocked'&&status.code==='closed-funding-capacity'&&status.message===message&&Object.keys(status).length===3&&
+          queue===pending&&WIS.Meta.TreasureRules[key]===rule
+        : status?.state==='limited'&&status.code==='closed-form-batch'&&status.discardedCoordinate==='0'&&
+          status.discardedCount===0&&status.unabsorbedSignificant===0&&Object.keys(status).length===5&&Array.isArray(queue)&&queue.length===0;
+      return expected&&meta.closedBatchModel===2&&!Object.prototype.hasOwnProperty.call(meta.treasureBatch[key],'sourcePrefix')&&
+        absent(meta.treasureCredits)&&absent(meta.treasureProgressFinite)&&absent(meta.treasureProgressResidualTail)&&
+        !meta.treasureStockResidual?.[key]?.length&&meta.treasureProgressResidual?.[key]?.sign===0;
+    }
+    if(!samePosting(meta))return null;
+    const context=JSON.stringify(record.context),tail=record.fundingTail;
+    // Only this owned representation is proven identical on the next cold read.
+    // Legacy/mixed words must still pass through their normal normalization.
+    if(tail!==undefined&&(!WIS.Core.AmountProducts.isOwnedFundingWords(tail)||tail.length+2>4096||record.acc.sign<0))return null;
+    const fields=m=>{const r=m.treasureBatch[key];return [m.treasures[key],m.treasureProgress[key],r.n0,r.funding,r.acc];};
+    const captured=fields(meta),components=captured.map(n=>[n.sign,n.layer,n.mag]);
+    return reward=>{
+      const current=state.meta,r=current.treasureBatch?.[key];
+      if(!r||!samePosting(current)||r.kind!=='wis-closed-batch'||r.version!==1||
+          Object.keys(r).length!==(tail?7:6)||JSON.stringify(r.context)!==context||
+          !B.eq(reward.award,r.context.award)||!B.isFiniteBN(reward.gain)||B.lt(reward.gain,0)||
+          A.compare(reward.quantityUnits??reward.units,0)!==0)return false;
+      if(!fields(current).every((n,i)=>n===captured[i]&&n.sign===components[i][0]&&n.layer===components[i][1]&&n.mag===components[i][2]))return false;
+      return r.fundingTail===tail&&(!blocked||checkQueue(pending));
+    };
   }
   function* commitParts(state, unit, options = {}) {
     const {seconds,sources,plan,cultivation}=unit,credit=options.privateResources||((callback)=>callback());
@@ -245,9 +317,12 @@
       try{for(;;){const next=work.advance(options.rewardDeadline());if(next.done)break;yield;}return credit(()=>work.install());}
       finally{work.cancel();}
     }
+    const coreReceipts=new Map();
+    const onCoreImprint=options.projection&&!unit.options.offline&&!unit.options.skipTreasureRolls&&WIS.Meta.ClosedTreasures?.enabled(state)?
+      key=>coreReceipts.set(key,coreImprintReceipt(state,key)):undefined;
     unit.options.onPhase?.("continuous-commit");
     if(WIS.Core.Amount?.enabled()&&typeof power?.commitAutomaticGainsParts==='function'){
-      const parts=power.commitAutomaticGainsParts(state,{joules:plan.gains.joules,power:plan.gains.power,quantities:plan.quantities,rates:{joulesPerSecond:sources.rates.joules,powerPerSecond:sources.rates.power}},{writeRates:!options.projection,powerPeak:options.powerPeak});
+      const parts=power.commitAutomaticGainsParts(state,{joules:plan.gains.joules,power:plan.gains.power,quantities:plan.quantities,rates:{joulesPerSecond:sources.rates.joules,powerPerSecond:sources.rates.power}},{writeRates:!options.projection,powerPeak:options.powerPeak,onCoreImprint});
       let next=parts.next();while(!next.done){const value=yield* commitNumeric(next.value);yield;next=parts.next(value);}
     }else{credit(()=>power?.commitAutomaticGains?.(state,{joules:plan.gains.joules,power:plan.gains.power,quantities:plan.quantities,rates:{joulesPerSecond:sources.rates.joules,powerPerSecond:sources.rates.power}},{writeRates:!options.projection,powerPeak:options.powerPeak}));if(WIS.Core.Amount?.enabled())yield;}
     if(WIS.Core.Amount?.enabled()&&typeof immortal?.commitAutomaticGainParts==='function'){
@@ -264,7 +339,7 @@
     unit.options.onPhase?.("progress-settlement");
     let gainedPearls=B.ZERO;
     if(!unit.options.skipTreasureRolls) {
-      for(const reward of sources.rewards) if(reward.eligible&&(B.gt(reward.key==="originImprint" ? plan.gains.nieForce||0 : reward.units,0)||WIS.Meta.TreasureProgress.hasUnsettled(state,reward.key))) {
+      for(const reward of sources.rewards) if(reward.eligible&&(B.gt(reward.key==="originImprint" ? plan.gains.nieForce||0 : reward.units,0)||!coreReceipts.get(reward.key)?.(reward)&&WIS.Meta.TreasureProgress.hasUnsettled(state,reward.key))) {
         const began=clock();
         const A=WIS.Core.Amount,whole=A?.enabled();
         const progress=unit.options.frozenOffline ? undefined : reward.key==="originImprint" ? whole?A.scale(plan.quantities.nieForce,reward.gain):B.mul(plan.gains.nieForce||0,reward.gain) : undefined;

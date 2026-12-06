@@ -5,16 +5,16 @@
   let controller=null,store=null,view=null,active=false,starting=true,busy=0,held=false,timer=null,clockBusy=false,closed=false,mirrorError=null;
   let manual=null,releaseLock=null,watchdog=null,inflight=0,resumeAfterFailedClose=false;
   const failures=new Set(),subscribers=new Set(),slotPrefix='main-';
-  let firstOnlineNotified=false;
+  let firstOnlineNotified=false,lastHeartbeatAt=null;
   let previewKey=null,previewOwner=null;
-  let displayKey=null,displayOwner=null;
+  let displayKey=null,displayOwner=null,decodeConfirmed=null;
   let boundaryTimer=null,boundaryGeneration=0,wakePaused=false,nativeInactive=false,lifecycleGeneration=0;
   const pendingLifecycle=[];
   const isAway=()=>nativeInactive||document.hidden;
   function cancelBoundary(){boundaryGeneration++;if(boundaryTimer!==null)window.clearTimeout(boundaryTimer);boundaryTimer=null;}
   function scheduleBoundary(){
    cancelBoundary();
-   if(!controller||!active||starting||closed||held||busy||inflight||clockBusy||wakePaused||nativeInactive||document.hidden||controller.error()||displayKey===null)return;
+   if(!controller||!active||starting||closed||held||busy||inflight||clockBusy||controller.heartbeatPending()||wakePaused||nativeInactive||document.hidden||controller.error()||displayKey===null)return;
    const v=view,t=v?.loop,status=v?.status,settlement=v?.settlement,ledger=v?.snapshot.domain.core.runtime.timeLedger;
    if(!t||!status||!settlement||v.reservation||v.pendingAction||v.frozen||v.importHeld||settlement.stopped||settlement.pendingDiscard||ledger?.pendingDiscard)return;
    if(status.clockSuspended||status.treasureRecovery?.active||status.worker?.running||status.phase==='running'||status.phase==='paused'||status.pendingGameSeconds>1e-10)return;
@@ -23,15 +23,18 @@
    if(!Number.isFinite(t.lastTickAt)||!Number.isFinite(missing)||!(available>1e-10&&missing>1e-10))return;
    // Schedule the missing game time using the confirmed foreground multiplier.
    const due=t.lastTickAt+Math.ceil((missing-1e-10)*1000/(v.devSpeed||1)),generation=boundaryGeneration,owner=displayOwner;
-   boundaryTimer=window.setTimeout(()=>{if(generation!==boundaryGeneration||owner!==displayOwner||v!==view)return;boundaryTimer=null;void tick();},Math.max(1,due-Date.now()));
+   boundaryTimer=window.setTimeout(()=>{if(generation!==boundaryGeneration||owner!==displayOwner||v!==view)return;boundaryTimer=null;void tick(true);},Math.max(1,due-Date.now()));
   }
   function error(e){cancelBoundary();for(const fail of failures)fail(e);W.Core.Save.noteFailure(e,'进度尚未确认保存，请保留页面并重试。');notice?.(e.message||String(e));}
   function changed(frame,packed){
-   const engine=(packed?P().decodeValue(packed):P().decode(frame.payload)).engine;view=engine;
    // Synchronous level-control presentation has explicit value dependencies.
    // Its lifecycle is the durable slot/epoch, not every rate/preview revision.
    const nextDisplayKey=typeof frame.slot==='string'&&Number.isSafeInteger(frame.epoch)?JSON.stringify([frame.slot,frame.epoch]):null;
-   if(nextDisplayKey===null||nextDisplayKey!==displayKey){displayKey=nextDisplayKey;displayOwner={};}
+   const changedOwner=nextDisplayKey===null||nextDisplayKey!==displayKey;
+   const decoder=packed&&nextDisplayKey!==null&&((!changedOwner&&decodeConfirmed)||P().createConfirmedDecoder?.());
+   const engine=(packed?(decoder||P().decodeValue)(packed):P().decode(frame.payload)).engine;
+   if(changedOwner){lastHeartbeatAt=null;displayKey=nextDisplayKey;displayOwner={};}
+   decodeConfirmed=decoder;view=engine;
    // Snapshot allocation is not a new preview lifecycle. Owner epochs and discrete
    // commits are; old checkpoints without a version conservatively retire work.
    const s=engine.snapshot.domain,key=typeof engine.presentationVersion==='string'?JSON.stringify([frame.slot,frame.epoch,engine.presentationVersion,s.powerSystem.active,s.cultivation.active,s.cultivation.additional,s.activeChallenge]):null;
@@ -43,7 +46,7 @@
   }
   async function command(body){
    if(!controller||closed)throw Error('会话尚未就绪');
-   cancelBoundary();inflight++;try{return await controller.command(body);}catch(e){error(e);throw e;}finally{inflight--;scheduleBoundary();}
+   cancelBoundary();lastHeartbeatAt=null;inflight++;try{return await controller.command(body);}catch(e){error(e);throw e;}finally{inflight--;scheduleBoundary();}
   }
   // Keep observed lifecycle boundaries until the journal and checkpoint confirm
   // them. Several notifications or saves can await the same command receipt.
@@ -87,11 +90,11 @@
   async function perform(body){
    if(!active||held||controller.error())throw Error('当前会话暂不能执行操作，请先重试保存');
    if(busy)return false;
-   cancelBoundary();busy++;const metadata=manual;
+   cancelBoundary();lastHeartbeatAt=null;busy++;const metadata=manual;
    try{
     const request={...body,...(metadata?{manual:metadata}:{})};
     for(let tries=0;tries<3;tries++){
-     try{const receipt=await controller.command(request);return receipt.status==='done'?receipt.value===undefined?true:receipt.value:false;}
+     try{const receipt=await controller.command({...request,at:Date.now()});return receipt.status==='done'?receipt.value===undefined?true:receipt.value:false;}
      catch(e){if(!e.message.startsWith('SESSION_CONFIRM:'))throw e;const text=e.message.slice(16);if(!window.confirm(text))return false;request.confirmation=text;}
     }
     throw Error('操作条件已变化，请重新操作');
@@ -128,8 +131,7 @@
     factory(){
      const bundle=W.Simulation.SessionWorkerBundle;
      if(!bundle||bundle.build!==W.Core.Build.buildId)throw Error('会话线程版本不一致');
-     const url=URL.createObjectURL(new Blob([bundle.source],{type:'text/javascript'}));
-     try{return new Worker(url);}finally{URL.revokeObjectURL(url);}
+     return W.Simulation.WorkerClient.spawnBlob(new Blob([bundle.source],{type:'text/javascript'}));
     }
    });
    await controller.ready();
@@ -137,18 +139,18 @@
   async function hasCheckpoint(){
    if(!supportsStorage())return false;
    await connect();
-   return !!controller.record().active;
+   return !!controller.activeSlot();
   }
   async function start(state,recovery){
    await connect();
-   const record=controller.record(),slot=record.active||slotPrefix+'0';
-   await controller.start(slot,record.active?undefined:initial(state,recovery));
-   if(record.active){
+   const activeSlot=controller.activeSlot(),slot=activeSlot||slotPrefix+'0';
+   await controller.start(slot,activeSlot?undefined:initial(state,recovery));
+   if(activeSlot){
     if(view.importHeld)await command({type:'importRelease',at:Date.now(),reason:'reload'});
     await command({type:'return',at:Date.now(),newPage:true});
    }
    starting=false;timer=window.setInterval(tick,100);scheduleBoundary();
-   watchdog=window.setInterval(()=>{if(!closed&&!controller.error()&&(inflight||busy))controller.query();},1000);
+   watchdog=window.setInterval(()=>{if(!closed&&!controller.error()&&(inflight||busy||controller.heartbeatInFlight()))controller.query();},1000);
    document.addEventListener('visibilitychange',()=>{
     if(closed||held||!active)return;
     if(document.hidden)void save({closing:true}).catch(()=>{});
@@ -156,11 +158,23 @@
    });
    return view;
   }
-  async function tick(){
+  async function tick(fromBoundary=false){
    cancelBoundary();
    if(!active||held||closed||wakePaused||nativeInactive||view?.frozen||document.hidden||clockBusy||controller.error())return;
-   clockBusy=true;
-   try{await command({type:'clock',at:Date.now()});}catch{}finally{clockBusy=false;scheduleBoundary();}
+   // A short-prefix wake is itself a real clock. Anchor the fallback pulse
+   // to that observation instead of immediately admitting a second journal input.
+   if(fromBoundary){window.clearInterval(timer);timer=window.setInterval(tick,100);}
+   // A timestamp covers the whole interval since the preceding input. Poll
+   // lightly between durable observations; any intervening command captures
+   // its own wall time, including a speed change or departure.
+   const at=Date.now(),debt=view?.loop?.onlineAccumulator||0;
+   const windowMs=busy?2000:Math.min(2000,Math.max(200,debt*(view?.devSpeed||1)*1000));
+   const admissionMs=busy?500:Math.min(500,Math.max(100,debt*(view?.devSpeed||1)*1000));
+   if(!fromBoundary&&lastHeartbeatAt!==null&&at>=lastHeartbeatAt&&at-lastHeartbeatAt<admissionMs){
+    scheduleBoundary();return;
+   }
+   lastHeartbeatAt=fromBoundary?null:at;clockBusy=true;
+   try{await controller.heartbeat(at,windowMs);}catch(e){lastHeartbeatAt=null;error(e);}finally{clockBusy=false;scheduleBoundary();}
   }
   async function watchSave(operation){
    if(!controller||closed)throw Error('会话尚未就绪');
@@ -240,22 +254,22 @@
    if(pendingLifecycle.length){await flushLifecycle();return;}
    if(resumeAfterFailedClose&&!isAway()){await resumeForeground();resumeAfterFailedClose=false;}
   }
-  function recoveryCommand(method,args=[]){return command({type:'recovery',method,args});}
+  function recoveryCommand(method,args=[]){return command({type:'recovery',method,args,at:Date.now()});}
   return Object.freeze({
    displayOwner:()=>displayOwner,
-   hasCheckpoint,isAway,
+   hasCheckpoint,checkpointTheme:()=>store?.activeTheme(),isAway,
    start,active:()=>active,readonly,dispatch,
    nativeActive(value){nativeInactive=!value;if(starting||!active||held||closed)return;void (value?resumeForeground():save({closing:true})).catch(error);},facade:(group,original)=>W.Simulation.SessionActions.facade(group,original,dispatch),
    withManual(meta,fn){const old=manual;manual=meta;try{return fn();}finally{manual=old;}},
    busy:()=>busy>0||held,view:()=>view,save,exportSave,exportConfirmedSave,beginImport,rollbackImport,importPrepared,
    setDevSpeed:value=>command({type:'devSpeed',value,at:Date.now()}),
    resumeAfterExitFailure:()=>view?.frozen&&wakePaused?resumeForeground():Promise.resolve(),
-   preference:(key,value)=>command({type:'preference',key,value}).then(()=>value),
+   preference:(key,value)=>command({type:'preference',key,value,at:Date.now()}).then(receipt=>receipt.status==='done'?value:false),
    rebirth:options=>dispatch({type:'rebirth',options}),cancel,
    recovery:recoveryCommand,status:()=>view?.status||{phase:'idle',locked:false},
    subscribe(fn){subscribers.add(fn);return ()=>subscribers.delete(fn);},
    retry,
-   close(){closed=true;lifecycleGeneration++;cancelBoundary();window.clearInterval(timer);window.clearInterval(watchdog);controller?.close();store?.close();releaseLock?.();}
+   close(){closed=true;decodeConfirmed=null;lifecycleGeneration++;cancelBoundary();window.clearInterval(timer);window.clearInterval(watchdog);controller?.close();store?.close();releaseLock?.();}
   });
  }
  W.Simulation.SessionClient=Object.freeze({create});

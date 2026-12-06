@@ -20,8 +20,18 @@
  const host={now:()=>now,setNow:v=>{now=v;},changed(){dirty=true;if(engine&&!running&&!proposal){queue.push(()=>{dirty=true;});kick();}},yield(){return new Promise(resolve=>self.setTimeout(resolve,0));},allowed:kind=>!holds[kind],completed(id,status,value){if(receipts[id])receipts[id]={...receipts[id],status,value,...(status==='failed'?{message:String(value)}:{}),completedAt:revision+1};dirty=true;}};
  function publish(){const completed=Object.keys(receipts).filter(id=>receipts[id].status!=='pending').sort((a,b)=>(receipts[a].completedAt||0)-(receipts[b].completedAt||0)||Number(a)-Number(b));for(const id of completed.slice(0,Math.max(0,completed.length-32)))delete receipts[id];const snapshot=engine.checkpoint();let saveBlob;const text=snapshot.saveText;
 if(text!==null&&(!saveRef||text!==lastSaveText)){saveRef=stamp.epoch+':'+(revision+1);lastSaveText=text;saveBlob={id:saveRef,text};}
-snapshot.saveText=null;snapshot.saveRef=saveRef;let payload=P.encode({engine:snapshot,receipts,high}),encoding='full';
-if(incremental){proposalValue=JSON.parse(payload);if(acknowledged){const delta=JSON.stringify(self.SessionDelta.compactDiff(acknowledged,proposalValue));if(delta.length<payload.length*.75){payload=delta;encoding='delta';}}}
+snapshot.saveText=null;snapshot.saveRef=saveRef;
+const frame={engine:snapshot,receipts,high};
+let payload,encoding='full';
+if(incremental){
+ const encoded=P.encodeCheckpoint(frame,!!acknowledged);
+ proposalValue=encoded.packed;
+ if(acknowledged){
+  const delta=JSON.stringify(self.SessionDelta.compactDiff(acknowledged,proposalValue));
+  if(delta.length<encoded.minimumLength*.75||delta.length<encoded.text.length*.75){payload=delta;encoding='delta';}
+ }
+ if(encoding==='full')payload=encoded.text;
+}else payload=P.encode(frame);
 proposal={type:'checkpoint',revision:revision+1,payload,...(incremental?{encoding,baseRevision:revision}:{}),receipts:JSON.parse(JSON.stringify(receipts)),...(saveBlob?{saveBlob}:{})};emit(proposal);}
  function processInput(m){
   const sig=JSON.stringify(m.body),old=receipts[m.seq];

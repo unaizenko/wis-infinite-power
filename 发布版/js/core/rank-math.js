@@ -73,6 +73,76 @@
     return { numerator: String(value.n), denominator: String(value.d) };
   });
   const relativePower = (base, from, to) => guarded(() => view(power(parseBase(base), denseInteger(R.difference(to, from)))));
+  const withAnchors = (constants, local) => B.mul(WIS.Core.StableProductQuotient.evaluate(...constants), local);
+  function projectTowerPowers(groups, constants) {
+    let atom, coefficient = { n: 1n, d: 1n };
+    const residual = new Map();
+    for (const [key, { base, delta }] of groups) {
+      const rest = [];
+      for (const word of delta) {
+        const negative = word.startsWith("-"), unsigned = negative ? word.slice(1) : word;
+        // Exact ee integer powers of ten may have been normalized into 1e100...0.
+        const sparse = /^(\d+)e(10{20,})$/.exec(unsigned);
+        const counted = /^([e(][^*]*)(?:\*(\d+))?$/.exec(unsigned);
+        const tower = sparse ? B.Decimal.fromComponents_noNormalize(1, 2, sparse[2].length - 1)
+          : counted ? B.parseFinite(counted[1]) : null;
+        if (!tower || tower.layer < 2 || tower.layer === 2 && tower.mag < 20 || tower.mag < 15) {
+          rest.push(word);
+          continue;
+        }
+        if (tower.layer >= Number.MAX_SAFE_INTEGER || atom && !tower.eq(atom)) return null;
+        atom = tower;
+        const count = BigInt(sparse ? sparse[1] : counted[2] || 1);
+        coefficient = product(coefficient, power(base, negative ? -count : count));
+      }
+      residual.set(key, { base, delta: rest });
+    }
+    if (!atom) return null;
+    for (const { delta } of residual.values()) denseInteger(delta);
+    // A represented anchor with the same coordinate is exactly 10^T or
+    // 10^-T. Fold it into the rational base before rounding either side.
+    const remaining = constants.map((side, index) => side.filter(value => {
+      if (value.layer !== atom.layer + 1 || Math.abs(value.mag) !== atom.mag) return true;
+      const inverse = (value.mag < 0) !== (index === 1);
+      coefficient = product(coefficient, inverse ? { n: 1n, d: 10n } : { n: 10n, d: 1n });
+      return false;
+    }));
+    // log10(product) = T * log10(coefficient) + residual. The admitted
+    // rationals and dense exponents have <= 2048 digits, hence for c != 1
+    // its magnitude is between T / 10^2052 and T * 10^2052. At layer two
+    // log10(T) >= 1e20, so the final coordinate moves by < 1e-16 (less
+    // than half one binary64 ulp at 20). Higher layers contract even more.
+    if (coefficient.n === coefficient.d) return projectLocalPowers(residual, remaining);
+    return withAnchors(remaining, B.Decimal.fromComponents_noNormalize(1, atom.layer + 1,
+      coefficient.n > coefficient.d ? atom.mag : -atom.mag));
+  }
+  function projectLocalPowers(groups, constants) {
+    const keys = [...groups.keys()].sort();
+    try {
+      let local = { n: 1n, d: 1n };
+      for (const key of keys) {
+        const { base, delta } = groups.get(key);
+        local = product(local, power(base, denseInteger(delta)));
+      }
+      return withAnchors(constants, view(local));
+    } catch (error) {
+      const exact = WIS.Core.RankExact, q = WIS.Core.RankBudget?.Q;
+      if (error.code !== "rank-cost-unresolved" || !exact || !q) throw error;
+      // Equal bases have already cancelled across both sides. Certify the
+      // remaining product as a whole if the dense fraction is too large.
+      let tower;
+      try { tower = projectTowerPowers(groups, constants); }
+      catch (proof) { if (proof.code !== "rank-cost-unresolved") throw proof; }
+      if (tower) return tower;
+      let value = q.decimal(1);
+      for (const key of keys) {
+        const { base, delta } = groups.get(key);
+        const factor = exact.rankPower(q.fraction(base.n, base.d), delta);
+        value = q.multiply(value, factor);
+      }
+      return withAnchors(constants, exact.project(value));
+    }
+  }
   function evaluatePowerRatio(numerators, denominators) {
     return guarded(() => {
       if (!Array.isArray(numerators) || !Array.isArray(denominators) || numerators.length + denominators.length > R.limits.terms) fail("阶位因子数量或格式无效");
@@ -96,12 +166,7 @@
       }
       // Apply the same canonical rational local factor after the authoritative
       // represented anchors have been normalized. Never subtract huge logs.
-      let local = { n: 1n, d: 1n };
-      for (const key of [...groups.keys()].sort()) {
-        const item = groups.get(key);
-        local = product(local, power(item.base, denseInteger(item.delta)));
-      }
-      return B.mul(WIS.Core.StableProductQuotient.evaluate(constants[0], constants[1]), view(local));
+      return projectLocalPowers(groups, constants);
     });
   }
   WIS.Core.RankMath = Object.freeze({ integerDifference:(from,to)=>guarded(()=>String(denseInteger(R.difference(to,from)))), exactPower, relativePower, evaluatePowerRatio,

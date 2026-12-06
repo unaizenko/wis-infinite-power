@@ -114,9 +114,9 @@
       for (const key of ["mortalTransformation", "yinVoidYangReal", "heavenlyFiveDeclines"]) {
         const running = s.activeChallenge === key, count = s.challengeCompletions[key] || 0;
         $("xiuzhen-challenge-" + key).hidden = !WIS.Meta.Challenges.challengeVisible(key);
-        $("xiuzhen-challenge-status-" + key).textContent = running ? "挑战进行中" : `完成：${count}/1`;
+        context.setTextIfChanged($("xiuzhen-challenge-status-" + key), running ? "挑战进行中" : `完成：${count}/1`);
         const button = $("xiuzhen-challenge-button-" + key);
-        button.textContent = running ? "退出挑战" : count ? "重复挑战（无额外奖励）" : "开启挑战";
+        context.setTextIfChanged(button, running ? "退出挑战" : count ? "重复挑战（无额外奖励）" : "开启挑战");
         button.disabled = context.getCatchUpStatus().locked || (!!s.activeChallenge && !running);
       }
       WIS.UI.Cards.updateCatalogGroupCounts($("challenge-list"), "挑战");
@@ -172,15 +172,16 @@
       if (X.qiPathSealed(s)) $("qi-path-abilities").querySelectorAll("button").forEach(b => { b.disabled = true; });
       }
     }
-    function renderTreasures() {
+    function drawOriginText() {
+      const s=R.getState();
+      context.setTextIfChanged($("xiuzhen-origin-count"),`×${f(WIS.Meta.Treasures.count(s,"originImprint"))}`);
+      context.setTextIfChanged($("xiuzhen-origin-effect"),`N获取 ×${f(X.abilityMultiplier(s,"virtualOrigin"))}`);
+    }
+    function renderTreasures(renderProgress) {
       if (!mounted) return;
       const s=R.getState(), count=WIS.Meta.Treasures.count(s,"originImprint");
-      $("xiuzhen-origin-treasure").hidden=!X.has(s,"virtualOrigin") && !B.gt(count,0);
-      if (!$("xiuzhen-origin-treasure").hidden) {
-        const info=WIS.Meta.TreasureProgress.view(s,"originImprint");
-        $("xiuzhen-origin-count").textContent=`×${f(count)}`;
-        $("xiuzhen-origin-effect").textContent=`N获取 ×${f(X.abilityMultiplier(s,"virtualOrigin"))}`;
-        WIS.UI.Treasures.renderProgress($("xiuzhen-origin-status"),"originImprint",info,context.format);
+      if (WIS.UI.Treasures.showCard($("xiuzhen-origin-treasure"), !X.has(s,"virtualOrigin") && !B.gt(count,0))) {
+        renderProgress($("xiuzhen-origin-status"),"originImprint",drawOriginText);
       }
     }
     return { bind, render, renderChallenges, renderTreasures };

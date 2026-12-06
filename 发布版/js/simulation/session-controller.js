@@ -29,14 +29,27 @@ function create({factory,store,build,onView=()=>{},onError=()=>{},filter=()=>tru
    }
    if(m.revision!==s.revision+1||typeof m.payload!=='string'||!m.receipts)throw Error('checkpoint sequence');
    const encoding=m.encoding||'full';if(!['full','delta'].includes(encoding))throw Error('checkpoint encoding');
-   let x=JSON.parse(m.payload);
-   if(encoding==='delta'){const base=packedBySlot.get(o.slot);if(!D||!store.commit||m.baseRevision!==s.revision||base?.revision!==s.revision)throw Error('checkpoint base mismatch');x=D.applyShared(base.value,x);}
-   else if(D)x=D.freeze(x);
-   if(!x.engine?.snapshot?.domain||JSON.stringify(x.receipts)!==JSON.stringify(m.receipts)||!Number.isSafeInteger(x.high))throw Error('checkpoint framing');
-   if(x.engine.saveText!==null)throw Error('inline save text in v2 checkpoint');const ref=x.engine.saveRef||null;if(m.saveBlob){if(typeof m.saveBlob.text!=='string'||!ref||m.saveBlob.id!==ref)throw Error('save blob framing');}else if(ref!==(s.saveRef||null))throw Error('missing new save blob');
+   const base=packedBySlot.get(o.slot);
+   if(encoding==='delta'&&(!D||!store.commit||m.baseRevision!==s.revision||base?.revision!==s.revision))throw Error('checkpoint base mismatch');
+   let x;
+   if(D&&store.commitCheckpoint&&store.commitCheckpoint===store.commit){
+    // The durable store validates against its private baseline. Only transaction
+    // completion releases that immutable result for the view and the next ACK.
+    x=await store.commitCheckpoint(m);
+   }else{
+    x=JSON.parse(m.payload);
+    if(encoding==='delta')x=D.applyShared(base.value,x);
+    else if(D)x=D.freeze(x);
+    if(!x?.engine?.snapshot?.domain||JSON.stringify(x.receipts)!==JSON.stringify(m.receipts)||!Number.isSafeInteger(x.high))throw Error('checkpoint framing');
+    if(x.engine.saveText!==null)throw Error('inline save text in v2 checkpoint');
+    const ref=x.engine.saveRef||null;
+    if(m.saveBlob){if(typeof m.saveBlob.text!=='string'||!ref||m.saveBlob.id!==ref)throw Error('save blob framing');}
+    else if(ref!==(s.saveRef||null))throw Error('missing new save blob');
+    if(D&&store.commit)await store.commit(m);
+   }
+   const ref=x.engine.saveRef||null;
    let fullText=encoding==='full'?m.payload:null;const text=()=>fullText??(fullText=JSON.stringify(x));
    if(store.commit&&D){
-    await store.commit(m);
     const z=copySlot(s);Object.assign(z,{revision:m.revision,receipts:clone(m.receipts),journal:s.journal.filter(c=>c.seq>x.high),saveRef:ref,saveText:null});
     Object.defineProperty(z,'checkpoint',{enumerable:true,configurable:true,get:text});
     data={...data,active:o.slot,slots:{...data.slots,[o.slot]:z}};
@@ -45,11 +58,15 @@ function create({factory,store,build,onView=()=>{},onError=()=>{},filter=()=>tru
    if(owner!==o)return;
    packedBySlot.set(o.slot,{revision:m.revision,value:x});
    o.lastWire={payload:m.payload,encoding,baseRevision:m.baseRevision};
-   highWatermarks.set(o.slot,{revision:m.revision,high:x.high});
+   highWatermarks.set(o.slot,{revision:m.revision,high:x.high});o.confirmedHigh=x.high;
    display=Object.freeze({slot:o.slot,epoch:o.epoch,revision:m.revision,get payload(){return text();}});error=null;
-   try{onView(display,x);presentationError=null;}catch(e){presentationError=String(e.message||e);}
-   for(const [id,r]of Object.entries(m.receipts))if(r.status!=='pending')finish(o.slot,id,r);
+   // The durable revision and its owner are installed. The worker can resume
+   // while the main thread decodes and presents the same immutable checkpoint.
    send(o,{type:'ack',revision:m.revision});
+   if(o.clockDue&&o.sentClock<=x.high)sendClock(o);
+   try{onView(display,x);presentationError=null;}catch(e){presentationError=String(e.message||e);}
+   if(owner!==o)return;
+   for(const [id,r]of Object.entries(m.receipts))if(r.status!=='pending')finish(o.slot,id,r);
    if(!o.replayed){o.replayed=true;for(const c of data.slots[o.slot].journal)send(o,{type:'input',...c});}
    // Startup may append return/importRelease only after the old journal prefix
    // has been durably replayed. Publishing its initial snapshot alone is not ready.
@@ -57,20 +74,79 @@ function create({factory,store,build,onView=()=>{},onError=()=>{},filter=()=>tru
   }catch(e){if(owner===o){error=String(e.message||e);onError(e);if(o.reject){o.fatal=true;o.reject(e);o.resolve=o.reject=null;}}}});
  }
  function start(slot,initial,options={}){if(!/^[a-zA-Z0-9_.-]{1,64}$/.test(slot)||['__proto__','constructor','prototype'].includes(slot))return Promise.reject(Error('slot identity'));
-  const old=owner;old?.worker?.terminate();old?.reject?.(Error('session replaced'));for(const [key,group]of waiters){for(const w of group)w.reject(Error('session replaced'));waiters.delete(key);}
-  const o={slot,epoch:0,worker:null,replayed:false,reserved:0};owner=o;
+  const old=owner;clearClockTimer(old);old?.worker?.terminate();old?.reject?.(Error('session replaced'));for(const [key,group]of waiters){for(const w of group)w.reject(Error('session replaced'));waiters.delete(key);}
+  const o={slot,epoch:0,worker:null,replayed:false,reserved:0,stagedClock:null,clockTimer:null,clockDue:false,lastClockAt:null,sentClock:0,confirmedHigh:0};owner=o;
   const ready=new Promise((resolve,reject)=>{o.resolve=resolve;o.reject=reject;});
   void queue(async()=>{if(owner!==o)throw Error('session replaced');if(options.replace&&Object.prototype.hasOwnProperty.call(data.slots,slot)){if(data.active===slot)throw Error('cannot replace active slot');await write(d=>{delete d.slots[slot];});}if(!Object.prototype.hasOwnProperty.call(data.slots,slot)&&typeof initial!=='string')throw Error('initial snapshot required');await write(d=>{if(!Object.prototype.hasOwnProperty.call(d.slots,slot))d.slots[slot]={initial,checkpoint:null,revision:0,receipts:{},journal:[],nextSeq:1,saveText:null};d.epoch++;});if(owner!==o)throw Error('session replaced');o.epoch=data.epoch;o.worker=factory();o.worker.onmessage=({data:m})=>accept(o,m);o.worker.onerror=e=>{if(owner===o){o.fatal=true;error=e.message;onError(Error(error));o.reject?.(Error(error));}};const s=data.slots[slot];o.replayThrough=s.nextSeq-1;const saveBlob=s.saveRef?await store.readSave(slot,s.saveRef):undefined;if(owner!==o)throw Error('session replaced');send(o,{type:'load',incremental:!!(D&&store.commit),revision:s.revision,payload:s.checkpoint||s.initial,restore:!!s.checkpoint,...(saveBlob?{saveBlob}:{})});}).catch(e=>o.reject?.(e));return ready;
  }
- function submit(body){const o=owner;if(!o)return Promise.reject(Error('no owner'));if(bytes(body)>2048)return Promise.reject(Error('command too large'));if(o.reserved>=32)return Promise.reject(Error('command queue full'));const saved=clone(body);o.reserved++;
-  return queue(async()=>{if(owner!==o)throw Error('session replaced before admission');const s=data.slots[o.slot],seq=s.nextSeq;if(s.journal.length>=32)throw Error('command journal full');let admitted;try{admitted=await store.append({slot:o.slot,epoch:o.epoch,seq,body:saved});}catch(e){e.sessionPhase='admission';throw e;}data={...data,slots:{...data.slots,[o.slot]:Object.assign(copySlot(s),admitted)}};if(owner===o&&o.replayed)send(o,{type:'input',seq,body:saved});return seq;}).finally(()=>{o.reserved--;});
+ // An admitted heartbeat already survives a crash as an ordinary journal row.
+ // While it is still private to admission, adjacent observations can extend it.
+ function clearClockTimer(o){
+  if(!o)return;
+  if(o.clockTimer!==null)clearTimeout(o.clockTimer);
+  o.clockTimer=null;o.clockDue=false;
+ }
+ function scheduleClock(o,clockWindow){
+  if(o.clockTimer!==null||o.clockDue)return;
+  const seq=o.stagedClock.seq;
+  o.clockTimer=setTimeout(()=>{void queue(()=>{
+   if(owner!==o||o.fatal||o.stagedClock?.seq!==seq)return;
+   o.clockTimer=null;o.clockDue=true;
+   if(o.sentClock<=o.confirmedHigh)sendClock(o);
+  });},clockWindow);
+ }
+ function sendClock(o){
+  const clock=o.stagedClock;
+  if(!clock)return;
+  clearClockTimer(o);o.stagedClock=null;o.lastClockAt=clock.body.at;o.sentClock=clock.seq;
+  send(o,{type:'input',...clock});
+ }
+ function submit(body,clockWindow){
+  const o=owner;
+  if(!o)return Promise.reject(Error('no owner'));
+  if(bytes(body)>2048)return Promise.reject(Error('command too large'));
+  if(o.reserved>=32)return Promise.reject(Error('command queue full'));
+  const saved=clone(body),heartbeat=clockWindow!==undefined;
+  o.reserved++;
+  return queue(async()=>{
+   if(owner!==o)throw Error('session replaced before admission');
+   if(heartbeat&&!o.replayed)throw Error('clock before session replay');
+   if(!heartbeat||o.stagedClock&&saved.at<o.stagedClock.body.at)sendClock(o);
+   const previous=heartbeat?o.stagedClock:null,s=data.slots[o.slot];
+   if(heartbeat&&!previous&&saved.at===o.lastClockAt)return o.sentClock;
+   const seq=previous?previous.seq:s.nextSeq;
+   if(!previous&&s.journal.length>=32)throw Error('command journal full');
+   if(!previous||previous.body.at!==saved.at){
+    let admitted;
+    try{admitted=await store.append({slot:o.slot,epoch:o.epoch,seq,body:saved,...(previous?{previousClockAt:previous.body.at}:{})});}
+    catch(e){e.sessionPhase='admission';throw e;}
+    data={...data,slots:{...data.slots,[o.slot]:Object.assign(copySlot(s),admitted)}};
+   }
+   if(owner===o&&o.replayed){
+    if(heartbeat){
+     o.stagedClock={seq,body:saved};
+     const previousSent=o.lastClockAt;
+     if(previousSent===null||saved.at<previousSent||
+        o.sentClock<=o.confirmedHigh&&saved.at-previousSent>=clockWindow)sendClock(o);
+     else scheduleClock(o,clockWindow);
+    }else{
+     // Player input, speed changes, recovery and lifecycle commands are barriers.
+     o.lastClockAt=null;send(o,{type:'input',seq,body:saved});
+    }
+   }
+   return seq;
+  }).finally(()=>{o.reserved--;});
+ }
+ function heartbeat(at,clockWindow){
+  if(!Number.isSafeInteger(at)||at<0||!Number.isFinite(clockWindow)||clockWindow<0)return Promise.reject(Error('invalid heartbeat'));
+  return submit({type:'clock',at},clockWindow);
  }
  async function command(body){const o=owner,seq=await submit(body);if(owner!==o)throw Error('session replaced after admission');return waitFor(o.slot,seq);}
- return {ready:()=>loaded,start,submit,command,wait:seq=>loaded.then(()=>waitFor(owner?.slot,seq)),query(){if(owner)send(owner,{type:'query'});},hold(kind,value){if(owner)send(owner,{type:'hold',kind,value});},
+ return {ready:()=>loaded,start,submit,command,heartbeat,heartbeatInFlight:()=>!!owner&&owner.sentClock>owner.confirmedHigh,heartbeatPending:()=>!!owner&&(!!owner.stagedClock||owner.sentClock>owner.confirmedHigh),wait:seq=>loaded.then(()=>waitFor(owner?.slot,seq)),query(){if(owner)send(owner,{type:'query'});},hold(kind,value){if(owner)send(owner,{type:'hold',kind,value});},
   async switchTo(slot,initial,at){const old=owner?.slot;if(old)await command({type:'freeze',at});try{return await start(slot,initial);}catch(e){if(old)await start(old);throw e;}},restart(){if(!owner)return Promise.reject(Error('no owner'));return start(owner.slot);},
   replay(seq,body){if(!owner?.replayed)throw Error('session not ready');send(owner,{type:'input',seq,body});},
-  exportSave(){const o=owner;return queue(async()=>{if(!o||owner!==o)throw Error('session replaced');const ref=data.slots[o.slot].saveRef;if(!ref)return null;const blob=await store.readSave(o.slot,ref);if(owner!==o)throw Error('session replaced');return blob.text;});},failed:()=>owner?.fatal===true,view:()=>display,error:()=>error,presentationError:()=>presentationError,record:()=>data&&clone(data),idle:()=>chain,
-  close(){owner?.worker?.terminate();owner?.reject?.(Error('session closed'));owner=null;for(const group of waiters.values())for(const w of group)w.reject(Error('session closed'));waiters.clear();}
+  exportSave(){const o=owner;return queue(async()=>{if(!o||owner!==o)throw Error('session replaced');const ref=data.slots[o.slot].saveRef;if(!ref)return null;const blob=await store.readSave(o.slot,ref);if(owner!==o)throw Error('session replaced');return blob.text;});},failed:()=>owner?.fatal===true,view:()=>display,error:()=>error,presentationError:()=>presentationError,activeSlot:()=>data?.active||null,record:()=>data&&clone(data),idle:()=>chain,
+  close(){clearClockTimer(owner);owner?.worker?.terminate();owner?.reject?.(Error('session closed'));owner=null;for(const group of waiters.values())for(const w of group)w.reject(Error('session closed'));waiters.clear();}
  };
 }
 const api={create};if(typeof module==='object'&&module.exports)module.exports=api;else g.AsyncSessionController=api;

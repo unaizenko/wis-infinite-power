@@ -10,7 +10,12 @@
   const normalize=words=>(whole()?backend():S.strict).normalize(words),sign=words=>(whole()?backend():S.strict).sign(words),add=(a,b)=>(whole()?backend():S.strict).add(a,b),subtract=(a,b)=>(whole()?backend():S.strict).subtract(a,b),compare=(a,b)=>(whole()?backend():S.strict).compare(a,b);
   function stock(state,key) { const tail=state.meta.treasureStockResidual?.[key]; return tail?.length ? safeNormalize([state.meta.treasures[key] || ZERO,...tail]) : [String(state.meta.treasures[key] || ZERO)]; }
   function progress(state,key) {
-    if(WIS.Meta.ClosedTreasures?.enabled(state)&&state.meta.treasureBatch?.[key])return [String(state.meta.treasureProgress[key]||0)];
+    if(WIS.Meta.ClosedTreasures?.enabled(state)&&state.meta.treasureBatch?.[key]){
+      const record=state.meta.treasureBatch[key],balance=String(state.meta.treasureProgress[key]||0);
+      if(!record.fundingTail?.length)return [balance];
+      const words=safeNormalize([balance,String(record.acc),...record.fundingTail]);
+      return sign(words)<0?[]:words;
+    }
     const finite=state.meta.treasureProgressFinite?.[key];
     if(finite!=null) {
       try { WIS.Core.FiniteProgress.validate(finite); }
@@ -32,7 +37,7 @@
       const changed=WIS.Core.Amount?.enabled()?compare(stock(state,key),terms)!==0:!BN(state.meta.treasures[key]||0).eq(main);
       state.meta.treasures[key]=main;
       // The new main already includes the prior tail; clear it before rebasing demand.
-      (state.meta.treasureStockResidual ||= {})[key]=WIS.Core.Amount?.enabled()?rest:[];
+      (state.meta.treasureStockResidual || (state.meta.treasureStockResidual = {}))[key]=WIS.Core.Amount?.enabled()?rest:[];
       if(changed && state.meta.treasureProgressFinite?.[key]) {
         const words=progress(state,key);
         write(state,key,words,false);
@@ -40,9 +45,9 @@
     } else {
       if(whole()){
         const A=WIS.Core.Amount,demand=WIS.Meta.TreasureProgress.requirement(key,A.fromParts(0,stock(state,key)),state),point=WIS.Core.FiniteProgress.create(demand,A.fromParts(0,terms));
-        (state.meta.treasureProgressFinite||={})[key]=point;
+        (state.meta.treasureProgressFinite || (state.meta.treasureProgressFinite = {}))[key]=point;
         if(state.meta.treasureCredits)delete state.meta.treasureCredits[key];
-        state.meta.treasureProgress[key]=main;state.meta.treasureProgressResidual[key]=ZERO;(state.meta.treasureProgressResidualTail||={})[key]=[];return;
+        state.meta.treasureProgress[key]=main;state.meta.treasureProgressResidual[key]=ZERO;(state.meta.treasureProgressResidualTail || (state.meta.treasureProgressResidualTail = {}))[key]=[];return;
       }
       // Three represented values describe current progress, independent of
       // elapsed play time. Temporary signed words are never persisted as history.
@@ -52,12 +57,12 @@
       const carry=value(safeNormalize([...terms,...negate([demand]),nonnegativeRemaining]));
       if(!demand.isFinite() || !nonnegativeRemaining.isFinite() || !carry.isFinite())
         throw new LedgerError("宝物有限进度无法表示，输入保留");
-      (state.meta.treasureProgressFinite ||= {})[key]={version:1,
+      (state.meta.treasureProgressFinite || (state.meta.treasureProgressFinite = {}))[key]={version:1,
         requirement:String(demand),remaining:String(nonnegativeRemaining),carry:String(carry)};
       if(state.meta.treasureCredits)delete state.meta.treasureCredits[key];
       state.meta.treasureProgress[key]=main;
       state.meta.treasureProgressResidual[key]=ZERO;
-      (state.meta.treasureProgressResidualTail ||= {})[key]=[];
+      (state.meta.treasureProgressResidualTail || (state.meta.treasureProgressResidualTail = {}))[key]=[];
     }
   }
   function transaction(state,run){return whole()?WIS.Core.CertifiedRankMath.withWork(()=>transactionInWork(state,run)):transactionInWork(state,run);}

@@ -39,13 +39,35 @@
     if(!numericScalar(body))fail('quantity atom invalid');
     return text;
   }
+  function validateArchiveLeaves(text){
+    const memo=WIS.Core.AmountProducts.workMemo('amount-verified-archive-leaves');
+    let count=0;
+    for(const word of text){
+      const archive=/^-?@sum:/.test(word);
+      const ordinary=!word.includes('@product:')&&!word.includes('@ratio:');
+      // Ordinary top-level atoms were just validated. A stored leaf count was
+      // obtained by fully decoding this exact signed archive in the same work.
+      const known=ordinary?(archive?memo?.get(word):1):undefined;
+      if(known!==undefined){
+        count+=known;
+        if(count>65536)fail('quantity leaves exceed capacity','amount-unresolved');
+        continue;
+      }
+      const start=count;
+      for(const leaf of L.expand([word])){
+        if(++count>65536)fail('quantity leaves exceed capacity','amount-unresolved');
+        atom(leaf);
+      }
+      if(archive&&ordinary&&memo)memo.set(word,count-start);
+    }
+  }
   function normalized(values,knownKey){
     if(!Array.isArray(values)||values.length>4096)fail('quantity words exceed capacity','amount-unresolved');
     const prepared=WIS.Core.AmountProducts.preparedView(values);if(prepared)return prepared;
     const key=knownKey===undefined?WIS.Core.AmountProducts.inputKey(values):knownKey,memo=key===null?null:WIS.Core.AmountProducts.workMemo('amount-normalized-words');
     if(memo?.has(key))return memo.get(key);
     let paged=false;const text=values.map(v=>{if(typeof v==='string'&&/^-?@sum:/.test(v)){paged=true;if(v.length>1048576)fail('quantity page exceeds capacity','amount-unresolved');return v;}return atom(v);});
-    let count=0;if(paged)for(const leaf of L.expand(text)){if(++count>65536)fail('quantity leaves exceed capacity','amount-unresolved');atom(leaf);}
+    if(paged)validateArchiveLeaves(text);
     const normalized=L.safeNormalize(text),result=WIS.Core.AmountProducts.preparedView(normalized)||Object.freeze(normalized);if(memo)memo.set(key,result);return result;
   }
   const full=a=>[a.main,...a.tail];
@@ -207,5 +229,5 @@
   let legacyDepth=0;
   const enabled=()=>WIS.Core.Config?.saveVersion>=75&&legacyDepth===0;
   function withLegacy(work){legacyDepth++;try{return work();}finally{legacyDepth--;}}
-  WIS.Core.Amount=Object.freeze({price,boundContinuousGain,compact,boundedFieldParts,isCanonicalTail:tail=>storedPairs.has(tail),isCanonicalAmount:value=>known.has(value),enabled,withLegacy,field,fieldParts,from:(value=0)=>from(value),fromParts,read,serialize,wordView,words,add,addWords,subtract,compare,project,normalize,splitInteger,integerPart,floor,scale,multiply,divide,isAmount:v=>known.has(v)||!!v&&typeof v==='object'&&v.kind==='wis-amount'});
+  WIS.Core.Amount=Object.freeze({price,boundContinuousGain,compact,boundedFieldParts,isCanonicalTail:tail=>storedPairs.has(tail)||WIS.Core.AmountProducts.isOwnedFundingWords(tail),isCanonicalAmount:value=>known.has(value),enabled,withLegacy,field,fieldParts,from:(value=0)=>from(value),fromParts,read,serialize,wordView,words,add,addWords,subtract,compare,project,normalize,splitInteger,integerPart,floor,scale,multiply,divide,isAmount:v=>known.has(v)||!!v&&typeof v==='object'&&v.kind==='wis-amount'});
 }(window.WIS));

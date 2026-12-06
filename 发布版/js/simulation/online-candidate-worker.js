@@ -6,8 +6,7 @@
   function nativeFactory(){
     const bundle=WIS.Simulation.OnlineCandidateWorkerBundle;
     if(!bundle||bundle.build!==WIS.Core.Build.buildId)throw Error('在线线程构建不匹配');
-    const url=URL.createObjectURL(new Blob([bundle.source],{type:'text/javascript'}));
-    try{return new Worker(url);}finally{URL.revokeObjectURL(url);}
+    return WIS.Simulation.WorkerClient.spawnBlob(new Blob([bundle.source],{type:'text/javascript'}));
   }
   function create({step,factory=null,timeoutMs=30000,enabled=true}={}){
     const P=WIS.Simulation.WorkerProtocol,build=WIS.Core.Build.buildId;

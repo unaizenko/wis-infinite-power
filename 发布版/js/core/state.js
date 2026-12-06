@@ -68,7 +68,7 @@
     const progress = {}, residual = {}, tails = clone(source.treasureProgressResidualTail || {});
     const ledger = WIS.Meta.TreasureLedger;
     const word = (value, nonnegative) => {
-      value ??= ZERO;
+      if (value == null) value = ZERO;
       if (!(typeof value === "string" || typeof value === "number" || isDecimal(value)) ||
           (typeof value === "string" && !value.trim()) || !WIS.Core.BigNum.isFiniteBN(value) ||
           (nonnegative && BN(value).lt(ZERO))) throw Error("宝物进度账本含非法数值");
@@ -89,17 +89,32 @@
 
   function normalizeTimeLedger(raw) {
     if(raw==null)return {version:1,nextId:1,boundaryAt:0,awaySince:null,registeredUntil:0,pendingContinuousTime:[],discardedClock:0,discardedGame:0,lastDiscard:null,pendingDiscard:null};
-    if(!isRecord(raw)||raw.version!==1)throw Error("时间账本版本无效");
+    if(!isRecord(raw)||![1,2].includes(raw.version))throw Error("时间账本版本无效");
     const stamp=(value,nullable=false)=>{if(nullable&&value==null)return null;
       if(!Number.isFinite(value)||value<0)throw Error("时间账本水位无效");return value;};
     if(!Number.isSafeInteger(raw.nextId)||raw.nextId<1)throw Error("时间片段序号无效");
     if(raw.pendingContinuousTime!=null&&!Array.isArray(raw.pendingContinuousTime))throw Error("未结算连续时间格式无效");
+    function discardMetadata(p){
+      if(p.speed!==undefined&&(!Number.isFinite(p.speed)||p.speed<=0||Math.abs(p.game-p.clock*p.speed)>1e-9*Math.max(1,p.game))||
+         p.compensationEligible!==undefined&&typeof p.compensationEligible!=='boolean')throw Error("有序舍弃倍率或补偿资格无效");
+      return {...(p.speed!==undefined?{speed:p.speed}:{}),...(p.compensationEligible===true?{compensationEligible:true}:{})};
+    }
     const pendingContinuousTime=(raw.pendingContinuousTime||[]).map(part=>{
+      if(raw.version===2&&part?.source==='discard'){
+        if(Object.keys(part).some(k=>!['source','clock','game','reason','speed','compensationEligible'].includes(k))||!(stamp(part.clock)>0)||!(stamp(part.game)>0)||!Number.isFinite(part.game/part.clock)||typeof part.reason!=='string'||!part.reason.length||part.reason.length>120)throw Error("有序舍弃片段无效");
+        return {source:'discard',clock:part.clock,game:part.game,reason:part.reason,...discardMetadata(part)};
+      }
       if(!part || !['online','offline'].includes(part.source||'online') || !Number.isFinite(part.clock)||part.clock<0 || !Number.isFinite(part.speed)||part.speed<=0)throw Error("未结算连续时间无效");
       return {source:part.source||'online',clock:part.clock,speed:part.speed,compensationEligible:part.source!=='offline'&&part.compensationEligible===true};
     });
-    const discard=value=>{if(value==null)return null;if(!isRecord(value)||Object.keys(value).some(k=>!['clock','game','reason'].includes(k))||typeof value.reason!=='string'||!value.reason.length||value.reason.length>120)throw Error('舍弃记录无效');return {clock:stamp(value.clock),game:stamp(value.game),reason:value.reason};};
-    return {discardedClock:stamp(raw.discardedClock??0),discardedGame:stamp(raw.discardedGame??0),lastDiscard:discard(raw.lastDiscard),pendingDiscard:discard(raw.pendingDiscard),version:1,nextId:raw.nextId,boundaryAt:stamp(raw.boundaryAt),awaySince:stamp(raw.awaySince,true),registeredUntil:stamp(raw.registeredUntil),pendingContinuousTime};
+    const discard=(value,pending=false)=>{
+      if(value==null)return null;
+      const allowed=pending&&raw.version===2?['clock','game','reason','speed','compensationEligible']:['clock','game','reason'];
+      if(!isRecord(value)||Object.keys(value).some(k=>!allowed.includes(k))||typeof value.reason!=='string'||!value.reason.length||value.reason.length>120)
+        throw Error('舍弃记录无效');
+      return {clock:stamp(value.clock),game:stamp(value.game),reason:value.reason,...(pending?discardMetadata(value):{})};
+    };
+    return {discardedClock:stamp(raw.discardedClock??0),discardedGame:stamp(raw.discardedGame??0),lastDiscard:discard(raw.lastDiscard),pendingDiscard:discard(raw.pendingDiscard,true),version:raw.version,nextId:raw.nextId,boundaryAt:stamp(raw.boundaryAt),awaySince:stamp(raw.awaySince,true),registeredUntil:stamp(raw.registeredUntil),pendingContinuousTime};
   }
   const defaults = Object.freeze({
     compensation: WIS.Simulation.Compensation.fresh(),
@@ -191,8 +206,8 @@
     fiveElementsTreasureRollProgress: 0, immortalCrystalRollProgress: 0, minorTribulationExplorationLoad: ZERO,
     activeChallenge: null, activeChallengeElapsedSeconds: 0, discardedElapsedSeconds: 0, threeCorpseChallengesUnlocked: false,
     currentQiLayer: 1, bestQiLayer: 0,
-    hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, offlineFastForwardEnabled: true, autoCloseOfflineDialogEnabled: true,
-    martialAbilityAutomationEnabled: false,
+    hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, offlineFastForwardEnabled: true, autoCloseOfflineDialogEnabled: true, buttonConfirmationEnabled: true,
+    martialAbilityAutomationEnabled: true,
     immortalAbilityAutomationEnabled: true, immortalRealmAutomationEnabled: true,
     scaleUpgradeAutomationEnabled: true, scaleActionAutomationEnabled: true,
     scaleFitnessAutomationEnabled: true, scaleRockAutomationEnabled: true,
@@ -739,7 +754,8 @@
       // The retired player toggle no longer disables the standard settlement path.
       offlineFastForwardEnabled: true,
       autoCloseOfflineDialogEnabled: source.autoCloseOfflineDialogEnabled !== false,
-      martialAbilityAutomationEnabled: source.martialAbilityAutomationEnabled === true,
+      buttonConfirmationEnabled: source.buttonConfirmationEnabled !== false,
+      martialAbilityAutomationEnabled: source.martialAbilityAutomationEnabled !== false,
       immortalAbilityAutomationEnabled: source.immortalAbilityAutomationEnabled !== false,
       immortalRealmAutomationEnabled: source.immortalRealmAutomationEnabled !== false,
       scaleUpgradeAutomationEnabled: source.scaleUpgradeAutomationEnabled !== false,
@@ -766,7 +782,7 @@
     "core.runtime": ["totalElapsedSeconds", "reincarnationElapsedSeconds", "currentScaleElapsedSeconds", "lastUpdateAt", "randomState", "timeLedger", "compensation"],
     "core.preferences": [
       "hideUnlockedAchievements", "hideCompletedChallenges", "hideUnlockedUpgrades", "hideUnlockedInfinityUpgrades", "hideUnlockedImmortalAbilities", "martialAbilityAutomationEnabled", "immortalAbilityAutomationEnabled", "immortalRealmAutomationEnabled",
-      "scaleUpgradeAutomationEnabled", "scaleActionAutomationEnabled", "scaleFitnessAutomationEnabled", "scaleRockAutomationEnabled", "fractalAutomationEnabled", "treeUpgradeAutomationEnabled", "treeSuperAutomationEnabled", "treeSuperAutomationMultiplier", "cultivationAutomationTarget", "theme", "offlineFastForwardEnabled", "autoCloseOfflineDialogEnabled"
+      "scaleUpgradeAutomationEnabled", "scaleActionAutomationEnabled", "scaleFitnessAutomationEnabled", "scaleRockAutomationEnabled", "fractalAutomationEnabled", "treeUpgradeAutomationEnabled", "treeSuperAutomationEnabled", "treeSuperAutomationMultiplier", "cultivationAutomationTarget", "theme", "offlineFastForwardEnabled", "autoCloseOfflineDialogEnabled", "buttonConfirmationEnabled"
     ],
     "powerSystem.systems.scale.progress": ["highestPower", "totalPower", "maxSinglePowerGain", "brickUnlocked", "wallUnlocked", "highestScaleIndex", "superLollipopRollProgress", "fiveSpiritStoneRollProgress"],
     "powerSystem.systems.scale.actions": ["runningLevel", "rockLevel", "ghostBackActive"],
@@ -1048,7 +1064,7 @@
       return root;
     });
     const write = (root, value) => {
-      for (let index = 0; index < keys.length - 1; index += 1) root = (root[keys[index]] ||= {});
+      for (let index = 0; index < keys.length - 1; index += 1) root = (root[keys[index]] || (root[keys[index]] = {}));
       root[keys[keys.length - 1]] = value;
     };
     return [key, { read, write }];
@@ -1180,6 +1196,12 @@
       const paused = [...new Set(source.cultivation.paused)].filter(id =>
         WIS.Core.Registries.cultivationSystems.get(id) && !WIS.Core.Registries.isCultivationActive(domain,id));
       if (paused.length) domain.cultivation.paused = paused;
+    }
+    if(domain.cultivation.additional?.length || domain.cultivation.paused?.length)domain.meta.achievements.dualCultivation=true;
+    const lock=domain.meta.infinity.daluoPath;
+    if(lock && domain.cultivation.active){
+      if(domain.cultivation.additional?.length || (lock!=="pending" && lock!==domain.cultivation.active))throw Error("大罗兼修体系不一致");
+      domain.meta.infinity.daluoPath=domain.cultivation.active;
     }
     const martial=WIS.Cultivation.Martial;
     yield ()=>martial.recordInnerMastery(domain);
@@ -1501,7 +1523,7 @@
     if (!WIS.Core.Amount?.enabled()&&statistics.explorationTotalResidual?.length) {
       const words = L.normalize([statistics.explorationTotal, ...statistics.explorationTotalResidual]);
       statistics.explorationTotal = L.value(words);
-      statistics.explorationTotalApproximate ||= L.subtract(words, [statistics.explorationTotal]).length > 0;
+      if (!statistics.explorationTotalApproximate) statistics.explorationTotalApproximate = L.subtract(words, [statistics.explorationTotal]).length > 0;
     }
     if(!WIS.Core.Amount?.enabled())statistics.explorationTotalResidual = [];
     yield ()=>WIS.Cultivation.Xiuzhen?.validate?.(result);
@@ -1532,7 +1554,7 @@
   // Ownership spans nested drafts. A finished inner draft must not return an
   // outer draft proxy as an unchanged base/sibling. This registry is private,
   // weak, and used only to materialize state, never as a numerical result cache.
-  const draftOwners = new WeakMap();
+  const draftOwners = new WeakMap(), replayableDrafts = new WeakSet();
   function createDraft(source, { replayable = false } = {}) {
     const nodes=new WeakMap(),changedNodes=replayable?new Set():null;
     const mutable=v=>v && typeof v==='object' && !WIS.Core.BigNum.isDecimal(v)&&!WIS.Core.FiniteProgress?.isCanonical(v)&&!WIS.Core.Amount?.isCanonicalTail?.(v);
@@ -1589,6 +1611,7 @@
     }
     // Replayed attempts discard every private write, including root replacements.
     // Source containers and already materialized results are never modified.
+    if(replayable)replayableDrafts.add(state);
     const reset=replayable?()=>{for(const restore of changedNodes)restore();changedNodes.clear();for(const [key,node]of Object.entries(roots))state[key]=node.proxy;}:undefined;
     return {state,...(reset?{reset}:{}),finishValue:finishAssigned,finish:()=>{const seen=new WeakMap();return attachLegacyAliases(Object.fromEntries(Object.keys(roots).map(k=>[k,finishAssigned(state[k],seen)])));}};
   }
@@ -1596,13 +1619,13 @@
   // A statistic's existing head and this owned tail are one quantity. Neither
   // imports nor evaluation scopes may mutate the map through these helpers.
   function readStatistic(state,key){const A=WIS.Core.Amount;if(!A)throw Error('Exact statistic module unavailable');if(!statisticKeySet.has(key)||!WIS.Core.BigNum.parseFinite(state[key]))throw Error('Unknown numeric statistic: '+key);return A.enabled()?A.fromParts(state[key],state.meta.statistics.amountTails?.[key]||[]):A.from(state[key]);}
-  function setStatistic(state,key,value){WIS.Core.Runtime.assertMutable();const A=WIS.Core.Amount;if(!A?.enabled()){state[key]=BN(value);return state[key];}readStatistic(state,key);const parts=A.boundedFieldParts(value,key);state[key]=parts[key];const statistics=state.meta.statistics;statistics.amountTails||={};if(parts[key+'Residual'].length)statistics.amountTails[key]=parts[key+'Residual'];else delete statistics.amountTails[key];return state[key];}
+  function setStatistic(state,key,value){WIS.Core.Runtime.assertMutable();const A=WIS.Core.Amount;if(!A?.enabled()){state[key]=BN(value);return state[key];}readStatistic(state,key);const parts=A.boundedFieldParts(value,key);state[key]=parts[key];const statistics=state.meta.statistics;if (!statistics.amountTails) statistics.amountTails = {};if(parts[key+'Residual'].length)statistics.amountTails[key]=parts[key+'Residual'];else delete statistics.amountTails[key];return state[key];}
   function addStatistic(state,key,value){if(!WIS.Core.Amount?.enabled()){state[key]=add(state[key],value);return state[key];}return setStatistic(state,key,WIS.Core.Amount.add(readStatistic(state,key),value));}
   function addStatisticOperation(state,key,value){
     const A=WIS.Core.Amount,perform=()=>addStatistic(state,key,value);if(!A?.enabled())return perform;
     const Q=WIS.Core.Resources,statistics=state.meta.statistics,current=Q.numericInputCurrent(state,[key]),tailOwner=statistics.amountTails,tailCurrent=tailOwner?Q.numericInputCurrent(tailOwner,[key]):()=>!statistics.amountTails,valueCurrent=Q.quantityInputCurrent(value);
     return Q.privateOperation(state,perform,()=>A.boundedFieldParts(A.add(readStatistic(state,key),value),key),parts=>{
-      WIS.Core.Runtime.assertMutable();state[key]=parts[key];statistics.amountTails||={};if(parts[key+'Residual'].length)statistics.amountTails[key]=parts[key+'Residual'];else delete statistics.amountTails[key];return state[key];
+      WIS.Core.Runtime.assertMutable();state[key]=parts[key];if (!statistics.amountTails) statistics.amountTails = {};if(parts[key+'Residual'].length)statistics.amountTails[key]=parts[key+'Residual'];else delete statistics.amountTails[key];return state[key];
     },()=>state.meta.statistics===statistics&&statistics.amountTails===tailOwner&&current()&&tailCurrent()&&valueCurrent());
   }
   function maxStatistic(state,key,value){if(!WIS.Core.Amount?.enabled()){state[key]=maxBN(state[key],value);return state[key];}const A=WIS.Core.Amount,v=A.from(value);return A.compare(v,readStatistic(state,key))>0?setStatistic(state,key,v):state[key];}
@@ -1639,5 +1662,5 @@
   }
 
   const shallowBranch = state => attachLegacyAliases({...state});
-  WIS.Core.State = Object.freeze({ createLoadNormalizationScope,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, shallowBranch, defaults, fieldGroups, fresh, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
+  WIS.Core.State = Object.freeze({ normalizeTimeLedger,createLoadNormalizationScope,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
 }(window.WIS));

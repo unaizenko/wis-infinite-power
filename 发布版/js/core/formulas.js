@@ -156,7 +156,7 @@
   }
   function quantityPowerSoftcap(value,threshold,exponent){const A=quantityModel(),t=quantityFactor(threshold);value=A.from(value);if(A.compare(t,0)<=0)throw Object.assign(Error('Quantity softcap threshold invalid'),{code:'formula-representation'});if(A.compare(value,t)<=0)return value;return A.multiply(t,A.from(WIS.Core.AmountFormulas.powerRatio(value,t,exponent)));}
 
-  WIS.Core.Formulas = Object.freeze({ sourceQuantity,regionQuantity,sourceQuantitySteps,regionQuantitySteps,quantityPowerSoftcap,quantitySmoothPowerSoftcap,
+  WIS.Core.Formulas = Object.freeze({ sourceQuantity,regionQuantity,sourceQuantitySteps,regionQuantitySteps,quantityStageSteps,quantityPowerSoftcap,quantitySmoothPowerSoftcap,
     descriptor, operationTypes, effectValue, multiply, applyExponent, applySoftcaps,
     smoothPowerSoftcap, diminishingMultiplierExponent, applyDiminishingMultiplier,
     source, region

@@ -122,6 +122,21 @@
     return progressView(key,info,format).lines.join("\n");
   }
 
+  const knownCards = new WeakSet(), changedCatalogs = new WeakSet();
+  function updateGroupCounts(catalog) {
+    if (changedCatalogs.delete(catalog)) WIS.UI.Cards.updateCatalogGroupCounts(catalog, "宝物");
+  }
+
+  function showCard(card, hidden) {
+    if (!knownCards.has(card) || card.hidden !== hidden) {
+      knownCards.add(card);
+      changedCatalogs.add(card.parentElement.parentElement.parentElement);
+      if (card.hidden !== hidden) card.hidden = hidden;
+    }
+    // The item list is the direct child of its catalog group.
+    return !hidden && card.parentElement.parentElement.open !== false;
+  }
+
   function mountProgress(content, progress) {
     const details = content.ownerDocument.createElement("details");
     details.className = "card-details treasure-details";
@@ -157,6 +172,6 @@
       card.classList.add("treasure-card");
     });
   }
-  WIS.UI.Treasures = Object.freeze({ time, percentage, acquisition, mountProgress, renderProgress, mount });
+  WIS.UI.Treasures = Object.freeze({ time, percentage, acquisition, showCard, updateGroupCounts, mountProgress, renderProgress, mount });
   mount(document);
 }(window.WIS));

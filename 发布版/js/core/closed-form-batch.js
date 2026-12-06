@@ -103,7 +103,13 @@
    return {record:r,batches:candidate.m,count:candidate.count,gained:candidate.count.sub(prev),spent,balance:B.max(0,funds.sub(spent)),acc:r.acc,diagnostics:{costCalls:calls,newton,binary,correction,fallback}};
   }
   const original={count:prev,m:old};if(cap!==null&&cap.lte(old))return output(original,paid);
-  const first=yield* cost(old.add(1));if(first.eq(0)||compareFunds(r,first)<0)return output(original,paid);
+  const first=yield* cost(old.add(1));
+  if(first.eq(0))return output(original,paid);
+  if(compareFunds(r,first)<0){
+   // These are the two prices just verified for this published count. A
+   // caller retaining the same curve may check new funds against them.
+   const result=output(original,paid);result.nextCost=first;return result;
+  }
   const scale=positive(model.scale??first,'scale');let m=B.max(old,positive(model.seed(funds),'estimate').floor());if(cap!==null)m=B.min(m,cap);
   let lo=old,hi=null,converged=false;
   // The Newton evaluations and the final payment check call the SAME Decimal

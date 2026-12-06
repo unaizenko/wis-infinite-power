@@ -15,7 +15,7 @@
   const blackHoleProgressLogSpan = log10(add(ONE, cosmicStructureThreshold));
   const resourceMagnitude = (value, scale = ONE) =>
     log10(add(ONE, div(maxBN(ZERO, value), scale)));
-  function completionCount(state, key) { return Math.max(0, Number(state.meta.challenges.challengeCompletions?.[key]) || 0); }
+  function completionCount(state, key) { if(key==="daluoCultivation")return state.meta.infinity.daluoVictories.length; return Math.max(0, Number(state.meta.challenges.challengeCompletions?.[key]) || 0); }
   function totalCompletionCount(state) {
     return Object.keys(definitions).reduce((total, key) => total + completionCount(state, key), 0);
   }
@@ -173,7 +173,7 @@
       ,{ id: "blackHolePowerLimit", name: "黑洞", group: "挑战", target: "power", layer: "regionExponent", dynamic: true, value: (current) => blackHoleLimitExponent(current, "power") }
     ];
   }
-  WIS.Core.Effects.register("challenges", effects, { highestPowerEffects: [] });
+  WIS.Core.Effects.register("challenges", effects, { highestPowerEffects: [], excludedTargets: ["googolPenalty"] });
 
   const runtime = WIS.Core.Runtime;
   const state = runtime.state;
@@ -196,12 +196,16 @@
   function challengeUnlocked(challengeKey) {
     const challenge = definitions[challengeKey];
     if(!challenge)return false;
+    const forcedSystem = challenge.system || (challengeKey==="qiRefiningHundredThousandYears" ? "immortal" : null);
+    const path=state.meta.infinity.daluoPath;
+    if(path && path!=="pending" && forcedSystem && forcedSystem!==path)return false;
     if (state.cultivation.active && !systemRequirementSatisfied(state, challenge)) return false;
     if (challenge.system === "martial") {
       const prerequisite = challenge.martialPrerequisite;
       return WIS.Core.Registries.isCultivationActive(state,"martial") && (state.activeChallenge === challengeKey || completionCount(state, challengeKey) > 0 ||
         state.meta.martialQualifications?.[prerequisite] === true || (challenge.unlockAchievementKey ? WIS.Meta.Achievements.has(state,challenge.unlockAchievementKey) : (WIS.Cultivation.Martial.get(state).abilities[prerequisite] || 0) > 0));
     }
+    if(challengeKey==='daluoCultivation')return WIS.Meta.Achievements.has(state,challenge.unlockAchievementKey);
     if(challenge.resetLevel==='infinity')return WIS.Meta.Infinity.isChallengeActive(state,challengeKey)||(WIS.Meta.Infinity.get(state).unlocked&&WIS.Meta.Infinity.has(state,challenge.infinityUpgrade));
     if(challenge.infinityUpgrade&&!WIS.Meta.Infinity.has(state,challenge.infinityUpgrade))return false;
     if (challengeKey === "mortalTransformation" && (state.activeChallenge === challengeKey || completionCount(state, challengeKey) > 0)) return true;
@@ -261,6 +265,7 @@
       nextState.qiRefiningUnlocked = true;
       nextState.currentQiLayer = 1;
     }
+    if(nextState.meta.infinity.daluoPath==="pending" && nextState.cultivation.active)nextState.meta.infinity.daluoPath=nextState.cultivation.active;
     runtime.setState(nextState);
     runtime.call("resetTransientAccumulators");
     runtime.call("resetCultivationPage");
@@ -272,7 +277,7 @@
     if (!challenge || !challengeStartable(challengeKey)) return;
     if(challenge.resetLevel==='infinity') {
       const I=WIS.Meta.Infinity,v=I.previewRebirth(state,{challengeKey});if(!v.allowed)return false;
-      if(challengeKey==='infinityRing'?!window.confirm('开启无限挑战「圆环之理」将保留累计游玩时间、成就、无限点数和无限强化，清空其他游戏进度（包括宝物和挑战记录）；不获得本次转生点数。可在挑战期间进行其他挑战及转生。退出不恢复原进度。确定开启吗？'):!window.confirm(`开启无限挑战「${challenge.name}」将进行一次无限转生，获得 ${formatInfinityPoints(v.points)} 无限点数，重置行动、强化与体系进度，并按无限转生规则保留宝物和强化。挑战计时从0开始。确定开启吗？`))return false;
+      if(challenge.ringReset?!window.confirm(`开启无限挑战「${challenge.name}」将保留累计游玩时间、成就、无限点数和无限强化，清空其他游戏进度（包括宝物和挑战记录）；不获得本次转生点数。可在挑战期间进行其他挑战及转生。退出不恢复原进度。确定开启吗？`):!window.confirm(`开启无限挑战「${challenge.name}」将进行一次无限转生，获得 ${formatInfinityPoints(v.points)} 无限点数，重置行动、强化与体系进度，并按无限转生规则保留宝物和强化。挑战计时从0开始。确定开启吗？`))return false;
       try {runtime.call('infinityRebirth',{challengeKey,expectedRebirthCount:v.rebirthCount});switchPage('challenges');render();showNotice(`已开启无限挑战：${challenge.name}`);return true;}
       catch(error){console.error(`WIS infinite challenge start failed: ${challengeKey}`,error);showNotice('无限挑战启动失败，进度已保留');return false;}
     }
@@ -315,15 +320,17 @@
   }
 
   function exitChallenge(challengeKeyToExit) {
-    if (challengeKeyToExit === 'infinityRing' && WIS.Meta.Infinity.isChallengeActive(state,'infinityRing')) {
-      state.meta.infinity.ringChallengeActive=false;
+    if (definitions[challengeKeyToExit]?.ringReset && WIS.Meta.Infinity.isChallengeActive(state,challengeKeyToExit)) {
+      const ring=challengeKeyToExit==='infinityRing',field=ring?'ringChallengeActive':'daluoPath';
+      const previous=state.meta.infinity[field],name=definitions[challengeKeyToExit].name;
+      state.meta.infinity[field]=ring?false:null;
       WIS.Core.Effects.invalidate();
       try { saveState(); }
       catch (error) {
-        state.meta.infinity.ringChallengeActive=true;
-        WIS.Core.Effects.invalidate();showNotice('退出未完成：保存失败，圆环之理仍在进行中');return false;
+        state.meta.infinity[field]=previous;
+        WIS.Core.Effects.invalidate();showNotice(`退出未完成：保存失败，${name}仍在进行中`);return false;
       }
-      render();showNotice('已退出挑战：圆环之理');return true;
+      render();showNotice(`已退出挑战：${name}`);return true;
     }
     if (!state.activeChallenge) return;
     const challengeKey = state.activeChallenge;
@@ -349,6 +356,15 @@
 
   function checkActiveChallengeCompletion({ offlineIncome } = {}) {
     let ringCompleted=false;
+    const infinity=state.meta.infinity, path=infinity.daluoPath;
+    if(path && path===state.cultivation.active && WIS.Cultivation.Xiuzhen.tenthStepActive(state)){
+      const first=!infinity.daluoVictories.includes(path);
+      if(first)infinity.daluoVictories.push(path);
+      infinity.daluoPath=null;
+      WIS.Core.Effects.invalidate();saveState();
+      showNotice(first?'大罗兼修完成：兼修指数 +0.05':'大罗兼修完成：该体系的奖励已获得');
+      ringCompleted=true;
+    }
     if (WIS.Meta.Infinity.isChallengeActive(state,'infinityRing') && (WIS.Cultivation.Xiuzhen.get(state).realm >= 7 || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state))) {
       state.meta.infinity.ringChallengeActive=false;
       state.challengeCompletions.infinityRing=1;
