@@ -30,7 +30,9 @@
   }
   const h=W.Simulation.OfflineHeadless.create(initial.snapshot,{
    checkpoint(){host.changed();return true;},
-   yield(){publish();return host.yield();}
+   getRateIdentity:()=>loop.rateIdentity(),
+   onCommittedRecovery:(result,identity,source)=>loop.publishCommittedRates(result,identity,source),
+   yield(privateCandidate){if(!privateCandidate)publish();return host.yield();}
   });
   // A durable session slot bypasses file migration. Reconcile only on cold restore.
   if(initial.loop)S.restoreCheckpointAchievements(h.getState(),initial.snapshot.domain.meta);
@@ -60,7 +62,7 @@
     host.changed();
    }
   });
-  if(initial.loop)loop.restore(initial.loop);else if(initial.fromSave){loop.setLastTickAt(h.getState().lastUpdateAt);loop.restoreClosedTime(initial.recovery);if(initial.imported)h.offline.holdCatchUpUntilUserStart('import');}else loop.setLastTickAt(initial.now);
+  if(initial.loop)loop.restore(initial.loop,null,initial.publishedRates);else if(initial.fromSave){loop.setLastTickAt(h.getState().lastUpdateAt);loop.restoreClosedTime(initial.recovery);if(initial.imported)h.offline.holdCatchUpUntilUserStart('import');}else loop.setLastTickAt(initial.now);
   if(initial.importHeld)importHold=loop.beginImportHold(initial.now);
   if(initial.reservation)loop.restoreSessionReservation(initial.reservation);
   function updateActionProgress(state){

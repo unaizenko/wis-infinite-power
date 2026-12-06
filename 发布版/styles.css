@@ -1110,6 +1110,12 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
     padding:0 4px; font:inherit; font-size:13px; font-weight:600; cursor:pointer;
     color:var(--text); background-color:var(--surface); border:1px solid var(--border); border-radius:6px;
   }
+  #portrait-page-picker::after { content:""; display:inline-block; width:6px; height:6px; margin:0 4px 3px 6px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(45deg); }
+  #portrait-page-picker[aria-expanded="true"]::after { transform:rotate(225deg); margin-bottom:0; }
+  #portrait-navigation-host { grid-column:1 / -1; grid-row:2; }
+  #portrait-navigation-host .navigation { display:grid; grid-template-columns:repeat(auto-fit,minmax(72px,1fr)); gap:4px; }
+  #portrait-navigation-host .nav-item { min-height:44px; min-width:0; color:var(--text); background:var(--subtle); border:1px solid var(--border); }
+  #portrait-navigation-host .nav-item.active { color:#fff; background:#38483f; }
   .resource-panel:not(.resources-focused) .resource-panel-toggle { grid-column:1; grid-row:1; }
   .resources-focused #portrait-page-picker { position:static; grid-column:4; }
   .main-panel { padding-top:14px; }

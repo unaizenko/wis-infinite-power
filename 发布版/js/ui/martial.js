@@ -17,7 +17,7 @@
     function cancelPendingQuotes() {
       if (!pendingQuotes) return;
       window.clearTimeout(pendingQuotes.timer);
-      pendingQuotes.work?.cancel();
+      for(const entry of pendingQuotes.queue)entry.work?.cancel();
       pendingQuotes.effects.cancel();
       pendingQuotes=null;
     }
@@ -211,20 +211,18 @@
       ]);
     }
     const displayOwner=s=>context.session?.displayOwner() ?? s;
+    function disableQuote(row,message) {
+      row.costs.hidden=true;
+      row.costs.textContent="";
+      row.gain.textContent=message;
+      row.convert.disabled=true;
+    }
     function pauseQuotes(message) {
-      for (const row of rows) {
-        row.costs.hidden=true;
-        row.costs.textContent="";
-        row.gain.textContent=message;
-        row.convert.disabled=true;
-      }
+      for(const row of rows)disableQuote(row,message);
     }
     function publishQuote(row,s,p) {
       if(p.precisionLimited) {
-        row.costs.hidden=true;
-        row.costs.textContent="";
-        row.gain.textContent=p.reason;
-        row.convert.disabled=true;
+        disableQuote(row,p.reason);
         return;
       }
       const costs=positiveEntries(p.costs || p.consumed).map(([key,value])=>f(value)+" "+(labels[key] || key));
@@ -235,9 +233,10 @@
       if(rewards.length)row.gain.textContent+="；消耗心额外获得："+rewards.map(([key,value])=>"+"+f(value)+" "+labels[key]).join("、");
       row.convert.disabled=!p.allowed || !B.gt(p.gain,B.ZERO);
     }
-    function startQuotes(s,owner,rules) {
+    function startQuotes(s,owner,rules,failed) {
       const snapshot=WIS.Core.State.cloneForSimulation(s);
-      const batch={owner,rules,effects:WIS.Core.Effects.createFrozenScope(snapshot),results:[],work:null,timer:null};
+      const batch={owner,rules,effects:WIS.Core.Effects.createFrozenScope(snapshot),
+        queue:rows.filter(row=>!failed.has(row.key)).map(row=>({row,work:null})),timer:null};
       pendingQuotes=batch;
       const run=()=>{
         if(pendingQuotes!==batch)return;
@@ -245,15 +244,27 @@
         if(!actionsVisible()) { invalidateActionQuotes();return; }
         if(locked() || !active(live) || displayOwner(live)!==owner) { invalidateActionQuotes();renderActions();return; }
         try {
-          const row=rows[batch.results.length];
-          if (!batch.work) batch.work = WIS.Core.CertifiedRankMath.createWork(()=>
-            R.withEvaluationState(snapshot,()=>M.preview(snapshot,row.key),{effects:batch.effects.run}));
-          const result=batch.work.advance({maximumOperations:256,deadline:performance.now()+3});
-          if(result.done){batch.results.push(batch.work.result());batch.work=null;}
-          if(batch.results.length<rows.length){schedule();return;}
-          if(actionRules(live,rows.map(r=>M.amount(live,r.key)))!==rules){invalidateActionQuotes();renderActions();return;}
-          rows.forEach((r,i)=>publishQuote(r,snapshot,batch.results[i]));
-          lastQuoteBatch={owner,rules,at:Date.now()};
+          const next=batch.queue.shift(),row=next.row;
+          try {
+            if(!next.work)next.work=WIS.Core.CertifiedRankMath.createWork(()=>
+              R.withEvaluationState(snapshot,()=>M.preview(snapshot,row.key),{effects:batch.effects.run}));
+            if(next.work.advance({maximumOperations:256,deadline:performance.now()+3}).done){
+              const quote=next.work.result();
+              next.work.cancel();
+              if(actionRules(live,rows.map(r=>M.amount(live,r.key)))!==rules){invalidateActionQuotes();renderActions();return;}
+              publishQuote(row,snapshot,quote);
+            }else{
+              // One expensive quote cannot occupy the slices for every conversion.
+              batch.queue.push(next);
+            }
+          } catch(error) {
+            next.work?.cancel();
+            WIS.Core.Save.diagnose("martial-preview-"+row.key,error);
+            failed.add(row.key);
+            disableQuote(row,"本项收益暂时无法计算，收起并重新展开可重试。");
+          }
+          if(batch.queue.length)schedule();
+          else lastQuoteBatch={owner,rules,failed,at:Date.now()};
         } finally {
           // Pending work and its immutable snapshot live only until the next
           // scheduled slice. Release them on completion or a failed quote.
@@ -281,9 +292,9 @@
       if(pendingQuotes?.owner===owner && pendingQuotes.rules===rules)return;
       cancelPendingQuotes();
       const reusable=lastQuoteBatch?.owner===owner && lastQuoteBatch.rules===rules;
-      if(reusable && now>=lastQuoteBatch.at && now-lastQuoteBatch.at<1000)return;
+      if(reusable && (lastQuoteBatch.failed.size===rows.length || now>=lastQuoteBatch.at && now-lastQuoteBatch.at<1000))return;
       if(!reusable)pauseQuotes("正在计算收益…");
-      startQuotes(s,owner,rules);
+      startQuotes(s,owner,rules,reusable?lastQuoteBatch.failed:new Set());
     }
     // Values come from the same read-only helpers used by production effects.
     function abilityEffect(s, key, level) {

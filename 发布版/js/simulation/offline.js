@@ -217,8 +217,8 @@
       }
 
       let lastInputYieldAt=-Infinity;
-      function yieldForFirstPaint(requirePaint = false) {
-        if (typeof context.yieldToHost === "function") return context.yieldToHost();
+      function yieldForFirstPaint(requirePaint = false, privateCandidate = false) {
+        if (typeof context.yieldToHost === "function") return context.yieldToHost(privateCandidate);
         // rAF callbacks run before paint. A second frame lets the running panel
         // render between callbacks before the async worker resumes. Ordinary
         // continuation slices retain their existing host-task yield cadence.
@@ -1370,6 +1370,7 @@
                 task.currentPartRemaining || task.currentStepRemaining);
               const resourcesBefore = resourceKeys.map((key) => getState()[key] ?? ZERO);
               const treasuresBefore = catchUpTreasureKey();
+              const rateIdentity = context.getRateIdentity?.();
               let result;
               let acceptedSeconds = 0;
               let stepError = null;
@@ -1511,7 +1512,12 @@
                 pauseCatchUp(catchUpDiagnostic("exception", task, requestedSeconds, result, stepError));
                 break;
               }
-              if (acceptedSeconds > 0) pauseNotices.reset();
+              if (acceptedSeconds > 0) {
+                pauseNotices.reset();
+                // A proposed unit can still roll back during transaction finalization.
+                // Only publish the gains that accompanied this accepted source and cursor.
+                context.onCommittedRecovery?.(result, rateIdentity, task.source);
+              }
               if (result?.eventCommitted) {
                 task.currentStepDiscreteEvents += 1;
                 madeProgress = true;
@@ -1538,9 +1544,11 @@
               settlementCosts.slices++;
             }
             publishCatchUpStatus();
-            checkpointCatchUp(catchUpPaused);
+            const privateCandidate = planningYieldRequested && !madeProgress && !catchUpPaused;
+            // Until a candidate commits, the preceding checkpoint still owns all its time.
+            if (!privateCandidate) checkpointCatchUp(catchUpPaused);
             if(catchUpPaused)break;
-            if (planningYieldRequested || catchUpTasks.length > 0 || !madeProgress) await yieldForFirstPaint();
+            if (planningYieldRequested || catchUpTasks.length > 0 || !madeProgress) await yieldForFirstPaint(false, privateCandidate);
           }
           if (generation !== catchUpGeneration) return;
           if (!catchUpPaused && catchUpTasks.length===1 && catchUpTasks[0]?.source==='online' &&

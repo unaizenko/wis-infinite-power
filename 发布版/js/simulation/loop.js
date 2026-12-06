@@ -32,12 +32,11 @@
     let tickRemaining=0;
     const ledger=()=>getState().core.runtime.timeLedger;
     const monotonicNow=()=>window.performance?.now?window.performance.now():Date.now();
-    // Nonpersistent presentation data, published only after a successful online
-    // commit. Effects scratch rates may be cleared by discard/save/action work.
+    // Rates describe an installed settlement. Effect scratch rates may be cleared by save or action work.
     let committedRates=null,lastRatePresentation=null;
     const rateIdentity=()=>context.rateIdentity?.()||[getState()];
     const sameRateIdentity=(a,b)=>a.length===b.length&&a.every((v,i)=>v===b[i]);
-    function publishCommittedRates(result,identity) {
+    function publishCommittedRates(result,identity,source) {
       if(!sameRateIdentity(identity,rateIdentity())){committedRates=null;return;}
       if(!(result?.processedSeconds>0)||!result.resourceGains)return;
       const B=WIS.Core.BigNum,rates={};
@@ -46,11 +45,11 @@
         const value=B.div(gain,result.processedSeconds);
         if(B.isFiniteBN(value)&&B.gte(value,0))rates[key+'PerSecond']=value;
       }catch(_){}
-      committedRates={identity,rates:Object.freeze(rates),at:monotonicNow()};
+      committedRates={identity,source,rates:Object.freeze(rates),at:monotonicNow()};
     }
     function getCommittedRates() {
       const current=committedRates&&sameRateIdentity(committedRates.identity,rateIdentity());
-      return {rates:current?committedRates.rates:null,
+      return {rates:current?committedRates.rates:null,source:current?committedRates.source:null,
         stale:!!current&&monotonicNow()-committedRates.at>2000,
         stopped:!!onlineFailure||!!discardFailure};
     }
@@ -265,8 +264,23 @@
       onlineAccumulator=onlineIntervals.reduce((n,p)=>n+(p.source==='online'?p.clock:0),0);tickRemaining=0;
       writeLedger({pendingContinuousTime:pending});
     }
-    function restore(snapshot,actionLedger=null){
-      committedRates=null;
+    function checkpointRates(view) {
+      if (!view?.rates) return null;
+      // Checkpoints written before recovery published samples contained only online rates.
+      const source = view.source === undefined ? 'online' : view.source;
+      if (source !== 'online' && source !== 'offline') return null;
+      const rates = {}, B = WIS.Core.BigNum;
+      for (const key of WIS.Simulation.ResourceGroups.keys) {
+        const field = key + 'PerSecond';
+        const value = B.parseFinite(view.rates[field]);
+        if (value && B.gte(value, 0)) rates[field] = value;
+      }
+      if (!Object.keys(rates).length) return null;
+      // A restarted Worker has a new monotonic clock. The saved sample is historical.
+      return {identity:rateIdentity(), source, rates:Object.freeze(rates), at:-Infinity};
+    }
+    function restore(snapshot,actionLedger=null,publishedRates=null){
+      committedRates=checkpointRates(publishedRates);
       invalidateOnlineScheduler();
       lastTickAt=snapshot.lastTickAt;onlineAccumulator=snapshot.onlineAccumulator||0;
       tickRemaining=snapshot.tickRemaining||0;onlineIntervals=(snapshot.onlineIntervals||[]).map(copyInterval);
@@ -443,7 +457,7 @@
             if(bounded&&!treasureRecoveryRequired)stopFailedWork(Object.assign(Error('结算未产生完整进展'),{code:'online-no-progress'}));
             blocked=true;break;
           }
-          publishCommittedRates(result,committedIdentity);
+          publishCommittedRates(result,committedIdentity,'online');
           progressed=true;steps++;publishedSinceRender=true;timeoutFailures=0;
           const clock=processed/part.speed;
           part.clock=Math.max(0,part.clock-clock);
@@ -733,7 +747,7 @@
     return Object.freeze({restoreSessionReservation(data){
  if(onlineWork||deferredAction||queuedAction||!data||data.index!==0||!Number.isFinite(data.seconds)||data.seconds<=0||onlineIntervals[0]?.source!=='online'||data.seconds>onlineIntervals[0].clock*onlineIntervals[0].speed+epsilon)throw Error('invalid saved reservation');
  const part=onlineIntervals[0];onlineWork={part,generation:schedulerGeneration,seconds:data.seconds,startedAt:monotonicNow(),job:context.prepareOnlineWork(data.seconds,data.segment)};watchOnlineReady(onlineWork);scheduleOnlineContinuation();
- },start,runMainTick,setLastTickAt,rebaseClock,resetAccumulators,getCommittedRates,handleVisibilityChange,setNativeAppActive,
+ },start,runMainTick,setLastTickAt,rebaseClock,resetAccumulators,getCommittedRates,rateIdentity,publishCommittedRates,handleVisibilityChange,setNativeAppActive,
       canChangeForegroundSpeed,prepareSave,restoreClosedTime,handoffImportRecovery,enqueueForegroundAt,captureForegroundTime,beginImportHold,finishImportHold,
       invalidateOnlineScheduler,requestQiBatch,requestDeferredAction,requestActionBoundary,cancelDeferredAction,retryOnlineSettlement,beforePlayerAction,flushDiscardEffects,
       settlementStatus:()=>({bounded,stopped:!!onlineFailure||!!discardFailure,reason:discardFailure?.message||onlineFailure?.code||null,pendingDiscard:ledger().pendingDiscard||onlineIntervals.find(p=>p.source==='discard')||null}),

@@ -9,10 +9,24 @@
 
   function globalRateText(value,status,format,relativeHint = "") {
     if(status?.phase === "paused")return "（结算暂停）";
-    if(status?.clockSuspended)return "（离线结算中）";
+    if(value==null && !status?.rateStopped){
+      if(status?.awaitingStart)return "（等待开始恢复进度）";
+      if(status?.pendingGameSeconds>0){
+        if(status.waitingForFrame)return "（等待下个结算节拍）";
+        if(status.phase==="idle")return "（等待恢复进度）";
+        const source=status.currentSource?.source ?? status.sessionSource;
+        if(source==="online")return "（正在恢复在线进度）";
+        if(source==="offline")return "（离线结算中）";
+        return "（正在恢复游戏进度）";
+      }
+    }
     if(status?.rateStopped)return "（自动结算暂停）";
+    if(status?.clockSuspended && (value == null || !status.rateSource))return "（离线结算中）";
     if(value == null)return "（收益更新中…）";
-    return `（${status?.rateStale ? "上次 " : ""}+${format(value)}/秒${relativeHint ? ` · ${relativeHint}` : ""}）`;
+    let label = status?.rateStale ? "上次 " : "";
+    if (status?.rateSource === "offline") label = "上次离线 ";
+    else if (status?.clockSuspended && status.rateSource === "online") label = "上次在线 ";
+    return `（${label}+${format(value)}/秒${relativeHint ? ` · ${relativeHint}` : ""}）`;
   }
 
   // Presentation-only, bounded to the six displayed resources by the caller.
@@ -891,6 +905,7 @@
   }
 
   let offlineProgressRenderedAt=-Infinity, offlineProgressRenderKey=null;
+  let foregroundNotice = null;
   function renderCatchUpNotice(offlineCatchUpStatus) {
     const notice = rawById("catch-up-notice");
     if (!notice) return;
@@ -904,6 +919,14 @@
         clock += part.clock; game += part.clock * part.speed;
       }
       if (clock >= 1) {
+        const owner = completionAcknowledgementOwner(), now = performance.now();
+        if (!foregroundNotice || foregroundNotice.owner !== owner) foregroundNotice = {owner, since:now};
+        // An ordinary heartbeat can register up to two seconds at once. Show a
+        // smaller delay only if it persists across updates of this same slot.
+        if (clock < 2 && now - foregroundNotice.since < 1000) {
+          notice.hidden = true;
+          return;
+        }
         notice.hidden = false;
         rawById('show-paused-catch-up').hidden = true;
         rawById('convert-quiet-catch-up').hidden = true;
@@ -911,6 +934,7 @@
         return;
       }
     }
+    foregroundNotice = null;
     const quiet = offlineCatchUpStatus.presentation !== 'blocking' && offlineCatchUpStatus.phase !== 'paused' &&
       offlineCatchUpStatus.awaitingStart !== true;
     const catchUpNotice = rawById("catch-up-notice");
@@ -1562,6 +1586,26 @@
     toggleClassIfChanged(byId("immortal-abilities-panel"), "active", activeCultivationPage === "abilities");
   }
 
+  function setPortraitNavigationOpen(open) {
+    const picker = rawById("portrait-page-picker");
+    const host = rawById("portrait-navigation-host");
+    if (!open && host.contains(document.activeElement)) picker.focus({preventScroll:true});
+    if (host.hidden === !open) return;
+    const scrollY = window.scrollY;
+    host.hidden = !open;
+    picker.setAttribute("aria-expanded", String(open));
+    if (open) host.parentElement.scrollTop = 0;
+    // Expanding a sticky header can make browser scroll anchoring move the page below it.
+    if (window.scrollY !== scrollY) window.scrollTo(0, scrollY);
+  }
+
+  function syncNavigationLayout() {
+    const nav = rawById("page-navigation");
+    const parent = portraitResources?.matches ? rawById("portrait-navigation-host") : document.querySelector(".sidebar");
+    setPortraitNavigationOpen(false);
+    if (nav.parentElement !== parent) parent.appendChild(nav);
+  }
+
   function switchPage(pageName, { deferRender = false } = {}) {
     if(pageName!==activePage){runtime.call('cancelDeferredAction','route');cancelExplorationPreviewWorks();}
     if (pageName === "upgrades" && !upgradesUnlocked()) {
@@ -1608,7 +1652,9 @@
     if (pageName === "achievements") ensureAchievementCards();
     if (pageName === "cultivation") ensureAdvancedRealmAbilityGroups();
     document.querySelectorAll(".nav-item").forEach((button) => {
-      button.classList.toggle("active", button.dataset.page === pageName);
+      const current = button.dataset.page === pageName;
+      button.classList.toggle("active", current);
+      if (current) setTextIfChanged(rawById("portrait-page-picker"), button.textContent.trim());
     });
     document.querySelectorAll(".page").forEach((page) => {
       page.classList.toggle("active", page.id === `${pageName}-page`);
@@ -1617,8 +1663,7 @@
       markGlobalDirty();
       markPagesDirty(pageName);
     } else runtime.call("renderImmediately", pageName);
-    const picker = rawById("portrait-page-picker");
-    if (picker.value !== pageName) picker.value = pageName;
+    if (portraitResources?.matches) setPortraitNavigationOpen(false);
     if (restoreScroll) window.scrollTo(0, portraitScroll.get(pageName) || 0);
   }
 
@@ -1632,20 +1677,7 @@
       [document.querySelector('[data-page="statistics"]'), statisticsUnlocked()]
     ];
 
-    const picker = rawById("portrait-page-picker");
-    entries.forEach(([button, unlocked], index) => {
-      setHiddenIfChanged(button, !unlocked);
-      // Keep the native picker in navigation order as pages unlock or an import relocks them.
-      const page = button.dataset.page;
-      const option = picker.options.namedItem("portrait-" + page);
-      if (unlocked && !option) {
-        const item = new Option(button.textContent.trim(), page);
-        item.id = "portrait-" + page;
-        const position = 1 + entries.slice(0, index).filter(entry => entry[1]).length;
-        picker.add(item, position);
-      } else if (!unlocked && option) option.remove();
-    });
-    if (picker.value !== activePage) picker.value = activePage;
+    entries.forEach(([button, unlocked]) => setHiddenIfChanged(button, !unlocked));
   }
 
   function updateOneTimeUpgrade(rowId, buttonId, purchased, affordable) {
@@ -2114,7 +2146,7 @@
         if (document.hidden) byId(key + "-rate").title = "";
         setTextIfChanged(byId(key + "-rate"), document.hidden ? "当前产出暂不展示"
           : committedRateText(key, stock, rate, {...status,clockSuspended:status.clockSuspended||recovering,
-            rateStale:published?.stale,rateStopped:published?.stopped}));
+            rateSource:published?.source,rateStale:published?.stale,rateStopped:published?.stopped}));
       }
     }
     setHiddenIfChanged(byId("special-resources"), !martial && ["mana", "immortal-power", ...X.resourceKeys.filter(key => !universeKeys.includes(key))]
@@ -2124,11 +2156,12 @@
   const relativeGrowthHint = createRelativeGrowthHintCache(format);
   function committedRateText(key, current, rate, status) {
     const element = byId(key + "-rate");
-    const unavailable=status?.clockSuspended||status?.phase==="paused"||status?.rateStopped||rate==null;
+    const unavailable=rate==null || status?.phase==="paused" || status?.rateStopped || (status?.clockSuspended && !status.rateSource);
     let rateText = unavailable ? "" : format(rate);
     if(!unavailable&&gtBN(rate,ZERO)&&rateText==="0")rateText=WIS.UI.Format.scientificMultiplier(rate);
     const hint = unavailable ? "" : relativeGrowthHint(key, current, rate, byId(key).textContent, rateText);
-    const title = unavailable ? "" : "最近一次已完成在线结算的自动产出，按游戏秒计算；不含手动操作，计算慢或舍弃在线时间时，现实每秒实际获得可能更少。"
+    const source = status?.rateSource === "offline" ? "离线" : "在线";
+    const title = unavailable ? "" : `最近一次已确认的${source}自动产出，按实际结算的游戏秒数计算。`
       + (status?.rateStale ? "当前尚无更新结果，显示上次速率。" : "")
       + (hint ? "相对速率＝该速率 / 当前库存，不代表1秒后的库存倍率。" : "");
     if (element.title !== title) element.title = title;
@@ -2179,7 +2212,7 @@
   function renderGlobal() {
     renderOnlineCompensation();
     const published=context.getCommittedRates?.();
-    const rateStatus={...getCatchUpStatus(),rateStale:published?.stale,rateStopped:published?.stopped};
+    const rateStatus={...getCatchUpStatus(),rateSource:published?.source,rateStale:published?.stale,rateStopped:published?.stopped};
     const gain = published?.rates?.joulesPerSecond ?? null;
     const passivePowerGain = published?.rates?.powerPerSecond ?? null;
     const passiveManaGain = published?.rates?.manaPerSecond ?? null;
@@ -4488,8 +4521,19 @@
       WIS.UI.Dialog.open(settingsDialog);
     };
     syncResourceMode();
-    byId("portrait-page-picker").addEventListener("change", event => switchPage(event.target.value));
-    portraitResources?.addEventListener("change",syncResourceMode);
+    syncNavigationLayout();
+    const picker = rawById("portrait-page-picker");
+    picker.addEventListener("click", () => setPortraitNavigationOpen(picker.getAttribute("aria-expanded") !== "true"));
+    picker.closest(".resource-panel").addEventListener("keydown", event => {
+      if (event.key === "Escape" && picker.getAttribute("aria-expanded") === "true") {
+        setPortraitNavigationOpen(false);
+        event.preventDefault();
+      }
+    });
+    portraitResources?.addEventListener("change", () => {
+      syncNavigationLayout();
+      syncResourceMode();
+    });
     byId("toggle-resource-panel").addEventListener("click", () => {
       if(portraitResources?.matches)phoneExpanded=!phoneExpanded;
       else desktopExpanded=!desktopExpanded;

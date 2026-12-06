@@ -1178,9 +1178,14 @@
     return WIS.Meta.UniverseCoefficients.bindLegacyView(attachLegacyAliases(domain));
   }
 
+  function restoreSystemMastery(domain) {
+    if (domain.meta.achievements.infiniteBox || WIS.Cultivation.Xiuzhen.reachedInfiniteBox(domain))
+      domain.meta.achievements.systemMastery = true;
+  }
+
   function* reconcileHistoricalAchievements(domain,conversionVersion) {
+    const martial = WIS.Cultivation.Martial;
     if (!conversionVersion) {
-      const martial = WIS.Cultivation.Martial;
       for (const [resource,flag] of [['heart','martialHeart'],['soul','martialSoul']]) {
         const {total} = yield () => martial.resourceRecord(domain,resource,true);
         const earned = yield () => WIS.Core.Amount?.enabled() ? WIS.Core.Amount.compare(total,0)>0 : gt(total,ZERO);
@@ -1191,7 +1196,9 @@
     domain.meta.statistics.martialConversionAchievementsVersion = 1;
     if (domain.cultivation.additional?.length || domain.cultivation.paused?.length)
       domain.meta.achievements.dualCultivation = true;
-    yield () => WIS.Cultivation.Martial.recordInnerMastery(domain);
+    yield () => martial.recordInnerMastery(domain);
+    yield () => martial.recordEraAchievements(domain);
+    domain.meta = yield () => martial.grandHarmonyMeta(domain,martial.get(domain),domain.meta);
   }
 
   function restoreCheckpointAchievements(domain,savedMeta) {
@@ -1214,6 +1221,7 @@
       const history = stats.martialHistory;
       version = !eventRules && (history?.heart || history?.soul) ? 0 : 1;
     }
+    restoreSystemMastery(domain);
     drainNormalizationSteps(() => reconcileHistoricalAchievements(domain,version));
   }
 
@@ -1221,8 +1229,7 @@
     // Legacy field normalization computes projected defaults. Only the original
     // saved statistics and the restored resource words can establish a peak.
     yield ()=>normalizeStatisticAmounts(domain,source);
-    if (domain.meta.achievements.infiniteBox || WIS.Cultivation.Xiuzhen.reachedInfiniteBox(domain))
-      domain.meta.achievements.systemMastery = true;
+    restoreSystemMastery(domain);
     const challenge = domain.activeChallenge;
     if (Array.isArray(source?.cultivation?.additional) && domain.meta.achievements.systemMastery &&
         challenge !== "fiveMisfortunes" &&
@@ -1241,10 +1248,7 @@
       if(domain.cultivation.additional?.length || (lock!=="pending" && lock!==domain.cultivation.active))throw Error("大罗兼修体系不一致");
       domain.meta.infinity.daluoPath=domain.cultivation.active;
     }
-    const martial=WIS.Cultivation.Martial;
     yield* reconcileHistoricalAchievements(domain,conversionVersion);
-    yield ()=>martial.recordEraAchievements(domain);
-    domain.meta=yield ()=>martial.grandHarmonyMeta(domain,martial.get(domain),domain.meta);
     yield ()=>WIS.Meta.BigNumbers?.reconcileGCapacity(domain);
     yield ()=>WIS.Meta.BigNumbers?.continueUnlockedTree(domain);
   }

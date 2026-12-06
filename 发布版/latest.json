@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.2.1",
-  "versionCode": 30201,
+  "version": "0.3.2.2",
+  "versionCode": 30202,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.2.1/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.2.2/wis.apk",
     "mirror": null,
-    "sha256": "bd0e3b2496ebdf79186733948e96a810bfe004d8999dfbcd436c3bd71cfe2e62",
-    "sizeBytes": 6699646
+    "sha256": "8630a843a9dfd7b12dea3796c817d9cffe56c75c692a5af646191e15496ef0fc",
+    "sizeBytes": 6702114
   },
-  "notes": "修复部分旧武道存档载入后停止结算、自动购买后战力峰值延迟更新的问题，改善跨版本升级时的旧存档恢复。",
-  "publishedAt": "2026-12-06T12:37:07Z"
+  "notes": "修复 J 和战力在恢复进度、重开游戏时的收益显示，改善武道行动和旧档成就恢复。手机切页可在顶部展开，按键确认框提示如何关闭确认。",
+  "publishedAt": "2026-12-06T16:07:34Z"
 }
