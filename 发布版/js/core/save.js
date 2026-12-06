@@ -208,6 +208,9 @@
     let data=preparation?.data;
     if(!data){
     data = unwrap(parsed);
+    // Versions 36 and 37 read flat resources. A nested snapshot would silently load as a fresh game.
+    if (schemaVersion < 38 && data?.core && data.powerSystem && data.cultivation && data.meta)
+      throw Error("存档版本与分区进度格式不符，请使用游戏导出的完整存档");
     yield ()=>WIS.Core.State.validateContainerShapes(data);
     yield ()=>WIS.Core.State.validateRankSchema(data,schemaVersion);
     if(parsed.encoding!=null) {

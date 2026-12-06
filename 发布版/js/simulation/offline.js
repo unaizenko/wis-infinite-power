@@ -9,6 +9,32 @@
       throw Error("结算来源展示元数据无效");
     return {version:1,online:value.online,offline:value.offline,unknown:value.unknown};
   }
+  const buildsWithMissingDaluoVictories = new Set([
+    "release-0.3.2.0-20261206", "release-0.3.2.0-apk-20261206",
+    "release-0.3.2.0-tap-20261206", "dev-0.3.2.0-20261206-release"
+  ]);
+  function isFixedSettlementPause(snapshot) {
+    const pause = snapshot.pauseReason, head = snapshot.tasks[0];
+    // Only restart the failed unit at its confirmed cursor. A fresh failure on this build remains paused.
+    if (!pause || pause.occurredBuild === WIS.Core.Build.buildId || pause.occurredRule !== 4 ||
+        pause.eventCommitted !== false || pause.reportedProcessedSeconds !== 0 ||
+        typeof head.id !== "string" || pause.task?.id !== head.id || !Number.isFinite(head.clockCursor) ||
+        pause.task.clockCursor !== head.clockCursor) return false;
+    const error = pause.error;
+    if (typeof error?.stack !== "string") return false;
+    const offlinePlan = head.source === "offline" && pause.reason === "fixed-income-failed";
+    if (pause.occurredBuild === "release-0.2.1.1-20261109")
+      return offlinePlan && error.name === "Error" && error.code === "amount-formula-unresolved" &&
+        error.message === "complete-input formula could not be certified" &&
+        /\bevaluateInWork\b/.test(error.stack) && /\bpowerOnePlusMinusOne\b/.test(error.stack);
+
+    if (!buildsWithMissingDaluoVictories.has(pause.occurredBuild)) return false;
+    const onlinePlan = head.source === "online" && (head.randomMode === "state" && pause.reason === "online-plan-failed" ||
+      head.randomMode === "legacy" && pause.reason === "exception");
+    return (offlinePlan || onlinePlan) && error.name === "TypeError" && typeof error.message === "string" &&
+      error.message.includes("undefined") && error.message.includes("length") &&
+      /\bcompletionCount\b/.test(error.stack) && /\btotalCompletionCount\b/.test(error.stack);
+  }
   // A controller-owned identity survives repeated status publications and UI
   // teardown. Retrying the same queue cursor/error does not create a new alert.
   function createPauseNotices() {
@@ -986,7 +1012,7 @@
         };
       }
 
-      function restorePersistenceSnapshot(snapshot, newlyOfflineSeconds = 0, { checkpoint = true } = {}) {
+      function restorePersistenceSnapshot(snapshot, newlyOfflineSeconds = 0, { checkpoint = true, fromStorage = false } = {}) {
         snapshot=WIS.Core.Save.migrateRecovery(snapshot);
         if (![1,2].includes(snapshot?.version) || !Array.isArray(snapshot.tasks) ||
             !snapshot.tasks.length || catchUpTasks.length || catchUpInProgress) return false;
@@ -1048,7 +1074,8 @@
             for(const task of catchUpTasks)task.optimizationDisabled=true;
           WIS.Simulation.LegacySettlementCheckpoints.recordFallback(snapshot.pauseReason.error.code);
         }
-        catchUpPaused = snapshot.paused === true&&!capabilityRecovery;
+        catchUpPaused = snapshot.paused === true && !capabilityRecovery &&
+          !(fromStorage && isFixedSettlementPause(snapshot));
         catchUpPauseReason = catchUpPaused ? snapshot.pauseReason : null;
         pauseRestored = catchUpPaused && catchUpPauseReason?.reason!=="player-paused";
         // Older snapshots have no such field, so they restore as "not waiting"

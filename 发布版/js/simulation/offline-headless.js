@@ -2,6 +2,16 @@
   'use strict';
   // Host adapter only: all math, events and queue accounting stay in the same
   // production Step/Offline modules used by game.js and deterministic references.
+  // A session checkpoint stores a full domain and bypasses the file loader's defaults.
+  function restoreCheckpointDomain(domain) {
+    const restored = WIS.Core.State.cloneForSimulation(domain);
+    const infinity = restored.meta.infinity;
+    if (infinity.daluoPath === undefined) infinity.daluoPath = null;
+    if (infinity.daluoVictories === undefined) infinity.daluoVictories = [];
+    restored.buttonConfirmationEnabled = restored.buttonConfirmationEnabled !== false;
+    WIS.Cultivation.Xiuzhen.restoreCheckpointResources(restored);
+    return restored;
+  }
   function create(initial,host={}) {
     const S=WIS.Core.State,R=WIS.Core.Runtime,I=WIS.Cultivation.ImmortalLogic,A=WIS.Meta.Achievements,Scale=WIS.Power.ScaleLogic;
     let state=S.cloneForSimulation(initial.domain),offline;
@@ -19,11 +29,7 @@
         'applyResourceSoftcapDynamicRateOverTime','applyResourceSoftcapProgressive','resourceSoftcapExponent'].map(k=>[k,Scale[k]]))});
     WIS.Core.Resources.bind(()=>state);resetTransient();
     function restore(snapshot) {
-      const restored = S.cloneForSimulation(snapshot.domain);
-      // Existing session checkpoints bypass file migration and can predate this preference.
-      restored.buttonConfirmationEnabled = restored.buttonConfirmationEnabled !== false;
-      WIS.Cultivation.Xiuzhen.restoreCheckpointResources(restored);
-      setState(restored);
+      setState(restoreCheckpointDomain(snapshot.domain));
       WIS.Core.Registries.getActivePower(state)?.restoreTreasureTransient?.(snapshot.powerTransient);
       WIS.Core.Registries.getSettlementCultivation(state)?.restoreTreasureTransient?.(snapshot.cultivationTransient);
     }
@@ -53,5 +59,5 @@
       ...Object.fromEntries(['tianNiPearlCount','baLingChiCount','phantomHeavenMirrorCount','mysticHeavenSacredTreeCount','mysticHeavenSpiritSlayingSwordCount'].map(k=>[k,I[k]]))});
     return Object.freeze({getState:()=>state,installState:setState,snapshot,offline,step});
   }
-  WIS.Simulation.OfflineHeadless=Object.freeze({create});
+  WIS.Simulation.OfflineHeadless=Object.freeze({create,restoreCheckpointDomain});
 }(window.WIS));

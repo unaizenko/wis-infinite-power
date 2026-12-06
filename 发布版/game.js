@@ -372,7 +372,7 @@
   const setLastTickAt = (value) => simulationLoop?.setLastTickAt(value);
   function restoreOfflineRecovery(snapshot) {
     invalidateOnlineScheduler();
-    const restored = offlineSimulation.restorePersistenceSnapshot(snapshot, 0, { checkpoint: false });
+    const restored = offlineSimulation.restorePersistenceSnapshot(snapshot, 0, { checkpoint: false, fromStorage: true });
     const newlyAway = simulationLoop.restoreClosedTime(snapshot);
     return restored || newlyAway > 0;
   }

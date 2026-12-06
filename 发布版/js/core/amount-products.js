@@ -740,13 +740,26 @@
    const rival=atoms[i];
    // Identical tower atoms leave only rational coefficients to compare.
    if(compareCoefficients&&rival&&top.eq(rival)&&topOrder>order(other)+2n+countMargin)continue;
-   if(!rival||top.layer!==rival.layer||Math.sign(top.mag)!==Math.sign(rival.mag)||top.mag<=rival.mag)return null;
+   if(!rival||Math.sign(top.mag)!==Math.sign(rival.mag))return null;
+   const layer=Math.min(top.layer,rival.layer);
+   let upper=top.mag,lower=rival.mag;
+   if(top.layer!==rival.layer){
+    if(!compareCoefficients)return null;
+    // Express both atoms at the shallower depth. Each omitted level raises
+    // 10 to a coordinate of magnitude >=16. Its absolute coordinate is
+    // therefore >=10^16. Substitute only in the direction that SHRINKS
+    // the gap, including when comparing reciprocals (negative coordinates).
+    if(top.layer>layer&&upper>0)upper=1e16;
+    else if(rival.layer>layer&&lower<0)lower=-1e16;
+    else return null;
+   }
+   if(upper<=lower)return null;
    // The derivative of the layer-2 base-ten log sign(x)*10^abs(x) exceeds
    // 10^floor(abs(x)). At layer >=3 with |x|>=16 it exceeds 10^4096. Apply this
    // lower bound to the exact decimal coordinate difference, then account
    // for both rational coefficients (order-1 .. order+1) and the row count.
-   const scale=top.layer===2?Math.min(4096,Math.floor(Math.min(Math.abs(rival.mag),Math.abs(top.mag)))):4096;
-   const a=atom(String(top.mag)),b=atom(String(rival.mag)),base=a.e<b.e?a.e:b.e;
+   const scale=layer===2?Math.min(4096,Math.floor(Math.min(Math.abs(lower),Math.abs(upper)))):4096;
+   const a=atom(String(upper)),b=atom(String(lower)),base=a.e<b.e?a.e:b.e;
    const delta=a.n*10n**(a.e-base)-b.n*10n**(b.e-base),exponent=BigInt(scale)+base;
    if(exponent<0n||delta*10n**exponent<=order(other)-topOrder+2n+countMargin)return null;
   }

@@ -1178,7 +1178,46 @@
     return WIS.Meta.UniverseCoefficients.bindLegacyView(attachLegacyAliases(domain));
   }
 
-  function* reconcileLoadedDomain(domain,source) {
+  function* reconcileHistoricalAchievements(domain,conversionVersion) {
+    if (!conversionVersion) {
+      const martial = WIS.Cultivation.Martial;
+      for (const [resource,flag] of [['heart','martialHeart'],['soul','martialSoul']]) {
+        const {total} = yield () => martial.resourceRecord(domain,resource,true);
+        const earned = yield () => WIS.Core.Amount?.enabled() ? WIS.Core.Amount.compare(total,0)>0 : gt(total,ZERO);
+        if (earned)
+          domain.meta.achievements[flag] = true;
+      }
+    }
+    domain.meta.statistics.martialConversionAchievementsVersion = 1;
+    if (domain.cultivation.additional?.length || domain.cultivation.paused?.length)
+      domain.meta.achievements.dualCultivation = true;
+    yield () => WIS.Cultivation.Martial.recordInnerMastery(domain);
+  }
+
+  function restoreCheckpointAchievements(domain,savedMeta) {
+    const stats = domain.meta.statistics;
+    let version = stats.martialConversionAchievementsVersion;
+    if (version == null) {
+      const martial = domain.cultivation.systems.martial;
+      const A = WIS.Core.Amount;
+      const positive = (record,field) => record && (A?.enabled()
+        ? A.compare(A.field(record,field),0) > 0 : gt(record[field] ?? ZERO,ZERO));
+      // An intermediate client can add shared coefficients to a pre-event slot.
+      // The two paid inputs still prove their respective conversions independently.
+      if (positive(martial,"heartInvestment")) domain.meta.achievements.martialHeart = true;
+      if (positive(martial?.resources?.heart,"spent")) domain.meta.achievements.martialSoul = true;
+      const flags = savedMeta.achievements;
+      const eventRules = savedMeta.universeCoefficients !== undefined ||
+        flags?.martialHeart || flags?.martialSoul || flags?.martialGrandHarmony;
+      // Pre-event archived totals are the only remaining evidence after rebirth.
+      // Read writer features from the original slot before any defaults were supplied.
+      const history = stats.martialHistory;
+      version = !eventRules && (history?.heart || history?.soul) ? 0 : 1;
+    }
+    drainNormalizationSteps(() => reconcileHistoricalAchievements(domain,version));
+  }
+
+  function* reconcileLoadedDomain(domain,source,conversionVersion=1) {
     // Legacy field normalization computes projected defaults. Only the original
     // saved statistics and the restored resource words can establish a peak.
     yield ()=>normalizeStatisticAmounts(domain,source);
@@ -1197,14 +1236,13 @@
         WIS.Core.Registries.cultivationSystems.get(id) && !WIS.Core.Registries.isCultivationActive(domain,id));
       if (paused.length) domain.cultivation.paused = paused;
     }
-    if(domain.cultivation.additional?.length || domain.cultivation.paused?.length)domain.meta.achievements.dualCultivation=true;
     const lock=domain.meta.infinity.daluoPath;
     if(lock && domain.cultivation.active){
       if(domain.cultivation.additional?.length || (lock!=="pending" && lock!==domain.cultivation.active))throw Error("大罗兼修体系不一致");
       domain.meta.infinity.daluoPath=domain.cultivation.active;
     }
     const martial=WIS.Cultivation.Martial;
-    yield ()=>martial.recordInnerMastery(domain);
+    yield* reconcileHistoricalAchievements(domain,conversionVersion);
     yield ()=>martial.recordEraAchievements(domain);
     domain.meta=yield ()=>martial.grandHarmonyMeta(domain,martial.get(domain),domain.meta);
     yield ()=>WIS.Meta.BigNumbers?.reconcileGCapacity(domain);
@@ -1360,22 +1398,12 @@
     domain.cultivation.systems.martial = (yield ()=>(WIS.Cultivation.Martial.normalize(source.cultivation?.systems?.martial)));
     if (source.meta?.statistics?.martialHistory !== undefined)
       domain.meta.statistics.martialHistory = yield () => WIS.Cultivation.Martial.normalizeHistory(source.meta.statistics.martialHistory);
-    if (!source.meta?.statistics?.martialConversionAchievementsVersion) {
-      const martial = WIS.Cultivation.Martial;
-      for (const [resource,flag] of [['heart','martialHeart'],['soul','martialSoul']]) {
-        const {total} = yield () => martial.resourceRecord(domain,resource,true);
-        const earned = yield () => WIS.Core.Amount?.enabled() ? WIS.Core.Amount.compare(total,0)>0 : gt(total,ZERO);
-        if (earned)
-          domain.meta.achievements[flag] = true;
-      }
-    }
-    domain.meta.statistics.martialConversionAchievementsVersion = 1;
     domain.meta.martialQualifications = Object.fromEntries(["stealHeaven", "innerHarmony", "innate", "shenJin", "dragonTransform", "immortalPlatform", "emperorTribulation", ...WIS.Cultivation.Martial.essenceKeys].filter(key => source.meta?.martialQualifications?.[key] === true).map(key => [key, true]));
     attachLegacyAliases(domain);
     // Membership is sparse so existing single-system saves keep their original shape.
     delete domain.cultivation.additional;
     delete domain.cultivation.paused;
-    yield* reconcileLoadedDomain(domain,source);
+    yield* reconcileLoadedDomain(domain,source,source.meta?.statistics?.martialConversionAchievementsVersion || 0);
     return domain;
   }
 
@@ -1635,14 +1663,18 @@
   function updateLifetimeStatistics(state,realmLevel){return WIS.Core.Amount?.enabled()?WIS.Core.CertifiedRankMath.withWork(()=>updateLifetimeStatisticsInWork(state,realmLevel)):updateLifetimeStatisticsInWork(state,realmLevel);}
   function updateLifetimeStatisticsInWork(state, realmLevel) {
     maxStatistic(state,'lifetimeHighestJ',statisticResource(state,'joules'));
-    maxStatistic(state,'lifetimeHighestPower',statisticResource(state,'power'));
-    maxStatistic(state,'lifetimeHighestPower',WIS.Core.Amount?.enabled()?readStatistic(state,'highestPower'):state.highestPower);
+    const powerBalance = statisticResource(state,'power');
+    const scalePeak = WIS.Core.Amount?.enabled() ? readStatistic(state,'highestPower') : state.highestPower;
+    maxStatistic(state,'lifetimeHighestPower',powerBalance);
+    maxStatistic(state,'lifetimeHighestPower',scalePeak);
     state.lifetimeHighestScaleIndex = Math.max(state.lifetimeHighestScaleIndex, state.highestScaleIndex);
     maxStatistic(state,'lifetimeHighestMana',statisticResource(state,'mana'));
     maxStatistic(state,'lifetimeHighestImmortalPower',statisticResource(state,'immortalPower'));
     state.lifetimeHighestCultivationRealmLevel = Math.max(state.lifetimeHighestCultivationRealmLevel, realmLevel);
     maxStatistic(state,'currentRebirthHighestJ',statisticResource(state,'joules'));
-    maxStatistic(state,'currentRebirthHighestPower',statisticResource(state,'power'));
+    // Automatic purchases can spend power between reaching the scale peak and this update.
+    maxStatistic(state,'currentRebirthHighestPower',powerBalance);
+    maxStatistic(state,'currentRebirthHighestPower',scalePeak);
     state.currentRebirthHighestScaleIndex = Math.max(state.currentRebirthHighestScaleIndex, state.highestScaleIndex);
     maxStatistic(state,'currentRebirthHighestMana',statisticResource(state,'mana'));
     maxStatistic(state,'currentRebirthHighestImmortalPower',statisticResource(state,'immortalPower'));
@@ -1662,5 +1694,5 @@
   }
 
   const shallowBranch = state => attachLegacyAliases({...state});
-  WIS.Core.State = Object.freeze({ normalizeTimeLedger,createLoadNormalizationScope,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
+  WIS.Core.State = Object.freeze({ restoreCheckpointAchievements,normalizeTimeLedger,createLoadNormalizationScope,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
 }(window.WIS));

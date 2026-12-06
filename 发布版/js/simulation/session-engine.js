@@ -32,11 +32,13 @@
    checkpoint(){host.changed();return true;},
    yield(){publish();return host.yield();}
   });
+  // A durable session slot bypasses file migration. Reconcile only on cold restore.
+  if(initial.loop)S.restoreCheckpointAchievements(h.getState(),initial.snapshot.domain.meta);
   W.tmp.tick=committed.tick;W.tmp.rates=copy(committed.rates);
-  if(initial.recovery&&!h.offline.restorePersistenceSnapshot(initial.recovery,0,{checkpoint:false}))throw Error('unsupported recovery snapshot');
+  if(initial.recovery&&!h.offline.restorePersistenceSnapshot(initial.recovery,0,{checkpoint:false,fromStorage:true}))throw Error('unsupported recovery snapshot');
   function publish(){committed={tick:W.tmp.tick,rates:copy(W.tmp.rates)};host.changed();}
   function restore(snapshot){
-   R.setState(S.cloneForSimulation(snapshot.domain));
+   R.setState(W.Simulation.OfflineHeadless.restoreCheckpointDomain(snapshot.domain));
    W.Power.Scale.restoreTreasureTransient(snapshot.powerTransient);
    W.Cultivation.Immortal.restoreTreasureTransient(snapshot.cultivationTransient);
   }
