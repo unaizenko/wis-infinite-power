@@ -1605,7 +1605,7 @@
         const normalRaw = manaSources.some(value=>!eq(value,ZERO)) ? preSoftcapJGainFromSources(normalSources) : totalRaw;
         return { normalRaw, manaRaw: maxBN(ZERO, sub(totalRaw, normalRaw)) };
     };
-    const componentQuantities=()=>quantityOnce('components',()=>{
+    const componentQuantities=(splitMana=true)=>quantityOnce(splitMana?'components':'combined',()=>{
       const A=WIS.Core.Amount;
       const value=source=>interval&&source.dynamicResources.length?source.quantityAt(state):source.quantity;
       const normalSources=quantityOnce('normalSources',()=>Object.freeze([
@@ -1617,6 +1617,9 @@
         const region=yield* quantityRegionSteps([...normalSources,...mana],'joules');
         return {region,amount:yield* quantityAfterRegionSteps(region)};
       });
+      // The ordinary softcap takes the combined region result including its full tail.
+      // Only the qi-refining challenge applies a separate cap to mana sources.
+      if(!splitMana&&!WIS.Core.AmountProducts.preparedView(A.wordView(total.amount)))return {normal:total.amount,mana:A.from(0)};
       const normal=quantityOnce.steps('normal',function*(){
         const hasMana=yield ()=>mana.some(v=>A.compare(v,0)>0);
         if(!hasMana)return total.amount;
@@ -1638,7 +1641,7 @@
       return Object.freeze({normal,mana:A.subtract(total.amount,normal)});
     });
     const rawQuantity=()=>quantityOnce('raw',()=>{const q=componentQuantities();return WIS.Core.Amount.add(q.normal,q.mana);});
-    const settledQuantity=()=>quantityOnce('settled',()=>{const q=componentQuantities();return quantitySoftcapComponents(q.normal,q.mana,WIS.Core.Resources.readExact('core.joules',state));});
+    const settledQuantity=()=>quantityOnce('settled',()=>{const q=componentQuantities(WIS.Cultivation.ImmortalLogic.qiRefiningChallengeActive?.()===true);return quantitySoftcapComponents(q.normal,q.mana,WIS.Core.Resources.readExact('core.joules',state));});
     return {rawQuantity,settledQuantity,
       rawRate() {
         if(WIS.Core.Amount?.enabled())return WIS.Core.Amount.project(rawQuantity());
@@ -2244,9 +2247,11 @@
         const normalRaw = manaSources.some(value=>!eq(value,ZERO)) ? preSoftcapPowerGainFromSources(normalSources) : totalRaw;
         return { normalRaw, manaRaw: maxBN(ZERO, sub(totalRaw, normalRaw)) };
     };
-    const componentQuantities=()=>quantityOnce('components',()=>{const A=WIS.Core.Amount,context=interval?{fitnessJBonus:fitnessJBonus()}:null,value=source=>quantityPowerSource(interval&&source.dynamicResources.length?source.quantityAt(state,context):source.quantity,source.id),normalSources=quantityOnce('normalSources',()=>Object.freeze([...[[focusPowerPerSecond(),'focus'],[rockPowerPerSecond(),'rock'],[ghostBrainPowerSource(),'ghostBrain'],[ultimateIntentPowerSource(),'ultimateIntent']].map(([v,id])=>quantityPowerSource(v,id)),...normalDescriptors.map(value)])),mana=manaDescriptors.map(value),total=quantityOnce.steps('total',()=>quantityPreSoftcapSteps([...normalSources,...mana],'power')),normal=quantityOnce.steps('normal',function*(){const hasMana=yield ()=>mana.some(v=>A.compare(v,0)>0);return hasMana?yield* quantityPreSoftcapSteps(normalSources,'power'):total;});return Object.freeze({normal,mana:A.subtract(total,normal)});});
+    const componentQuantities=(splitMana=true)=>quantityOnce(splitMana?'components':'combined',()=>{const A=WIS.Core.Amount,context=interval?{fitnessJBonus:fitnessJBonus()}:null,value=source=>quantityPowerSource(interval&&source.dynamicResources.length?source.quantityAt(state,context):source.quantity,source.id),normalSources=quantityOnce('normalSources',()=>Object.freeze([...[[focusPowerPerSecond(),'focus'],[rockPowerPerSecond(),'rock'],[ghostBrainPowerSource(),'ghostBrain'],[ultimateIntentPowerSource(),'ultimateIntent']].map(([v,id])=>quantityPowerSource(v,id)),...normalDescriptors.map(value)])),mana=manaDescriptors.map(value),total=quantityOnce.steps('total',()=>quantityPreSoftcapSteps([...normalSources,...mana],'power'));
+      if(!splitMana&&!WIS.Core.AmountProducts.preparedView(A.wordView(total)))return {normal:total,mana:A.from(0)};
+      const normal=quantityOnce.steps('normal',function*(){const hasMana=yield ()=>mana.some(v=>A.compare(v,0)>0);return hasMana?yield* quantityPreSoftcapSteps(normalSources,'power'):total;});return Object.freeze({normal,mana:A.subtract(total,normal)});});
     const rawQuantity=()=>quantityOnce('raw',()=>{const q=componentQuantities();return WIS.Core.Amount.add(q.normal,q.mana);});
-    const settledQuantity=()=>quantityOnce('settled',()=>{const q=componentQuantities();return quantitySoftcapComponents(q.normal,q.mana,WIS.Core.Resources.readExact('core.power',state));});
+    const settledQuantity=()=>quantityOnce('settled',()=>{const q=componentQuantities(WIS.Cultivation.ImmortalLogic.qiRefiningChallengeActive?.()===true);return quantitySoftcapComponents(q.normal,q.mana,WIS.Core.Resources.readExact('core.power',state));});
     return {rawQuantity,settledQuantity,
       rawRate() {
         if(WIS.Core.Amount?.enabled())return WIS.Core.Amount.project(rawQuantity());

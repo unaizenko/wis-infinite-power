@@ -1116,7 +1116,7 @@
         // at completion, from the installed state, without advancing production.
         const state = getState(), C = WIS.Simulation.Compensation;
         const rates = C.withFactor(C.eligibleAtEnqueue(state) ? 2 : 1,
-          () => WIS.Simulation.FixedSources.query(state).rates);
+          () => WIS.Simulation.FixedSources.query(state,{resourcesOnly:true}).rates);
         for (const [key, value] of Object.entries(rates)) WIS.tmp.rates[key + "PerSecond"] = value;
       }
 
