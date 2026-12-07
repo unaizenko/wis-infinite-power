@@ -5,7 +5,12 @@
     const {core,powerSystem,cultivation,meta}=state;
     return JSON.stringify({core,powerSystem,cultivation,meta},(key,value)=>clockAndDisplayKeys.has(key)?undefined:value);
   }
-  WIS.Simulation.Loop=Object.freeze({onlineFailureKey,create(context){
+  function committedRateIdentity(state,owner){
+    // Ring and Daluo can run alongside a normal challenge. Daluo also locks a specific cultivation path.
+    return [owner,state.powerSystem.active,...WIS.Core.Registries.activeCultivationIds(state),state.activeChallenge,
+      WIS.Meta.Infinity.isChallengeActive(state,'infinityRing'),WIS.Meta.Infinity.get(state).daluoPath];
+  }
+  WIS.Simulation.Loop=Object.freeze({onlineFailureKey,committedRateIdentity,create(context){
     const {getState,offline,requestRender,flushRender,saveState,effectiveDevSpeed,isInitialLoadComplete}=context;
     const epsilon=context.epsilon;
     let nativeHidden=false;
@@ -17,6 +22,20 @@
     let continuationHandle=null,schedulerGeneration=0;
     let manualQi=null;
     let deferredAction=null,queuedAction=null;
+    // Number of FIFO rows registered before the earned gesture. New time may
+    // merge with its own suffix but cannot merge into the sealed prefix.
+    let trainingPrefix=null;
+    function takeHead(){
+      if(trainingPrefix>0)trainingPrefix--;
+      return onlineIntervals.shift();
+    }
+    function setTrainingPrefix(count){
+      if(count===undefined)parkTrailingDiscard();
+      const length=count===undefined?onlineIntervals.length:count;
+      if(length!==null&&(!Number.isSafeInteger(length)||length<0||length>onlineIntervals.length))throw Error('无效的连击结算边界');
+      trainingPrefix=length;
+      if(length>0)scheduleOnlineContinuation();
+    }
     let insideActionBoundary=false;
     let onlineWork=null,onlineFailure=null,publishedSinceRender=false;
     let discardFailure=null,timeoutFailures=0;
@@ -32,6 +51,7 @@
     let tickRemaining=0;
     const ledger=()=>getState().core.runtime.timeLedger;
     const monotonicNow=()=>window.performance?.now?window.performance.now():Date.now();
+    const onlineWatchdogNow=context.onlineWatchdogNow||monotonicNow;
     // Rates describe an installed settlement. Effect scratch rates may be cleared by save or action work.
     let committedRates=null,lastRatePresentation=null;
     const rateIdentity=()=>context.rateIdentity?.()||[getState()];
@@ -46,6 +66,11 @@
         if(B.isFiniteBN(value)&&B.gte(value,0))rates[key+'PerSecond']=value;
       }catch(_){}
       committedRates={identity,source,rates:Object.freeze(rates),at:monotonicNow()};
+    }
+    function markActionRatesHistorical() {
+      if(!committedRates)return;
+      if(sameRateIdentity(committedRates.identity,rateIdentity()))committedRates.at=-Infinity;
+      else committedRates=null;
     }
     function getCommittedRates() {
       const current=committedRates&&sameRateIdentity(committedRates.identity,rateIdentity());
@@ -109,7 +134,9 @@
     const hasDiscardBarrier=()=>!!ledger().pendingDiscard||onlineIntervals.some(p=>p.source==='discard');
     function parkTrailingDiscard(){
       const pending=ledger().pendingDiscard;
-      if(!pending)return;
+      // A restored legacy loss belongs before the first frozen offline payout.
+      // Recovery owns that boundary while new foreground time joins its own FIFO.
+      if(!pending||offline.getPendingCatchUpSeconds?.()>epsilon||offline.isCatchUpInProgress?.())return;
       onlineIntervals.push({source:'discard',...pending});
       writeLedger({version:2,pendingDiscard:null,pendingContinuousTime:onlineIntervals.map(copyInterval)});
     }
@@ -119,10 +146,11 @@
       // Recovery commits this metadata at its FIFO barrier, after the online prefix.
       if(offline.getPendingCatchUpSeconds?.()>epsilon||offline.isCatchUpInProgress?.())return true;
       try{
-        while(onlineIntervals[0]?.source==='discard'||(!onlineIntervals.length&&ledger().pendingDiscard)){
+        while(trainingPrefix!==0&&(!queuedAction||onlineIntervals.includes(queuedAction.barrier))&&
+              (onlineIntervals[0]?.source==='discard'||(!onlineIntervals.length&&ledger().pendingDiscard))){
           const marker=onlineIntervals[0],tail=ledger().pendingDiscard,pending=marker||tail;
           if(context.commitDiscard([{source:'online',clock:pending.clock,speed:pending.game/pending.clock,compensationEligible:pending.compensationEligible===true}],pending.reason)===false)throw Error('舍弃时间未提交');
-          if(marker){onlineIntervals.shift();writeLedger({pendingDiscard:tail,pendingContinuousTime:onlineIntervals.map(p=>({...p}))});}
+          if(marker){takeHead();writeLedger({pendingDiscard:tail,pendingContinuousTime:onlineIntervals.map(p=>({...p}))});}
           else writeLedger({pendingDiscard:null});
           publishedSinceRender=true;
         }
@@ -150,7 +178,7 @@
       if(typeof onlineWork.job.isReady!=='function'&&onlineWork.job.waiting?.()===false)return;
       // Only persisted arithmetic cursors/phases count. A queued timer or empty
       // poll cannot extend this deadline. Remote workers own their silence watchdog.
-      const owner=onlineWork,now=monotonicNow(),progress=owner.job.progress?.();
+      const owner=onlineWork,now=onlineWatchdogNow(),progress=owner.job.progress?.();
       if(Number.isSafeInteger(progress)&&progress>(owner.progress||0)){owner.progress=progress;owner.lastProgressAt=now;}
       if(owner.job.isReady?.()||owner.job.ownsTimeout?.())return;
       if(now-(owner.lastProgressAt??owner.startedAt)>=limit.candidateTimeoutMs)
@@ -168,7 +196,7 @@
     }
     // Seal the exact input prefix. Later equal-speed ticks start a successor
     // row, so the operation cannot move behind a clock which arrived after it.
-    function requestActionBoundary(callback,cancelled){
+    function requestActionBoundary(callback,cancelled,{afterPrefixCommit=false}={}){
       if(typeof callback!=='function'||deferredAction||queuedAction||manualQi||context.hasDeferredQi?.()||
          deferredActionBlocked()||discardFailure||failureStillCurrent())return false;
       if(insideActionBoundary){callback();return true;}
@@ -176,7 +204,7 @@
       if(bounded&&ledger().pendingDiscard)parkTrailingDiscard();
       dropEmptyOnlineHeads();
       if(!onlineIntervals.length){callback();return true;}
-      queuedAction={barrier:onlineIntervals[onlineIntervals.length-1],callback,cancelled};
+      queuedAction={barrier:onlineIntervals[onlineIntervals.length-1],callback,cancelled,afterPrefixCommit};
       scheduleOnlineContinuation();return true;
     }
     function requestDeferredAction(factory){
@@ -261,6 +289,7 @@
       invalidateOnlineScheduler();discardFailure=null;
       const pending=preservePending ? (ledger().pendingContinuousTime||[]).map(copyInterval) : [];
       lastTickAt=Date.now();onlineIntervals=pending;
+      if(trainingPrefix!==null)trainingPrefix=Math.min(trainingPrefix,pending.length);
       onlineAccumulator=onlineIntervals.reduce((n,p)=>n+(p.source==='online'?p.clock:0),0);tickRemaining=0;
       writeLedger({pendingContinuousTime:pending});
     }
@@ -284,7 +313,8 @@
       invalidateOnlineScheduler();
       lastTickAt=snapshot.lastTickAt;onlineAccumulator=snapshot.onlineAccumulator||0;
       tickRemaining=snapshot.tickRemaining||0;onlineIntervals=(snapshot.onlineIntervals||[]).map(copyInterval);
-      inheritedLargeQueue=bounded&&partCount()>limit.maxForegroundParts-2;
+      if(snapshot.trainingComboPrefix!==undefined)setTrainingPrefix(snapshot.trainingComboPrefix);
+      inheritedLargeQueue=bounded&&partCount()>limit.maxForegroundParts-3;
       // A reset builds a fresh ledger. The suffix registered after the action
       // belongs to its new run, at the original watermark, speed and eligibility.
       const clock=actionLedger?{boundaryAt:actionLedger.boundaryAt,registeredUntil:actionLedger.registeredUntil,
@@ -295,15 +325,35 @@
     function eligible(){return WIS.Simulation.Compensation?.eligibleAtEnqueue?.(getState())===true;}
     // Older formats allowed arbitrary numbers of intervals. Transfer that registered
     // FIFO through the existing exact recovery path before admitting another clock.
-    let inheritedLargeQueue=bounded&&partCount()>limit.maxForegroundParts-2;
+    let inheritedLargeQueue=bounded&&partCount()>limit.maxForegroundParts-3;
     function migrateLargeQueue(){
-      if(!inheritedLargeQueue&&(!bounded||partCount()<=limit.maxForegroundParts-2))return;
+      if(!inheritedLargeQueue&&(!bounded||partCount()<=limit.maxForegroundParts-3))return;
       if(stepping||preparingSave||queuedAction||deferredAction)return;
       if(!onlineIntervals.some(part=>part.source==='offline'))parkTrailingDiscard();
       handoffPendingRecovery();
       inheritedLargeQueue=false;
     }
-    function enqueueForegroundAt(now,{leaving=false}={}){
+    // Only the ordinary time arriving now can be discarded. Existing FIFO
+    // entries, including a protected action prefix, retain their original claim.
+    function foregroundOverflow(seconds,speed,covered,reserveFirst){
+      let reservedClock=0;
+      if(onlineWork)reservedClock=onlineWork.seconds/onlineWork.part.speed;
+      else if(reserveFirst&&typeof context.prepareOnlineWork==='function'&&!hasDiscardBarrier()){
+        const head=onlineIntervals[0],firstSpeed=head?head.speed:speed;
+        let firstClock=head?head.clock:0;
+        if(!head||(onlineIntervals.length===1&&head.speed===speed&&head.compensationEligible===(covered>0)))
+          firstClock+=covered||seconds;
+        const cadenceClock=currentCadence()/firstSpeed;
+        if(firstClock+epsilon>=cadenceClock)reservedClock=cadenceClock;
+        // Below normal speed the first cadence takes longer than the waiting
+        // allowance. Keep its partial input until that one cadence can start.
+        else if(firstSpeed<1)reservedClock=Math.min(firstClock,cadenceClock);
+      }
+      const free=Math.max(0,reservedClock+limit.waitingClock-onlineAccumulator-covered);
+      const ordinary=seconds-covered,excess=ordinary-free;
+      return excess<=epsilon?0:free<=epsilon?ordinary:excess;
+    }
+    function enqueueForegroundAt(now,{leaving=false,heartbeat=false}={}){
       migrateLargeQueue();
       const previous=lastTickAt;lastTickAt=now;
       if(!isInitialLoadComplete()||ledger().awaySince!==null||(!leaving&&isHidden()))return 0;
@@ -314,23 +364,32 @@
       const seconds=Math.max(0,now-previous)/1000;
       if(!(seconds>0))return 0;
       const speed=effectiveDevSpeed();
-      // Old saves may contain a historical loss. Keep it between the old
-      // prefix and newly registered time; no new loss is produced here.
+      // Preserve a historical discard between its original prefix and new time.
       const recovering=status.phase==='running'||status.pendingGameSeconds>epsilon||status.worker?.running;
-      if(bounded&&!recovering&&ledger().pendingDiscard)parkTrailingDiscard();
+      if(bounded&&ledger().pendingDiscard)parkTrailingDiscard();
       // Runtime intervals retain speed and original compensation qualification.
       // They are never recovery tasks or prepared work, and do not lock the UI.
       const reserved=onlineIntervals.reduce((sum,part)=>sum+(part.source==='online'&&part.compensationEligible?part.clock:0),0);
       const available=eligible()?Math.min(seconds,Math.max(0,offline.availableCompensationClockSeconds()-reserved)):0;
       const covered=available>epsilon?available:0;
-      for(const [clock,compensationEligible] of [[covered,true],[seconds-covered,false]])if(clock>0)
+      const reserveFirst=!recovering&&!status.treasureRecovery?.active&&!onlineFailure&&!discardFailure&&
+        !queuedAction&&!deferredAction&&!manualQi&&trainingPrefix===null&&!onlineIntervals.some(part=>part.source==='offline');
+      const lost=heartbeat&&bounded?foregroundOverflow(seconds,speed,covered,reserveFirst):0;
+      for(const [clock,compensationEligible] of [[covered,true],[seconds-covered-lost,false]])if(clock>0)
       {
         const tail=onlineIntervals[onlineIntervals.length-1];
-        if(tail&&tail!==queuedAction?.barrier&&tail.source==='online'&&tail.speed===speed&&tail.compensationEligible===compensationEligible)tail.clock+=clock;
+        if(tail&&onlineIntervals.length!==trainingPrefix&&tail!==queuedAction?.barrier&&tail.source==='online'&&tail.speed===speed&&tail.compensationEligible===compensationEligible)tail.clock+=clock;
         else onlineIntervals.push({source:'online',clock,speed,compensationEligible});
         onlineAccumulator+=clock;
       }
-      writeLedger({boundaryAt:now,pendingContinuousTime:onlineIntervals.map(copyInterval)});
+      if(lost>0){
+        const tail=onlineIntervals[onlineIntervals.length-1];
+        if(onlineIntervals.length!==trainingPrefix && tail!==queuedAction?.barrier &&
+           tail?.source==='discard' && tail.reason==='online-overload' && tail.speed===speed && !tail.compensationEligible){
+          tail.clock+=lost;tail.game=tail.clock*speed;
+        }else onlineIntervals.push({source:'discard',clock:lost,game:lost*speed,speed,reason:'online-overload'});
+      }
+      writeLedger({...(lost>0?{version:2}:{}),boundaryAt:now,pendingContinuousTime:onlineIntervals.map(copyInterval)});
       return seconds;
     }
     function captureForegroundTime(now=Date.now(),options={}){
@@ -344,7 +403,7 @@
     function dropEmptyOnlineHeads(){
       while(onlineIntervals.length&&onlineIntervals[0].source==='online'&&!(onlineIntervals[0].clock>epsilon)){
         onlineAccumulator=Math.max(0,onlineAccumulator-Math.max(0,Number(onlineIntervals[0].clock)||0));
-        onlineIntervals.shift();
+        takeHead();
       }
     }
     function currentCadence(){
@@ -367,14 +426,15 @@
       const availableGame=prefix.reduce((sum,part)=>sum+part.clock*part.speed,0);
       if(availableGame+epsilon>=currentCadence())return true;
       if(offlineIndex>=0&&availableGame>epsilon)return true;
-      return (flush||queuedAction||(bounded&&ledger().pendingDiscard))&&availableGame>epsilon;
+      return (flush||queuedAction||trainingPrefix>0||(bounded&&ledger().pendingDiscard))&&availableGame>epsilon;
     }
     function drainOnlineSlice(flush=false,finishReadyOnly=false,clockAt=null){
-      if(clockAt!==null)enqueueForegroundAt(clockAt);
+      if(clockAt!==null)enqueueForegroundAt(clockAt,{heartbeat:true});
       inspectOnlineTimeout();flushDiscardEffects();
       const status=offline.getCatchUpStatus();
       if((deferredAction||queuedAction)&&deferredActionBlocked(status))cancelDeferredAction('action-blocked');
       if(onlineBlocked(status)){cancelOnlineWork();cancelDeferredAction('online-blocked');return {progressed:false,blocked:true,needsContinuation:false,hitOfflineBarrier:false,steps:0};}
+      if(trainingPrefix===0)context.flushTrainingCombo?.();
       admitQueuedAction();
       if(deferredAction){
         let progressed=false;
@@ -394,7 +454,7 @@
         while(!manualQi&&!failureStillCurrent()&&steps<maxSteps&&onlineIntervals.length){
           if(finishReadyOnly&&(!onlineWork||steps>0))break;
           dropEmptyOnlineHeads();
-          if(!onlineIntervals.length||queuedAction&&!onlineIntervals.includes(queuedAction.barrier))break;
+          if(!onlineIntervals.length||trainingPrefix===0||queuedAction&&!onlineIntervals.includes(queuedAction.barrier))break;
           // Budget is checked only between complete atomic settlements. The first
           // settlement is always allowed to finish even if it exceeds the soft budget.
           if((steps>0||progressed)&&monotonicNow()-sliceStartedAt>=onlineSliceBudgetMs)break;
@@ -406,17 +466,22 @@
           if(head.source==='offline'){
             offline.appendCatchUpTask(head.clock*head.speed,head.clock,{source:'offline',compensationEligible:false,
               randomMode:'state',speed:head.speed,sealed:true,presentation:'blocking',external:true});
-            onlineIntervals.shift();syncPendingLedger();
+            takeHead();syncPendingLedger();
             // The offline worker now owns the foreground. Any queued online callback
             // belongs to the old scheduling generation and must not survive it.
             invalidateOnlineScheduler();
             offline.returnFromAway(true);hitOfflineBarrier=true;break;
           }
+          // A historical purse must finish on the recovery owner before a
+          // foreground candidate can consume its first positive source.
+          if(WIS.Meta?.TreasureProgress?.Recovery?.needed(getState())){
+            cancelOnlineWork();treasureRecoveryRequired=true;break;
+          }
           const offlineIndex=onlineIntervals.findIndex(p=>p.source!=='online');
           const prefix=offlineIndex<0?onlineIntervals:onlineIntervals.slice(0,offlineIndex);
           const availableGame=prefix.reduce((sum,part)=>sum+part.clock*part.speed,0);
           const cadence=currentCadence();
-          if(availableGame+epsilon<cadence&&!flush&&!queuedAction&&offlineIndex<0&&!(bounded&&ledger().pendingDiscard))break;
+          if(availableGame+epsilon<cadence&&!flush&&!queuedAction&&!(trainingPrefix>0)&&offlineIndex<0&&!(bounded&&ledger().pendingDiscard))break;
           const part=onlineIntervals[0],available=part.clock*part.speed;
           // Include only whole logical steps from this same source/ratio. Keep
           // the same reserved duration while more clock arrives during a job.
@@ -434,7 +499,7 @@
             if(onlineWork?.job.waiting?.()===true)break;
             if(onlineWork&&!onlineWork.job.checksInputOnAdvance&&onlineWork.job.valid?.()===false){cancelOnlineWork();break;}
             try {
-              if(!onlineWork){onlineWork={part,generation:schedulerGeneration,seconds,startedAt:monotonicNow(),job:context.prepareOnlineWork(seconds,{source:'online',compensationEligible:part.compensationEligible,clockRatio:1/part.speed,logicalTickRemaining:cadence,atomicCadence:!batch,...(batch?{sampleScaleRates:true}:{})})};watchOnlineReady(onlineWork);break;}
+              if(!onlineWork){onlineWork={part,generation:schedulerGeneration,seconds,startedAt:onlineWatchdogNow(),job:context.prepareOnlineWork(seconds,{source:'online',compensationEligible:part.compensationEligible,clockRatio:1/part.speed,logicalTickRemaining:cadence,atomicCadence:!batch,...(batch?{sampleScaleRates:true}:{})})};watchOnlineReady(onlineWork);break;}
               // One resume per candidate and host task; give the browser a turn before retrying.
               const owner=onlineWork,next=owner.job.advance(sliceStartedAt+onlineSliceBudgetMs);
               if(!next.done)break;
@@ -462,7 +527,7 @@
           const clock=processed/part.speed;
           part.clock=Math.max(0,part.clock-clock);
           onlineAccumulator=Math.max(0,onlineAccumulator-clock);
-          if(part.clock<=epsilon)onlineIntervals.shift();
+          if(part.clock<=epsilon)takeHead();
           tickRemaining=result?.clockCommitted===true?Math.max(0,Number(result.logicalTickRemaining)||0):Math.max(0,cadence-processed);
           getState().core.runtime.onlineCadenceRemaining=tickRemaining||stepSeconds;
           if(result?.clockCommitted!==true)getState().totalElapsedSeconds+=clock;
@@ -498,6 +563,15 @@
         offline.queueCatchUpNotice(0,0);
       }
       flushDiscardEffects();
+      // The purchase and its sealed prefix can share one durable checkpoint.
+      // Keep training rewards and recovery handoffs on their own ordered path.
+      if(queuedAction?.afterPrefixCommit && steps>0 && !finishReadyOnly && !blocked &&
+         !hitOfflineBarrier && !treasureRecoveryRequired && trainingPrefix===null){
+        const previousGeneration=schedulerGeneration;
+        admitQueuedAction();
+        // A synchronous purchase invalidates its predecessor's scheduler.
+        if(previousGeneration!==schedulerGeneration)scheduleOnlineContinuation();
+      }
       const needsContinuation=!hitOfflineBarrier&&!blocked&&hasRunnableOnlineWork(flush);
       return {progressed,blocked,needsContinuation,hitOfflineBarrier,steps};
     }
@@ -560,7 +634,7 @@
       const from=Math.max(left,p.registeredUntil||0),seconds=Math.max(0,now-from)/1000;
       offline.invalidateSourceModels();
       if(seconds>0){const speed=effectiveDevSpeed();
-        if(onlineIntervals.length){if(ledger().version===2)parkTrailingDiscard();onlineIntervals.push({source:'offline',clock:seconds,speed,compensationEligible:false});syncPendingLedger();}
+        if(onlineIntervals.length||trainingPrefix!==null){if(ledger().version===2)parkTrailingDiscard();onlineIntervals.push({source:'offline',clock:seconds,speed,compensationEligible:false});syncPendingLedger();}
         else offline.appendCatchUpTask(seconds*speed,seconds,{source:'offline',compensationEligible:false,
           randomMode:'state',speed,sealed:true,presentation,external:true});}
       // A saved online prefix must not hide the offline barrier behind it.
@@ -626,7 +700,7 @@
       // Recovery publishes its own small progress view. Re-rendering every
       // ability/ledger here repeatedly traverses the still-uncommitted backlog.
       const ownedStatus=offline.getCatchUpStatus();
-      if(ledger().awaySince===null&&(ownedStatus.treasureRecovery?.active||ownedStatus.worker?.running)){captureForegroundTime(now);return;}
+      if(ledger().awaySince===null&&(ownedStatus.treasureRecovery?.active||ownedStatus.worker?.running)){captureForegroundTime(now,{heartbeat:true});return;}
       // The visibility event normally handles this. Recover a missed event
       // through the SAME watermark, without inferring offline from duration.
       if(bounded&&ledger().awaySince===null&&!deferredAction&&!manualQi&&!onlineBlocked()&&
@@ -640,7 +714,7 @@
       if(ledger().awaySince!==null)registerReturn(now);
       else if(continuationHandle===null&&offline.getPendingCatchUpSeconds()<=epsilon)processOnline(false,now);
       else {
-        enqueueForegroundAt(now);flushDiscardEffects();
+        enqueueForegroundAt(now,{heartbeat:true});flushDiscardEffects();
         if(offline.getPendingCatchUpSeconds()>epsilon){
           // A freshly imported blocking debt waits for the player. The live
           // loop must not be the entry point that starts it instead.
@@ -671,13 +745,13 @@
       try{
         if(options.closing===true||isHidden())markAway(Date.now());
         else if(!importHold) {
-          enqueueForegroundAt(Date.now());
+          enqueueForegroundAt(Date.now(),{heartbeat:options.periodic===true});
           if(options.captureOnly!==true&&!deferredAction&&!queuedAction&&!onlineWork&&!onlineFailure)processOnline();
         }
       }finally{syncPendingLedger();preparingSave=false;}
       return true;
     }
-    function restoreClosedTime(snapshot){
+    function restoreClosedTime(snapshot,{historicalOnline=false}={}){
       invalidateOnlineScheduler();
       const pending=ledger().pendingContinuousTime||[];
       onlineIntervals=pending.map(copyInterval);
@@ -693,7 +767,8 @@
         !snapshot.awaitingStart&&!(snapshot.paused&&(!snapshot.pauseReason||snapshot.pauseReason.reason==='player-paused'));
       const fallback=snapshot?.closedAt>0?Math.max(snapshot.closedAt,watermark):
         snapshot?(openRecovery?watermark:null):watermark>0?watermark:getState().lastUpdateAt;
-      inheritedLargeQueue=bounded&&partCount()>limit.maxForegroundParts-2;
+      inheritedLargeQueue=bounded&&partCount()>limit.maxForegroundParts-3;
+      if(historicalOnline)handoffHistoricalOnline();
       migrateLargeQueue();
       return registerReturn(Date.now(),{start:false,presentation:'blocking',fallbackClosedAt:fallback});
     }
@@ -703,14 +778,26 @@
       if(!importHold)return {complete:false};
       return handoffPendingRecovery();
     }
-    function handoffPendingRecovery(){
+    function handoffHistoricalOnline(){
+      // A detached legacy discard is owned by the original recovery barrier.
+      // Leave that FIFO and any already earned input on their normal path.
+      if(trainingPrefix!==null||ledger().pendingDiscard||onlineWork||queuedAction||deferredAction||manualQi)return;
+      const minimum=WIS.Core.Config.fixedSettlement.historicalOnlineMinSeconds;
+      if(onlineIntervals.some(p=>p.source==='online'&&p.clock*p.speed>=minimum))
+        handoffPendingRecovery(true);
+    }
+    function handoffPendingRecovery(historicalOnline=false){
       if(stepping||preparingSave)return {complete:false};
       invalidateOnlineScheduler();
       // Recovery owns the complete FIFO, including every negative clock boundary.
       if(onlineIntervals.some(p=>p.source==='discard'))parkTrailingDiscard();
+      // A restored/offline runner also uses a frozen start. Keep post-gesture
+      // time in the ordinary FIFO until the old recovery has finished.
+      const transferable=trainingPrefix===null?onlineIntervals.length:trainingPrefix;
       let transferred=0;
       try{
         for(const part of onlineIntervals){
+          if(transferred>=transferable)break;
           if(part.source==='discard'){
             offline.appendCatchUpTask(part.game,part.clock,{source:'discard',reason:part.reason,speed:discardSpeed(part),
               compensationEligible:false,originalCompensationEligible:part.compensationEligible===true,randomMode:'state',sealed:true,presentation:'quiet',external:true});
@@ -719,6 +806,7 @@
             offline.appendCatchUpTask(part.clock*part.speed,part.clock,{source,
               compensationEligible:source==='online'&&part.compensationEligible===true,
               randomMode:'state',speed:part.speed,sealed:true,
+              ...(historicalOnline&&source==='online'?{historicalOnline:true}:{}),
               presentation:source==='offline'?'blocking':'quiet',external:true});
           }
           transferred++;
@@ -726,6 +814,7 @@
       }finally{
         // Checkpoint the untransferred suffix if a recovery insertion fails.
         onlineIntervals.splice(0,transferred);
+        if(trainingPrefix!==null)trainingPrefix-=transferred;
         onlineAccumulator=onlineIntervals.reduce((sum,p)=>sum+(p.source==='online'?p.clock:0),0);
         syncPendingLedger();
       }
@@ -744,16 +833,16 @@
         alignmentTimer=setTimeout(()=>{alignmentTimer=null;if(generation===schedulerGeneration&&!isHidden()&&!importHold)scheduledTick();},Math.max(1,Math.ceil((missing-epsilon)/speed*1000)));
       };window.setInterval(scheduledTick,context.logicIntervalMs);
     }
-    return Object.freeze({restoreSessionReservation(data){
+    return Object.freeze({setTrainingPrefix,trainingPrefix:()=>trainingPrefix,restoreSessionReservation(data){
  if(onlineWork||deferredAction||queuedAction||!data||data.index!==0||!Number.isFinite(data.seconds)||data.seconds<=0||onlineIntervals[0]?.source!=='online'||data.seconds>onlineIntervals[0].clock*onlineIntervals[0].speed+epsilon)throw Error('invalid saved reservation');
- const part=onlineIntervals[0];onlineWork={part,generation:schedulerGeneration,seconds:data.seconds,startedAt:monotonicNow(),job:context.prepareOnlineWork(data.seconds,data.segment)};watchOnlineReady(onlineWork);scheduleOnlineContinuation();
- },start,runMainTick,setLastTickAt,rebaseClock,resetAccumulators,getCommittedRates,rateIdentity,publishCommittedRates,handleVisibilityChange,setNativeAppActive,
-      canChangeForegroundSpeed,prepareSave,restoreClosedTime,handoffImportRecovery,enqueueForegroundAt,captureForegroundTime,beginImportHold,finishImportHold,
+ const part=onlineIntervals[0];onlineWork={part,generation:schedulerGeneration,seconds:data.seconds,startedAt:onlineWatchdogNow(),job:context.prepareOnlineWork(data.seconds,data.segment)};watchOnlineReady(onlineWork);scheduleOnlineContinuation();
+ },start,runMainTick,setLastTickAt,rebaseClock,resetAccumulators,getCommittedRates,markActionRatesHistorical,rateIdentity,publishCommittedRates,handleVisibilityChange,setNativeAppActive,
+      canChangeForegroundSpeed,prepareSave,restoreClosedTime,handoffHistoricalOnline,handoffImportRecovery,enqueueForegroundAt,captureForegroundTime,beginImportHold,finishImportHold,
       invalidateOnlineScheduler,requestQiBatch,requestDeferredAction,requestActionBoundary,cancelDeferredAction,retryOnlineSettlement,beforePlayerAction,flushDiscardEffects,
       settlementStatus:()=>({bounded,stopped:!!onlineFailure||!!discardFailure,reason:discardFailure?.message||onlineFailure?.code||null,pendingDiscard:ledger().pendingDiscard||onlineIntervals.find(p=>p.source==='discard')||null}),
       isDeferredActionPending:()=>!!deferredAction||!!queuedAction,
       isImportHoldActive:()=>!!importHold,
-      snapshot:()=>({lastTickAt,onlineAccumulator,tickRemaining,onlineIntervals:onlineIntervals.map(part=>({...part}))}),
+      snapshot:()=>({lastTickAt,onlineAccumulator,tickRemaining,...(trainingPrefix!==null?{trainingComboPrefix:trainingPrefix}:{}),onlineIntervals:onlineIntervals.map(part=>({...part}))}),
       restore,restoreAfterActionReset,
       getUnprocessedOnlineClockSeconds:()=>onlineAccumulator,
       getSimulationClockAccumulator:()=>onlineAccumulator});

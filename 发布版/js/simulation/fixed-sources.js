@@ -74,7 +74,7 @@
         return { key, eligible, units: finite(whole?A.project(units):units,key),...(whole?{quantityUnits:units}:{}),
           // A capped source is fixed at the START demand; later stock still
           // pays its escalating cumulative demand through TreasureProgress.
-          gain: finite(B.min(P.unitGain(snapshot,key),P.requirement(key,whole?T.quantity(snapshot,key):T.count(snapshot,key),snapshot)),key),
+          gain: finite(P.cappedUnitGain(snapshot,key),key),
           award: finite(T.getTreasureAwardMultiplier(snapshot,key),key) };
       }));
       const XP=WIS.Cultivation.ExplorationProgress, cap=yield ()=>once('natural-cap',()=>XP.capWords(snapshot));

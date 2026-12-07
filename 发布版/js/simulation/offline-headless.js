@@ -8,13 +8,15 @@
     const infinity = restored.meta.infinity;
     if (infinity.daluoPath === undefined) infinity.daluoPath = null;
     if (infinity.daluoVictories === undefined) infinity.daluoVictories = [];
-    restored.buttonConfirmationEnabled = restored.buttonConfirmationEnabled !== false;
+    restored.buttonConfirmationEnabled = restored.buttonConfirmationEnabled === true;
+    delete restored.core.preferences.onlineOverloadDiscardEnabled;
     WIS.Cultivation.Xiuzhen.restoreCheckpointResources(restored);
     return restored;
   }
   function create(initial,host={}) {
     const S=WIS.Core.State,R=WIS.Core.Runtime,I=WIS.Cultivation.ImmortalLogic,A=WIS.Meta.Achievements,Scale=WIS.Power.ScaleLogic;
-    let state=S.cloneForSimulation(initial.domain),offline;
+    // restore(initial) installs the first private copy before any simulation runs.
+    let state,offline;
     const noop=()=>{},setState=next=>{state=next;WIS.Core.Effects.invalidate();};
     const statistics=()=>S.updateLifetimeStatistics(R.getState(),I.cultivationRealmLevel());
     const resetTransient=()=>{WIS.Power.Scale.resetTransient();WIS.Cultivation.Immortal.resetTransient();};
@@ -49,6 +51,7 @@
     offline=WIS.Simulation.Offline.create({...common,...step,useWorker:false,
       getRateIdentity:host.getRateIdentity,onCommittedRecovery:host.onCommittedRecovery,
       recoveryBudgetMs:host.recoveryBudgetMs,candidateTimeoutMs:host.candidateTimeoutMs,
+      onlineWatchdogNow:host.onlineWatchdogNow,
       achievementStates:A.states,recordCurrentAchievements:A.recordCurrent,
       notifyNewAchievements:noop,markAchievementsDirty:noop,showNotice:noop,requestRender:noop,
       formatElapsedTime:WIS.UI.Format.elapsedTime,format:WIS.UI.Format.number,resetOnlineAccumulators:noop,

@@ -1,6 +1,16 @@
 (function defineWorkerClient(WIS) {
   'use strict';
   let nextJob=0;
+  const scripts=new WeakMap();
+  function bundleBlob(bundle) {
+    let blob=scripts.get(bundle);
+    if(!blob){
+      const parts=bundle.blobParts?bundle.blobParts(bundleBlob):[bundle.source];
+      blob=new Blob(parts,{type:'text/javascript'});
+      scripts.set(bundle,blob);
+    }
+    return blob;
+  }
   function spawnBlob(script,options) {
     let url=URL.createObjectURL(script);
     // Older file:// renderers fetch the Blob after new Worker() returns.
@@ -92,5 +102,5 @@
     return Object.freeze({start(value){stop();request=value;jobId=Date.now().toString(36)+'-'+(++nextJob);sequence=0;version=0;retries=value.retries||0;launch();},
       cancel(){generation++;stop();},checkHealth,status:()=>({running,jobId,generation,sequence,baseStateVersion:version,retries,calculation:calculation?{...calculation}:null})});
   }
-  WIS.Simulation.WorkerClient=Object.freeze({create,spawnBlob});
+  WIS.Simulation.WorkerClient=Object.freeze({create,spawnBlob,bundleBlob});
 }(window.WIS));

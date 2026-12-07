@@ -3,7 +3,7 @@
   function browserWorker() {
     const bundle=WIS.Simulation.OfflineWorkerBundle;
     if(typeof Worker!=='function'||!bundle||bundle.build!==WIS.Core.Build.buildId)throw Error('当前浏览器无法启动离线计算线程；剩余时间已保留');
-    return WIS.Simulation.WorkerClient.spawnBlob(new Blob([bundle.source],{type:'text/javascript'}),{name:'WIS offline settlement'});
+    return WIS.Simulation.WorkerClient.spawnBlob(WIS.Simulation.WorkerClient.bundleBlob(bundle),{name:'WIS offline settlement'});
   }
   function create(context) {
     const P=WIS.Simulation.WorkerProtocol,S=WIS.Core.State;
@@ -84,7 +84,7 @@
             clock.version=Math.max(clock.version,liveClock.version);
           }
           const preferences=context.getState().core.preferences;
-          const changed=['theme','autoCloseOfflineDialogEnabled','buttonConfirmationEnabled'].filter(key=>prepared.domain.core.preferences[key]!==preferences[key]);
+          const changed=S.presentationPreferenceKeys.filter(key=>prepared.domain.core.preferences[key]!==preferences[key]);
           if(changed.length||clockChanged){
             const saved=JSON.parse(next.saveText);
             if(!saved.data?.core)throw Error('离线检查点存档内容无效');

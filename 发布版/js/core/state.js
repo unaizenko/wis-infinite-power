@@ -206,7 +206,7 @@
     fiveElementsTreasureRollProgress: 0, immortalCrystalRollProgress: 0, minorTribulationExplorationLoad: ZERO,
     activeChallenge: null, activeChallengeElapsedSeconds: 0, discardedElapsedSeconds: 0, threeCorpseChallengesUnlocked: false,
     currentQiLayer: 1, bestQiLayer: 0,
-    hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, offlineFastForwardEnabled: true, autoCloseOfflineDialogEnabled: true, buttonConfirmationEnabled: true,
+    hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, offlineFastForwardEnabled: true, autoCloseOfflineDialogEnabled: true, buttonConfirmationEnabled: false,
     martialAbilityAutomationEnabled: true,
     immortalAbilityAutomationEnabled: true, immortalRealmAutomationEnabled: true,
     scaleUpgradeAutomationEnabled: true, scaleActionAutomationEnabled: true,
@@ -754,7 +754,7 @@
       // The retired player toggle no longer disables the standard settlement path.
       offlineFastForwardEnabled: true,
       autoCloseOfflineDialogEnabled: source.autoCloseOfflineDialogEnabled !== false,
-      buttonConfirmationEnabled: source.buttonConfirmationEnabled !== false,
+      buttonConfirmationEnabled: source.buttonConfirmationEnabled === true,
       martialAbilityAutomationEnabled: source.martialAbilityAutomationEnabled !== false,
       immortalAbilityAutomationEnabled: source.immortalAbilityAutomationEnabled !== false,
       immortalRealmAutomationEnabled: source.immortalRealmAutomationEnabled !== false,
@@ -1346,6 +1346,7 @@
       Math.floor(Number(knownFlat.immortalSelectionCount) || 0)
     );
     const domain = mergeKnown(source, normalizedKnown);
+    delete domain.core.preferences.onlineOverloadDiscardEnabled;
     yield ()=>preserveResourceWords(source.core?.resources,domain.core.resources,["joules","power"]);
     yield ()=>preserveResourceWords(source.cultivation?.systems?.immortal?.resources,domain.cultivation.systems.immortal.resources,["mana","immortalPower"]);
     for (const [container, keys] of [[domain.core.resources, ["joules", "power"]],
@@ -1651,37 +1652,52 @@
   // A statistic's existing head and this owned tail are one quantity. Neither
   // imports nor evaluation scopes may mutate the map through these helpers.
   function readStatistic(state,key){const A=WIS.Core.Amount;if(!A)throw Error('Exact statistic module unavailable');if(!statisticKeySet.has(key)||!WIS.Core.BigNum.parseFinite(state[key]))throw Error('Unknown numeric statistic: '+key);return A.enabled()?A.fromParts(state[key],state.meta.statistics.amountTails?.[key]||[]):A.from(state[key]);}
-  function setStatistic(state,key,value){WIS.Core.Runtime.assertMutable();const A=WIS.Core.Amount;if(!A?.enabled()){state[key]=BN(value);return state[key];}readStatistic(state,key);const parts=A.boundedFieldParts(value,key);state[key]=parts[key];const statistics=state.meta.statistics;if (!statistics.amountTails) statistics.amountTails = {};if(parts[key+'Residual'].length)statistics.amountTails[key]=parts[key+'Residual'];else delete statistics.amountTails[key];return state[key];}
-  function addStatistic(state,key,value){if(!WIS.Core.Amount?.enabled()){state[key]=add(state[key],value);return state[key];}return setStatistic(state,key,WIS.Core.Amount.add(readStatistic(state,key),value));}
+  function installStatisticParts(state,key,parts){
+    WIS.Core.Runtime.assertMutable();
+    state[key]=parts[key];
+    const statistics=state.meta.statistics,tail=parts[key+'Residual'];
+    if(!statistics.amountTails)statistics.amountTails={};
+    if(tail.length)statistics.amountTails[key]=tail;
+    else delete statistics.amountTails[key];
+    return state[key];
+  }
+  function setStatistic(state,key,value){
+    WIS.Core.Runtime.assertMutable();
+    const A=WIS.Core.Amount;
+    if(!A?.enabled()){state[key]=BN(value);return state[key];}
+    readStatistic(state,key);
+    return installStatisticParts(state,key,A.boundedFieldParts(value,key));
+  }
+  function addStatistic(state,key,value){if(!WIS.Core.Amount?.enabled()){state[key]=add(state[key],value);return state[key];}const A=WIS.Core.Amount;return installStatisticParts(state,key,A.boundedFieldParts(A.add(readStatistic(state,key),value),key));}
   function addStatisticOperation(state,key,value){
     const A=WIS.Core.Amount,perform=()=>addStatistic(state,key,value);if(!A?.enabled())return perform;
     const Q=WIS.Core.Resources,statistics=state.meta.statistics,current=Q.numericInputCurrent(state,[key]),tailOwner=statistics.amountTails,tailCurrent=tailOwner?Q.numericInputCurrent(tailOwner,[key]):()=>!statistics.amountTails,valueCurrent=Q.quantityInputCurrent(value);
-    return Q.privateOperation(state,perform,()=>A.boundedFieldParts(A.add(readStatistic(state,key),value),key),parts=>{
-      WIS.Core.Runtime.assertMutable();state[key]=parts[key];if (!statistics.amountTails) statistics.amountTails = {};if(parts[key+'Residual'].length)statistics.amountTails[key]=parts[key+'Residual'];else delete statistics.amountTails[key];return state[key];
-    },()=>state.meta.statistics===statistics&&statistics.amountTails===tailOwner&&current()&&tailCurrent()&&valueCurrent());
+    return Q.privateOperation(state,perform,()=>A.boundedFieldParts(A.add(readStatistic(state,key),value),key),parts=>installStatisticParts(state,key,parts),()=>state.meta.statistics===statistics&&statistics.amountTails===tailOwner&&current()&&tailCurrent()&&valueCurrent());
   }
-  function maxStatistic(state,key,value){if(!WIS.Core.Amount?.enabled()){state[key]=maxBN(state[key],value);return state[key];}const A=WIS.Core.Amount,v=A.from(value);return A.compare(v,readStatistic(state,key))>0?setStatistic(state,key,v):state[key];}
+  function maxStatistic(state,key,value){if(!WIS.Core.Amount?.enabled()){state[key]=maxBN(state[key],value);return state[key];}const A=WIS.Core.Amount,v=A.from(value);return A.compare(v,readStatistic(state,key))>0?installStatisticParts(state,key,A.boundedFieldParts(v,key)):state[key];}
   function statisticResource(state,key){if(!WIS.Core.Amount?.enabled())return state[key];return WIS.Core.Resources.readExact((['joules','power'].includes(key)?'core.':'cultivation.immortal.')+key,state);}
 
   // Explicit state keeps end-segment candidate statistics private until commit.
   function updateLifetimeStatistics(state,realmLevel){return WIS.Core.Amount?.enabled()?WIS.Core.CertifiedRankMath.withWork(()=>updateLifetimeStatisticsInWork(state,realmLevel)):updateLifetimeStatisticsInWork(state,realmLevel);}
   function updateLifetimeStatisticsInWork(state, realmLevel) {
-    maxStatistic(state,'lifetimeHighestJ',statisticResource(state,'joules'));
+    const joules=statisticResource(state,'joules');
+    maxStatistic(state,'lifetimeHighestJ',joules);
     const powerBalance = statisticResource(state,'power');
     const scalePeak = WIS.Core.Amount?.enabled() ? readStatistic(state,'highestPower') : state.highestPower;
     maxStatistic(state,'lifetimeHighestPower',powerBalance);
     maxStatistic(state,'lifetimeHighestPower',scalePeak);
     state.lifetimeHighestScaleIndex = Math.max(state.lifetimeHighestScaleIndex, state.highestScaleIndex);
-    maxStatistic(state,'lifetimeHighestMana',statisticResource(state,'mana'));
-    maxStatistic(state,'lifetimeHighestImmortalPower',statisticResource(state,'immortalPower'));
+    const mana=statisticResource(state,'mana'),immortalPower=statisticResource(state,'immortalPower');
+    maxStatistic(state,'lifetimeHighestMana',mana);
+    maxStatistic(state,'lifetimeHighestImmortalPower',immortalPower);
     state.lifetimeHighestCultivationRealmLevel = Math.max(state.lifetimeHighestCultivationRealmLevel, realmLevel);
-    maxStatistic(state,'currentRebirthHighestJ',statisticResource(state,'joules'));
+    maxStatistic(state,'currentRebirthHighestJ',joules);
     // Automatic purchases can spend power between reaching the scale peak and this update.
     maxStatistic(state,'currentRebirthHighestPower',powerBalance);
     maxStatistic(state,'currentRebirthHighestPower',scalePeak);
     state.currentRebirthHighestScaleIndex = Math.max(state.currentRebirthHighestScaleIndex, state.highestScaleIndex);
-    maxStatistic(state,'currentRebirthHighestMana',statisticResource(state,'mana'));
-    maxStatistic(state,'currentRebirthHighestImmortalPower',statisticResource(state,'immortalPower'));
+    maxStatistic(state,'currentRebirthHighestMana',mana);
+    maxStatistic(state,'currentRebirthHighestImmortalPower',immortalPower);
     // Loading enforces total >= peak. Directed tail compaction can otherwise
     // leave the independently accumulated total just below the stock peak.
     // Reconcile at the authoritative update boundary, not during rendering.
@@ -1698,5 +1714,6 @@
   }
 
   const shallowBranch = state => attachLegacyAliases({...state});
-  WIS.Core.State = Object.freeze({ restoreCheckpointAchievements,normalizeTimeLedger,createLoadNormalizationScope,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
+  const presentationPreferenceKeys = Object.freeze(['theme', 'autoCloseOfflineDialogEnabled', 'buttonConfirmationEnabled']);
+  WIS.Core.State = Object.freeze({ presentationPreferenceKeys,restoreCheckpointAchievements,normalizeTimeLedger,createLoadNormalizationScope,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
 }(window.WIS));

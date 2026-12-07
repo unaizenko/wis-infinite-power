@@ -55,9 +55,10 @@
     mysticHeavenSacredTreeCount, mysticHeavenSpiritSlayingSwordCount
   } = Immortal;
 
-  let savedOfflineRecovery = null, saveReadError = null;
+  let savedOfflineRecovery = null, savedTrainingCombo = false, savedTrainingPrefix, saveReadError = null;
   let session=null, hasActiveSlot=false;
   session=WIS.Simulation.SessionClient.create({
+    onDisplayOwnerChange:()=>UI.resetAchievementPresentation(),
     onFirstOnlineSettlement:()=>UI.onFirstOnlineSettlement(),
     install(snapshot,tick,rates,owner){const next=session.readonly(WIS.Core.State.cloneForSimulation(snapshot.domain));previewOwners.set(next,owner);setStateDirect(next);WIS.Power.Scale.restoreTreasureTransient(snapshot.powerTransient);WIS.Cultivation.Immortal.restoreTreasureTransient(snapshot.cultivationTransient);WIS.tmp.tick=tick;WIS.tmp.rates=rates;},
     render(){requestRender();scheduleRender(Date.now());},notice:message=>showNotice(message,6000)
@@ -69,6 +70,7 @@
   assertBootHealthy();
   let state = WIS.Core.State.cloneForSimulation(loadedState);
   const previewOwners = new WeakMap();
+  let localRateOwner = {};
   function previewOwner(value = state) { if (!previewOwners.has(value)) previewOwners.set(value, {}); return previewOwners.get(value); }
   let initialLoadComplete = false;
   const canPerformSavedAction = () => initialLoadComplete && (!session || session?.active());
@@ -157,19 +159,62 @@
       }
       return placeholder;
     }
+    let channel = null, useChannel = typeof window.MessageChannel === "function";
+    function closeChannel() {
+      if (!channel) return;
+      for (const end of ["port1","port2"]) {
+        try { channel[end].close(); } catch {} // Cleanup must not displace a validated result.
+      }
+      channel=null;
+    }
+    function nextReadTask() {
+      return new Promise(resolve => {
+        if (!useChannel) { window.setTimeout(resolve,0); return; }
+        let fallback;
+        try {
+          if (!channel) channel=new window.MessageChannel();
+          // A suspended or broken port can accept a post without dispatching.
+          // Healthy channels resume immediately and cancel this timer.
+          fallback=window.setTimeout(()=>{useChannel=false;closeChannel();resolve();},100);
+          channel.port1.onmessage=()=>{window.clearTimeout(fallback);resolve();};
+          channel.port2.postMessage(0);
+        } catch {
+          window.clearTimeout(fallback);
+          useChannel=false;closeChannel();window.setTimeout(resolve,0);
+        }
+      });
+    }
     try {
-      while(!work.advance({maximumOperations:512,deadline:performance.now()+3}).done){await new Promise(resolve=>window.setTimeout(resolve,0));assertBootHealthy();}
-      const saved = work.result();
-      savedOfflineRecovery = saved?.offlineRecovery ?? null;
+      for (;;) {
+        let result;
+        try { result=work.advance({maximumOperations:512,deadline:performance.now()+3}); }
+        catch (error) {
+          // Save marks a rejected mirror read-only. Scheduler/host exceptions
+          // must abort startup before an empty authoritative slot can be created.
+          if (!WIS.Core.Save.getLoadError()) throw error;
+          saveReadError=error;
+          return freshDefaultState();
+        }
+        if (result.done) break;
+        await nextReadTask();
+        assertBootHealthy();
+      }
+      const saved=work.result();
+      savedOfflineRecovery=saved?.offlineRecovery ?? null;
+      savedTrainingCombo=saved?.pendingTrainingCombo === true;
+      savedTrainingPrefix=saved?.trainingComboPrefix;
       return saved ? saved.state : freshDefaultState();
     } catch (error) {
-      saveReadError=error;
-      return freshDefaultState();
+      work.cancel();
+      throw error;
+    } finally {
+      closeChannel();
     }
   }
 
   function setStateDirect(nextState, { presentationContinuation = false } = {}) {
     if (presentationContinuation) previewOwners.set(nextState, previewOwner());
+    else if (state !== nextState) localRateOwner = {};
     state = nextState;
     WIS.Core.Effects.invalidate();
   }
@@ -334,9 +379,23 @@
       const result = work(...args); completePlayerAction(); return result; };
   }
 
+  function requestLocalAction(factory) {
+    return simulationLoop.requestDeferredAction(original => {
+      const work = factory(original), owner = localRateOwner;
+      if (!work) return work;
+      return {...work, commit(...args) {
+        const result = work.commit(...args);
+        // These three manual actions install a private candidate in the same run.
+        localRateOwner = owner;
+        return result;
+      }};
+    });
+  }
+
   function completePlayerAction() {
     if(session?.active())return;
     previewOwners.set(state, {});
+    simulationLoop?.markActionRatesHistorical();
     recordCurrentAchievements();
     updateLifetimeStatistics();
     WIS.Meta.BigNumbers.syncUnlock(state);
@@ -370,10 +429,10 @@
   const claimPauseNotice = (...args) => offlineSimulation.claimPauseNotice(...args);
   const queueCatchUpNotice = (...args) => offlineSimulation.queueCatchUpNotice(...args);
   const setLastTickAt = (value) => simulationLoop?.setLastTickAt(value);
-  function restoreOfflineRecovery(snapshot) {
+  function restoreOfflineRecovery(snapshot, historicalOnline = false) {
     invalidateOnlineScheduler();
-    const restored = offlineSimulation.restorePersistenceSnapshot(snapshot, 0, { checkpoint: false, fromStorage: true });
-    const newlyAway = simulationLoop.restoreClosedTime(snapshot);
+    const restored = offlineSimulation.restorePersistenceSnapshot(snapshot, 0, { checkpoint: false, fromStorage: true, historicalOnline });
+    const newlyAway = simulationLoop.restoreClosedTime(snapshot,{historicalOnline});
     return restored || newlyAway > 0;
   }
   // Import registers the freshly installed save's unsettled time and takes the
@@ -381,8 +440,8 @@
   // and default task options as bootstrap, so the debt, execution mode and clock
   // ratio are identical. The worker starts only after commit and handoff,
   // when the running UI has had its first paint.
-  function prepareImportRecovery(snapshot) {
-    const restored = restoreOfflineRecovery(snapshot);
+  function prepareImportRecovery(snapshot, pendingTrainingCombo = false) {
+    const restored = restoreOfflineRecovery(snapshot, !pendingTrainingCombo);
     // A successful save slice does not imply that all parked blocking time
     // has been handed off. Capture without settlement, then transfer metadata
     // under the recovery gate. A failed handoff rolls back the import transaction.
@@ -494,7 +553,7 @@
     onNativeAppState: active => session?session.nativeActive(active):simulationLoop?.setNativeAppActive(active),
     canChangeForegroundSpeed:()=>simulationLoop?.canChangeForegroundSpeed?.()!==false,
     captureForegroundTime: (now = Date.now()) => simulationLoop?.captureForegroundTime?.(now) ?? 0,
-    requestDeferredAction:job=>simulationLoop?.requestDeferredAction(job),
+    requestDeferredAction:requestLocalAction,
     isDeferredActionPending:()=>session?.active()?session.busy():simulationLoop?.isDeferredActionPending?.()===true,
     cancelDeferredAction:()=>session?.active()?session.cancel('ui-cancel'):simulationLoop?.cancelDeferredAction?.()
   });
@@ -594,7 +653,7 @@
   const onlineCandidateExecutor=WIS.Simulation.OnlineCandidateWorker?.create({step:stepSimulation});
   simulationLoop = WIS.Simulation.Loop.create({
     getState: () => state,
-    rateIdentity:()=>[previewOwner(),state.powerSystem.active,state.cultivation.active,state.cultivation.additional?.join(","),state.activeChallenge],
+    rateIdentity:()=>WIS.Simulation.Loop.committedRateIdentity(state,localRateOwner),
     advanceGameStep: stepSimulation.advanceGameStep,
     prepareOnlineWork: onlineCandidateExecutor?.prepareOnlineWork || stepSimulation.prepareOnlineWork,
     onlineStateKey: stepSimulation.onlineStateKey,
@@ -638,7 +697,7 @@
     save: saveState,
     infinityRebirth,
     requestQiBatch:shouldRender=>simulationLoop.requestQiBatch(shouldRender),
-    requestDeferredAction:job=>simulationLoop.requestDeferredAction(job),
+    requestDeferredAction:requestLocalAction,
     isDeferredActionPending:()=>session?.active()?session.busy():simulationLoop.isDeferredActionPending(),
     cancelDeferredAction:()=>session?.active()?session.cancel('ui-cancel'):simulationLoop.cancelDeferredAction(),
     beforePlayerAction:options=>session?.active()?!session.busy():simulationLoop.beforePlayerAction(options),
@@ -728,7 +787,7 @@
   BOOT.enter("register-recovery");
   // No save or action may advance the saved watermark before this succeeds.
   if(session){
-    await session.start(state,savedOfflineRecovery);
+    await session.start(state,savedOfflineRecovery,savedTrainingCombo,savedTrainingPrefix);
     if(protectedMirror)WIS.Core.Save.confirmSessionLoad();
     applyTheme();
   }else simulationLoop.restoreClosedTime(null);
@@ -766,7 +825,7 @@
   window.setInterval(async()=>{
     if(document.hidden||session?.isAway()||periodicSavePending)return;
     periodicSavePending=true;
-    try {await persistStateNow({preserveSourceModels:true,captureOnly:true});}
+    try {await persistStateNow({preserveSourceModels:true,captureOnly:true,periodic:true});}
     catch {} // persistStateNow reports the storage failure through Save.
     finally {periodicSavePending=false;}
   },5000);

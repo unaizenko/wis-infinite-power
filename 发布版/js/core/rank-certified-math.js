@@ -163,10 +163,20 @@
    const mantissa=yield ()=>logMantissa(n,d),ln2=yield ()=>logTwo();return add(mantissa,scale(ln2,BigInt(e)));
   }
   const ln=a=>numericCertificate(places+'|ln-interval|'+a.lo+'/'+a.hi,()=>task(places+'|ln-interval|'+a.lo+'/'+a.hi,function*(){if(a.lo<=0n)fail('log interval not positive');const lo=yield ()=>logFraction(a.lo,S),hi=yield ()=>logFraction(a.hi,S);return {lo:lo.lo,hi:hi.hi};}));
-  function expPoint(x){const key=places+'|exp|'+x;return numericCertificate(key,()=>task(key,()=>expPointBody(x)));}
-  function* expPointBody(x){
+  function expPoint(x){
+   if(typeof x==='bigint'&&x>=0n&&W.Core.Amount?.enabled()){
+    if(x>2048n*S)fail('exponential magnitude capacity');
+    // fraction(x,8192*S) is exactly x/8192 in scaled integer units.
+    // The reduced interval is the complete input to the series and squarings.
+    const reduced=quotientBounds(x,8192n);
+    const key=places+'|exp-reduced|'+reduced.lo+(reduced.lo===reduced.hi?'!':'+');
+    return numericCertificate(key,()=>task(key,()=>expPointBody(x,reduced)));
+   }
+   const key=places+'|exp|'+x;return numericCertificate(key,()=>task(key,()=>expPointBody(x)));
+  }
+  function* expPointBody(x,reduced=null){
    if(x<0n){const value=yield ()=>expPoint(-x);return div(one,value);}if(x>2048n*S)fail('exponential magnitude capacity');
-   const y=fraction(x,8192n*S);let term=one,sum=one,answer;
+   const y=reduced||fraction(x,8192n*S);let term=one,sum=one,answer;
    if(W.Core.Amount?.enabled()){
     // x/8192<=1/4. All positive Taylor intermediates are below2*S;
     // retain the SAME two rounded products (including reciprocal enclosure),

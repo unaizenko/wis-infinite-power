@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.2.3",
-  "versionCode": 30203,
+  "version": "0.3.2.4",
+  "versionCode": 30204,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.2.3/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.2.4/wis.apk",
     "mirror": null,
-    "sha256": "79c7e79c2bf210f5a20c3c19726896d25e2f1c5d04244436f1d6d77078c7fd7e",
-    "sizeBytes": 6702146
+    "sha256": "bb74779e94380d640d2d3f2024b801fcc997a603081896e9edf2826056fc2477",
+    "sizeBytes": 6727589
   },
-  "notes": "缩短部分旧存档重新打开后的结算等待。补算离开前积压的在线时间时，减少 J 和战力收益的重复计算；恢复完成后，资源栏直接刷新各项收益速率。",
-  "publishedAt": "2026-12-06T17:05:14Z"
+  "notes": "修复读档恢复时因等待保存回执而误暂停的问题，减少补算短在线段时的重复计算。旧档中符合条件的长段历史在线欠时按段首收益快速结算。修复旧存档重开后重复弹出成就提示、闪电五连鞭部分连击未计入，以及四项武道兑换长按中断的问题。「按键确认」默认关闭，可在设置中开启。存档已记录的开关值会保留。顶部资源栏中，多元宇宙（N²）排在高阶多元之前。",
+  "publishedAt": "2026-12-07T13:38:18Z"
 }

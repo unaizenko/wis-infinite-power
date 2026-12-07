@@ -11,7 +11,11 @@
   const showAchievementNotice = (...args) => runtime.call("showAchievementNotice", ...args);
   const RAPID_TRAINING_CLICK_TARGET = 5;
   const RAPID_TRAINING_CLICK_WINDOW_MS = 2000;
-  const rapidTrainingClickTimes = [];
+  function isTrainingCombo(times) {
+    return Array.isArray(times) && times.length === RAPID_TRAINING_CLICK_TARGET &&
+      times.every((t, i) => Number.isFinite(t) && t >= 0 && (i === 0 || t >= times[i - 1])) &&
+      times[times.length - 1] - times[0] <= RAPID_TRAINING_CLICK_WINDOW_MS;
+  }
 
   function beyondFractalReward() {
     return `当前超分形速度倍率：×${format(WIS.Meta.BigNumbers.fractalMultiplier(WIS.Meta.BigNumbers.amount(state, 4), state.meta.bigNumbers?.beyondFractal === true), 4)}`;
@@ -57,22 +61,6 @@
 
   function completedAchievement(key, condition) {
     return hasAchievement(key) || condition;
-  }
-
-  function registerTrainingClick(now = Date.now()) {
-    if (hasAchievement("lightningFiveWhip")) return false;
-    const timestamp = Number(now);
-    if (!Number.isFinite(timestamp)) return false;
-    if (rapidTrainingClickTimes[rapidTrainingClickTimes.length - 1] > timestamp) {
-      rapidTrainingClickTimes.length = 0;
-    }
-    const cutoff = timestamp - RAPID_TRAINING_CLICK_WINDOW_MS;
-    while (rapidTrainingClickTimes[0] < cutoff) rapidTrainingClickTimes.shift();
-    rapidTrainingClickTimes.push(timestamp);
-    if (rapidTrainingClickTimes.length < RAPID_TRAINING_CLICK_TARGET) return false;
-    WIS.Meta.Achievements.record(state, "lightningFiveWhip");
-    rapidTrainingClickTimes.length = 0;
-    return true;
   }
 
   function greatHeavenlyVenerableMultiplier(current) {
@@ -154,7 +142,7 @@
       { key: "five", name: "战五渣", description: "累计获得 5 战力。", reward: "战力获取 ×1.05", completed: completedAchievement("five", reached(totalPower, 5)) },
       { key: "brick", name: "爆砖", description: "拥有 200 战力。", reward: "每个已达成成就提供 +0.1 J/秒", completed: completedAchievement("brick", state.brickUnlocked) },
       { key: "trueBrick", name: "真爆砖", description: "一次锻炼获得 200 战力。", reward: "健身等级上限 +20", completed: completedAchievement("trueBrick", reached(singleGain, 200)) },
-      { key: "lightningFiveWhip", name: "闪电五连鞭", description: "2 秒内连续点击 5 次锻炼。", reward: "可以通过长按代替点击", completed: completedAchievement("lightningFiveWhip", false) },
+      { key: "lightningFiveWhip", name: "闪电五连鞭", description: "2 秒内手动点击 5 次锻炼，可在锻炼区免费练习。", reward: "可以通过长按代替点击", completed: completedAchievement("lightningFiveWhip", false) },
       { key: "trainingUp", name: "练起来", description: "游戏时间达到10 分钟。", reward: "解锁统计界面", completed: completedAchievement("trainingUp", state.totalElapsedSeconds >= 600) },
       { key: "aspireImmortality", system: "仙道", name: "我欲成仙", description: "解锁炼气。", reward: "每个已解锁仙道境界使法力获取 ×1.2", completed: completedAchievement("aspireImmortality", state.qiRefiningUnlocked) },
       { key: "daoFoundation", system: "仙道", name: "道基", description: "解锁筑基。", reward: "解锁宝物烙印·仙道·天逆珠", completed: completedAchievement("daoFoundation", state.foundationUnlocked) },
@@ -346,7 +334,7 @@
     hasCurrent: hasAchievement, definitions: achievementDefinitions, states: achievementStates,
     recordCurrent: recordCurrentAchievements, notifyNew: notifyNewAchievements,
     createPresentation, beyondFractalReward,
-    registerTrainingClick,
+    isTrainingCombo, trainingClickTarget: RAPID_TRAINING_CLICK_TARGET, trainingWindowMs: RAPID_TRAINING_CLICK_WINDOW_MS,
     achievementsUnlocked, upgradesUnlocked, cultivationUnlocked, treasuresUnlocked,
     challengesUnlocked, statisticsUnlocked
   });

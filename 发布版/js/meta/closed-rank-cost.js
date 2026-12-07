@@ -5,7 +5,20 @@
  const FACT=[1];for(let k=1;k<=16;k++)FACT[k]=FACT[k-1]*k;
  const gauss=[];for(let i=0;i<16;i++){let z=Math.cos(Math.PI*(i+.75)/16.5),derivative=0;for(let j=0;j<16;j++){let p0=1,p1=z;for(let k=2;k<=16;k++){const p=((2*k-1)*z*p1-(k-1)*p0)/k;p0=p1;p1=p;}derivative=16*(z*p1-p0)/(z*z-1);const next=z-p1/derivative;if(Math.abs(next-z)<1e-16){z=next;break;}z=next;}gauss.push([z,2/((1-z*z)*derivative*derivative)]);}
  function powerSumCore(x,n,p){if(n.eq(0))return B.ZERO;if(n.eq(1))return x.pow(p);const log=C.log1p(n.sub(1).div(x)),diff=e=>x.pow(e).mul(C.expm1(log.mul(e)));let sum=diff(p+1).div(p+1).add(x.pow(p).add(x.add(n.sub(1)).pow(p)).div(2));for(const [order,coefficient] of EM){let d=coefficient;for(let k=0;k<order;k++)d*=p-k;sum=sum.add(diff(p-order).mul(d));}return sum;}
+ // Consecutive private settlement ticks often ask for the same two cumulative
+ // prices. Only immutable numeric coordinates survive a call or suspension.
  function powerSum(x,n,p){
+  if(!W.Core.RankBudget?.Budget.activeSession()||n.lte(1))return calculatePowerSum(x,n,p);
+  const memo=W.Core.RankExact.memo('closed-polynomial-prices');
+  const key=[x.sign,x.layer,x.mag,n.sign,n.layer,n.mag,p].join('|');
+  const previous=memo.get(key);
+  if(previous)return B.Decimal.fromComponents_noNormalize(previous.sign,previous.layer,previous.mag);
+  const result=calculatePowerSum(x,n,p);
+  if(memo.size>=256)memo.delete(memo.keys().next().value);
+  memo.set(key,{sign:result.sign,layer:result.layer,mag:result.mag});
+  return result;
+ }
+ function calculatePowerSum(x,n,p){
   if(p>=0||x.gte(64)||n.lte(1))return powerSumCore(x,n,p);
   // Fixed-shift Euler-Maclaurin: 16 boundary differences, independent of
   // count. Moving the expansion away from its singularity bounds the high

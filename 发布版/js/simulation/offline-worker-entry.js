@@ -4,6 +4,9 @@
   let running=false,stamp=null,engine=null,dirty=false,ack=null,lastStatus=null,retryCount=0,startingDebt=0;
   const post=(type,extra={})=>self.postMessage({type,...stamp,...extra});
   const hostYield=()=>new Promise(resolve=>setTimeout(resolve,0));
+  const clockNow=()=>self.performance?.now()??Date.now();
+  let ackBlockedMs=0;
+  const onlineWatchdogNow=()=>(ack?ack.startedAt:clockNow())-ackBlockedMs;
   async function flush() {
     if(!dirty)return;
     dirty=false;
@@ -16,7 +19,7 @@
     if(recovery)recovery.workerRecovery={version:1,retries:retryCount,sequence:stamp.sequence+1};
     checkpoint.saveText=JSON.stringify(WIS.Core.Save.envelope(state,false,{offlineRecoveryOverride:recovery}));
     const payload=P.encode(checkpoint);
-    await new Promise(resolve=>{ack=resolve;post('checkpoint',{sequence:stamp.sequence+1,payload});});
+    await new Promise(resolve=>{ack={resolve,startedAt:clockNow()};post('checkpoint',{sequence:stamp.sequence+1,payload});});
   }
   setInterval(()=>{if(running)post('heartbeat',{calculation:engine?.offline.getCalculationProgress?.()||null});},250);
   self.onmessage=event=>{
@@ -24,7 +27,9 @@
     if(message?.type==='ack') {
       if(stamp&&message.jobId===stamp.jobId&&message.generation===stamp.generation&&
         message.sequence===stamp.sequence+1&&message.baseStateVersion===stamp.baseStateVersion+1&&ack){
-        stamp.sequence++;stamp.baseStateVersion++;const done=ack;ack=null;done();
+        stamp.sequence++;stamp.baseStateVersion++;
+        ackBlockedMs+=clockNow()-ack.startedAt;
+        const {resolve}=ack;ack=null;resolve();
       }
       return;
     }
@@ -33,7 +38,7 @@
     void(async()=>{
       if(message.protocol!==1||message.build!==WIS.Core.Build.buildId)throw Error('离线线程版本不匹配');
       const initial=P.decode(message.payload);
-      engine=WIS.Simulation.OfflineHeadless.create(initial.snapshot,{checkpoint(){dirty=true;},async yield(){await flush();await hostYield();}});
+      engine=WIS.Simulation.OfflineHeadless.create(initial.snapshot,{onlineWatchdogNow,checkpoint(){dirty=true;},async yield(){await flush();await hostYield();}});
       if(initial.confirmed)WIS.Simulation.FixedSegment.restoreConfirmed(initial.confirmed);
       if(initial.onlineConfirmed)engine.step.restoreOnlineMetrics(initial.onlineConfirmed);
       if(initial.tick!=null)WIS.tmp.tick=initial.tick;

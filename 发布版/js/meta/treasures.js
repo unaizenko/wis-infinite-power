@@ -110,6 +110,24 @@
     return state && rules[key]?.immortal && WIS.Cultivation.Xiuzhen.has(state,"kongJieMie")
       ? rootedRules[key] : rules[key];
   }
+  // Both families have demand >= base for all nonnegative inventories,
+  // including the rooted rule. Keep new/nonmonotone rules on the full quote.
+  const nondecreasingDemand = new Set([...Object.values(rules), ...Object.values(rootedRules)].filter(rule =>
+    B.gt(rule.base,0) && (rule.type === 'exponential' ? B.gt(rule.q,0) && B.lte(rule.q,1)
+      : rule.type === 'power' && B.gt(rule.scale,0) && B.gte(rule.exponent,0))));
+  function cappedUnitGain(state,key) {
+    const progress = WIS.Meta.TreasureProgress, inventory = WIS.Meta.Treasures;
+    const gain = progress.unitGain(state,key);
+    const count = WIS.Core.Amount?.enabled() ? inventory.quantity(state,key) : inventory.count(state,key);
+    // The lower bound belongs to the native quotation. Other providers must
+    // receive the full inventory even when their unit gain is below our base.
+    if (progress.requirement !== requirement) return B.min(gain,progress.requirement(key,count,state));
+    const rule = ruleFor(state,key);
+    // The inventory owner still validates the complete quantity. Only the fixed
+    // source cap is bounded here; purchases and settlement quote the full cost.
+    if (WIS.Core.Amount?.isAmount(count) && nondecreasingDemand.has(rule) && B.lte(gain,rule.base)) return gain;
+    return B.min(gain, requirementForRule(rule,key,count));
+  }
   function requirement(key,count,state=null){return requirementForRule(ruleFor(state,key),key,count);}
   function cumulativeQuantity(key,n,batches,award=1,state=null){return cumulativeQuantityForRule(ruleFor(state,key),key,n,batches,award);}
   function cumulative(key,n,batches,award=1,state=null){return cumulativeForRule(ruleFor(state,key),key,n,batches,award);}
@@ -767,15 +785,17 @@
   // These are live closed-purse inputs. Retrying the affected purse owns
   // their original gain and award; legacy whole-game recovery cannot pay them.
   const liveFundingQueue=(state,key)=>WIS.Meta.ClosedTreasures?.enabled(state)&&state.meta.treasureProgressStatus?.[key]?.code==='closed-funding-capacity';
+  const closedRecovery=(state,key)=>WIS.Meta.ClosedTreasures?.enabled(state)&&WIS.Meta.ClosedTreasures.ownsRecovery(key);
   function needsRecovery(state){
     for(const [key,list] of Object.entries(state.meta.treasureProgressPending||{})){
+      if(closedRecovery(state,key)){if(WIS.Meta.ClosedTreasures.recoveryNeeded(state,key))return true;continue;}
       if(liveFundingQueue(state,key))continue;
       if(list.length>=32)return true;
       for(const entry of list)if(entry.unitChunks||(entry.units||[]).length>=64||
         (entry.units||[]).some(w=>String(w).length>8192))return true;
     }
     for(const [key,list] of Object.entries(state.meta.treasureProgressPending||{}))
-      if(list.length&&!liveFundingQueue(state,key)&&state.meta.treasureProgressStatus?.[key]?.state==='blocked')return true;
+      if(list.length&&!closedRecovery(state,key)&&!liveFundingQueue(state,key)&&state.meta.treasureProgressStatus?.[key]?.state==='blocked')return true;
     return false;
   }
   function createRecovery(state){
@@ -783,14 +803,18 @@
     // Only treasure maps are writable. All nested entries remain immutable;
     // one final root swap commits the complete job, or discards it on failure.
     L.transaction(work,()=>{});
-    const keys=Object.keys(originalMeta.treasureProgressPending||{}).filter(k=>originalMeta.treasureProgressPending[k].length&&!liveFundingQueue(state,k));
+    const keys=Object.keys(originalMeta.treasureProgressPending||{}).filter(k=>closedRecovery(state,k)?
+      WIS.Meta.ClosedTreasures.recoveryNeeded(state,k):originalMeta.treasureProgressPending[k].length&&!liveFundingQueue(state,k));
     const stats={active:true,phase:'compact',processed:0,total:keys.reduce((n,k)=>n+originalMeta.treasureProgressPending[k].length,0),
       blocks:0,remainingBlocks:0,slices:0,maxSliceMs:0,maxOperationMs:0,compressionMs:0,settlementMs:0,stocks:{}};
-    let finished=false,cancelled=false;
+    let finished=false,cancelled=false,sliceDeadline=Infinity;
     function* run(){
       const compactStarted=performance.now();
       for(const key of keys){
         const award=T.getTreasureAwardMultiplier(work,key),entries=work.meta.treasureProgressPending[key];
+        // Closed-purse sources already own their price and award. Grouping them
+        // in the legacy ledger would lose their individual funding boundaries.
+        if(closedRecovery(work,key)){stats.processed+=entries.length;stats.blocks+=entries.length;continue;}
         const iterator=Pending.compactSteps(entries,award);let item;
         do{item=iterator.next();if(item.value?.input)stats.processed++;if(!item.done)yield item.value;}while(!item.done);
         work.meta.treasureProgressPending[key]=item.value;stats.blocks+=item.value.length;
@@ -801,9 +825,13 @@
       for(const key of keys){
         stats.stocks[key]={before:String(T.count(work,key))};
         const award=L.project(work.meta.treasureProgressPending[key][0]?.award??T.getTreasureAwardMultiplier(work,key));
-        const iterator=WIS.Simulation.FastForward.treasureRecoverySteps(work,key,award);let item;
-        do{item=iterator.next();if(item.value?.block)stats.remainingBlocks--;if(!item.done)yield item.value;}while(!item.done);
-        if(work.meta.treasureProgressPending[key]?.length)throw new L.LedgerError('宝物积压尚未安全结算；全部原始输入保留，可重试');
+        const closed=closedRecovery(work,key);
+        const iterator=closed?WIS.Meta.ClosedTreasures.recoverySteps(work,key,award,()=>sliceDeadline):
+          WIS.Simulation.FastForward.treasureRecoverySteps(work,key,award);let item;
+        try{
+          do{item=iterator.next();if(item.value?.block)stats.remainingBlocks--;if(!item.done)yield item.value;}while(!item.done);
+        }finally{iterator.return?.();}
+        if(!closed&&work.meta.treasureProgressPending[key]?.length)throw new L.LedgerError('宝物积压尚未安全结算；全部原始输入保留，可重试');
         stats.stocks[key].after=String(T.count(work,key));stats.stocks[key].code=work.meta.treasureProgressStatus[key]?.code;
         yield;
       }
@@ -823,6 +851,7 @@
       advance(deadline){
         if(cancelled)throw new L.LedgerError('宝物整理已取消；原始输入保留');
         if(finished)return {done:true,stats};
+        sliceDeadline=deadline;
         const start=performance.now();let item;
         const previousRates={...WIS.tmp.rates};
         try{WIS.Core.Runtime.withState(work,()=>WIS.Core.Effects.withIsolatedState(work,()=>{
@@ -839,7 +868,7 @@
       }};
   }
   const Recovery=Object.freeze({needed:needsRecovery,create:createRecovery});
-  WIS.Meta.TreasureProgress = Object.freeze({ cumulativeQuantity,affordableEstimateForRule,rules, ruleFor, reconcileRequirements, explorationKeys, requirement, effectiveRequirement, requirementDivisor, cumulative, affordable, affordableEstimate, unitGain,
+  WIS.Meta.TreasureProgress = Object.freeze({ cumulativeQuantity,affordableEstimateForRule,rules, ruleFor, reconcileRequirements, explorationKeys, requirement, effectiveRequirement, requirementDivisor, cumulative, affordable, affordableEstimate, unitGain, cappedUnitGain,
     Recovery, Pending, receipt, ledgerSummary, ensure, advance, advanceFixed, hasUnsettled, settle, qualification, rememberQualifications, importLegacyTransient, view, boundarySnapshot,
     diagnostics:state=>({evaluations:{...evaluatedEvents},committed:state.meta.treasureDiagnostics||null}) });
 }(window.WIS));

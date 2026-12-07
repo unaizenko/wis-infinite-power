@@ -5,6 +5,7 @@
 
   const providers = new Map();
   const excludedProvidersByTarget = new Map();
+  const queriesByTarget = new Map();
   const highestPowerDependencies = new Map();
   function supportsHighestPowerEvaluation() {
     return providers.size > 0 && highestPowerDependencies.size === providers.size;
@@ -140,17 +141,34 @@
     return memoFrozen("dynamicResource:"+resourceKey+":"+String(rawValue),()=>pow(maxBN(ZERO, rawValue), galaxyDynamicResourceExponent(state)),state);
   }
 
+  function fixedOnlineQuantityMemo(source) {
+    const R = WIS.Core.Runtime;
+    if (!tickSnapshot?.quantityContinuation || canonical(source) !== frozenState ||
+        R.getMathPolicy() !== R.MathPolicy.ONLINE_EXACT || WIS.Core.BigNum.coordinateArithmetic.active()) return null;
+    return frozenMemo;
+  }
+
   function dynamicResourceQuantity(source,resourceKey){
     const A=WIS.Core.Amount,R=WIS.Core.Runtime;source=canonical(source);while(dynamicReadOrigins.has(source))source=dynamicReadOrigins.get(source);
     if(!A)throw Error('Exact quantity module unavailable');
     if(!A.enabled())return A.from(dynamicResourceValue(source,resourceKey));
     if(R.hasResourceEvaluationOverride(resourceKey,source))return R.evaluationQuantity(resourceKey,source);
-    const value=resourceKey==='highestPower'?WIS.Core.State.readStatistic(source,resourceKey):WIS.Simulation.ResourceGroups.readExact(source,resourceKey);
-    if(value===null)throw Object.assign(Error('Unknown dynamic quantity: '+resourceKey),{code:'amount-adapter-required'});
-    if(!dynamicResourceKeys.has(resourceKey))return value;
-    if(activeChallenge(source)==='galaxy')return A.from(0);
-    if(galaxyCompletionCount(source)<1)return value;
-    return A.from(WIS.Core.AmountFormulas.power(value,galaxyDynamicResourceExponent(source)));
+    // Multiple effects read the same complete, galaxy-adjusted stock at the
+    // start of a fixed tick. The private preparation owns this memo and drops
+    // it at the tick boundary. Field probes still take the override above.
+    const memo = fixedOnlineQuantityMemo(source);
+    const key = 'fixed.dynamicQuantity.' + resourceKey;
+    if (memo?.has(key)) return memo.get(key);
+    const value = resourceKey === 'highestPower' ? WIS.Core.State.readStatistic(source, resourceKey)
+      : WIS.Simulation.ResourceGroups.readExact(source, resourceKey);
+    if (value === null) throw Object.assign(Error('Unknown dynamic quantity: '+resourceKey),{code:'amount-adapter-required'});
+    let result = value;
+    if (dynamicResourceKeys.has(resourceKey)) {
+      if (activeChallenge(source) === 'galaxy') result = A.from(0);
+      else if (galaxyCompletionCount(source) >= 1) result = A.from(WIS.Core.AmountFormulas.power(value, galaxyDynamicResourceExponent(source)));
+    }
+    memo?.set(key, result);
+    return result;
   }
 
   function effectDynamicResources(effect) {
@@ -201,9 +219,14 @@
     return provider(dynamicReadState(effect, state));
   }
 
-  function register(id, provider, { highestPowerEffects = null, excludedTargets = [] } = {}) {
+  function register(id, provider, { highestPowerEffects = null, excludedTargets = [], targetQueries = {} } = {}) {
     if (!id || typeof provider !== "function" || providers.has(id)) throw new Error(`效果提供器无效或重复：${id}`);
     providers.set(id, provider);
+    for (const [target, query] of Object.entries(targetQueries)) {
+      const queries = queriesByTarget.get(target) || new Map();
+      queries.set(id, query);
+      queriesByTarget.set(target, queries);
+    }
     for (const target of excludedTargets) {
       const excluded = excludedProvidersByTarget.get(target) || new Set();
       excluded.add(id);
@@ -344,17 +367,22 @@
     const entries = snapshot.providerEntries || (snapshot.providerEntries = [...providers.entries()]);
     // A live tick captures numeric descriptors together. Only an immutable
     // candidate may defer unrelated providers until their first lookup.
-    const excluded = frozenState === canonical(state) && !snapshot.completedProviders.size
-      ? excludedProvidersByTarget.get(target) : null;
+    const canRoute = frozenState === canonical(state) && !snapshot.completedProviders.size;
+    const excluded = canRoute ? excludedProvidersByTarget.get(target) : null;
+    const queries = canRoute ? queriesByTarget.get(target) : null;
+    const routed = excluded || queries;
     const key = target + "\u0000" + layer;
-    if (excluded && snapshot.byTargetLayer.has(key)) return snapshot;
-    if (!excluded && snapshot.routedProviders && !snapshot.completedProviders.size) snapshot.byTargetLayer.clear();
+    if (routed && snapshot.byTargetLayer.has(key)) return snapshot;
+    if (!routed && snapshot.byTargetLayer.size && !snapshot.completedProviders.size) snapshot.byTargetLayer.clear();
     const selected = [];
     for (const [providerId, provider] of entries) {
       if (excluded?.has(providerId) || snapshot.completedProviders.has(providerId)) continue;
-      const rows = snapshot.routedProviders?.get(providerId) || providerDescriptors(state, snapshot, providerId, provider);
-      if (excluded) {
-        (snapshot.routedProviders || (snapshot.routedProviders = new Map())).set(providerId, rows);
+      const query = queries?.get(providerId);
+      const rows = snapshot.routedProviders?.get(providerId) || providerDescriptors(state, snapshot, providerId, query || provider);
+      if (routed) {
+        // A target query returns only its own rows. A later full lookup must
+        // still request the complete provider in original registration order.
+        if (!query) (snapshot.routedProviders || (snapshot.routedProviders = new Map())).set(providerId, rows);
         for (const effect of rows) if (effect.target === target && effect.layer === layer) selected.push(effect);
         continue;
       }
@@ -368,7 +396,7 @@
       }
       snapshot.completedProviders.add(providerId);
     }
-    if (excluded) snapshot.byTargetLayer.set(key, selected);
+    if (routed) snapshot.byTargetLayer.set(key, selected);
     else {
       snapshot.routedProviders = null;
       snapshot.ready = true;
@@ -673,10 +701,10 @@
   WIS.Core.Effects = Object.freeze({
     captureEvaluationContext, matchesEvaluationContext, supportsHighestPowerEvaluation, withHighestPowerEvaluation,
     runFrozenSteps, register, providerIds:()=>[...providers.keys()], describe:state=>[...providers.entries()].flatMap(([provider,fn])=>(fn(state)||[]).map(e=>({provider,id:e.id,target:e.target,layer:e.layer,operationType:WIS.Core.Formulas.descriptor(e).operationType,valueAt:WIS.Core.Formulas.descriptor(e).valueAt,dynamicResources:[...new Set([...(e.dynamicResources||[]),...(e.celestialFiveDecline?["immortalPower"]:[])])]}))), beginTick, invalidate, getRevision, withState, withIsolatedState, withFrozenState, createFrozenScope, continuationMemo:state=>tickSnapshot?.quantityContinuation&&canonical(state)===frozenState?frozenMemo:null, compileInterval,
-    dynamicResourceValue, dynamicResourceQuantity, galaxyDynamicResourceExponent, memoFrozen, scopeMemo:state=>frozenState===canonical(state)?frozenMemo:null,
+    dynamicResourceValue, dynamicResourceQuantity, fixedOnlineQuantityMemo, galaxyDynamicResourceExponent, memoFrozen, scopeMemo:state=>frozenState===canonical(state)?frozenMemo:null,
     collect, values, groups, product, value,
     getStatistics, resetStatistics, getInvalidEffects, resetInvalidEffects
   });
-  WIS.Core.Effects.register("infinity", WIS.Meta.Infinity.effects, {highestPowerEffects: []});
+  WIS.Core.Effects.register("infinity", WIS.Meta.Infinity.effects, {highestPowerEffects: [], excludedTargets: ["fitnessLevelCap", "rockLevelCap"]});
 }(window.WIS));
 

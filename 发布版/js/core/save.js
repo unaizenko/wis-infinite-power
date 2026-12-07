@@ -123,6 +123,9 @@
         if (task.clockSeconds > 0 && Math.abs(task.gameSeconds / task.clockSeconds - task.speed) > 1e-9 * Math.max(1, task.speed))
           throw Error("时间片段倍率不一致");
       }
+      if(task.historicalOnline!==undefined&&(typeof task.historicalOnline!=='boolean'||
+          task.historicalOnline&&(recovery.version!==2||task.source!=='online'||task.sealed!==true||task.randomMode!=='state')))
+        throw Error("历史在线快速结算标记无效");
       if(task.originalCompensationEligible!==undefined&&(task.source!=='discard'||typeof task.originalCompensationEligible!=='boolean'))
         throw Error("恢复舍弃片段的原补偿资格无效");
       if(task.source==='discard'&&(recovery.version!==2||task.compensationEligible!==false||task.sealed!==true||task.randomMode!=='state'||!Number.isFinite(task.clockSeconds)||task.clockSeconds<=0||typeof task.reason!=='string'||!task.reason.length||task.reason.length>120))
@@ -186,10 +189,13 @@
     if (!isRecord(parsed) || (parsed.game !== undefined && parsed.game !== "WIS-无限战力系统"))
       throw Error("不是WIS存档");
     const fileVersion = Number(parsed.schemaVersion ?? parsed.version ?? 36);
-    // Schema 77 adds a reader floor. Its payload still uses the complete
-    // schema-76, numeric-model-2, rule-4 validation and migration path.
-    const protectedFile = WIS.Core.Config.saveVersion === 76 && fileVersion === 77;
-    if (protectedFile && (parsed.schemaVersion !== 77 || parsed.version !== 77)) throw Error('受保护存档的版本标识不一致');
+    // Protected envelopes still pass the full schema-76 domain validation.
+    // A pending input must survive import without changing already-funded gains.
+    const comboFile = fileVersion === 78;
+    const protectedFile = WIS.Core.Config.saveVersion === 76 && (fileVersion === 77 || comboFile);
+    if (protectedFile && (parsed.schemaVersion !== fileVersion || parsed.version !== fileVersion)) throw Error('受保护存档的版本标识不一致');
+    if (comboFile ? parsed.pendingTrainingCombo !== true || ![76,77].includes(parsed.baseSchemaVersion) : parsed.pendingTrainingCombo !== undefined)
+      throw Error('未结连击存档标识无效');
     const schemaVersion = protectedFile ? 76 : fileVersion;
     // User-authorized legacy load policy: abandon old unprocessed time only
     // at a complete, private load boundary; native model2/rule3 debt is retained.
@@ -219,7 +225,7 @@
       const defaults=yield ()=>schemaVersion<74&&WIS.Meta.BigNumbers?.withLegacyRanks?WIS.Meta.BigNumbers.withLegacyRanks(fresh):fresh();
       // Schema 70 introduced martial automation. Earlier archives receive the same
       // new-system defaults as their equivalent complete-domain saves.
-      if(WIS.Core.Config.saveVersion>=76 && fileVersion>=70)setHistoricalMartialDefaults(defaults,data,fileVersion);
+      if(WIS.Core.Config.saveVersion>=76 && fileVersion>=70)setHistoricalMartialDefaults(defaults,data,comboFile ? parsed.baseSchemaVersion : fileVersion);
       // The source schema owns whether a precision context existed. Future
       // defaults must not fabricate metadata before legacy validation/migration.
       if(schemaVersion<74&&defaults.meta?.bigNumbers)delete defaults.meta.bigNumbers.rankBasis;
@@ -272,7 +278,9 @@
       rt.lastUpdateAt=loadedAt;
       delete rt.onlineCadenceRemaining;
     }
-    return { schemaVersion: fileVersion, state: candidate, data, offlineRecovery, ...(legacyBacklogDiscarded?{legacyBacklogDiscarded}:{}) };
+    const trainingComboPrefix=parsed.trainingComboPrefix;
+    if(comboFile && (!Number.isSafeInteger(trainingComboPrefix) || trainingComboPrefix<0 || trainingComboPrefix>candidate.core.runtime.timeLedger.pendingContinuousTime.length))throw Error('无效的连击结算边界');
+    return { schemaVersion: fileVersion, state: candidate, data, offlineRecovery, ...(comboFile?{pendingTrainingCombo:true,trainingComboPrefix}:{}), ...(legacyBacklogDiscarded?{legacyBacklogDiscarded}:{}) };
   }
   // Candidate migration may restart its pure outer preparation after an inner
   // proof suspends. Completed arithmetic tasks remain private to this work.
@@ -484,7 +492,11 @@
       return value;
     }
     // Empty root domains are still explicit WIS save identity markers.
-    return Object.fromEntries(['core','powerSystem','cultivation','meta'].map(k=>[k,prune(data[k],persistenceDefaults[k])||{}]));
+    const sparse = Object.fromEntries(['core','powerSystem','cultivation','meta'].map(k=>[k,prune(data[k],persistenceDefaults[k])||{}]));
+    // Released readers default this switch to on when a sparse file omits it.
+    sparse.core.preferences = {...sparse.core.preferences, buttonConfirmationEnabled: state.buttonConfirmationEnabled === true};
+    delete sparse.core.preferences.onlineOverloadDiscardEnabled;
+    return sparse;
   }
 
   function envelope(state, includeExportMetadata = true, options = {}) {
@@ -496,13 +508,18 @@
     const offlineRecovery = Object.prototype.hasOwnProperty.call(options, 'offlineRecoveryOverride')
       ? options.offlineRecoveryOverride
       : (offlineRecoveryProvider?.(options) ?? null);
-    const fileVersion = WIS.Core.Config.saveVersion === 76 && WIS.Core.SaveCompatibility.requiresNewReader(state, offlineRecovery)
+    const baseSchemaVersion = WIS.Core.Config.saveVersion === 76 && WIS.Core.SaveCompatibility.requiresNewReader(state, offlineRecovery)
       ? 77 : WIS.Core.Config.saveVersion;
+    const pending = options.pendingTrainingCombo === true && !WIS.Meta.Achievements.has(state,'lightningFiveWhip');
+    const fileVersion = pending ? 78 : baseSchemaVersion;
+    const trainingComboPrefix = options.trainingComboPrefix ?? state.core.runtime.timeLedger.pendingContinuousTime.length;
+    if(pending && (!Number.isSafeInteger(trainingComboPrefix)||trainingComboPrefix<0||trainingComboPrefix>state.core.runtime.timeLedger.pendingContinuousTime.length))throw Error('无效的连击结算边界');
     return {
       game: "WIS-无限战力系统",
       encoding: "sparse-v1",
       schemaVersion: fileVersion,
       version: fileVersion,
+      ...(pending ? {pendingTrainingCombo:true,trainingComboPrefix,baseSchemaVersion} : {}),
       ...(WIS.Core.Amount?.enabled()?{numericModelVersion:state.meta.closedBatchModel===2?2:1,numericTailPolicyVersion:WIS.Core.AmountProducts.tailPolicy.version,numericEconomyPolicyVersion:WIS.Core.AmountProducts.economyPolicy.version,...(state.meta.closedBatchModel===2?{settlementRule:WIS.Core.Config.fixedSettlement.version}:{})}:{}),
       ...(includeExportMetadata ? { exportedAt: new Date().toISOString() } : {}),
       ...(offlineRecovery ? { offlineRecovery } : {}),

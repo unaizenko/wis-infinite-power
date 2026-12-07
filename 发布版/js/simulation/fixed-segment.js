@@ -416,7 +416,7 @@
     }finally{numericScope?.close();}
   }
   function confirm(unit,result,workMs) {
-    if(unit.options.offline) {statistics.segments++;statistics.offlineGameSeconds+=unit.seconds;}
+    if(unit.options.offline&&!unit.options.historicalOnline) {statistics.segments++;statistics.offlineGameSeconds+=unit.seconds;}
     else {statistics.onlineTicks++;statistics.onlineGameSeconds+=unit.seconds;}
     statistics.operations+=result.operations;
     statistics.maxUnitMs=Math.max(statistics.maxUnitMs,workMs);
@@ -494,8 +494,11 @@
     // Time registration may happen while candidate work yields. It is neither
     // candidate income nor a formula effect: preserve the live watermark/quota.
     const runtime=state.core.runtime, candidateRuntime=value.candidate.core.runtime;
+    // Presentation changes are accepted while this frozen income candidate yields.
+    const preferences=state.core.preferences;
     for(const key of ["core","powerSystem","cultivation","meta"])state[key]=value.candidate[key];
-    state.core={...state.core};
+    state.core={...state.core,preferences:{...state.core.preferences}};
+    for(const key of S.presentationPreferenceKeys)state.core.preferences[key]=preferences[key];
     state.core.runtime=value.unit.options.beforeEndEvents ? {...runtime,
       reincarnationElapsedSeconds:candidateRuntime.reincarnationElapsedSeconds,
       currentScaleElapsedSeconds:candidateRuntime.currentScaleElapsedSeconds} : runtime;

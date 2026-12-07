@@ -4,7 +4,7 @@
     "scripts": "index.html",
     "buildId": "js/core/build-config.js:WIS_BUILD.id"
   },
-  "buildId": "release-0.3.2.3-20261207",
+  "buildId": "release-0.3.2.4-20261207",
   "scripts": [
     "js/core/build-config.js",
     "js/vendor/break_eternity.min.js",
@@ -104,6 +104,7 @@
     "js/vendor/qrcode-generator.js",
     "js/ui/app-distribution.js",
     "js/ui/native-platform.js",
+    "js/ui/training-combo.js",
     "js/ui/action-view.js",
     "js/simulation/session-delta.js",
     "js/simulation/session-store.js",

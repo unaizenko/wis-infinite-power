@@ -72,6 +72,12 @@
     const view = WIS.Cultivation.Xiuzhen?.qiPathSealed(current) ? WIS.Cultivation.Xiuzhen.abilityView(current) : current;
     return WIS.Cultivation.ImmortalLogic.withImmortalState(view, WIS.Cultivation.ImmortalLogic[name]);
   }
+  const immortalFitnessCap = () => ({ id: "immortalFitnessLevelCap", name: "仙道健身上限", group: "仙道", target: "fitnessLevelCap", layer: "sourceAdditive", value: WIS.Cultivation.ImmortalLogic.immortalFitnessLevelCapBonus() });
+  const auraFitnessCap = state => ({ id: "auraIntoBodyCap", name: "元气入体", group: "仙道", target: "fitnessLevelCap", layer: "sourceAdditive", value: state.auraIntoBodyUnlocked ? 40 : 0 });
+  function fitnessCapEffects(state) {
+    if (!WIS.Core.Registries.isCultivationActive(state, "immortal") || WIS.Cultivation.Xiuzhen?.qiPathSealed(state)) return [];
+    return [immortalFitnessCap(), auraFitnessCap(state)];
+  }
   function* buildEffectSteps(state) {
     if (!WIS.Core.Registries.isCultivationActive(state,"immortal")) return [];
     state=yield ()=>WIS.Cultivation.Xiuzhen?.qiPathSealed(state)?WIS.Cultivation.Xiuzhen.abilityView(state):state;
@@ -88,7 +94,7 @@
     list.push(yield ()=>({ id: "immortalFitnessBase", name: "仙道健身能力", group: "仙道", target: "fitness", layer: "baseMultiplier", value: WIS.Cultivation.ImmortalLogic.immortalFitnessBaseMultiplier() }));
     list.push(yield ()=>({ id: "equalHeavenFitness", name: "寿与天齐", group: "仙道", target: "fitness", layer: "sourceMultiplier", value: WIS.Cultivation.ImmortalLogic.equalHeavenLongevityFitnessMultiplier() }));
     list.push(yield ()=>({ id: "baLingChiFitness", name: "仙道·八灵尺", group: "宝物", target: "fitness", layer: "sourceMultiplier", celestialFiveDecline: true, value: current => deferredTreasureMultiplier(current, "baLingChiFitnessMultiplier") }));
-    list.push(yield ()=>({ id: "immortalFitnessLevelCap", name: "仙道健身上限", group: "仙道", target: "fitnessLevelCap", layer: "sourceAdditive", value: WIS.Cultivation.ImmortalLogic.immortalFitnessLevelCapBonus() }));
+    list.push(yield immortalFitnessCap);
     list.push(yield ()=>({ id: "minorTribulationPower", name: "小天劫", group: "仙道", target: "power", layer: "regionExponent", value: WIS.Cultivation.ImmortalLogic.minorTribulationPowerExponent() }));
     list.push(yield ()=>({ id: "materialControl", name: "御物", group: "仙道", target: "magicTreasure", layer: "sourceMultiplier", value: state.materialControlUnlocked ? 5 : 1 }));
     list.push(yield ()=>({ id: "wanYaoFan", name: "仙道·万妖幡", group: "宝物", target: "magicTreasure", layer: "sourceMultiplier", celestialFiveDecline: true, value:WIS.Core.Amount?.enabled()?WIS.Meta.Treasures.affineValue(state,'wanYaoFan',.003,1):add(ONE,mul(state.treasureImprints.wanYaoFan,.003)) }));
@@ -118,7 +124,7 @@
     list.push(yield ()=>({ id: "heavenEarthAura", name: "天地元气", group: "仙道", target: "breathingJCurve", layer: "sourceAdditive", value: state.heavenEarthAuraUnlocked ? 0.25 : 0 }));
     list.push(yield ()=>({ id: "divineAbilityMastery", name: "神通通神", group: "仙道", target: "mana", layer: "regionMultiplier", value: state.divineAbilityMasteryUnlocked ? 2.5 : 1 }));
     list.push(yield ()=>({ id: "auraIntoBody", name: "元气入体", group: "仙道", target: "fitness", layer: "sourceMultiplier", value: state.auraIntoBodyUnlocked ? 20 : 1 }));
-    list.push(yield ()=>({ id: "auraIntoBodyCap", name: "元气入体", group: "仙道", target: "fitnessLevelCap", layer: "sourceAdditive", value: state.auraIntoBodyUnlocked ? 40 : 0 }));
+    list.push(yield ()=>auraFitnessCap(state));
     list.push(yield ()=>({ id: "externalIncarnation", name: "身外化身", group: "仙道", target: "brahmaDemonArt", layer: "sourceMultiplier", value: state.externalIncarnationUnlocked ? 5 : 1 }));
     list.push(yield ()=>({ id: "demonRealmJourneyExploration", name: "魔界之游", group: "仙道", target: "exploration", layer: "sourceMultiplier", value: state.demonRealmJourneyUnlocked ? 5 : 1 }));
     list.push(yield ()=>({ id: "demonRealmJourneyTreasure", name: "魔界之游", group: "仙道", target: "immortalTreasureChance", layer: "sourceMultiplier", value: state.demonRealmJourneyUnlocked ? 3 : 1 }));
@@ -148,8 +154,8 @@
       : list;
   }
 
-  WIS.Core.Effects.register("immortal", effects, { highestPowerEffects: [], excludedTargets: ["googolPenalty"] });
-  WIS.Core.Effects.register("xiuzhen", state => WIS.Cultivation.Xiuzhen?.effects(state, { deferValues: true }) ?? [], { highestPowerEffects: [], excludedTargets: ["googolPenalty"] });
+  WIS.Core.Effects.register("immortal", effects, { highestPowerEffects: [], excludedTargets: ["googolPenalty", "rockLevelCap"], targetQueries: { fitnessLevelCap: fitnessCapEffects } });
+  WIS.Core.Effects.register("xiuzhen", state => WIS.Cultivation.Xiuzhen?.effects(state, { deferValues: true }) ?? [], { highestPowerEffects: [], excludedTargets: ["googolPenalty", "fitnessLevelCap", "rockLevelCap"] });
 
   let passiveManaRollAccumulator = 0;
   let baLingChiRollAccumulator = 0;

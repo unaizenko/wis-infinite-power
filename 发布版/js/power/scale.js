@@ -49,6 +49,9 @@
     greatAttractor:13, largeScaleAdaptation:13, superclusterCollapse:13,
     cosmicWeb:14, scaleUnification:14, spacetimeFramework:14
   });
+  const fitnessCapEffect = state => ({ id: "biologicalQuantificationCap", name: "生体量化", group: "量级论", target: "fitnessLevelCap", layer: "sourceAdditive", value: state.biologicalQuantificationPurchased ? 30 : 0 });
+  const rockCapEffect = state => ({ id: "destroyCountryCap", name: "灭国", group: "量级论", target: "rockLevelCap", layer: "sourceAdditive", value: state.destroyCountryPurchased ? 50 : 0 });
+  const capQuery = descriptor => state => state.powerSystem?.active === "scale" ? applyEnhancementTiers(state, [descriptor(state)]) : [];
   function effects(state) {
     if (state.powerSystem?.active !== "scale") return [];
     const M = WIS.Cultivation.Martial;
@@ -78,9 +81,9 @@
       { id: "skySplit", name: "裂天", group: "量级论", target: "ghostBrain", layer: "sourceMultiplier", dynamic: true, dynamicResources: ["power"], value: (current) => current.skySplitPurchased ? WIS.Power.ScaleLogic.skySplitPotentialMultiplier(current) : 1 },
       { id: "superSpeedThinking", name: "超速思维", group: "量级论", target: "killingIntent", layer: "sourceMultiplier", value: state.superSpeedThinkingPurchased ? 5 : 1 },
       { id: "biologicalQuantification", name: "生体量化", group: "量级论", target: "fitness", layer: "sourceMultiplier", value: state.biologicalQuantificationPurchased ? 12 : 1 },
-      { id: "biologicalQuantificationCap", name: "生体量化", group: "量级论", target: "fitnessLevelCap", layer: "sourceAdditive", value: state.biologicalQuantificationPurchased ? 30 : 0 },
+      fitnessCapEffect(state),
       { id: "destroyCountry", name: "灭国", group: "量级论", target: "rock", layer: "sourceMultiplier", value: state.destroyCountryPurchased ? 1e4 : 1 },
-      { id: "destroyCountryCap", name: "灭国", group: "量级论", target: "rockLevelCap", layer: "sourceAdditive", value: state.destroyCountryPurchased ? 50 : 0 },
+      rockCapEffect(state),
       { id: "killingIntentSubstance", name: "杀意实质", group: "量级论", target: "killingIntent", layer: "sourceMultiplier", value: state.killingIntentSubstancePurchased ? 5 : 1 },
       { id: "energyCycle", name: "能量循环", group: "量级论", target: "ghostBrain", layer: "sourceMultiplier", value: state.energyCyclePurchased ? 12 : 1 },
       { id: "mountainShatter", name: "崩岳", group: "量级论", target: "power", layer: "regionExponent", value: state.mountainShatterPurchased ? 1.015 : 1 },
@@ -110,6 +113,10 @@
       ,{ id: "scaleUnification", name: "尺度统一", group: "宇宙结构", target: "googolPenalty", layer: "strengthMultiplier", value: state.scaleUnificationPurchased ? 0.85 : 1 }
       ,{ id: "spacetimeFramework", name: "时空骨架", group: "宇宙结构", target: "power", layer: "regionExponent", value: state.spacetimeFrameworkPurchased ? 1.03 : 1 }
     ];
+    return applyEnhancementTiers(state, descriptors);
+  }
+  function applyEnhancementTiers(state, descriptors) {
+    const M = WIS.Cultivation.Martial;
     if (!M?.huntianFactor || !state.cultivation?.systems?.martial || !M.active(state)) return descriptors;
     const forms = WIS.Cultivation.MartialConfig.huntianForms;
     if (!forms.some(([id]) => M.level(state,id))) return descriptors;
@@ -131,7 +138,8 @@
     return descriptors;
   }
 
-  WIS.Core.Effects.register("scale", effects, { highestPowerEffects: ["water"] });
+  WIS.Core.Effects.register("scale", effects, { highestPowerEffects: ["water"],
+    targetQueries: { fitnessLevelCap: capQuery(fitnessCapEffect), rockLevelCap: capQuery(rockCapEffect) } });
 
   let fitnessCardRollAccumulator = 0;
   let skyCrystalRollAccumulator = 0;

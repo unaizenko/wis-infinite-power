@@ -70,7 +70,7 @@
       else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
     }
   });
-  function bindButtonConfirmation({enabled, needsConfirmation, checkAdmission, unavailable}) {
+  function bindButtonConfirmation({enabled, needsConfirmation, checkAdmission, unavailable, captureApproval}) {
     const dialog = document.getElementById("button-confirmation-dialog");
     const message = document.getElementById("button-confirmation-message");
     let pending = null;
@@ -112,7 +112,7 @@
       event.stopImmediatePropagation();
       if (event.type !== "click") return;
       event.preventDefault();
-      pending = {button, label: describe(button)};
+      pending = {button, label: describe(button), approve: captureApproval?.(button, event)};
       message.textContent = "执行“" + pending.label + "”吗？";
       open(dialog, button);
     }
@@ -129,8 +129,12 @@
       }
       // Run through normal admission and current prices on the confirmation
       // gesture. Keeping this synchronous also preserves file-picker activation.
+      if (request.approve && !request.approve.current()) return;
       approved = button;
-      try { button.click(); } finally { approved = null; }
+      try {
+        if (request.approve) request.approve.commit(() => button.click());
+        else button.click();
+      } finally { approved = null; }
     });
     dialog.addEventListener("cancel", event => { event.preventDefault(); dismiss(); });
     dialog.addEventListener("click", event => { if (event.target === dialog) dismiss(); });

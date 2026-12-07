@@ -22,6 +22,10 @@
       pendingQuotes=null;
     }
     function invalidateActionQuotes() { cancelPendingQuotes(); lastQuoteBatch = null; }
+    function leaveActions() {
+      for (const row of rows) row.cancelHold();
+      invalidateActionQuotes();
+    }
     let mounted = false, pending = false, activeFamily = "golden";
     const f = value => context.format(value, 3);
     const active = s => WIS.Core.Registries.isCultivationActive(s,"martial");
@@ -74,25 +78,38 @@
       if (mounted) return; mounted = true;
       const actions = el("div", "", "upgrade-groups martial-section"); actions.id = "martial-actions"; actions.hidden = true;
       const actionGroup = group(actions, "武道行动", "自动转换可在设置中开启。", true);
+      actionGroup.details.addEventListener("toggle", () => { if (!actionGroup.details.open) leaveActions(); });
       const descriptions = { qi: "将J凝练为气。", body: "将战力转为体。", heart: "以气、体炼心。", soul: "以气、体、心凝练神魂。" };
       for (const key of M.resourceKeys) {
         const row = item(actionGroup.list, actionNames[key], descriptions[key]); row.article.id = "martial-action-" + key;
         row.control.className = "action-control";
         const amount = el("span"), costs = el("small"), gain = el("p", "", "martial-action-preview");
         const convert = button(actionNames[key], "martial-convert-" + key);
-        context.bindHoldButton(convert, () => perform(s => M.convert(s, key), renderActions), {
-          managedCommit: true,
-          canRepeat: () => !locked() && active(R.getState()) && context.isControlVisible(convert)
+        Object.assign(row, {key, amount, costs, gain, convert, awaitingQuote:false, resumeHold:null});
+        const convertOnce = () => perform(s => M.convert(s, key), renderActions);
+        let holdOwner;
+        row.cancelHold = context.bindHoldButton(convert, () => {
+          holdOwner = displayOwner(R.getState());
+          return convertOnce();
+        }, {
+          managedCommit: true, repeatAction: convertOnce,
+          canRepeat: () => !locked() && holdOwner === displayOwner(R.getState()) && active(R.getState()) && actionsVisible(),
+          waitForRepeat(resume) {
+            if (!row.awaitingQuote) return null;
+            row.resumeHold = resume;
+            return () => { if (row.resumeHold === resume) row.resumeHold = null; };
+          }
         });
         row.content.append(gain); row.control.append(amount, costs, convert);
-        rows.push({ key, ...row, amount, costs, gain, convert });
+        rows.push(row);
       }
       $("ordinary-actions-panel").append(actions);
+      $("big-number-tabs").addEventListener("click", () => { if (!actionsVisible()) leaveActions(); });
       // The settings dialog hands off directly to automation. Observe their final
       // open state together, including Escape and the legacy dialog fallback.
       const settingsVisibility = new MutationObserver(() => {
         if (actionsVisible()) renderActions();
-        else invalidateActionQuotes();
+        else leaveActions();
       });
       for (const dialog of settingsDialogs) settingsVisibility.observe(dialog, {attributes:true, attributeFilter:["open"]});
 
@@ -211,14 +228,24 @@
       ]);
     }
     const displayOwner=s=>context.session?.displayOwner() ?? s;
-    function disableQuote(row,message) {
+    function setQuoteAvailability(row,disabled,awaiting = false) {
+      row.convert.disabled = disabled;
+      row.awaitingQuote = awaiting;
+      if (!awaiting && row.resumeHold) {
+        const resume = row.resumeHold;
+        row.resumeHold = null;
+        // Finish publishing this quote before a held pointer can submit again.
+        queueMicrotask(resume);
+      }
+    }
+    function disableQuote(row,message,awaiting = false) {
       row.costs.hidden=true;
       row.costs.textContent="";
       row.gain.textContent=message;
-      row.convert.disabled=true;
+      setQuoteAvailability(row,true,awaiting);
     }
-    function pauseQuotes(message) {
-      for(const row of rows)disableQuote(row,message);
+    function pauseQuotes(message,awaiting = false) {
+      for(const row of rows)disableQuote(row,message,awaiting);
     }
     function publishQuote(row,s,p) {
       if(p.precisionLimited) {
@@ -231,7 +258,7 @@
       row.gain.textContent="预计 +"+f(p.gain)+" "+labels[row.key]+(p.reason ? " · "+p.reason : "");
       const rewards=positiveEntries(p.heartRewards);
       if(rewards.length)row.gain.textContent+="；消耗心额外获得："+rewards.map(([key,value])=>"+"+f(value)+" "+labels[key]).join("、");
-      row.convert.disabled=!p.allowed || !B.gt(p.gain,B.ZERO);
+      setQuoteAvailability(row,!p.allowed || !B.gt(p.gain,B.ZERO));
     }
     function startQuotes(s,owner,rules,failed) {
       const snapshot=WIS.Core.State.cloneForSimulation(s);
@@ -241,7 +268,7 @@
       const run=()=>{
         if(pendingQuotes!==batch)return;
         const live=R.getState();
-        if(!actionsVisible()) { invalidateActionQuotes();return; }
+        if(!actionsVisible()) { leaveActions();return; }
         if(locked() || !active(live) || displayOwner(live)!==owner) { invalidateActionQuotes();renderActions();return; }
         try {
           const next=batch.queue.shift(),row=next.row;
@@ -278,7 +305,7 @@
       mount(); const s=R.getState(), enabled=active(s);
       $("martial-actions").hidden=!enabled;
       if(!enabled || !actionsVisible()){
-        invalidateActionQuotes();
+        leaveActions();
         if(!enabled)for(const row of rows)row.convert.disabled=true;
         return;
       }
@@ -287,13 +314,16 @@
         const inventory="当前"+labels[row.key]+"："+f(stocks[i]);
         if(row.amount.textContent!==inventory)row.amount.textContent=inventory;
       }
-      if(locked()){invalidateActionQuotes();pauseQuotes("结算期间暂停收益预览。");return;}
+      if(locked()){
+        if(context.getCatchUpStatus?.().locked)leaveActions();else invalidateActionQuotes();
+        pauseQuotes("结算期间暂停收益预览。");return;
+      }
       const owner=displayOwner(s), rules=actionRules(s,stocks), now=Date.now();
       if(pendingQuotes?.owner===owner && pendingQuotes.rules===rules)return;
       cancelPendingQuotes();
       const reusable=lastQuoteBatch?.owner===owner && lastQuoteBatch.rules===rules;
       if(reusable && (lastQuoteBatch.failed.size===rows.length || now>=lastQuoteBatch.at && now-lastQuoteBatch.at<1000))return;
-      if(!reusable)pauseQuotes("正在计算收益…");
+      if(!reusable)pauseQuotes("正在计算收益…",true);
       startQuotes(s,owner,rules,reusable?lastQuoteBatch.failed:new Set());
     }
     // Values come from the same read-only helpers used by production effects.
@@ -418,6 +448,6 @@
       }
     }
     mount();
-    return Object.freeze({ invalidateActionQuotes, renderActions, renderCultivation, renderChallenges, renderSummary });
+    return Object.freeze({ invalidateActionQuotes, leaveActions, renderActions, renderCultivation, renderChallenges, renderSummary });
   } });
 }(window.WIS));

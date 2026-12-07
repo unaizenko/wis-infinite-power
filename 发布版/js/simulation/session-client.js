@@ -1,16 +1,28 @@
 (function(W){
  'use strict';
  const P=()=>W.Simulation.WorkerProtocol;
- function create({install,render,notice,onFirstOnlineSettlement}){
+ function create({install,render,notice,onFirstOnlineSettlement,onDisplayOwnerChange}){
   let controller=null,store=null,view=null,active=false,starting=true,busy=0,held=false,timer=null,clockBusy=false,closed=false,mirrorError=null;
   let manual=null,releaseLock=null,watchdog=null,inflight=0,resumeAfterFailedClose=false;
+  let importRestoreSlot=null;
   const failures=new Set(),subscribers=new Set(),slotPrefix='main-';
-  let firstOnlineNotified=false,lastHeartbeatAt=null;
+  let firstOnlineNotified=false,pulseMs=0;
   let previewKey=null,previewOwner=null;
   let displayKey=null,displayOwner=null,decodeConfirmed=null;
   let boundaryTimer=null,boundaryGeneration=0,wakePaused=false,nativeInactive=false,lifecycleGeneration=0;
   const pendingLifecycle=[];
   const isAway=()=>nativeInactive||document.hidden;
+  function schedulePulse(reset=false){
+   const wait=W.Simulation.SettlementLimit?.waitingClock??0.1;
+   const cadence=W.Core.Config.fixedSettlement?.discreteCadenceSeconds??0.1;
+   const speed=Math.max(1,view?.devSpeed||1);
+   // Send halfway through the empty queue's real capacity. The waiting slot
+   // is real time; only the current logical step scales with the multiplier.
+   const delay=Math.max(1,Math.round(500*(wait+cadence/speed)));
+   if(timer!==null&&delay===pulseMs&&!reset)return;
+   if(timer!==null)window.clearInterval(timer);
+   pulseMs=delay;timer=window.setInterval(tick,delay);
+  }
   function cancelBoundary(){boundaryGeneration++;if(boundaryTimer!==null)window.clearTimeout(boundaryTimer);boundaryTimer=null;}
   function scheduleBoundary(){
    cancelBoundary();
@@ -33,20 +45,23 @@
    const changedOwner=nextDisplayKey===null||nextDisplayKey!==displayKey;
    const decoder=packed&&nextDisplayKey!==null&&((!changedOwner&&decodeConfirmed)||P().createConfirmedDecoder?.());
    const engine=(packed?(decoder||P().decodeValue)(packed):P().decode(frame.payload)).engine;
-   if(changedOwner){lastHeartbeatAt=null;displayKey=nextDisplayKey;displayOwner={};}
+   if(changedOwner){displayKey=nextDisplayKey;displayOwner={};}
    decodeConfirmed=decoder;view=engine;
    // Snapshot allocation is not a new preview lifecycle. Owner epochs and discrete
    // commits are; old checkpoints without a version conservatively retire work.
    const s=engine.snapshot.domain,key=typeof engine.presentationVersion==='string'?JSON.stringify([frame.slot,frame.epoch,engine.presentationVersion,s.powerSystem.active,s.cultivation.active,s.cultivation.additional,s.activeChallenge]):null;
    if(key===null||key!==previewKey){previewKey=key;previewOwner={};}
-   install(engine.snapshot,engine.tick,engine.rates,previewOwner);if(!mirrorError)W.Core.Save.confirmExternal();
+   install(engine.snapshot,engine.tick,engine.rates,previewOwner);
+   // Seed loaded history before rendering or replaying this owner’s pending commands.
+   if(changedOwner)onDisplayOwnerChange?.();
+   if(!mirrorError)W.Core.Save.confirmExternal();
    for(const listener of subscribers)try{listener(engine.status);}catch(e){W.Core.Save.diagnose('session-status',e);}
-   render();active=true;scheduleBoundary();
+   render();active=true;if(!starting&&!closed)schedulePulse();scheduleBoundary();
    if(engine.onlineSettled&&!firstOnlineNotified){firstOnlineNotified=true;onFirstOnlineSettlement?.();}
   }
   async function command(body){
    if(!controller||closed)throw Error('会话尚未就绪');
-   cancelBoundary();lastHeartbeatAt=null;inflight++;try{return await controller.command(body);}catch(e){error(e);throw e;}finally{inflight--;scheduleBoundary();}
+   cancelBoundary();inflight++;try{return await controller.command(body);}catch(e){error(e);throw e;}finally{inflight--;scheduleBoundary();}
   }
   // Keep observed lifecycle boundaries until the journal and checkpoint confirm
   // them. Several notifications or saves can await the same command receipt.
@@ -90,7 +105,7 @@
   async function perform(body){
    if(!active||held||controller.error())throw Error('当前会话暂不能执行操作，请先重试保存');
    if(busy)return false;
-   cancelBoundary();lastHeartbeatAt=null;busy++;const metadata=manual;
+   cancelBoundary();busy++;const metadata=manual;
    try{
     const request={...body,...(metadata?{manual:metadata}:{})};
     for(let tries=0;tries<3;tries++){
@@ -110,8 +125,8 @@
     cache.set(value,proxy);return proxy;
    };return wrap(state);
   }
-  function initial(state,recovery,imported=false){
-   return P().encode({snapshot:{domain:W.Core.State.toSerializable(state)},now:Date.now(),recovery,fromSave:true,imported,devSpeed:imported?(view?.devSpeed||1):1,tick:0,rates:{}});
+  function initial(state,recovery,imported=false,pendingTrainingCombo=false,trainingComboPrefix){
+   return P().encode({snapshot:{domain:W.Core.State.toSerializable(state)},now:Date.now(),recovery,fromSave:true,imported,...(pendingTrainingCombo?{pendingTrainingCombo:true,trainingComboPrefix}:{}),devSpeed:imported?(view?.devSpeed||1):1,tick:0,rates:{}});
   }
   const supportsStorage=()=>!!(window.indexedDB&&window.crypto?.subtle&&navigator.locks);
   async function connect(){
@@ -131,7 +146,7 @@
     factory(){
      const bundle=W.Simulation.SessionWorkerBundle;
      if(!bundle||bundle.build!==W.Core.Build.buildId)throw Error('会话线程版本不一致');
-     return W.Simulation.WorkerClient.spawnBlob(new Blob([bundle.source],{type:'text/javascript'}));
+     return W.Simulation.WorkerClient.spawnBlob(W.Simulation.WorkerClient.bundleBlob(bundle));
     }
    });
    await controller.ready();
@@ -141,15 +156,15 @@
    await connect();
    return !!controller.activeSlot();
   }
-  async function start(state,recovery){
+  async function start(state,recovery,pendingTrainingCombo=false,trainingComboPrefix){
    await connect();
    const activeSlot=controller.activeSlot(),slot=activeSlot||slotPrefix+'0';
-   await controller.start(slot,activeSlot?undefined:initial(state,recovery));
+   await controller.start(slot,activeSlot?undefined:initial(state,recovery,false,pendingTrainingCombo,trainingComboPrefix),{coldStart:true});
    if(activeSlot){
     if(view.importHeld)await command({type:'importRelease',at:Date.now(),reason:'reload'});
     await command({type:'return',at:Date.now(),newPage:true});
    }
-   starting=false;timer=window.setInterval(tick,100);scheduleBoundary();
+   starting=false;schedulePulse();scheduleBoundary();
    watchdog=window.setInterval(()=>{if(!closed&&!controller.error()&&(inflight||busy||controller.heartbeatInFlight()))controller.query();},1000);
    document.addEventListener('visibilitychange',()=>{
     if(closed||held||!active)return;
@@ -161,20 +176,11 @@
   async function tick(fromBoundary=false){
    cancelBoundary();
    if(!active||held||closed||wakePaused||nativeInactive||view?.frozen||document.hidden||clockBusy||controller.error())return;
-   // A short-prefix wake is itself a real clock. Anchor the fallback pulse
-   // to that observation instead of immediately admitting a second journal input.
-   if(fromBoundary){window.clearInterval(timer);timer=window.setInterval(tick,100);}
-   // A timestamp covers the whole interval since the preceding input. Poll
-   // lightly between durable observations; any intervening command captures
-   // its own wall time, including a speed change or departure.
-   const at=Date.now(),debt=view?.loop?.onlineAccumulator||0;
-   const windowMs=busy?2000:Math.min(2000,Math.max(200,debt*(view?.devSpeed||1)*1000));
-   const admissionMs=busy?500:Math.min(500,Math.max(100,debt*(view?.devSpeed||1)*1000));
-   if(!fromBoundary&&lastHeartbeatAt!==null&&at>=lastHeartbeatAt&&at-lastHeartbeatAt<admissionMs){
-    scheduleBoundary();return;
-   }
-   lastHeartbeatAt=fromBoundary?null:at;clockBusy=true;
-   try{await controller.heartbeat(at,windowMs);}catch(e){lastHeartbeatAt=null;error(e);}finally{clockBusy=false;scheduleBoundary();}
+   if(fromBoundary)schedulePulse(true);
+   // Admission is durable before dispatch. Coalescing an unsent watermark is
+   // still possible while a previous clock is waiting for its actual ACK.
+   clockBusy=true;
+   try{await controller.heartbeat(Date.now(),0);}catch(e){error(e);}finally{clockBusy=false;scheduleBoundary();}
   }
   async function watchSave(operation){
    if(!controller||closed)throw Error('会话尚未就绪');
@@ -184,7 +190,7 @@
    try{await Promise.race([operation(),failure]);}
    finally{failures.delete(rejectFailure);}
   }
-  function captureSave(type){return watchSave(()=>command({type,at:Date.now()}));}
+  function captureSave(type,periodic=false){return watchSave(()=>command({type,at:Date.now(),...(periodic?{periodic:true}:{})}));}
   async function save(options={}){
    if(!active)return false;
    if(options.closing){lifecycleGeneration++;wakePaused=true;cancelBoundary();}
@@ -196,7 +202,7 @@
    if(held&&!options.allowHeld)return false;
    try{
     if(pendingLifecycle.length)await watchSave(flushLifecycle);
-    if(!departure)await captureSave(options.closing?'freeze':'save');
+    if(!departure)await captureSave(options.closing?'freeze':'save',options.periodic===true&&!options.closing);
    }
    catch(e){if(options.closing&&!departure&&generation===lifecycleGeneration&&e.sessionPhase!=='admission')resumeAfterFailedClose=true;throw e;}
    const text=await controller.exportSave();
@@ -209,21 +215,28 @@
    return true;
   }
   async function exportSave(){if(pendingLifecycle.length)await watchSave(flushLifecycle);await captureSave('save');return controller.exportSave();}
+  function confirmedBackup(checkpoint){
+   return {state:W.Core.State.cloneForSimulation(checkpoint.snapshot.domain),recovery:checkpoint.recovery,
+    ...(checkpoint.pendingTrainingCombo?{pendingTrainingCombo:true,trainingComboPrefix:checkpoint.trainingComboPrefix}:{})};
+  }
   function exportConfirmedSave(){
    const checkpoint=view;
    if(!active||!checkpoint)throw Error('尚无已确认进度');
-   // The published domain already carries the checkpoint's ordered online intervals.
-   const state=W.Core.State.cloneForSimulation(checkpoint.snapshot.domain);
-   state.lastUpdateAt=checkpoint.now;
-   return JSON.stringify(W.Core.Save.envelope(state,false,{offlineRecoveryOverride:checkpoint.recovery}));
+   const backup=confirmedBackup(checkpoint);
+   backup.state.lastUpdateAt=checkpoint.now;
+   return JSON.stringify(W.Core.Save.envelope(backup.state,false,{offlineRecoveryOverride:backup.recovery,pendingTrainingCombo:backup.pendingTrainingCombo,trainingComboPrefix:backup.trainingComboPrefix}));
   }
   async function beginImport(){
    if(held)throw Error('导入事务尚未结束');held=true;lifecycleGeneration++;cancelBoundary();
-   try{if(pendingLifecycle.length)await watchSave(flushLifecycle);await command({type:'importHold',at:Date.now()});return {state:W.Core.State.cloneForSimulation(view.snapshot.domain),recovery:view.recovery};}
+   try{if(pendingLifecycle.length)await watchSave(flushLifecycle);await command({type:'importHold',at:Date.now()});return confirmedBackup(view);}
    catch(e){held=false;scheduleBoundary();throw e;}
   }
   async function rollbackImport(reason){
    if(!held)return;
+   if(importRestoreSlot!==null){
+    await controller.start(importRestoreSlot);
+    importRestoreSlot=null;
+   }
    await command({type:'importRelease',at:Date.now(),reason,away:isAway()});
    held=false;
    if(isAway()&&!view.frozen)await save({closing:true});
@@ -234,12 +247,19 @@
    if(!held)throw Error('缺少导入冻结');
    const old=controller.view().slot,next=old===slotPrefix+'0'?slotPrefix+'1':slotPrefix+'0';
    try{
-    await controller.start(next,initial(prepared.state,prepared.offlineRecovery,true),{replace:true});
+    await controller.start(next,initial(prepared.state,prepared.offlineRecovery,true,prepared.pendingTrainingCombo,prepared.trainingComboPrefix),{replace:true});
     held=false;wakePaused=isAway();resumeAfterFailedClose=false;
     try{return {mirrorSaved:await save({closing:isAway()})};}
     catch(e){error(e);return {mirrorSaved:false};}
    }catch(e){
-    try{await controller.start(old);await rollbackImport('import-failed');}catch(restoreError){error(restoreError);}throw e;
+    importRestoreSlot=old;
+    try{await rollbackImport('import-failed');}
+    catch(restoreError){
+     const failure=Object.assign(Error('导入失败，原进度尚未确认恢复。请保留页面并重试保存。详情：'+restoreError.message),{code:'import-restore-unconfirmed'});
+     W.Core.Save.diagnose('import-install',e);
+     error(failure);throw failure;
+    }
+    throw e;
    }
   }
   async function retry(){
@@ -259,6 +279,11 @@
    displayOwner:()=>displayOwner,
    hasCheckpoint,checkpointTheme:()=>store?.activeTheme(),isAway,
    start,active:()=>active,readonly,dispatch,
+   trainingCombo(times,owner){
+    if(owner!==displayOwner||!active||closed||held||wakePaused||view?.frozen||controller.error())return Promise.resolve(false);
+    // command() captures the controller's slot now, before the first await.
+    return command({type:'trainingCombo',times,at:Date.now()}).then(receipt=>receipt.status==='done');
+   },
    nativeActive(value){nativeInactive=!value;if(starting||!active||held||closed)return;void (value?resumeForeground():save({closing:true})).catch(error);},facade:(group,original)=>W.Simulation.SessionActions.facade(group,original,dispatch),
    withManual(meta,fn){const old=manual;manual=meta;try{return fn();}finally{manual=old;}},
    busy:()=>busy>0||held,view:()=>view,save,exportSave,exportConfirmedSave,beginImport,rollbackImport,importPrepared,

@@ -90,6 +90,7 @@
     const runtime = WIS.Core.Runtime;
     const state = runtime.state;
     const session=context.session;
+    let trainingCombo = null;
     async function savePreferenceChange(apply, restore) {
       try {
         if (!await apply()) return false;
@@ -352,7 +353,7 @@
     let achievementCardsCreated = false;
     let noticeTimer;
     const achievementNoticeQueue = [];
-    let achievementNoticeActive = false;
+    let achievementNoticeTimer = null;
     let scaleNoticeTimer;
     let automationRenderSignature = "";
     const automationViews = new Map();
@@ -1076,7 +1077,7 @@
     setTextIfChanged(node, stopped +
       "待结在线时间 "+seconds(pending)+" 现实秒。 " +
       (status?.pendingDiscard || ledger.pendingDiscard || ledger.pendingContinuousTime?.some(part=>part.source==="discard") ? "正在保存本次在线舍弃记录。 " : "") +
-      `在线累计已舍弃：现实时间 ${seconds(ledger.discardedClock)} 秒；游戏时间 ${seconds(ledger.discardedGame)} 秒。` +
+      `在线累计已舍弃：现实时间 ${seconds(ledger.discardedClock)} 秒；游戏时间 ${seconds(ledger.discardedGame)} 秒。舍弃时间没有资源或宝物收益，限时挑战仍会计时。` +
       (ledger.lastDiscard ? ` 最近一次舍弃现实时间 ${seconds(ledger.lastDiscard.clock)} 秒、游戏时间 ${seconds(ledger.lastDiscard.game)} 秒。` : ""));
   }
   function performSavedAction(action, update, afterCommit) {
@@ -1116,7 +1117,9 @@
   function renderSaveStatus(status=WIS.Core.Save.status()) {
     const releaseFailed=importTransaction?.phase==="release-failed";
     byId("save-failure-panel").hidden=!status.unsaved&&!releaseFailed;
-    byId("save-failure-message").textContent=releaseFailed?"尚未解除导入冻结，请点击重试保存。":status.message;
+    byId("save-failure-message").textContent=releaseFailed
+      ? importTransaction.rollbackError?.message || "尚未解除导入冻结，请点击重试保存。"
+      : status.message;
   }
 
   function captureExportText() {
@@ -1140,9 +1143,10 @@
     byId("save-export-text").value = text;
     byId("save-export-text-panel").hidden = true;
     // The generated envelope puts its schema before the potentially large game state.
-    const protectedSave = kind === "save" && /"schemaVersion"\s*:\s*77\s*[,}]/.test(text.slice(0, 200));
-    byId("save-export-status").textContent = protectedSave
-      ? "这份存档含旧版无法完整保留的进度。请用当前开发版或支持此格式的新版导入。"
+    const fileVersion = kind === "save" && /"schemaVersion"\s*:\s*(77|78)\s*[,}]/.exec(text.slice(0, 200))?.[1];
+    byId("save-export-status").textContent = fileVersion === "78"
+      ? "闪电五连鞭已达成，将在当前结算结束后入账。请用支持格式 78 的新版导入。结算结束后可重新导出常规格式。"
+      : fileVersion === "77" ? "这份存档含旧版无法完整保留的进度。请用当前开发版或支持此格式的新版导入。"
       : "已固定当前备份内容。请选择保存、分享或查看完整文本。";
     byId("save-export-share").hidden = !WIS.UI.NativePlatform?.isNative();
     byId("save-export-generic").hidden = !WIS.UI.NativePlatform?.isNative();
@@ -1282,7 +1286,8 @@
         importTransaction=null;
         handleOfflineCatchUpStatus(getCatchUpStatus());
         applyTheme();markGlobalDirty();markPagesDirty();render({forceGlobal:true,forcePage:true});
-        if(reason.startsWith("import-picker-"))showNotice("已取消导入，原进度已恢复。",1800);
+        if (transaction.rollbackError) showNotice("原进度已恢复，可以重新导入存档。", 3000);
+        else if(reason.startsWith("import-picker-"))showNotice("已取消导入，原进度已恢复。",1800);
       },error=>{
         transaction.phase="release-failed";
         WIS.Core.Save.noteFailure(error,"尚未解除导入冻结，请点击重试保存。");
@@ -1351,12 +1356,14 @@
     transaction.phase = "reading";
     importSave.pending = true;
     let previous = transaction.previous;
-    let switched = false, installed = false, stage = "read";
+    let switched = false, installed = false, mirrorSaved = true;
+    let stage = session ? "hold" : "read";
     const previousSummary = offlineCompletedSummary;
     const timer = createImportTimer();
     traceImportLifecycle("read-start", { token: transaction.token });
     try {
-      if(session)previous=await transaction.ready;
+      if (session) previous = await transaction.ready;
+      stage = "read";
       const text = await readSaveFileText(file);
       if (transaction !== importTransaction || transaction.committed) return;
       timer.step("read");
@@ -1375,24 +1382,25 @@
       }prepared=work.result();}
       finally{work.cancel();}
       timer.step("prepare");
+      // Back up the confirmed old state before replacing either progress or pending time.
+      stage = "backup";
+      WIS.Core.Save.backup(previous.state, {offlineRecoveryOverride: previous.recovery, pendingTrainingCombo: previous.pendingTrainingCombo, trainingComboPrefix: previous.trainingComboPrefix,
+        capturedAt: transaction.startedAt, preserveExisting: file?.preserveBackup === true});
+      timer.step("backup");
       stage = "install";
       if(session){
-        WIS.Core.Save.backup(previous.state,{offlineRecoveryOverride:previous.recovery,capturedAt:transaction.startedAt,preserveExisting:file?.preserveBackup===true});
-        const {mirrorSaved}=await session.importPrepared(prepared);
+        ({mirrorSaved} = await session.importPrepared(prepared));
         transaction.committed=true;importTransaction=null;installed=true;
+        stage = "present";
         clearOfflineSummaryPresentation();
         offlineCompletedSummary=null;
         offlineSummarySeen.clear();
-        achievementPresentation.reset();markCostGroupsDirty();markAchievementsDirty();markGlobalDirty();markPagesDirty();applyTheme();
+        markCostGroupsDirty();markGlobalDirty();markPagesDirty();applyTheme();
         ensureImportedPageUnlocked();
         WIS.UI.Dialog.close(byId("settings-dialog"));handleOfflineCatchUpStatus(getCatchUpStatus());render({forceGlobal:true,forcePage:true});
         showNotice(mirrorSaved?"存档已导入":"存档已导入，兼容副本尚未确认。请重试保存。",mirrorSaved?1400:6000);return;
       }
-      // Validation and migration have no access to the current task queue.
-      // Backup must succeed before switching either progress or offline debt.
-      WIS.Core.Save.backup(previous.state, { offlineRecoveryOverride: previous.recovery, capturedAt: transaction.startedAt, preserveExisting: file?.preserveBackup === true });
       switched = true;
-      timer.step("backup");
       offlineCompletedSummary = null;
       // Retires any previous import/recovery session: generation bump, queue
       // clear, runner/promise release and the awaiting-start gate all reset, so
@@ -1400,7 +1408,7 @@
       cancelCatchUp();
       runtime.setState(prepared.state);
       WIS.Meta.TreasureProgress.ensure(runtime.getState());
-      achievementPresentation.reset();
+      resetAchievementPresentation();
       WIS.Core.Save.acceptLoaded(previous.storage);
       configureBuildControlledUI();
       runtime.call("resetTransientAccumulators");
@@ -1415,7 +1423,7 @@
       // would otherwise credit that same time again as new online income.
       // This registers debt ONLY. Settlement waits for transaction commit and
       // a real paint of the recovery window in a later host task.
-      context.prepareImportRecovery(prepared.offlineRecovery);
+      context.prepareImportRecovery(prepared.offlineRecovery, prepared.pendingTrainingCombo === true);
       timer.step("prepareRecovery");
       setLastTickAt(Date.now());
       context.completePlayerAction();
@@ -1458,19 +1466,28 @@
       WIS.Core.Save.diagnose(`import-${stage}`, error);
       if (installed) {
         // Never roll back a committed state for a presentation failure.
-        showNotice(`存档已导入，但界面更新失败：${detail}`, 6000);
+        const copyStatus = mirrorSaved ? "" : "兼容副本尚未确认，请重试保存。";
+        showNotice(`存档已导入，但界面更新失败：${detail}。${copyStatus}`, 6000);
+      } else if (error?.code === "import-restore-unconfirmed") {
+        transaction.phase = "release-failed";
+        transaction.rollbackError = error;
+        WIS.Core.Save.noteFailure(error, error.message);
+        showNotice(error.message, 6000);
       } else {
         offlineCompletedSummary = previousSummary;
         rollbackUIImportTransaction(transaction, switched ? "import-install-failed" : `import-${stage}-failed`);
-        achievementPresentation.reset();
+        if (!session) achievementPresentation.reset();
         if (transaction.rollbackError) showNotice("导入失败，原进度已恢复到内存，但存档恢复失败，存在未保存进度：" + (transaction.rollbackError.message || transaction.rollbackError), 6000);
         else if (switched) showNotice(`导入失败，存档未完成安装，原进度和待结算时间已保留：${detail}`, 6000);
+        else if (stage === "install") showNotice(`导入失败，本地活动存档写入失败。原进度已保留，可以重试。详情：${detail}`, 6000);
+        else if (stage === "backup") showNotice(`导入失败，原进度的本地备份写入失败。原进度已保留，可以重试。详情：${detail}`, 6000);
+        else if (stage === "hold") showNotice(`暂时无法开始导入，请重试。详情：${detail}`, 6000);
         else if (stage === "read") showNotice(`导入失败，无法读取存档文件，原进度未改变：${detail}`, 6000);
         else showNotice(`导入失败，存档格式或内容无效，原进度未改变：${detail}`, 6000);
       }
     } finally {
       if (!importTransaction || importTransaction === transaction) importSave.pending = false;
-      if (importTransaction === transaction && !transaction.committed)
+      if (importTransaction === transaction && !transaction.committed && transaction.phase !== "release-failed")
         rollbackUIImportTransaction(transaction, "import-finalize");
       handleOfflineCatchUpStatus(getCatchUpStatus());
     }
@@ -1482,7 +1499,7 @@
     if (!window.confirm("确定要清空全部游戏进度和个性化设置吗？")) return;
     offlineCompletedSummary = null;
     if(session){
-      try{await session.beginImport();await session.importPrepared({state:freshDefaultState(),offlineRecovery:null});achievementPresentation.reset();portraitScroll.clear();activePage="actions";activeCultivationPage="realms";markGlobalDirty();markPagesDirty();applyTheme();switchPage("actions");
+      try{await session.beginImport();await session.importPrepared({state:freshDefaultState(),offlineRecovery:null});portraitScroll.clear();activePage="actions";activeCultivationPage="realms";markGlobalDirty();markPagesDirty();applyTheme();switchPage("actions");
         WIS.UI.Dialog.close(byId("settings-dialog"));
         showNotice(WIS.Core.Save.status().unsaved?"游戏已重置，存档副本尚未确认。":"游戏已重置");}
       catch(error){showNotice(error.message,6000);}return;
@@ -1491,7 +1508,7 @@
     runtime.setState(freshDefaultState());
     WIS.Meta.TreasureProgress.ensure(runtime.getState());
     context.completePlayerAction();
-    achievementPresentation.reset();
+    resetAchievementPresentation();
     runtime.call("resetTransientAccumulators");
     markCostGroupsDirty();
     markAchievementsDirty();
@@ -1532,26 +1549,35 @@
     }, duration);
   }
 
+  function resetAchievementPresentation() {
+    trainingCombo?.reset();
+    achievementPresentation.reset();
+    achievementNoticeQueue.length = 0;
+    if (achievementNoticeTimer === null) return;
+    window.clearTimeout(achievementNoticeTimer);
+    achievementNoticeTimer = null;
+    rawById("achievement-notice").classList.remove("show");
+  }
+
   function showAchievementNotice(names) {
     if (WIS.Core.Runtime.isProjection()) return;
     const batch = [...new Set(names.filter(Boolean))];
     if (batch.length === 0) return;
     achievementNoticeQueue.push(batch);
-    if (achievementNoticeActive) return;
+    if (achievementNoticeTimer !== null) return;
 
     const showNextAchievementNotice = () => {
       const nextBatch = achievementNoticeQueue.shift();
       if (!nextBatch) {
-        achievementNoticeActive = false;
+        achievementNoticeTimer = null;
         return;
       }
-      achievementNoticeActive = true;
       const notice = rawById("achievement-notice");
       rawById("achievement-notice-name").textContent = nextBatch.join("、");
       notice.classList.add("show");
-      window.setTimeout(() => {
+      achievementNoticeTimer = window.setTimeout(() => {
         notice.classList.remove("show");
-        window.setTimeout(showNextAchievementNotice, 120);
+        achievementNoticeTimer = window.setTimeout(showNextAchievementNotice, 120);
       }, 2800);
     };
     showNextAchievementNotice();
@@ -1637,7 +1663,7 @@
     if (restoreScroll) portraitScroll.set(activePage, window.scrollY);
     if (pageName !== activePage) {
       cancelExplorationHold();
-      if (pageName === "actions") martialPage.invalidateActionQuotes();
+      if (activePage === "actions" || pageName === "actions") martialPage.leaveActions();
     }
     if (activePage === "treasures" && pageName !== activePage) {
       if (treasureFrame !== null) window.cancelAnimationFrame(treasureFrame);
@@ -2132,10 +2158,11 @@
     const recovering=status.pendingGameSeconds>0 && (status.presentation==="blocking" || status.offlinePendingGameSeconds>0);
     const paused = status.phase === "paused";
     const H=WIS.Meta.HighMultiverse;
-    const highestUniverse=X.tenthStepActive(state) ? "infiniteBoxCoefficient" : H.highestVisible(state);
+    const boxActive=X.tenthStepActive(state);
+    const highestUniverse=boxActive ? "infiniteBoxCoefficient" : H.highestVisible(state);
     const universeKeys=["universeCoefficient","multiverseCoefficient","infiniteBoxCoefficient",H.key];
     for (const key of [...X.resourceKeys,H.key]) {
-      const visible = universeKeys.includes(key) ? highestUniverse===key || (key===H.key ? gtBN(H.amount(state),ZERO) : gtBN(X.amount(state,key),ZERO)) : active &&
+      const visible = universeKeys.includes(key) ? highestUniverse===key || !boxActive && (key===H.key ? gtBN(H.amount(state),ZERO) : gtBN(X.amount(state,key),ZERO)) : active &&
         (n.abilities[key] || n.realm >= ({xianForce:2,yuanForce:3,nieForce:7}[key]));
       setHiddenIfChanged(byId(key + "-resource"), !visible);
       if (visible) {
@@ -2638,15 +2665,20 @@
 
   // Completion changes only preview text and its dependent controls.
   function renderTrainingPreviewControls(trainingBaseReady) {
+      trainingCombo?.render();
       const cachedTraining = heavyPreviewCache.get(byId("conversion-preview"));
       const nextPowerJ = WIS.Core.Amount?.enabled()?cachedTraining?.nextPowerJ:joulesForNextBasePower();
       setTextIfChanged(byId("next-power-j"), cachedTraining?.error ? "暂时无法计算下一档需求。" :
         nextPowerJ === undefined ? "正在计算下一档需求…" : `下一点基础战力所需：${format(nextPowerJ, 0)} J`);
       const view = WIS.UI.ActionView.training({ enough: trainingBaseReady, busy: context.isDeferredActionPending?.() === true, previewGain: cachedTraining?.records?.[0]?.final });
-      setTextIfChanged(byId("train-button"), view.label);
-      setDisabledIfChanged(byId("train-button"), !view.enabled);
-      setTextIfChanged(byId("training-availability"), view.reason);
-      byId("train-button").setAttribute("aria-busy", view.reasonCode === "busy" ? "true" : "false");
+      renderTrainingControl(view);
+  }
+  function renderTrainingControl(view) {
+    const button = byId("train-button"), busy = String(view.reasonCode === "busy");
+    setTextIfChanged(button, view.label);
+    setDisabledIfChanged(button, !view.enabled);
+    setTextIfChanged(byId("training-availability"), view.reason);
+    if (button.getAttribute("aria-busy") !== busy) button.setAttribute("aria-busy", busy);
   }
   function renderBreathingPreviewResult(snapshot,breathingElement) {
       breathingElement.classList.add("source-gain-preview");
@@ -2679,8 +2711,20 @@
       state.biologicalQuantificationPurchased, state.rockStrikePurchased,
       state.mountainCollapsePurchased, state.earthSplitPurchased, state.destroyCountryPurchased,
       a.trueBrick, a.trueScale2, a.scale7];
+    const martial = WIS.Cultivation.Martial;
+    if (martial.active(state)) {
+      // Only these tiers can change a displayed cap or effective level. The
+      // formal factor already includes learned forms, challenge rules, Qi and imprints.
+      const factor = (tier, contributes) => contributes ? martial.huntianFactor(state, tier) : 1;
+      key.push(factor(4, state.enduranceEnhancementPurchased || state.rockStrikePurchased),
+        factor(5, state.mountainCollapsePurchased),
+        factor(6, state.hyperRegenerationPurchased || state.earthSplitPurchased),
+        factor(7, state.biologicalQuantificationPurchased || state.destroyCountryPurchased ||
+          state.humanGhostTransformationPurchased || state.ghostManTransformationPurchased),
+        factor(8, state.continentSplitPurchased));
+    }
     const reusable = actionLevelProviders !== null && WIS.Core.Effects.providerIds?.().join('|') === actionLevelProviders;
-    if (reusable && actionLevelPresentation?.key.every((value, i) => Object.is(value, key[i]))) return actionLevelPresentation;
+    if (reusable && actionLevelPresentation?.key.length === key.length && actionLevelPresentation.key.every((value, i) => Object.is(value, key[i]))) return actionLevelPresentation;
     const fitnessCap = fitnessLevelCap(), rockCap = rockLevelCap();
     const fitnessLevel = effectiveFitnessLevel(), rockLevel = effectiveRockLevel();
     const nextRunningCost = runningCost(), nextRockCost = rockCost();
@@ -3826,7 +3870,7 @@
     if (rawById("automation-dialog")?.open) renderAutomationManager();
   }
 
-  function bindHoldButton(id, action, { repeatAction = action, canRepeat = () => true, cooperative = false, managedCommit = false } = {}) {
+  function bindHoldButton(id, action, { repeatAction = action, canRepeat = () => true, cooperative = false, managedCommit = false, waitForRepeat = null, onPending = null } = {}) {
     const commit = work => () => {
       if (managedCommit) return work();
       if (!beforePlayerAction(cooperative)) return false;
@@ -3838,7 +3882,9 @@
         return value;
       };
       if (result && typeof result.then === 'function') {
-        if (cooperative) runtime.call('renderImmediately', activePage);
+        if (cooperative && onPending) {
+          if (context.isDeferredActionPending?.()) onPending();
+        } else if (cooperative) runtime.call('renderImmediately', activePage);
         return result.then(value=>completed(value,true));
       }
       return completed(result);
@@ -3853,6 +3899,7 @@
     let handledPointer = null;
     let isHolding = false;
     let activePointerId = null;
+    let cancelRepeatWait = null;
 
     const clearTimers = () => {
       window.clearTimeout(delayTimer);
@@ -3866,12 +3913,16 @@
     const stopRepeat = () => {
       gesture++;
       isHolding = false;
+      cancelRepeatWait?.();
+      cancelRepeatWait = null;
       clearTimers();
       activePointerId = null;
       if (cooperative && explorationHoldActive) {
         explorationHoldActive = false;
-        // Clear scheduling before the final query, including if rendering throws.
-        runtime.call("renderImmediately", activePage);
+        // The accepted operation publishes on completion. Releasing the
+        // pointer while it runs must leave the busy control available to paint.
+        if (onPending && context.isDeferredActionPending?.()) return;
+        runtime.call(onPending && runtime.has?.("renderAfterAction") ? "renderAfterAction" : "renderImmediately", activePage);
       }
     };
 
@@ -3885,8 +3936,18 @@
         cancelRepeat();
         return;
       }
-      if (!isHolding || button.disabled || !canRepeat()) {
+      if (!isHolding || !canRepeat()) {
         stopRepeat();
+        return;
+      }
+      if (button.disabled) {
+        const started = gesture;
+        cancelRepeatWait = waitForRepeat?.(() => {
+          if (gesture !== started) return;
+          cancelRepeatWait = null;
+          runRepeat();
+        });
+        if (!cancelRepeatWait) stopRepeat();
         return;
       }
       let result;
@@ -3899,7 +3960,7 @@
       const afterCompletion=result=>{
       if (gesture !== started) return;
       if ((cooperative || managedCommit) && result === false) { stopRepeat(); return; }
-      if (offlineCatchUpStatus.locked === true || !isHolding || button.disabled || !canRepeat()) {
+      if (offlineCatchUpStatus.locked === true || !isHolding || (!waitForRepeat && button.disabled) || !canRepeat()) {
         if (offlineCatchUpStatus.locked === true) handledPointer = null;
         stopRepeat();
         return;
@@ -4009,7 +4070,8 @@
       const result=action();
       if(result&&typeof result.then==='function')result.catch(error=>runtime.call('showNotice',error.message));
     });
-    return cancelRepeat;
+    // Navigation may cancel a hold while its pointer remains down. Consume the release click.
+    return stopRepeat;
   }
 
   function bindManualScaleUpgrade(id, key, action) {
@@ -4047,7 +4109,25 @@
     infinityPage.bind();
     bigNumberPage.bind();
     xiuzhenPage.bind();
+    const practiceOwnerAvailable = () => !document.hidden && !importTransaction && !importSave.pending &&
+      context.canPerformSavedAction?.() !== false && (!session || session.active() && !session.isAway() && !session.view()?.importHeld && !session.view()?.frozen);
+    const comboAvailable = () => practiceOwnerAvailable() && !offlineCatchUpStatus.locked;
+    const localComboOwner = {};
+    trainingCombo = WIS.UI.TrainingCombo.bind({
+      train: byId("train-button"), practice: byId("training-combo-practice"),
+      owner: () => session?.displayOwner() ?? localComboOwner, available: comboAvailable, practiceOwnerAvailable,
+      earned: () => hasAchievement("lightningFiveWhip") || session?.view()?.pendingTrainingCombo === true,
+      confirmationEnabled: () => state.buttonConfirmationEnabled === true,
+      submit(times, owner) {
+        if (session) return session.trainingCombo(times, owner);
+        WIS.Meta.Achievements.record(runtime.getState(), "lightningFiveWhip");
+        saveState(); runtime.call("renderImmediately", activePage); return true;
+      },
+      failure: error => showNotice(error.message, 6000)
+    });
     const blockInteractionDuringCatchUp = (event, awaitingConfirmation = false) => {
+      // Free practice never settles resources and remains available during a busy action.
+      if (event.target?.closest?.("#training-combo-practice") && comboAvailable()) return;
       // Recovery actions bypass ordinary gameplay admission, but must never
       // mutate the session captured by an active import transaction.
       const recoveryControl = event.target?.closest?.("#retry-online-settlement, #pause-offline-progress, #retry-offline-progress, #abandon-offline-progress, #convert-offline-progress, #convert-quiet-catch-up, #continue-after-offline, #retry-failed-save");
@@ -4100,10 +4180,12 @@
       event.stopImmediatePropagation();
     };
     WIS.UI.Dialog.bindButtonConfirmation({
-      enabled: () => state.buttonConfirmationEnabled !== false,
+      enabled: () => state.buttonConfirmationEnabled === true,
       checkAdmission: event => blockInteractionDuringCatchUp(event, true),
       unavailable: () => showNotice("该操作已变化，请重新选择。"),
+      captureApproval: (button, event) => trainingCombo.approval(button, event),
       needsConfirmation(button) {
+        if (button.id === "training-combo-practice") return !trainingCombo.isArmed();
         // Page tabs, filters and detail selectors only change what is displayed.
         if (button.matches('[role="tab"], [data-page], [data-system-panel], [data-node], [aria-expanded], [id$="-filter"], #ordinary-upgrades-tab, #infinity-upgrades-tab')) return false;
         const challenge = button.closest("[data-challenge-key]")?.dataset.challengeKey;
@@ -4130,6 +4212,7 @@
     const trainingAction=manual=>{if(session)return Scale.train(manual);if(!WIS.Core.Amount?.enabled())return train(manual);cancelExplorationPreviewWorks();const factory=snapshot=>WIS.Power.ScaleLogic.createTrainingActionWork(snapshot,manual,{worker:true});return context.requestDeferredAction?context.requestDeferredAction(factory):runtime.call('requestDeferredAction',factory);};
     bindHoldButton("train-button", () => trainingAction(true), {
       repeatAction: () => trainingAction(false),cooperative:WIS.Core.Amount?.enabled()===true,
+      onPending: () => renderTrainingControl(WIS.UI.ActionView.training({ busy: true })),
       canRepeat: () => hasAchievement("lightningFiveWhip")
     });
     bindHoldButton("buy-running", buyRunning);
@@ -4500,7 +4583,7 @@
     };
     const confirmationButton = byId("toggle-button-confirmation");
     const renderButtonConfirmation = () => {
-      const enabled = state.buttonConfirmationEnabled !== false;
+      const enabled = state.buttonConfirmationEnabled === true;
       confirmationButton.setAttribute("aria-checked", String(enabled));
       confirmationButton.textContent = enabled ? "已开启" : "已关闭";
     };
@@ -4508,7 +4591,7 @@
       if (!canChangePreferences() || confirmationButton.disabled) return;
       confirmationButton.disabled = true;
       try {
-        await savePreference("buttonConfirmationEnabled", state.buttonConfirmationEnabled === false);
+        await savePreference("buttonConfirmationEnabled", state.buttonConfirmationEnabled !== true);
       } finally {
         confirmationButton.disabled = false;
         renderButtonConfirmation();
@@ -4737,7 +4820,7 @@
       onFirstOnlineSettlement: () => appDistribution?.afterOnlineSettlement(),
       render, renderResourceDebugPanel, renderAchievements, renderChallenges, renderCultivationPage,
       ensureAchievementCards, applyTheme, switchPage, switchCultivationPage,
-      showNotice, showAchievementNotice, showScaleNotice, bindEvents,
+      showNotice, showAchievementNotice, resetAchievementPresentation, showScaleNotice, bindEvents,
       resetCultivationPage, dismissOfflineSummary, effectiveDevSpeed, getDebugSpeedMultiplier: effectiveDevSpeed,
       ensureAdvancedRealmAbilityGroups,
       markGlobalDirty, markCurrentPageDirty, markPagesDirty,

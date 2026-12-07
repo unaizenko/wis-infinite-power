@@ -1,12 +1,12 @@
 (function defineMathWorker(WIS) {
   'use strict';
   const P=WIS.Simulation.WorkerProtocol;
-  let serial=0,cachedBundle=null,cachedScript=null;
+  let serial=0;
   function spawn(){
     if(typeof Worker!=='function'||!WIS.Simulation.MathWorkerBundle)throw Error('Worker unavailable');
     const bundle=WIS.Simulation.MathWorkerBundle;
-    if(cachedBundle!==bundle){cachedScript=new Blob([bundle.source],{type:'text/javascript'});cachedBundle=bundle;}
-    return WIS.Simulation.WorkerClient.spawnBlob(cachedScript,{name:'wis-pure-math'});
+    const script=WIS.Simulation.WorkerClient.bundleBlob(bundle);
+    return WIS.Simulation.WorkerClient.spawnBlob(script,{name:'wis-pure-math'});
   }
   // Each job owns its worker and immutable input. No cross-candidate result cache.
   function createWork(kind,snapshot,request={}, {local,isCurrent=()=>true,factory=spawn}={}){

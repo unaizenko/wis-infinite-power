@@ -314,6 +314,8 @@ button { font: inherit; }
 }
 .action-control > span, .purchase-control > span { color: var(--muted); font-size: 12px; }
 .action-control > small, .purchase-control > small { color: var(--muted); font-size: 11px; }
+#training-tap-surface { display: grid; }
+#training-tap-surface > button:disabled { pointer-events: none; }
 #treasures-page .purchase-control { min-width: 0; }
 #treasures-page .purchase-control > small { white-space: pre-line; overflow-wrap: anywhere; line-height: 1.6; }
 #treasure-list .item-content > p { display: none; }

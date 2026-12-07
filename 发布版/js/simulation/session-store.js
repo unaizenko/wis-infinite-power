@@ -11,6 +11,7 @@ function stateReaderFormat(value){
  if(!checkpoint&&typeof value.initial==='string'){
   try{engine=JSON.parse(value.initial);}catch(_){return 4;} // An opaque initial payload cannot be certified for an older reader.
  }
+ if(engine?.pendingTrainingCombo===true)return 5;
  if(engine?.pendingAction!=null||Object.values(checkpoint?.receipts||{}).some(receipt=>receipt?.status==='pending'))return 4;
  if(engine?.loop?.onlineAccumulator>0.1+1e-12||engine?.reservation?.seconds>0.1+1e-12)return 4;
  // Standalone store consumers without the game compatibility rules keep the conservative fence.
@@ -18,16 +19,19 @@ function stateReaderFormat(value){
 }
 // Even a plain clock can register more income than an older engine can replay. A
 // command stays guarded until the same transaction publishes its outcome.
-function slotReaderFormat(stateFormat,commands){return commands.journal.length?4:stateFormat;}
+function slotReaderFormat(stateFormat,commands){
+ if(commands.journal.some(row=>row.body.type==='trainingCombo'))return 5;
+ return Math.max(stateFormat,commands.journal.length?4:2);
+}
 async function open({name,mode='delta',maxRecords=16,maxBytes=262144}={}){
  if(!name||!['delta','full'].includes(mode)||!Number.isSafeInteger(maxRecords)||maxRecords<1||!Number.isSafeInteger(maxBytes)||maxBytes<1)throw Error('store options');
  const db=await new Promise((resolve,reject)=>{const r=indexedDB.open(name,1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
- let version=0,manifest=null,cache=new Map(),loaded=false,unavailableSlots=new Set(),fault=null,legacyLoaded=false;
+ let version=0,manifest=null,cache=new Map(),loaded=false,unavailableSlots=new Set(),unavailableFormat=4,fault=null,legacyLoaded=false;
  const metrics={transactions:0,appends:0,checkpoints:0,deltas:0,logicalBytes:0,prepareMs:0,appendPrepareMs:0,transactionMs:0,maxPrepareMs:0,maxSubmitMs:0,aborts:0,exportWrites:0};
  const key=(slot,part)=>'slot/'+slot+'/'+part;
  async function readRows(){return new Promise((resolve,reject)=>{const t=db.transaction('kv','readonly'),s=t.objectStore('kv'),k=s.getAllKeys(),v=s.getAll();t.oncomplete=()=>resolve(new Map(k.result.map((k,i)=>[k,v.result[i]])));t.onabort=()=>reject(t.error||Error('read aborted'));});}
  async function checkBlob(blob,id){if(!validRef(id)||!blob||blob.id!==id||typeof blob.text!=='string'||await hash({id:blob.id,text:blob.text})!==blob.hash)throw Error('saved export missing or corrupt');return {id:blob.id,text:blob.text};}
- async function load(){loaded=false;const rows=await readRows(),root=rows.get('@root');if(!root){if(rows.size)throw Error('orphan records: root manifest missing');version=0;manifest={active:null,epoch:0,slots:[]};cache=new Map();unavailableSlots=new Set();legacyLoaded=false;loaded=true;return empty();}if(root.format!==undefined&&root.format!==2&&root.format!==3&&root.format!==4)throw Error('store format');const next={active:root.active,epoch:root.epoch,slots:{}},c=new Map();
+ async function load(){loaded=false;const rows=await readRows(),root=rows.get('@root');if(!root){if(rows.size)throw Error('orphan records: root manifest missing');version=0;manifest={active:null,epoch:0,slots:[]};cache=new Map();unavailableSlots=new Set();legacyLoaded=false;loaded=true;return empty();}if(root.format!==undefined&&root.format!==2&&root.format!==3&&root.format!==4&&root.format!==5)throw Error('store format');const next={active:root.active,epoch:root.epoch,slots:{}},c=new Map();
   if(root.active!==null&&(!validSlot(root.active)||!root.slots.includes(root.active)))throw Error('active slot missing');
   const unavailable=new Set();
   async function readSlot(slot){const h=rows.get(key(slot,'head')),base=rows.get(key(slot,'base'));if(!h||!base||h.count<0||h.count>maxRecords||h.bytes>maxBytes||h.baseSerial!==base.serial)throw Error('checkpoint/log bounds');let value=D.freeze(base.value),serial=base.serial,size=0,digest=null;
@@ -49,7 +53,8 @@ async function open({name,mode='delta',maxRecords=16,maxBytes=262144}={}){
    }
   }
   // Preserve unverifiable inactive records while the healthy active slot continues.
-  let required=unavailable.size?4:(root.format||2);
+  unavailableFormat=Math.max(4,root.format||2);
+  let required=unavailable.size?unavailableFormat:(root.format||2);
   for(const entry of c.values())required=Math.max(required,slotReaderFormat(entry.stateFormat,entry.commands));
   if(required>(root.format||2)){
    // A previous writer may already have put newer data behind a format-2 root.
@@ -79,7 +84,7 @@ async function open({name,mode='delta',maxRecords=16,maxBytes=262144}={}){
  function formatAfterUpdate(slot,stateFormat,commands){
   let required=slotReaderFormat(stateFormat,commands);
   for(const [other,entry] of cache)if(other!==slot)required=Math.max(required,slotReaderFormat(entry.stateFormat,entry.commands));
-  return unavailableSlots.size?4:required;
+  return unavailableSlots.size?Math.max(unavailableFormat,required):required;
  }
  async function append({slot,epoch,seq,body,previousClockAt}){
   if(!loaded)throw Error('load required');
@@ -99,10 +104,10 @@ async function open({name,mode='delta',maxRecords=16,maxBytes=262144}={}){
   }else if(seq!==old.commands.nextSeq)throw Error('command sequence');
   journal.push({seq,body});
   const commands=commandValue({nextSeq:seq+1,journal}),text=JSON.stringify(commands),
-   root={format:4,version:expected+1,...manifest,slots:[...manifest.slots]},row={value:commands,hash:await hash(commands,text)};
+   root={format:formatAfterUpdate(slot,old.stateFormat,commands),version:expected+1,...manifest,slots:[...manifest.slots]},row={value:commands,hash:await hash(commands,text)};
   metrics.appendPrepareMs+=performance.now()-start;await transaction(expected,root,(_,put)=>put(row,key(slot,'commands')),true);cache.set(slot,{...old,commands,commandText:text});metrics.appends++;return D.clone(commands);
  }
- async function write(next,exported){if(!loaded)throw Error('load required');const expected=version,start=performance.now(),root={format:[...unavailableSlots].some(slot=>!Object.prototype.hasOwnProperty.call(next.slots,slot))?4:2,version:expected+1,active:next.active,epoch:next.epoch,slots:[...new Set([...Object.keys(next.slots),...unavailableSlots])]};
+ async function write(next,exported){if(!loaded)throw Error('load required');const expected=version,start=performance.now(),root={format:[...unavailableSlots].some(slot=>!Object.prototype.hasOwnProperty.call(next.slots,slot))?unavailableFormat:2,version:expected+1,active:next.active,epoch:next.epoch,slots:[...new Set([...Object.keys(next.slots),...unavailableSlots])]};
   // Capture all caller-owned inputs before the first async hash.
   const inputs=Object.entries(next.slots).map(([slot,s])=>{if(!validSlot(slot))throw Error('slot identity');return {slot,value:stateValue(s),commands:commandValue(s)};}),exportInput=exported?{slot:exported.slot,blob:{id:exported.blob?.id,text:exported.blob?.text}}:null,changes=[];
   if(exportInput&&!root.slots.includes(exportInput.slot))throw Error('export slot missing');let exportRow=null;

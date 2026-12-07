@@ -23,13 +23,14 @@
   const words=fundingTailWords(stored),normalized=words.length?L.normalize(words):[];
   return storedFundingWords(stored,normalized);
  }
- function* initialFundingTail(stored,privateFunding){
-  if(!privateFunding||!(stored.fundingTail?.length>=64))return yield ()=>readFundingTail(stored);
+ function* initialFundingTail(stored,privateFunding,deadline){
+  if((!privateFunding&&!deadline)||!(stored.fundingTail?.length>=64))return yield ()=>readFundingTail(stored);
   // Own the input across slices while preserving the row identities of a prepared tail.
   const normalize=yield ()=>W.Core.AmountLedger.prepareNormalization(
    W.Core.AmountProducts.copyPrepared(fundingTailWords(stored)));
-  return yield normalize;
+  return yield* boundedProof(normalize,deadline);
  }
+ const coreImprints=new Set(['sourceStoneImprint','emperorImprint']);
  const martialBalances=new Set(['lawImprint','sacredBodyImprint','godBodyImprint','moheImprint']);
  const coordinates=n=>[n.sign,n.layer,n.mag];
  const sameCoordinates=(n,parts)=>Object.is(n.sign,parts[0])&&Object.is(n.layer,parts[1])&&Object.is(n.mag,parts[2]);
@@ -83,6 +84,38 @@
    }
   }
   return result;
+ }
+ // Repeatedly priced imprint sources grow distinct signed terms. Keep the closed
+ // batch's original funding coordinates and only replace its signed residual.
+ // Directed compaction rounds down. The two checks protect already published
+ // awards and bound any later shortfall against unspent, rather than gross, funds.
+ function* boundedProof(operation,deadline){
+  if(!deadline)return yield operation;
+  const work=W.Core.CertifiedRankMath.createWork(operation);
+  try{
+   while(!(yield ()=>work.advance({deadline:deadline(),minimumOperations:32,maximumOperations:65536})).done){}
+   return work.result();
+  }finally{work.cancel();}
+ }
+ function* compactFundingTail(record,tail,funds,spent,deadline){
+  try{
+   const products=W.Core.AmountProducts,A=W.Core.Amount;
+   const packed=yield* boundedProof(()=>products.compact(tail,{force:true}),tail.length>=256?deadline:null);
+   if(packed.resultTerms>=tail.length)return tail;
+   const words=yield ()=>fundingWords(record,packed.words);
+   const after=yield ()=>effective(record,packed.words,words);
+   if(!after.funding.eq(funds.funding)||!after.acc.eq(funds.acc))return tail;
+   if(packed.errorWords.length){
+    const available=yield ()=>L.subtract(words,[String(spent)]);
+    if((yield ()=>L.sign(available))<=0)return tail;
+    const limit=yield ()=>A.scale(A.fromParts(0,available),'1e-24');
+    if((yield ()=>A.compare(A.fromParts(0,packed.errorWords),limit))>0)return tail;
+   }
+   return packed.words;
+  }catch(error){
+   if(['amount-compaction-unresolved','amount-unresolved','rank-cost-unresolved'].includes(error.code))return tail;
+   throw error;
+  }
  }
  function fundingWords(record,tail,add=L.add){return add([String(record.funding),String(record.acc)],tail);}
  // The synchronous posting only reads these sums. The extended ledger normally
@@ -258,10 +291,33 @@
    return privateFunding?capturePrivateWork(cursor):cursor.advance();
   });
  }
- function* advanceFunding(state,key,full,u,g,a,privateFunding,receipt){
+ // The recovery owner already holds a private treasure transaction. Yield after
+ // each arithmetic operation and keep the original row, award and price order.
+ function recoveryNeeded(state,key){
+  if(!enabled(state)||!coreImprints.has(key))return false;
+  const record=state.meta.treasureBatch?.[key],rows=state.meta.treasureProgressPending?.[key];
+  if(!rows?.length||record?.sourcePrefix)return false;
+  const blocked=state.meta.treasureProgressStatus?.[key]?.code==='closed-funding-capacity';
+  // A live blocked head has just been checked. New income still retries it
+  // normally. Reload has no such receipt and retries even without new income.
+  return blocked?!verifiedQueues.has(record?.funding):rows.length>=32||rows.some(row=>row.unitChunks);
+ }
+ function* recoverySteps(state,key,award,deadline){
+  const steps=advanceFunding(state,key,W.Core.Amount.from(0),B.ZERO,B.ZERO,award,false,null,deadline);
+  let step=steps.next();
+  try{
+   while(!step.done){
+    let value;
+    try{value=step.value();}
+    catch(error){step=steps.throw(error);yield {phase:'settle',key};continue;}
+    step=steps.next(value);yield {phase:'settle',key};
+   }
+  }finally{steps.return();}
+ }
+ function* advanceFunding(state,key,full,u,g,a,privateFunding,receipt,recovering=null){
    ensure(state);
    const A=W.Core.Amount,start=B.BN(state.meta.treasures[key]||0),stored=state.meta.treasureBatch[key];
-   let fundingTail=yield* initialFundingTail(stored,privateFunding);
+   let fundingTail=yield* initialFundingTail(stored,privateFunding,recovering);
    let n=start,r=C.read(stored),balance=finite(state.meta.treasureProgress[key]||0,'balance');
    let discarded=B.ZERO,discardedCount=0,unabsorbedSignificant=0;
    // Funding and its signed tail can change after every row. Only the price
@@ -334,6 +390,16 @@
      lastSettlement=yield ()=>C.solve(funds,curve,{previous:n});n=lastSettlement.count;
     }
     balance=B.max(0,r.funding.sub(lastSettlement.spent));
+    // Ordinary runs keep their short tails small. A healthy inherited long
+    // ledger can accept credits exactly; avoid a large synchronous proof on
+    // the first purchase. Compact on crossing the next 16-word boundary so
+    // later ticks need not keep pricing the inherited ledger. Full or blocked
+    // ledgers still compact before another credit.
+    const crossedFundingBlock=Math.floor(fundingTail.length/16)>Math.floor((stored.fundingTail?.length||0)/16);
+    const compactCore=coreImprints.has(key)&&(fundingTail.length<256||crossedFundingBlock||fundingTail.length>=4096-64||
+      recovering||state.meta.treasureProgressStatus[key]?.code==='closed-funding-capacity');
+    if((key==='originImprint'||compactCore)&&A.enabled()&&fundingTail.length>=64)
+     fundingTail=yield* compactFundingTail(r,fundingTail,funds,lastSettlement.spent,recovering);
    }
    const rows=[],pending=state.meta.treasureProgressPending[key]||[];let deferred=[],prefixRecord=null;
    let capacityBlocked=false;
@@ -345,7 +411,7 @@
     verifiedQueues.get(stored.funding):null;
    const verified=matchesQueue(pending,proof);
    const readSource=row=>({full:A.fromParts(0,row.units),units:L.value(row.units),gain:finite(row.gain,'pending gain'),award:finite(row.award??a,'pending award')});
-   if(!verified)for(const row of P.Pending.inputs(pending))rows.push(readSource(row));
+   if(!verified)for(const row of P.Pending.inputs(pending))rows.push(recovering?(yield ()=>readSource(row)):readSource(row));
    function* retryQueue(){for(const row of pending)yield readSource(row);yield* rows;}
    let retryHead=verified,nextProof=null;
    let incoming=full;
@@ -515,5 +581,5 @@
   if(!C.coversPublished(effective(anchor,readFundingTail(prefix.record)),cost))throw Error('Unpaid closed treasure source prefix');
  }
  function validate(state){for(const key of T.keys){const stored=state.meta.treasureBatch?.[key];if(!stored)continue;const r=C.read(stored);const n=B.BN(state.meta.treasures[key]),award=B.BN(r.context.award);if(n.lt(r.n0)||!n.floor().eq(n)||!award.gt(0)||state.meta.treasureProgressFinite?.[key])throw Error('Invalid closed treasure ownership');if(state.meta.treasureStockResidual?.[key]?.length)T.quantity(state,key);validatePrefix(state,key,stored,n);const cost=model(state,key,r.n0,award,r.context).cost(n.sub(r.n0).div(award).ceil());if(!C.coversPublished(effective(r,readFundingTail(stored)),cost))throw Error('Closed treasure unpaid inventory');}}
- W.Meta.ClosedTreasures=Object.freeze({enabled,model,advance,ensure,adopt,down,external,write,validate,checkedBlockedQueue});
+ W.Meta.ClosedTreasures=Object.freeze({enabled,model,advance,ensure,adopt,down,external,write,validate,checkedBlockedQueue,ownsRecovery:key=>coreImprints.has(key),recoveryNeeded,recoverySteps});
 }(window.WIS));

@@ -98,7 +98,27 @@
     return log10(add(ONE, div(maxBN(ZERO, value), scale)));
   }
 
-  function resourceMagnitudeAt(source,key,scale=ONE){return WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.logOnePlusRatio(WIS.Core.Effects.dynamicResourceQuantity(source,key),scale):resourceMagnitude(dynamicResource(source,key),scale);}
+  const fixedMagnitudeKey = Symbol('fixed scale resource magnitudes');
+  function resourceMagnitudeAt(source, key, scale=ONE) {
+    if (!WIS.Core.Amount?.enabled()) return resourceMagnitude(dynamicResource(source,key),scale);
+    const E = WIS.Core.Effects, F = WIS.Core.AmountFormulas;
+    const quantity = E.dynamicResourceQuantity(source,key);
+    const memo = E.fixedOnlineQuantityMemo(runtime.getState());
+    if (!memo) return F.logOnePlusRatio(quantity,scale);
+    // Use the actual immutable amount, including any field-only override or
+    // challenge adjustment. Only this tick's private scope retains the result.
+    let quantities = memo.get(fixedMagnitudeKey);
+    if (!quantities) { quantities = new WeakMap(); memo.set(fixedMagnitudeKey,quantities); }
+    let scales = quantities.get(quantity);
+    if (!scales) { scales = new Map(); quantities.set(quantity,scales); }
+    let result = scales.get(scale);
+    if (!result) {
+      const value = F.logOnePlusRatio(quantity,scale);
+      result = {sign:value.sign, layer:value.layer, mag:value.mag};
+      scales.set(scale,result);
+    }
+    return WIS.Core.BigNum.Decimal.fromComponents_noNormalize(result.sign,result.layer,result.mag);
+  }
   function dynamicResource(source, resourceKey) {
     return WIS.Core.Effects.dynamicResourceValue(source, resourceKey);
   }
@@ -252,6 +272,7 @@
     const elapsed = Math.max(0, Number(elapsedSeconds) || 0);
     const weakening = 1 + config.utmostPuritySoftcapLossCoefficient *
       Math.log2(1 + elapsed / config.timeScaleSeconds);
+    if (weakening === 1) return compatibleSoftcapExponent(originalExponent);
     return compatibleSoftcapExponent(sub(
       ONE,
       div(sub(ONE, originalExponent), weakening)
@@ -2731,7 +2752,6 @@
     if(whole?WIS.Core.Amount.compare(gained,1)<0:lt(gained,ONE))return;
 
     const previousAchievements = achievementStates();
-    if (manualClick) WIS.Meta.Achievements.registerTrainingClick();
     WIS.Core.Resources.set("joules", 0);
     if(whole)WIS.Core.Resources.creditExact('core.power',gained,state);else WIS.Core.Resources.add('power',gained);
     WIS.Core.State.addStatistic(state,"totalPower",gained);

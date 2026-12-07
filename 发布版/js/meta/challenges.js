@@ -173,7 +173,7 @@
       ,{ id: "blackHolePowerLimit", name: "黑洞", group: "挑战", target: "power", layer: "regionExponent", dynamic: true, value: (current) => blackHoleLimitExponent(current, "power") }
     ];
   }
-  WIS.Core.Effects.register("challenges", effects, { highestPowerEffects: [], excludedTargets: ["googolPenalty"] });
+  WIS.Core.Effects.register("challenges", effects, { highestPowerEffects: [], excludedTargets: ["googolPenalty", "fitnessLevelCap", "rockLevelCap"] });
 
   const runtime = WIS.Core.Runtime;
   const state = runtime.state;

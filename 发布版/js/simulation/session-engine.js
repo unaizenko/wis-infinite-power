@@ -11,8 +11,9 @@
   const P=W.Simulation.WorkerProtocol,S=W.Core.State,R=W.Core.Runtime,A=W.Simulation.SessionActions,copy=x=>P.decode(P.encode(x));
   let loop,reservation=null,activeAction=null,frozen=initial.frozen===true,saveText=initial.saveText||null;
   let importHold=null,onlineSettled=false;
+  let pendingTrainingCombo=initial.pendingTrainingCombo===true,trainingPredecessor=null;
   let devSpeed=W.Core.Build.enableSpeedControls && [5,20,100].includes(initial.devSpeed) ? initial.devSpeed : 1;
-  // Display identity survives clock-only clones, but never a different owner/domain.
+  // Clock-only clones and ordinary action drafts stay in the same run.
   const rateOwners=new WeakMap();let ownerSerial=0,previewActionRevision=0;
   function rateOwner(state){if(!rateOwners.has(state))rateOwners.set(state,{id:++ownerSerial});return rateOwners.get(state);}
   let committed={tick:initial.tick||0,rates:copy(initial.rates||{})};
@@ -30,6 +31,7 @@
   }
   const h=W.Simulation.OfflineHeadless.create(initial.snapshot,{
    checkpoint(){host.changed();return true;},
+   onlineWatchdogNow:host.onlineWatchdogNow,
    getRateIdentity:()=>loop.rateIdentity(),
    onCommittedRecovery:(result,identity,source)=>loop.publishCommittedRates(result,identity,source),
    yield(privateCandidate){if(!privateCandidate)publish();return host.yield();}
@@ -37,7 +39,11 @@
   // A durable session slot bypasses file migration. Reconcile only on cold restore.
   if(initial.loop)S.restoreCheckpointAchievements(h.getState(),initial.snapshot.domain.meta);
   W.tmp.tick=committed.tick;W.tmp.rates=copy(committed.rates);
-  if(initial.recovery&&!h.offline.restorePersistenceSnapshot(initial.recovery,0,{checkpoint:false,fromStorage:true}))throw Error('unsupported recovery snapshot');
+  // Only a fresh page or imported file can promote already registered debt.
+  // Reservations and admitted input retain the exact economics of their prefix.
+  const historicalOnline=(host.historicalOnline??initial.fromSave)===true&&
+   !initial.reservation&&initial.pendingAction==null&&!pendingTrainingCombo&&!initial.importHeld;
+  if(initial.recovery&&!h.offline.restorePersistenceSnapshot(initial.recovery,0,{checkpoint:false,fromStorage:true,historicalOnline}))throw Error('unsupported recovery snapshot');
   function publish(){committed={tick:W.tmp.tick,rates:copy(W.tmp.rates)};host.changed();}
   function restore(snapshot){
    R.setState(W.Simulation.OfflineHeadless.restoreCheckpointDomain(snapshot.domain));
@@ -49,7 +55,7 @@
    return {...job,close(){job.close();if(reservation===saved)reservation=null;W.tmp.tick=committed.tick;W.tmp.rates=copy(committed.rates);}};
   };
   loop=W.Simulation.Loop.create({
-   getState:h.getState,rateIdentity:()=>{const state=h.getState();return [rateOwner(state),state.powerSystem.active,state.cultivation.active,state.cultivation.additional?.join(","),state.activeChallenge];},offline:h.offline,epsilon:1e-10,simulationStepSeconds:.1,onlineBatchSeconds:.5,onlineSliceBudgetMs:12,maxOnlineStepsPerFrame:8,
+   getState:h.getState,onlineWatchdogNow:host.onlineWatchdogNow,flushTrainingCombo,rateIdentity:()=>{const state=h.getState();return W.Simulation.Loop.committedRateIdentity(state,rateOwner(state));},offline:h.offline,epsilon:1e-10,simulationStepSeconds:.1,onlineBatchSeconds:.5,onlineSliceBudgetMs:12,maxOnlineStepsPerFrame:8,
    onFirstOnlineSettlement(){onlineSettled=true;host.changed();},
    effectiveDevSpeed:()=>devSpeed,isInitialLoadComplete:()=>true,isStateReady:()=>true,
    requestRender(){host.changed();},flushRender(){},scheduleRender(){},saveState(){host.changed();},
@@ -62,7 +68,10 @@
     host.changed();
    }
   });
-  if(initial.loop)loop.restore(initial.loop,null,initial.publishedRates);else if(initial.fromSave){loop.setLastTickAt(h.getState().lastUpdateAt);loop.restoreClosedTime(initial.recovery);if(initial.imported)h.offline.holdCatchUpUntilUserStart('import');}else loop.setLastTickAt(initial.now);
+  if(initial.loop)loop.restore(initial.loop,null,initial.publishedRates);
+  if(pendingTrainingCombo)loop.setTrainingPrefix(initial.trainingComboPrefix??initial.loop?.trainingComboPrefix);
+  if(initial.loop&&historicalOnline)loop.handoffHistoricalOnline();
+  if(!initial.loop&&initial.fromSave){loop.setLastTickAt(h.getState().lastUpdateAt);loop.restoreClosedTime(initial.recovery,{historicalOnline});if(initial.imported)h.offline.holdCatchUpUntilUserStart('import');}else if(!initial.loop)loop.setLastTickAt(initial.now);
   if(initial.importHeld)importHold=loop.beginImportHold(initial.now);
   if(initial.reservation)loop.restoreSessionReservation(initial.reservation);
   function updateActionProgress(state){
@@ -70,16 +79,16 @@
    S.updateLifetimeStatistics(state,W.Cultivation.ImmortalLogic.cultivationRealmLevel());
    W.Meta.BigNumbers.syncUnlock(state);
   }
-  function publishCompletedAction(){previewActionRevision++;publish();}
+  function publishCompletedAction(){loop.markActionRatesHistorical();previewActionRevision++;publish();}
   function completeAction(){updateActionProgress(h.getState());publishCompletedAction();}
   function rebirth(options,{finishProgress=false}={}){
-   const before=h.snapshot(),recovery=h.offline.getPersistenceSnapshot(),online=loop.snapshot();
+   const before=h.snapshot(),recovery=h.offline.getPersistenceSnapshot(),online=loop.snapshot(),publishedRates=loop.getCommittedRates();
    return W.Meta.Infinity.commitRebirth(options,{
-    getState:h.getState,capture:()=>({before,recovery,online}),
+    getState:h.getState,capture:()=>({before,recovery,online,publishedRates}),
     cancel(){h.offline.cancelCatchUp();loop.invalidateOnlineScheduler();},
     install(next){R.setState(next);loop.restoreAfterActionReset(online,before.domain.core.runtime.timeLedger);W.Power.Scale.resetTransient();W.Cultivation.Immortal.resetTransient();},
     save(){if(finishProgress)updateActionProgress(h.getState());host.changed();},
-    restore(saved){restore(saved.before);h.offline.restorePersistenceSnapshot(saved.recovery,0,{checkpoint:false});loop.restore(saved.online);}
+    restore(saved){restore(saved.before);h.offline.restorePersistenceSnapshot(saved.recovery,0,{checkpoint:false});loop.restore(saved.online,null,saved.publishedRates);}
    });
   }
   R.bind({
@@ -96,11 +105,29 @@
    if(value<host.now())loop.rebaseClock(value);
    host.setNow(value);
   }
+  // Keep the achievement count of an already-funded candidate frozen. The
+  // accepted reward survives in its slot until the next safe domain commit.
+  function flushTrainingCombo(){
+   if(!pendingTrainingCombo || reservation || loop.trainingPrefix()>0 ||
+      (trainingPredecessor!==null && activeAction===trainingPredecessor) ||
+      h.offline.getCatchUpStatus().locked || h.offline.getPendingCatchUpSeconds()>1e-10)return;
+   const state=h.getState();
+   if(!W.Meta.Achievements.has(state,'lightningFiveWhip')){
+    const draft=S.createDraft(state);
+    W.Meta.Achievements.record(draft.state,'lightningFiveWhip');
+    const next=draft.finish();
+    rateOwners.set(next,rateOwner(state));
+    R.setState(next);
+    loop.markActionRatesHistorical();
+    previewActionRevision++;
+   }
+   pendingTrainingCombo=false;trainingPredecessor=null;loop.setTrainingPrefix(null);
+  }
   function exportSave(){
    h.offline.invalidateSourceModels();const state=S.cloneForSimulation(h.getState());state.lastUpdateAt=host.now();
-   saveText=JSON.stringify(W.Core.Save.envelope(state,false,{offlineRecoveryOverride:h.offline.getPersistenceSnapshot()}));return saveText;
+   saveText=JSON.stringify(W.Core.Save.envelope(state,false,{offlineRecoveryOverride:h.offline.getPersistenceSnapshot(),pendingTrainingCombo,trainingComboPrefix:loop.trainingPrefix()}));return saveText;
   }
-  function finish(id,status,value){if(activeAction===id)activeAction=null;host.completed(id,status,value);publish();}
+  function finish(id,status,value){if(activeAction===id)activeAction=null;flushTrainingCombo();host.completed(id,status,value);publish();}
   function captureActionTime(m){
    // Older journal entries have no observation timestamp. Their last clock is authoritative.
    const when=m.at===undefined?host.now():m.at;
@@ -122,7 +149,8 @@
     activeAction=null;
     if(immediate)result={status:'cancelled',value:false};else finish(id,'cancelled',false);
    }
-   try{accepted=loop.requestActionBoundary(applyAtBoundary,cancelled);}
+   const simplePurchase=m.type==='action'&&m.group==='scale'&&['buyRunning','buyGym','buyExercise'].includes(m.method);
+   try{accepted=loop.requestActionBoundary(applyAtBoundary,cancelled,{afterPrefixCommit:simplePurchase});}
    catch(error){activeAction=null;throw error;}
    immediate=false;
    if(!accepted){activeAction=null;return {status:'cancelled',value:false};}
@@ -135,10 +163,10 @@
    if(!cooperative)return afterForeground(m,id,()=>{
     if(loop.beforePlayerAction()===false)return {status:'cancelled',value:false};
     loop.invalidateOnlineScheduler();
-    const before=h.snapshot(),online=loop.snapshot(),recovery=h.offline.getPersistenceSnapshot(),previousConfirm=window.confirm;
+    const before=h.snapshot(),online=loop.snapshot(),recovery=h.offline.getPersistenceSnapshot(),publishedRates=loop.getCommittedRates(),previousConfirm=window.confirm;
     try{window.confirm=text=>{if(m.confirmation===String(text))return true;throw Error('SESSION_CONFIRM:'+String(text));};
      const result=A.invoke(m);if(m.group==='xiuzhen')W.Meta.Challenges.checkActiveChallengeCompletion();completeAction();return {status:'done',value:result===false?false:true};
-    }catch(error){restore(before);h.offline.restorePersistenceSnapshot(recovery,0,{checkpoint:false});loop.restore(online);throw error;}
+    }catch(error){restore(before);h.offline.restorePersistenceSnapshot(recovery,0,{checkpoint:false});loop.restore(online,null,publishedRates);throw error;}
     finally{window.confirm=previousConfirm;}
    });
    captureActionTime(m);
@@ -162,6 +190,7 @@
        R.setState(completion.finish());
        return value;
       });
+      rateOwners.set(h.getState(),rateOwner(state));
       publishCompletedAction();
       return result;
      }catch(error){
@@ -187,7 +216,10 @@
    if(!Object.prototype.hasOwnProperty.call(preferences,m.key)||!['boolean','string'].includes(typeof preferences[m.key])||typeof m.value!==typeof preferences[m.key])throw Error('invalid preference');
    // A display-only change can keep the same fractional queue. Retire a private
    // candidate before changing its preferences so its snapshot cannot undo the choice.
-   if(reservation&&preferences[m.key]!==m.value)loop.invalidateOnlineScheduler();
+   if(preferences[m.key]!==m.value){
+    if(reservation)loop.invalidateOnlineScheduler();
+    h.offline.invalidateOnlineRecoveryWork();
+   }
    preferences[m.key]=m.value;host.changed();return {status:'done',value:m.value};
   }
   function command(m,id){
@@ -201,7 +233,7 @@
     devSpeed=m.value;return {status:'done'};
    }
    if(m.type==='clock'){at(m.at);loop.runMainTick();host.changed();return {status:'done'};}
-   if(m.type==='save'){at(m.at);loop.prepareSave({captureOnly:true});exportSave();host.changed();return {status:'done'};}
+   if(m.type==='save'){at(m.at);loop.prepareSave({captureOnly:true,periodic:m.periodic===true});exportSave();host.changed();return {status:'done'};}
    if(m.type==='freeze'){at(m.at);loop.prepareSave({closing:true,captureOnly:true});frozen=true;exportSave();host.changed();return {status:'done'};}
    if(m.type==='return'){at(m.at);if(m.newPage===true)devSpeed=1;frozen=false;const seconds=loop.restoreClosedTime(h.offline.getPersistenceSnapshot());host.changed();return {status:'done',seconds};}
    if(m.type==='importHold'){at(m.at);loop.captureForegroundTime(m.at);importHold=loop.beginImportHold(m.at);if(!importHold)throw Error('import already held');publish();return {status:'done'};}
@@ -214,8 +246,17 @@
     publish();return {status:'done'};
    }
    if(m.type==='cancel'){loop.cancelDeferredAction(m.reason||'cancelled');publish();return {status:'done'};}
+   if(m.type==='trainingCombo'){
+    if(!W.Meta.Achievements.isTrainingCombo(m.times))throw Error('无效的五连击输入');
+    if(pendingTrainingCombo||W.Meta.Achievements.has(h.getState(),'lightningFiveWhip'))return {status:'done',value:false};
+    if(m.at!==undefined)captureActionTime(m);
+    pendingTrainingCombo=true;trainingPredecessor=activeAction;loop.setTrainingPrefix();
+    flushTrainingCombo();host.changed();return {status:'done',value:true};
+   }
    if(m.type==='action')return action(m,id);
-   if(m.type==='preference')return /Automation/.test(m.key)?afterForeground(m,id,()=>changePreference(m)):changePreference(m);
+   if(m.type==='preference'){
+    return /Automation/.test(m.key)?afterForeground(m,id,()=>changePreference(m)):changePreference(m);
+   }
    if(m.type==='rebirth')return afterForeground(m,id,()=>{
     if(activeAction!==null||h.offline.getCatchUpStatus().locked)throw Error('settlement pending');
     if(loop.beforePlayerAction()===false)throw Error('settlement pending');
@@ -239,7 +280,11 @@
    throw Error('unsupported command');
   }
   return Object.freeze({
-   command,pending:()=>loop.isDeferredActionPending(),
+   canGroupOnlineCheckpoint:()=>!frozen&&!importHold&&activeAction===null&&!pendingTrainingCombo&&
+    !loop.isDeferredActionPending()&&loop.getUnprocessedOnlineClockSeconds()>1e-10&&
+    !loop.settlementStatus().stopped&&!h.offline.getCatchUpStatus().locked&&
+    h.offline.getPendingCatchUpSeconds()<=1e-10,
+   command,flushTrainingCombo,pending:()=>loop.isDeferredActionPending(),
    checkpoint:()=>{
     // The Loop owns registered pending time while an online candidate is in flight.
     // Align detached display/recovery data without changing that candidate's inputs.
@@ -247,7 +292,7 @@
     snapshot.domain.core.runtime.timeLedger.pendingContinuousTime=copy(timing.onlineIntervals);
     return {presentationVersion:rateOwner(h.getState()).id+':'+previewActionRevision,snapshot,tick:committed.tick,rates:copy(committed.rates),publishedRates:copy(loop.getCommittedRates()),loop:timing,reservation:copy(reservation),
      recovery:h.offline.getPersistenceSnapshot(),status:h.offline.getCatchUpStatus(),settlement:loop.settlementStatus(),
-     now:host.now(),onlineSettled,devSpeed,saveText,frozen,importHeld:!!importHold,pendingAction:activeAction};
+     now:host.now(),onlineSettled,devSpeed,saveText,frozen,importHeld:!!importHold,pendingAction:activeAction,...(pendingTrainingCombo?{pendingTrainingCombo:true,trainingComboPrefix:loop.trainingPrefix()}:{})};
    },
    getState:h.getState,loop
   });
