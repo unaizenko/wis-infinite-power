@@ -1357,6 +1357,7 @@
     importSave.pending = true;
     let previous = transaction.previous;
     let switched = false, installed = false, mirrorSaved = true;
+    let protectedOwner = null;
     let stage = session ? "hold" : "read";
     const previousSummary = offlineCompletedSummary;
     const timer = createImportTimer();
@@ -1382,12 +1383,27 @@
       }prepared=work.result();}
       finally{work.cancel();}
       timer.step("prepare");
+      if (!session && WIS.Core.Save.getLoadError()) {
+        stage = "hold";
+        protectedOwner = await context.acquireProtectedImportOwner();
+      }
       // Back up the confirmed old state before replacing either progress or pending time.
       stage = "backup";
       WIS.Core.Save.backup(previous.state, {offlineRecoveryOverride: previous.recovery, pendingTrainingCombo: previous.pendingTrainingCombo, trainingComboPrefix: previous.trainingComboPrefix,
         capturedAt: transaction.startedAt, preserveExisting: file?.preserveBackup === true});
       timer.step("backup");
       stage = "install";
+      if (protectedOwner) {
+        WIS.Core.Save.stageProtectedImport(text, previous.storage);
+        // Keep the temporary UI frozen and the writer lock held until unload.
+        // Only the next page, after starting the formal session, reports normal.
+        transaction.phase = "reloading";
+        window.location.reload();
+        transaction.committed = true;
+        installed = true;
+        WIS.Core.Save.finishStorageTransaction(previous.storage);
+        return;
+      }
       if(session){
         ({mirrorSaved} = await session.importPrepared(prepared));
         transaction.committed=true;importTransaction=null;installed=true;
@@ -1486,6 +1502,7 @@
         else showNotice(`导入失败，存档格式或内容无效，原进度未改变：${detail}`, 6000);
       }
     } finally {
+      if (protectedOwner && !installed) protectedOwner.close();
       if (!importTransaction || importTransaction === transaction) importSave.pending = false;
       if (importTransaction === transaction && !transaction.committed && transaction.phase !== "release-failed")
         rollbackUIImportTransaction(transaction, "import-finalize");
@@ -1497,6 +1514,10 @@
     if (importTransaction || importSave.pending) { showNotice("正在导入，请等待当前操作完成后再重置。", 4000); return false; }
     if (context.canPerformSavedAction?.() === false) return false;
     if (!window.confirm("确定要清空全部游戏进度和个性化设置吗？")) return;
+    if (!session && WIS.Core.Save.getLoadError()) {
+      const fresh = WIS.Core.Save.envelope(freshDefaultState(), false, {offlineRecoveryOverride:null});
+      return importSave({text: async () => JSON.stringify(fresh), preserveBackup:true});
+    }
     offlineCompletedSummary = null;
     if(session){
       try{await session.beginImport();await session.importPrepared({state:freshDefaultState(),offlineRecovery:null});portraitScroll.clear();activePage="actions";activeCultivationPage="realms";markGlobalDirty();markPagesDirty();applyTheme();switchPage("actions");
@@ -1627,9 +1648,11 @@
 
   function syncNavigationLayout() {
     const nav = rawById("page-navigation");
-    const parent = portraitResources?.matches ? rawById("portrait-navigation-host") : document.querySelector(".sidebar");
-    setPortraitNavigationOpen(false);
+    const host = rawById("portrait-navigation-host");
+    const portrait = portraitResources?.matches;
+    const parent = portrait ? host : document.querySelector(".sidebar");
     if (nav.parentElement !== parent) parent.appendChild(nav);
+    host.hidden = !portrait || rawById("portrait-page-picker").getAttribute("aria-expanded") !== "true";
   }
 
   function switchPage(pageName, { deferRender = false } = {}) {
@@ -1689,7 +1712,6 @@
       markGlobalDirty();
       markPagesDirty(pageName);
     } else runtime.call("renderImmediately", pageName);
-    if (portraitResources?.matches) setPortraitNavigationOpen(false);
     if (restoreScroll) window.scrollTo(0, portraitScroll.get(pageName) || 0);
   }
 
@@ -1706,12 +1728,12 @@
     entries.forEach(([button, unlocked]) => setHiddenIfChanged(button, !unlocked));
   }
 
-  function updateOneTimeUpgrade(rowId, buttonId, purchased, affordable) {
+  function updateOneTimeUpgrade(rowId, buttonId, purchased, cost, prerequisiteMet = true) {
     const row = byId(rowId);
     const button = byId(buttonId);
     toggleClassIfChanged(row, "purchased", purchased);
     setTextIfChanged(button, purchased ? "已升级" : "升级");
-    setDisabledIfChanged(button, purchased || !affordable);
+    setDisabledIfChanged(button, purchased || !prerequisiteMet || !canAffordPower(cost));
   }
 
   function updateOneTimeUnlock(rowId, buttonId, unlocked, affordable) {
@@ -2587,13 +2609,28 @@
     if (existing) {
       if (existing.current() && sameSourcePreviewRequest(existing.request, request)) return;
       existing.cancel();
-      if (!sameSourcePreviewRequest(existing.request, request)) sourcePreviewAttempts.delete(element);
+      // A superseded threshold query still owes its first result. Give its
+      // replacement one immediate attempt before ordinary retry throttling.
+      if ((existing.first && existing.explicit) || !sameSourcePreviewRequest(existing.request, request))
+        sourcePreviewAttempts.delete(element);
     }
     const first = !heavyPreviewCache.has(element), explicit = request.ids.some(id => explicitPreviewRequests.has(id));
     if (first) setTextIfChanged(element, '正在计算收益…');
     if (document.hidden || importTransaction || !previewVisible(element) || explorationHoldActive || context.isDeferredActionPending?.()) return;
     const last = sourcePreviewAttempts.get(element), elapsed = performance.now() - last?.at;
-    if (last !== undefined && sameSourcePreviewRequest(last.request, request) && elapsed >= 0 && elapsed < previewRefreshDelay(last.urgent)) return;
+    if (last !== undefined && sameSourcePreviewRequest(last.request, request) && elapsed >= 0 && elapsed < previewRefreshDelay(last.urgent)) {
+      // A cancelled worker no longer has a completion callback. An empty
+      // preview needs its own wakeup even when the game clock has stopped.
+      if (first && !last.retryScheduled) {
+        last.retryScheduled = true;
+        window.setTimeout(() => {
+          last.retryScheduled = false;
+          if (sourcePreviewAttempts.get(element) === last && !sourcePreviewWorks.has(element) && previewVisible(element))
+            publishPreview({urgent:true});
+        }, Math.ceil(previewRefreshDelay(last.urgent) - elapsed));
+      }
+      return;
+    }
     const urgent = first || !last || last.urgent === true;
     for (const id of request.ids) explicitPreviewRequests.delete(id);
     const retry = { at: performance.now(), urgent, request }; sourcePreviewAttempts.set(element, retry);
@@ -2670,7 +2707,8 @@
       const nextPowerJ = WIS.Core.Amount?.enabled()?cachedTraining?.nextPowerJ:joulesForNextBasePower();
       setTextIfChanged(byId("next-power-j"), cachedTraining?.error ? "暂时无法计算下一档需求。" :
         nextPowerJ === undefined ? "正在计算下一档需求…" : `下一点基础战力所需：${format(nextPowerJ, 0)} J`);
-      const view = WIS.UI.ActionView.training({ enough: trainingBaseReady, busy: context.isDeferredActionPending?.() === true, previewGain: cachedTraining?.records?.[0]?.final });
+      const busy = context.isDeferredActionPending?.() === true;
+      const view = WIS.UI.ActionView.training({ enough: trainingBaseReady, busy, waitingForHistory: busy && offlineCatchUpStatus.historicalOnlinePending, previewGain: cachedTraining?.records?.[0]?.final });
       renderTrainingControl(view);
   }
   function renderTrainingControl(view) {
@@ -3410,83 +3448,83 @@
     }
     if (renderCultivation && renderingStructure) renderCultivationPage();
     if (renderUpgrades) {
-    updateOneTimeUpgrade("exercise-upgrade", "buy-exercise", state.exercisePurchased, canAffordPower(EXERCISE_COST));
-    updateOneTimeUpgrade("gym-upgrade", "buy-gym", state.gymPurchased, canAffordPower(GYM_COST));
-    updateOneTimeUpgrade("transcendent-upgrade", "buy-transcendent", state.transcendentPurchased, state.brickUnlocked && canAffordPower(TRANSCENDENT_COST));
-    updateOneTimeUpgrade("focus-upgrade", "buy-focus", state.focusPurchased, state.brickUnlocked && canAffordPower(FOCUS_COST));
-    updateOneTimeUpgrade("breathing-method-upgrade", "buy-breathing-method", state.breathingMethodPurchased, state.brickUnlocked && canAffordPower(BREATHING_METHOD_COST));
-    updateOneTimeUpgrade("extreme-exercise-upgrade", "buy-extreme-exercise", state.extremeExercisePurchased, state.brickUnlocked && canAffordPower(EXTREME_EXERCISE_COST));
-    updateOneTimeUpgrade("water-upgrade", "buy-water", state.waterPurchased, state.wallUnlocked && canAffordPower(WATER_COST));
-    updateOneTimeUpgrade("ghost-brain-upgrade", "buy-ghost-brain", state.ghostBrainPurchased, state.wallUnlocked && canAffordPower(GHOST_BRAIN_COST));
-    updateOneTimeUpgrade("natural-strength-upgrade", "buy-natural-strength", state.naturalStrengthPurchased, state.wallUnlocked && canAffordPower(NATURAL_STRENGTH_COST));
-    updateOneTimeUpgrade("mental-power-upgrade", "buy-mental-power", state.mentalPowerPurchased, state.wallUnlocked && canAffordPower(MENTAL_POWER_COST));
-    updateOneTimeUpgrade("life-power-upgrade", "buy-life-power", state.lifePowerPurchased, state.wallUnlocked && canAffordPower(LIFE_POWER_COST));
-    updateOneTimeUpgrade("my-style-upgrade", "buy-my-style", state.myStylePurchased, canAffordPower(MY_STYLE_COST));
-    updateOneTimeUpgrade("intuition-upgrade", "buy-intuition", state.intuitionPurchased, canAffordPower(INTUITION_COST));
-    updateOneTimeUpgrade("ghost-back-upgrade", "buy-ghost-back", state.ghostBackPurchased, state.highestScaleIndex >= 3 && canAffordPower(GHOST_BACK_COST));
-    updateOneTimeUpgrade("sonic-movement-upgrade", "buy-sonic-movement", state.sonicMovementPurchased, canAffordPower(SONIC_MOVEMENT_COST));
-    updateOneTimeUpgrade("carbon-limit-upgrade", "buy-carbon-limit", state.carbonLimitPurchased, state.highestScaleIndex >= 3 && canAffordPower(CARBON_LIMIT_COST));
-    updateOneTimeUpgrade("killing-intent-upgrade", "buy-killing-intent", state.killingIntentPurchased, state.highestScaleIndex >= 3 && canAffordPower(KILLING_INTENT_COST));
-    updateOneTimeUpgrade("rock-strike-upgrade", "buy-rock-strike", state.rockStrikePurchased, state.highestScaleIndex >= 4 && canAffordPower(ROCK_STRIKE_COST));
-    updateOneTimeUpgrade("high-speed-metabolism-upgrade", "buy-high-speed-metabolism", state.highSpeedMetabolismPurchased, state.highestScaleIndex >= 4 && canAffordPower(HIGH_SPEED_METABOLISM_COST));
-    updateOneTimeUpgrade("endurance-enhancement-upgrade", "buy-endurance-enhancement", state.enduranceEnhancementPurchased, state.highestScaleIndex >= 4 && canAffordPower(ENDURANCE_ENHANCEMENT_COST));
-    updateOneTimeUpgrade("bullet-time-upgrade", "buy-bullet-time", state.bulletTimePurchased, state.highestScaleIndex >= 4 && canAffordPower(BULLET_TIME_COST));
-    updateOneTimeUpgrade("dynamic-focus-upgrade", "buy-dynamic-focus", state.dynamicFocusPurchased, state.highestScaleIndex >= 4 && canAffordPower(DYNAMIC_FOCUS_COST));
-    updateOneTimeUpgrade("super-perception-upgrade", "buy-super-perception", state.superPerceptionPurchased, state.highestScaleIndex >= 5 && canAffordPower(SUPER_PERCEPTION_COST));
-    updateOneTimeUpgrade("invulnerable-upgrade", "buy-invulnerable", state.invulnerablePurchased, state.highestScaleIndex >= 5 && canAffordPower(INVULNERABLE_COST));
-    updateOneTimeUpgrade("regeneration-upgrade", "buy-regeneration", state.regenerationPurchased, state.highestScaleIndex >= 5 && canAffordPower(REGENERATION_COST));
-    updateOneTimeUpgrade("superpower-upgrade", "buy-superpower", state.superpowerPurchased, state.highestScaleIndex >= 5 && canAffordPower(SUPERPOWER_COST));
-    updateOneTimeUpgrade("super-speed-thinking-upgrade", "buy-super-speed-thinking", state.superSpeedThinkingPurchased, state.highestScaleIndex >= 5 && canAffordPower(SUPER_SPEED_THINKING_COST));
-    updateOneTimeUpgrade("mountain-collapse-upgrade", "buy-mountain-collapse", state.mountainCollapsePurchased, state.highestScaleIndex >= 5 && canAffordPower(MOUNTAIN_COLLAPSE_COST));
-    updateOneTimeUpgrade("hyper-regeneration-upgrade", "buy-hyper-regeneration", state.hyperRegenerationPurchased, state.highestScaleIndex >= 6 && state.regenerationPurchased && canAffordPower(HYPER_REGENERATION_COST));
-    updateOneTimeUpgrade("superpower-evolution-upgrade", "buy-superpower-evolution", state.superpowerEvolutionPurchased, state.highestScaleIndex >= 6 && state.superpowerPurchased && canAffordPower(SUPERPOWER_EVOLUTION_COST));
-    updateOneTimeUpgrade("earth-split-upgrade", "buy-earth-split", state.earthSplitPurchased, state.highestScaleIndex >= 6 && state.mountainCollapsePurchased && canAffordPower(EARTH_SPLIT_COST));
-    updateOneTimeUpgrade("mental-domain-upgrade", "buy-mental-domain", state.mentalDomainPurchased, state.highestScaleIndex >= 6 && state.ghostBrainPurchased && canAffordPower(MENTAL_DOMAIN_COST));
-    updateOneTimeUpgrade("godspeed-upgrade", "buy-godspeed", state.godspeedPurchased, state.highestScaleIndex >= 6 && state.sonicMovementPurchased && canAffordPower(GODSPEED_COST));
-    updateOneTimeUpgrade("subtle-upgrade", "buy-subtle", state.subtlePurchased, state.highestScaleIndex >= 6 && state.focusPurchased && canAffordPower(SUBTLE_COST));
-    updateOneTimeUpgrade("sky-split-upgrade", "buy-sky-split", state.skySplitPurchased, state.highestScaleIndex >= 6 && state.mentalDomainPurchased && canAffordPower(SKY_SPLIT_COST));
-    updateOneTimeUpgrade("biological-quantification-upgrade", "buy-biological-quantification", state.biologicalQuantificationPurchased, state.highestScaleIndex >= 7 && canAffordPower(BIOLOGICAL_QUANTIFICATION_COST));
-    updateOneTimeUpgrade("ghost-man-transformation-upgrade", "buy-ghost-man-transformation", state.ghostManTransformationPurchased, state.highestScaleIndex >= 7 && canAffordPower(GHOST_MAN_TRANSFORMATION_COST));
-    updateOneTimeUpgrade("destroy-country-upgrade", "buy-destroy-country", state.destroyCountryPurchased, state.highestScaleIndex >= 7 && canAffordPower(DESTROY_COUNTRY_COST));
-    updateOneTimeUpgrade("human-ghost-transformation-upgrade", "buy-human-ghost-transformation", state.humanGhostTransformationPurchased, state.highestScaleIndex >= 7 && canAffordPower(HUMAN_GHOST_TRANSFORMATION_COST));
-    updateOneTimeUpgrade("killing-intent-substance-upgrade", "buy-killing-intent-substance", state.killingIntentSubstancePurchased, state.highestScaleIndex >= 7 && canAffordPower(KILLING_INTENT_SUBSTANCE_COST));
-    updateOneTimeUpgrade("energy-cycle-upgrade", "buy-energy-cycle", state.energyCyclePurchased, state.highestScaleIndex >= 7 && canAffordPower(ENERGY_CYCLE_COST));
-    updateOneTimeUpgrade("mountain-shatter-upgrade", "buy-mountain-shatter", state.mountainShatterPurchased, state.highestScaleIndex >= 7 && canAffordPower(MOUNTAIN_SHATTER_COST));
-    updateOneTimeUpgrade("bioenergy-upgrade", "buy-bioenergy", state.bioenergyPurchased, state.highestScaleIndex >= 7 && canAffordPower(BIOENERGY_COST));
-    updateOneTimeUpgrade("elementalization-upgrade", "buy-elementalization", state.elementalizationPurchased, state.highestScaleIndex >= 8 && canAffordPower(ELEMENTALIZATION_COST));
-    updateOneTimeUpgrade("killing-intent-perception-upgrade", "buy-killing-intent-perception", state.killingIntentPerceptionPurchased, state.highestScaleIndex >= 8 && canAffordPower(KILLING_INTENT_PERCEPTION_COST));
-    updateOneTimeUpgrade("killing-intent-wave-upgrade", "buy-killing-intent-wave", state.killingIntentWavePurchased, state.highestScaleIndex >= 8 && canAffordPower(KILLING_INTENT_WAVE_COST));
-    updateOneTimeUpgrade("ultimate-intent-upgrade", "buy-ultimate-intent", state.ultimateIntentPurchased, state.highestScaleIndex >= 8 && canAffordPower(ULTIMATE_INTENT_COST));
-    updateOneTimeUpgrade("brain-domain-development-upgrade", "buy-brain-domain-development", state.brainDomainDevelopmentPurchased, state.highestScaleIndex >= 8 && canAffordPower(BRAIN_DOMAIN_DEVELOPMENT_COST));
-    updateOneTimeUpgrade("continent-split-upgrade", "buy-continent-split", state.continentSplitPurchased, state.highestScaleIndex >= 8 && canAffordPower(CONTINENT_SPLIT_COST));
-    updateOneTimeUpgrade("continent-collapse-upgrade", "buy-continent-collapse", state.continentCollapsePurchased, state.highestScaleIndex >= 8 && canAffordPower(CONTINENT_COLLAPSE_COST));
-    updateOneTimeUpgrade("wave-eye-upgrade", "buy-wave-eye", state.waveEyePurchased, state.highestScaleIndex >= 9 && canAffordPower(WAVE_EYE_COST));
-    updateOneTimeUpgrade("elemental-awakening-upgrade", "buy-elemental-awakening", state.elementalAwakeningPurchased, state.highestScaleIndex >= 9 && canAffordPower(ELEMENTAL_AWAKENING_COST));
-    updateOneTimeUpgrade("moonfall-upgrade", "buy-moonfall", state.moonfallPurchased, state.highestScaleIndex >= 9 && canAffordPower(MOONFALL_COST));
-    updateOneTimeUpgrade("flow-state-upgrade", "buy-flow-state", state.flowStatePurchased, state.highestScaleIndex >= 9 && canAffordPower(FLOW_STATE_COST));
-    updateOneTimeUpgrade("selfhood-upgrade", "buy-selfhood", state.selfhoodPurchased, state.highestScaleIndex >= 9 && canAffordPower(SELFHOOD_COST));
-    updateOneTimeUpgrade("freedom-upgrade", "buy-freedom", state.freedomPurchased, state.highestScaleIndex >= 9 && canAffordPower(FREEDOM_COST));
-    updateOneTimeUpgrade("chicxulub-meteorite-upgrade", "buy-chicxulub-meteorite", state.chicxulubMeteoritePurchased, state.highestScaleIndex >= 9 && canAffordPower(CHICXULUB_METEORITE_COST));
-    updateOneTimeUpgrade("planet-will-upgrade", "buy-planet-will", state.planetWillPurchased, state.highestScaleIndex >= 10 && canAffordPower(PLANET_WILL_COST));
-    updateOneTimeUpgrade("star-spirit-upgrade", "buy-star-spirit", state.starSpiritPurchased, state.highestScaleIndex >= 10 && canAffordPower(STAR_SPIRIT_COST));
-    updateOneTimeUpgrade("star-shatter-upgrade", "buy-star-shatter", state.starShatterPurchased, state.highestScaleIndex >= 10 && canAffordPower(STAR_SHATTER_COST));
-    updateOneTimeUpgrade("space-quake-upgrade", "buy-space-quake", state.spaceQuakePurchased, state.highestScaleIndex >= 10 && canAffordPower(SPACE_QUAKE_COST));
-    updateOneTimeUpgrade("selfless-upgrade", "buy-selfless", state.selflessPurchased, state.highestScaleIndex >= 10 && canAffordPower(SELFLESS_COST));
-    updateOneTimeUpgrade("supernatural-fire-upgrade", "buy-supernatural-fire", state.supernaturalFirePurchased, state.highestScaleIndex >= 10 && canAffordPower(SUPERNATURAL_FIRE_COST));
-    updateOneTimeUpgrade("five-spirit-stone-upgrade", "buy-five-spirit-stone", state.fiveSpiritStonePurchased, state.highestScaleIndex >= 10 && canAffordPower(FIVE_SPIRIT_STONE_COST));
-    updateOneTimeUpgrade("self-suppression-upgrade", "buy-self-suppression", state.selfSuppressionPurchased, state.highestScaleIndex >= 10 && canAffordPower(SELF_SUPPRESSION_COST));
-    updateOneTimeUpgrade("stellar-furnace-upgrade", "buy-stellar-furnace", state.stellarFurnacePurchased, state.highestScaleIndex >= 11 && canAffordPower(STELLAR_FURNACE_COST));
-    updateOneTimeUpgrade("stellar-treasure-seeking-upgrade", "buy-stellar-treasure-seeking", state.stellarTreasureSeekingPurchased, state.highestScaleIndex >= 11 && canAffordPower(STELLAR_TREASURE_SEEKING_COST));
-    updateOneTimeUpgrade("gravitational-collapse-upgrade", "buy-gravitational-collapse", state.gravitationalCollapsePurchased, state.highestScaleIndex >= 11 && canAffordPower(GRAVITATIONAL_COLLAPSE_COST));
-    updateOneTimeUpgrade("galactic-return-upgrade", "buy-galactic-return", state.galacticReturnPurchased, state.highestScaleIndex >= 12 && canAffordPower(GALACTIC_RETURN_COST));
-    updateOneTimeUpgrade("stellar-sea-gift-upgrade", "buy-stellar-sea-gift", state.stellarSeaGiftPurchased, state.highestScaleIndex >= 12 && canAffordPower(STELLAR_SEA_GIFT_COST));
-    updateOneTimeUpgrade("stellar-resonance-upgrade", "buy-stellar-resonance", state.stellarResonancePurchased, state.highestScaleIndex >= 12 && canAffordPower(STELLAR_RESONANCE_COST));
-    updateOneTimeUpgrade("great-attractor-upgrade", "buy-great-attractor", state.greatAttractorPurchased, state.highestScaleIndex >= 13 && canAffordPower(GREAT_ATTRACTOR_COST));
-    updateOneTimeUpgrade("large-scale-adaptation-upgrade", "buy-large-scale-adaptation", state.largeScaleAdaptationPurchased, state.highestScaleIndex >= 13 && canAffordPower(LARGE_SCALE_ADAPTATION_COST));
-    updateOneTimeUpgrade("supercluster-collapse-upgrade", "buy-supercluster-collapse", state.superclusterCollapsePurchased, state.highestScaleIndex >= 13 && canAffordPower(SUPERCLUSTER_COLLAPSE_COST));
-    updateOneTimeUpgrade("cosmic-web-upgrade", "buy-cosmic-web", state.cosmicWebPurchased, state.highestScaleIndex >= 14 && canAffordPower(COSMIC_WEB_COST));
-    updateOneTimeUpgrade("scale-unification-upgrade", "buy-scale-unification", state.scaleUnificationPurchased, state.highestScaleIndex >= 14 && canAffordPower(SCALE_UNIFICATION_COST));
-    updateOneTimeUpgrade("spacetime-framework-upgrade", "buy-spacetime-framework", state.spacetimeFrameworkPurchased, state.highestScaleIndex >= 14 && canAffordPower(SPACETIME_FRAMEWORK_COST));
+    updateOneTimeUpgrade("exercise-upgrade", "buy-exercise", state.exercisePurchased, EXERCISE_COST);
+    updateOneTimeUpgrade("gym-upgrade", "buy-gym", state.gymPurchased, GYM_COST);
+    updateOneTimeUpgrade("transcendent-upgrade", "buy-transcendent", state.transcendentPurchased, TRANSCENDENT_COST, state.brickUnlocked);
+    updateOneTimeUpgrade("focus-upgrade", "buy-focus", state.focusPurchased, FOCUS_COST, state.brickUnlocked);
+    updateOneTimeUpgrade("breathing-method-upgrade", "buy-breathing-method", state.breathingMethodPurchased, BREATHING_METHOD_COST, state.brickUnlocked);
+    updateOneTimeUpgrade("extreme-exercise-upgrade", "buy-extreme-exercise", state.extremeExercisePurchased, EXTREME_EXERCISE_COST, state.brickUnlocked);
+    updateOneTimeUpgrade("water-upgrade", "buy-water", state.waterPurchased, WATER_COST, state.wallUnlocked);
+    updateOneTimeUpgrade("ghost-brain-upgrade", "buy-ghost-brain", state.ghostBrainPurchased, GHOST_BRAIN_COST, state.wallUnlocked);
+    updateOneTimeUpgrade("natural-strength-upgrade", "buy-natural-strength", state.naturalStrengthPurchased, NATURAL_STRENGTH_COST, state.wallUnlocked);
+    updateOneTimeUpgrade("mental-power-upgrade", "buy-mental-power", state.mentalPowerPurchased, MENTAL_POWER_COST, state.wallUnlocked);
+    updateOneTimeUpgrade("life-power-upgrade", "buy-life-power", state.lifePowerPurchased, LIFE_POWER_COST, state.wallUnlocked);
+    updateOneTimeUpgrade("my-style-upgrade", "buy-my-style", state.myStylePurchased, MY_STYLE_COST);
+    updateOneTimeUpgrade("intuition-upgrade", "buy-intuition", state.intuitionPurchased, INTUITION_COST);
+    updateOneTimeUpgrade("ghost-back-upgrade", "buy-ghost-back", state.ghostBackPurchased, GHOST_BACK_COST, state.highestScaleIndex >= 3);
+    updateOneTimeUpgrade("sonic-movement-upgrade", "buy-sonic-movement", state.sonicMovementPurchased, SONIC_MOVEMENT_COST);
+    updateOneTimeUpgrade("carbon-limit-upgrade", "buy-carbon-limit", state.carbonLimitPurchased, CARBON_LIMIT_COST, state.highestScaleIndex >= 3);
+    updateOneTimeUpgrade("killing-intent-upgrade", "buy-killing-intent", state.killingIntentPurchased, KILLING_INTENT_COST, state.highestScaleIndex >= 3);
+    updateOneTimeUpgrade("rock-strike-upgrade", "buy-rock-strike", state.rockStrikePurchased, ROCK_STRIKE_COST, state.highestScaleIndex >= 4);
+    updateOneTimeUpgrade("high-speed-metabolism-upgrade", "buy-high-speed-metabolism", state.highSpeedMetabolismPurchased, HIGH_SPEED_METABOLISM_COST, state.highestScaleIndex >= 4);
+    updateOneTimeUpgrade("endurance-enhancement-upgrade", "buy-endurance-enhancement", state.enduranceEnhancementPurchased, ENDURANCE_ENHANCEMENT_COST, state.highestScaleIndex >= 4);
+    updateOneTimeUpgrade("bullet-time-upgrade", "buy-bullet-time", state.bulletTimePurchased, BULLET_TIME_COST, state.highestScaleIndex >= 4);
+    updateOneTimeUpgrade("dynamic-focus-upgrade", "buy-dynamic-focus", state.dynamicFocusPurchased, DYNAMIC_FOCUS_COST, state.highestScaleIndex >= 4);
+    updateOneTimeUpgrade("super-perception-upgrade", "buy-super-perception", state.superPerceptionPurchased, SUPER_PERCEPTION_COST, state.highestScaleIndex >= 5);
+    updateOneTimeUpgrade("invulnerable-upgrade", "buy-invulnerable", state.invulnerablePurchased, INVULNERABLE_COST, state.highestScaleIndex >= 5);
+    updateOneTimeUpgrade("regeneration-upgrade", "buy-regeneration", state.regenerationPurchased, REGENERATION_COST, state.highestScaleIndex >= 5);
+    updateOneTimeUpgrade("superpower-upgrade", "buy-superpower", state.superpowerPurchased, SUPERPOWER_COST, state.highestScaleIndex >= 5);
+    updateOneTimeUpgrade("super-speed-thinking-upgrade", "buy-super-speed-thinking", state.superSpeedThinkingPurchased, SUPER_SPEED_THINKING_COST, state.highestScaleIndex >= 5);
+    updateOneTimeUpgrade("mountain-collapse-upgrade", "buy-mountain-collapse", state.mountainCollapsePurchased, MOUNTAIN_COLLAPSE_COST, state.highestScaleIndex >= 5);
+    updateOneTimeUpgrade("hyper-regeneration-upgrade", "buy-hyper-regeneration", state.hyperRegenerationPurchased, HYPER_REGENERATION_COST, state.highestScaleIndex >= 6 && state.regenerationPurchased);
+    updateOneTimeUpgrade("superpower-evolution-upgrade", "buy-superpower-evolution", state.superpowerEvolutionPurchased, SUPERPOWER_EVOLUTION_COST, state.highestScaleIndex >= 6 && state.superpowerPurchased);
+    updateOneTimeUpgrade("earth-split-upgrade", "buy-earth-split", state.earthSplitPurchased, EARTH_SPLIT_COST, state.highestScaleIndex >= 6 && state.mountainCollapsePurchased);
+    updateOneTimeUpgrade("mental-domain-upgrade", "buy-mental-domain", state.mentalDomainPurchased, MENTAL_DOMAIN_COST, state.highestScaleIndex >= 6 && state.ghostBrainPurchased);
+    updateOneTimeUpgrade("godspeed-upgrade", "buy-godspeed", state.godspeedPurchased, GODSPEED_COST, state.highestScaleIndex >= 6 && state.sonicMovementPurchased);
+    updateOneTimeUpgrade("subtle-upgrade", "buy-subtle", state.subtlePurchased, SUBTLE_COST, state.highestScaleIndex >= 6 && state.focusPurchased);
+    updateOneTimeUpgrade("sky-split-upgrade", "buy-sky-split", state.skySplitPurchased, SKY_SPLIT_COST, state.highestScaleIndex >= 6 && state.mentalDomainPurchased);
+    updateOneTimeUpgrade("biological-quantification-upgrade", "buy-biological-quantification", state.biologicalQuantificationPurchased, BIOLOGICAL_QUANTIFICATION_COST, state.highestScaleIndex >= 7);
+    updateOneTimeUpgrade("ghost-man-transformation-upgrade", "buy-ghost-man-transformation", state.ghostManTransformationPurchased, GHOST_MAN_TRANSFORMATION_COST, state.highestScaleIndex >= 7);
+    updateOneTimeUpgrade("destroy-country-upgrade", "buy-destroy-country", state.destroyCountryPurchased, DESTROY_COUNTRY_COST, state.highestScaleIndex >= 7);
+    updateOneTimeUpgrade("human-ghost-transformation-upgrade", "buy-human-ghost-transformation", state.humanGhostTransformationPurchased, HUMAN_GHOST_TRANSFORMATION_COST, state.highestScaleIndex >= 7);
+    updateOneTimeUpgrade("killing-intent-substance-upgrade", "buy-killing-intent-substance", state.killingIntentSubstancePurchased, KILLING_INTENT_SUBSTANCE_COST, state.highestScaleIndex >= 7);
+    updateOneTimeUpgrade("energy-cycle-upgrade", "buy-energy-cycle", state.energyCyclePurchased, ENERGY_CYCLE_COST, state.highestScaleIndex >= 7);
+    updateOneTimeUpgrade("mountain-shatter-upgrade", "buy-mountain-shatter", state.mountainShatterPurchased, MOUNTAIN_SHATTER_COST, state.highestScaleIndex >= 7);
+    updateOneTimeUpgrade("bioenergy-upgrade", "buy-bioenergy", state.bioenergyPurchased, BIOENERGY_COST, state.highestScaleIndex >= 7);
+    updateOneTimeUpgrade("elementalization-upgrade", "buy-elementalization", state.elementalizationPurchased, ELEMENTALIZATION_COST, state.highestScaleIndex >= 8);
+    updateOneTimeUpgrade("killing-intent-perception-upgrade", "buy-killing-intent-perception", state.killingIntentPerceptionPurchased, KILLING_INTENT_PERCEPTION_COST, state.highestScaleIndex >= 8);
+    updateOneTimeUpgrade("killing-intent-wave-upgrade", "buy-killing-intent-wave", state.killingIntentWavePurchased, KILLING_INTENT_WAVE_COST, state.highestScaleIndex >= 8);
+    updateOneTimeUpgrade("ultimate-intent-upgrade", "buy-ultimate-intent", state.ultimateIntentPurchased, ULTIMATE_INTENT_COST, state.highestScaleIndex >= 8);
+    updateOneTimeUpgrade("brain-domain-development-upgrade", "buy-brain-domain-development", state.brainDomainDevelopmentPurchased, BRAIN_DOMAIN_DEVELOPMENT_COST, state.highestScaleIndex >= 8);
+    updateOneTimeUpgrade("continent-split-upgrade", "buy-continent-split", state.continentSplitPurchased, CONTINENT_SPLIT_COST, state.highestScaleIndex >= 8);
+    updateOneTimeUpgrade("continent-collapse-upgrade", "buy-continent-collapse", state.continentCollapsePurchased, CONTINENT_COLLAPSE_COST, state.highestScaleIndex >= 8);
+    updateOneTimeUpgrade("wave-eye-upgrade", "buy-wave-eye", state.waveEyePurchased, WAVE_EYE_COST, state.highestScaleIndex >= 9);
+    updateOneTimeUpgrade("elemental-awakening-upgrade", "buy-elemental-awakening", state.elementalAwakeningPurchased, ELEMENTAL_AWAKENING_COST, state.highestScaleIndex >= 9);
+    updateOneTimeUpgrade("moonfall-upgrade", "buy-moonfall", state.moonfallPurchased, MOONFALL_COST, state.highestScaleIndex >= 9);
+    updateOneTimeUpgrade("flow-state-upgrade", "buy-flow-state", state.flowStatePurchased, FLOW_STATE_COST, state.highestScaleIndex >= 9);
+    updateOneTimeUpgrade("selfhood-upgrade", "buy-selfhood", state.selfhoodPurchased, SELFHOOD_COST, state.highestScaleIndex >= 9);
+    updateOneTimeUpgrade("freedom-upgrade", "buy-freedom", state.freedomPurchased, FREEDOM_COST, state.highestScaleIndex >= 9);
+    updateOneTimeUpgrade("chicxulub-meteorite-upgrade", "buy-chicxulub-meteorite", state.chicxulubMeteoritePurchased, CHICXULUB_METEORITE_COST, state.highestScaleIndex >= 9);
+    updateOneTimeUpgrade("planet-will-upgrade", "buy-planet-will", state.planetWillPurchased, PLANET_WILL_COST, state.highestScaleIndex >= 10);
+    updateOneTimeUpgrade("star-spirit-upgrade", "buy-star-spirit", state.starSpiritPurchased, STAR_SPIRIT_COST, state.highestScaleIndex >= 10);
+    updateOneTimeUpgrade("star-shatter-upgrade", "buy-star-shatter", state.starShatterPurchased, STAR_SHATTER_COST, state.highestScaleIndex >= 10);
+    updateOneTimeUpgrade("space-quake-upgrade", "buy-space-quake", state.spaceQuakePurchased, SPACE_QUAKE_COST, state.highestScaleIndex >= 10);
+    updateOneTimeUpgrade("selfless-upgrade", "buy-selfless", state.selflessPurchased, SELFLESS_COST, state.highestScaleIndex >= 10);
+    updateOneTimeUpgrade("supernatural-fire-upgrade", "buy-supernatural-fire", state.supernaturalFirePurchased, SUPERNATURAL_FIRE_COST, state.highestScaleIndex >= 10);
+    updateOneTimeUpgrade("five-spirit-stone-upgrade", "buy-five-spirit-stone", state.fiveSpiritStonePurchased, FIVE_SPIRIT_STONE_COST, state.highestScaleIndex >= 10);
+    updateOneTimeUpgrade("self-suppression-upgrade", "buy-self-suppression", state.selfSuppressionPurchased, SELF_SUPPRESSION_COST, state.highestScaleIndex >= 10);
+    updateOneTimeUpgrade("stellar-furnace-upgrade", "buy-stellar-furnace", state.stellarFurnacePurchased, STELLAR_FURNACE_COST, state.highestScaleIndex >= 11);
+    updateOneTimeUpgrade("stellar-treasure-seeking-upgrade", "buy-stellar-treasure-seeking", state.stellarTreasureSeekingPurchased, STELLAR_TREASURE_SEEKING_COST, state.highestScaleIndex >= 11);
+    updateOneTimeUpgrade("gravitational-collapse-upgrade", "buy-gravitational-collapse", state.gravitationalCollapsePurchased, GRAVITATIONAL_COLLAPSE_COST, state.highestScaleIndex >= 11);
+    updateOneTimeUpgrade("galactic-return-upgrade", "buy-galactic-return", state.galacticReturnPurchased, GALACTIC_RETURN_COST, state.highestScaleIndex >= 12);
+    updateOneTimeUpgrade("stellar-sea-gift-upgrade", "buy-stellar-sea-gift", state.stellarSeaGiftPurchased, STELLAR_SEA_GIFT_COST, state.highestScaleIndex >= 12);
+    updateOneTimeUpgrade("stellar-resonance-upgrade", "buy-stellar-resonance", state.stellarResonancePurchased, STELLAR_RESONANCE_COST, state.highestScaleIndex >= 12);
+    updateOneTimeUpgrade("great-attractor-upgrade", "buy-great-attractor", state.greatAttractorPurchased, GREAT_ATTRACTOR_COST, state.highestScaleIndex >= 13);
+    updateOneTimeUpgrade("large-scale-adaptation-upgrade", "buy-large-scale-adaptation", state.largeScaleAdaptationPurchased, LARGE_SCALE_ADAPTATION_COST, state.highestScaleIndex >= 13);
+    updateOneTimeUpgrade("supercluster-collapse-upgrade", "buy-supercluster-collapse", state.superclusterCollapsePurchased, SUPERCLUSTER_COLLAPSE_COST, state.highestScaleIndex >= 13);
+    updateOneTimeUpgrade("cosmic-web-upgrade", "buy-cosmic-web", state.cosmicWebPurchased, COSMIC_WEB_COST, state.highestScaleIndex >= 14);
+    updateOneTimeUpgrade("scale-unification-upgrade", "buy-scale-unification", state.scaleUnificationPurchased, SCALE_UNIFICATION_COST, state.highestScaleIndex >= 14);
+    updateOneTimeUpgrade("spacetime-framework-upgrade", "buy-spacetime-framework", state.spacetimeFrameworkPurchased, SPACETIME_FRAMEWORK_COST, state.highestScaleIndex >= 14);
     }
     if (renderRealms) {
     updateOneTimeUnlock("qi-refining-stage", "unlock-qi-refining", state.qiRefiningUnlocked, immortalSelected && canAffordPower(QI_REFINING_COST));
@@ -4212,7 +4250,7 @@
     const trainingAction=manual=>{if(session)return Scale.train(manual);if(!WIS.Core.Amount?.enabled())return train(manual);cancelExplorationPreviewWorks();const factory=snapshot=>WIS.Power.ScaleLogic.createTrainingActionWork(snapshot,manual,{worker:true});return context.requestDeferredAction?context.requestDeferredAction(factory):runtime.call('requestDeferredAction',factory);};
     bindHoldButton("train-button", () => trainingAction(true), {
       repeatAction: () => trainingAction(false),cooperative:WIS.Core.Amount?.enabled()===true,
-      onPending: () => renderTrainingControl(WIS.UI.ActionView.training({ busy: true })),
+      onPending: () => renderTrainingControl(WIS.UI.ActionView.training({ busy: true, waitingForHistory: offlineCatchUpStatus.historicalOnlinePending })),
       canRepeat: () => hasAchievement("lightningFiveWhip")
     });
     bindHoldButton("buy-running", buyRunning);
@@ -4403,54 +4441,54 @@
     byId("scatter-rebuild").addEventListener("click", scatterAndRebuild);
     byId("reincarnate").addEventListener("click", reincarnate);
     byId("toggle-innate-deficiency").addEventListener("click", () => {
-      if (state.activeChallenge === "innateDeficiency") exitChallenge();
+      if (state.activeChallenge === "innateDeficiency") exitChallenge("innateDeficiency");
       else startChallenge("innateDeficiency");
     });
     byId("toggle-powerless").addEventListener("click", () => {
-      if (state.activeChallenge === "powerless") exitChallenge();
+      if (state.activeChallenge === "powerless") exitChallenge("powerless");
       else startChallenge("powerless");
     });
     byId("toggle-longevity").addEventListener("click", () => {
-      if (state.activeChallenge === "longevity") exitChallenge();
+      if (state.activeChallenge === "longevity") exitChallenge("longevity");
       else startChallenge("longevity");
     });
     byId("toggle-five-misfortunes").addEventListener("click", () => {
-      if (state.activeChallenge === "fiveMisfortunes") exitChallenge();
+      if (state.activeChallenge === "fiveMisfortunes") exitChallenge("fiveMisfortunes");
       else startChallenge("fiveMisfortunes");
     });
     byId("toggle-complete-realm").addEventListener("click", () => {
-      if (state.activeChallenge === "completeRealm") exitChallenge();
+      if (state.activeChallenge === "completeRealm") exitChallenge("completeRealm");
       else startChallenge("completeRealm");
     });
     byId("toggle-moonless").addEventListener("click", () => {
-      if (state.activeChallenge === "moonless") exitChallenge();
+      if (state.activeChallenge === "moonless") exitChallenge("moonless");
       else startChallenge("moonless");
     });
     byId("toggle-planet-suppression").addEventListener("click", () => {
-      if (state.activeChallenge === "planetSuppression") exitChallenge();
+      if (state.activeChallenge === "planetSuppression") exitChallenge("planetSuppression");
       else startChallenge("planetSuppression");
     });
     ["severEvilCorpse", "severGoodCorpse", "severSelfCorpse"].forEach((challengeKey) => {
       const idPrefix = challengeKey === "severEvilCorpse" ? "sever-evil-corpse" : challengeKey === "severGoodCorpse" ? "sever-good-corpse" : "sever-self-corpse";
       byId(`toggle-${idPrefix}`).addEventListener("click", () => {
-        if (state.activeChallenge === challengeKey) exitChallenge();
+        if (state.activeChallenge === challengeKey) exitChallenge(challengeKey);
         else startChallenge(challengeKey);
       });
     });
     byId("toggle-qi-refining-hundred-thousand-years").addEventListener("click", () => {
-      if (state.activeChallenge === "qiRefiningHundredThousandYears") exitChallenge();
+      if (state.activeChallenge === "qiRefiningHundredThousandYears") exitChallenge("qiRefiningHundredThousandYears");
       else startChallenge("qiRefiningHundredThousandYears");
     });
     byId("toggle-solar-power").addEventListener("click", () => {
-      if (state.activeChallenge === "solarPower") exitChallenge();
+      if (state.activeChallenge === "solarPower") exitChallenge("solarPower");
       else startChallenge("solarPower");
     });
     byId("toggle-galaxy").addEventListener("click", () => {
-      if (state.activeChallenge === "galaxy") exitChallenge();
+      if (state.activeChallenge === "galaxy") exitChallenge("galaxy");
       else startChallenge("galaxy");
     });
     byId("toggle-black-hole").addEventListener("click", () => {
-      if (state.activeChallenge === "blackHole") exitChallenge();
+      if (state.activeChallenge === "blackHole") exitChallenge("blackHole");
       else startChallenge("blackHole");
     });
     const cultivationControls=document.createElement('section');cultivationControls.id='cultivation-management';cultivationControls.className='infinity-details';cultivationControls.hidden=true;
@@ -4482,7 +4520,7 @@
     document.querySelectorAll("[data-cultivation-page]").forEach((button) => {
       button.addEventListener("click", () => switchCultivationPage(button.dataset.cultivationPage));
     });
-    byId("exit-hidden-challenge").addEventListener("click", () => exitChallenge());
+    byId("exit-hidden-challenge").addEventListener("click", () => exitChallenge(state.activeChallenge));
     byId("toggle-challenge-filter").addEventListener("click", async () => {
       await savePreference('hideCompletedChallenges', !state.hideCompletedChallenges);
       renderChallenges();
@@ -4499,6 +4537,7 @@
       return !WIS.Core.Save.status().unsaved && context.canPersistConfirmedState?.() !== false && WIS.Core.Save.sessionPolicy().persistenceAllowed !== false && !importTransaction;
     };
     window.addEventListener("beforeunload", event => {
+      if (importTransaction?.phase === "reloading") return;
       saveBeforeLeaving();
       if (WIS.Core.Save.status().unsaved) {
         // Hosts that support beforeunload require both forms; do not interrupt
@@ -4608,7 +4647,7 @@
     const picker = rawById("portrait-page-picker");
     picker.addEventListener("click", () => setPortraitNavigationOpen(picker.getAttribute("aria-expanded") !== "true"));
     picker.closest(".resource-panel").addEventListener("keydown", event => {
-      if (event.key === "Escape" && picker.getAttribute("aria-expanded") === "true") {
+      if (event.key === "Escape" && portraitResources?.matches && picker.getAttribute("aria-expanded") === "true") {
         setPortraitNavigationOpen(false);
         event.preventDefault();
       }

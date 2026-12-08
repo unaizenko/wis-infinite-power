@@ -313,8 +313,8 @@
     const power=WIS.Core.Registries.getActivePower(state), immortal=WIS.Core.Registries.getSettlementCultivation(state);
     function* commitNumeric(callback){
       const work=options.projection&&typeof options.rewardDeadline==='function'?WIS.Core.Resources.createPrivateOperationWork(callback,state,{numericScope}):null;
-      if(!work)return credit(callback);
-      try{for(;;){const next=work.advance(options.rewardDeadline());if(next.done)break;yield;}return credit(()=>work.install());}
+      if(!work){const value=credit(callback);options.onCommitProgress?.();return value;}
+      try{for(;;){const next=work.advance(options.rewardDeadline());if(next.done)break;yield;}const value=credit(()=>work.install());options.onCommitProgress?.();return value;}
       finally{work.cancel();}
     }
     const coreReceipts=new Map();
@@ -363,6 +363,8 @@
           gained=WIS.Simulation.Profiler.measure('treasure.'+reward.key,()=>WIS.Meta.TreasureProgress.advanceFixed(state,reward.key,units,input));
           const rewardMs=clock()-began;statistics.rewardMs+=rewardMs;recordCost('treasure:'+reward.key,rewardMs);
         }
+        // A finished posting is real progress even if the next reward needs another host slice.
+        options.onCommitProgress?.();
         if(reward.key==='tianNiPearl') gainedPearls=gained;
         yield;
       }

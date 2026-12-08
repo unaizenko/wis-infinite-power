@@ -31,7 +31,7 @@
     ["kongLingYuan", "空灵·缘", 8, "nieForce", "1e6", "纵横灵界的自动探寻量与对应自动探寻法力×100。"],
     ["virtualOrigin", "虚本源", 9, "nieForce", "1e8", "解锁宝物烙印·虚本源"],
     ["spokenLaw", "言出法随", 9, "nieForce", "3e8", "根据当前涅力提升J与战力获取倍率。"],
-    ["kongXuanSheng", "空玄·生", 9, "nieForce", "1e9", "本源以外的每种已解锁仙道宝物，每秒直接增加当前本源数量。"],
+    ["kongXuanSheng", "空玄·生", 9, "nieForce", "1e9", "本源以外的每种已解锁仙道宝物，按当前本源数量和兼修收益修正每秒直接入账。"],
     ["mergeHeaven", "神融天地", 10, "nieForce", "1e12", "根据当前N提升涅力获取。"],
     ["followLaw", "法随身动", 10, "nieForce", "2e12", "根据当前N提升J与战力获取指数。"],
     ["zunYang", "尊阳", 10, "nieForce", "2e12", "根据当前N提升N获取。"],
@@ -383,10 +383,18 @@
     WIS.Meta.TreasureProgress.advanceFixed(state,"originImprint",gains.nieForce,
       { eligible:true, gain:originProgressGain(state), award:WIS.Meta.Treasures.getTreasureAwardMultiplier(state,"originImprint") });
   }
+  function shengIncome(state) {
+    if (!has(state,"kongXuanSheng")) return {rate:B.ZERO};
+    const A=WIS.Core.Amount;
+    if (A?.enabled()) {
+      const quantityRate=WIS.Core.Penalties.cultivationGain(state,WIS.Meta.Treasures.quantity(state,'originImprint'));
+      return {rate:A.project(quantityRate),quantityRate};
+    }
+    return {rate:WIS.Core.Penalties.cultivationGain(state,B.BN(WIS.Meta.Treasures.count(state,'originImprint')))};
+  }
   function captureSheng(state) {
-    if (!has(state,"kongXuanSheng")) return {rate:B.ZERO,keys:[]};
-    const A=WIS.Core.Amount,full=A?.enabled()?WIS.Core.Penalties.cultivationGain(state,WIS.Meta.Treasures.quantity(state,'originImprint')):null,rate=full?A.project(full):WIS.Core.Penalties.cultivationGain(state,B.BN(WIS.Meta.Treasures.count(state,'originImprint')));
-    return {rate,...(full?{quantityRate:full}:{}),keys:B.gt(rate,0) ? WIS.Core.Runtime.withState(state,()=>shengKeys.filter(key => WIS.Meta.TreasureProgress.qualification(state,key) === null)) : []};
+    const income=shengIncome(state);
+    return {...income,keys:B.gt(income.rate,0) ? WIS.Core.Runtime.withState(state,()=>shengKeys.filter(key => WIS.Meta.TreasureProgress.qualification(state,key) === null)) : []};
   }
   function awardSheng(state, seconds, frozen = captureSheng(state)) {
     WIS.Core.Runtime.assertMutable();
@@ -602,7 +610,7 @@
   }
   WIS.Cultivation.Xiuzhen = Object.freeze({ resourceEntry,installPrepared,validate, realms, abilities, resourceKeys, labels, fresh, normalize, restoreCheckpointResources, get, statisticsRealmName, statisticsScaleName, reachedInfiniteBox, unlocked, available, active,
     sealed, qiPathSealed, yinYang, has, amount, quantity,words, availableWords, canSpend, canBreakthrough, breakthrough,
-    canBuy, buy, tenthStepActive, fifthStepActive, highMultiverseRawRate, fourthStepActive, daoWuYaExponent, applyDaoWuYa, multiverseRate, abilityMultiplier, yuanCrystalMultiplier, thirdStepActive, thirdStepRates, originProgressGain, awardOrigin, captureSheng, awardSheng, rawRates, rates, intervalSupport, discreteYuanModel, plan, prepare, prepareOperation, commit, effects, abilityView, softcapRemoved, reset, automation,
+    canBuy, buy, tenthStepActive, fifthStepActive, highMultiverseRawRate, fourthStepActive, daoWuYaExponent, applyDaoWuYa, multiverseRate, abilityMultiplier, yuanCrystalMultiplier, thirdStepActive, thirdStepRates, originProgressGain, awardOrigin, shengIncome, captureSheng, awardSheng, rawRates, rates, intervalSupport, discreteYuanModel, plan, prepare, prepareOperation, commit, effects, abilityView, softcapRemoved, reset, automation,
     universeGainMultiplier,
     universeStockMultiplier(state,key) { return B.div(1,universeStockDecay(fullAmount(state,key))); },
     spendMana(state, cost) { return transaction(state, () => debit(state, "mana", cost)); },

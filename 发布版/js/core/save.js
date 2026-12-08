@@ -164,6 +164,32 @@
       fastForwardUsed: false, fastForwardMetrics: null,
       tasks: validated.tasks.map(({ random, ...task }) => ({ ...task, fastForward: null })) };
   }
+  // This is a readout of the unprocessed queues, never an input to settlement.
+  // Clock cursors and discard records represent work already accounted for.
+  function summarizeLegacyBacklog(ledger, recovery) {
+    let pendingGameSeconds = 0;
+    let unquantified = false;
+    function include(seconds) {
+      if (Number.isFinite(seconds) && seconds >= 0 && Number.isFinite(pendingGameSeconds + seconds)) {
+        pendingGameSeconds += seconds;
+      } else {
+        unquantified = true;
+      }
+    }
+    for (const part of ledger.pendingContinuousTime) {
+      if (part.source !== 'discard') include(part.clock * part.speed);
+    }
+    if (recovery != null) {
+      if (Array.isArray(recovery.tasks)) {
+        for (const task of recovery.tasks) {
+          if (task?.source !== 'discard') include(task?.gameSeconds);
+        }
+      } else {
+        unquantified = true;
+      }
+    }
+    return {pendingGameSeconds, unquantified};
+  }
   const martialAutoKeys = ['qi','body','heart','soul'];
   function setHistoricalMartialDefaults(defaults, data, schemaVersion) {
     const automation = data.cultivation.systems?.martial?.automation;
@@ -273,7 +299,7 @@
     let legacyBacklogDiscarded=null;
     if(discardLegacyBacklog){
       const rt=candidate.core.runtime,ledger=rt.timeLedger;
-      legacyBacklogDiscarded={schemaVersion,numericModelVersion:parsed.numericModelVersion??null,rule:parsed.offlineRecovery?.settlementRule??null,policy:'discard-on-legacy-load',loadedAt};
+      legacyBacklogDiscarded={schemaVersion,numericModelVersion:parsed.numericModelVersion??null,rule:parsed.offlineRecovery?.settlementRule??null,policy:'discard-on-legacy-load',loadedAt,...summarizeLegacyBacklog(ledger,parsed.offlineRecovery)};
       rt.timeLedger={...ledger,pendingContinuousTime:[],awaySince:null,boundaryAt:loadedAt,registeredUntil:loadedAt};
       rt.lastUpdateAt=loadedAt;
       delete rt.onlineCadenceRemaining;
@@ -392,6 +418,14 @@
     assertStorageUnchanged(current);
     localStorage.setItem(backupKey(), text);
     return backupKey();
+  }
+
+  function stageProtectedImport(text, snapshot) {
+    if (!loadError || !snapshot?.transaction?.active) throw Error("缺少受保护的存档导入事务");
+    assertStorageUnchanged(snapshot.text);
+    // The temporary loop must remain unable to save through pagehide.
+    // Normal startup will validate the complete envelope and own the new slot.
+    persistText(text, snapshot);
   }
 
   function readRaw() {
@@ -531,5 +565,5 @@
     return parsed?.data ?? parsed;
   }
 
-  WIS.Core.Save = Object.freeze({ status:()=>({...saveStatus}), subscribeStatus, markPending, confirmExternal, noteFailure, diagnose, diagnostics:()=>diagnostics.map(d=>({...d})), prepare, prepareWork, readWork, validateRecovery, migrateRecovery, backup, backupKey, storageSnapshot, finishStorageTransaction, restoreStorage, persistLive, sessionPolicy, confirmSessionLoad, getLoadError: () => loadError, acceptLoaded, read, readRaw, write, writePrepared, remove, envelope, unwrap, bindOfflineRecovery });
+  WIS.Core.Save = Object.freeze({ status:()=>({...saveStatus}), subscribeStatus, markPending, confirmExternal, noteFailure, diagnose, diagnostics:()=>diagnostics.map(d=>({...d})), prepare, prepareWork, readWork, validateRecovery, migrateRecovery, backup, backupKey, storageSnapshot, finishStorageTransaction, restoreStorage, persistLive, sessionPolicy, confirmSessionLoad, stageProtectedImport, getLoadError: () => loadError, acceptLoaded, read, readRaw, write, writePrepared, remove, envelope, unwrap, bindOfflineRecovery });
 }(window.WIS));

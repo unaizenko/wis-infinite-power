@@ -97,12 +97,37 @@
     }
     const count=n*item.count;return item.term+(count===1n?'':'*'+count);
   }
+  function decimalSpelling(text) {
+    if (text[0] === '+' && /[.\d]/.test(text[1] || '')) text = text.slice(1);
+    if (text[0] === '.') return '0' + text;
+    if (text.startsWith('-.')) return '-0' + text.slice(1);
+    return text;
+  }
+  // The vendor can read long, finite decimal literals as zero or Infinity.
+  // Resolve that case with the same decimal-point shift as ledger projection.
+  function parseScalar(value) {
+    const parsed = WIS.Core.BigNum.parseFinite(value);
+    if (typeof value !== 'string' || (parsed && parsed.sign !== 0)) return parsed;
+    const text = value.trim();
+    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) return parsed;
+    if (parsed && !/[1-9]/.test(text.split(/e/i,1)[0])) return parsed;
+    return project(text);
+  }
+  const pageProjections=new WeakMap();
   function uncached_project(raw) {
     const countedTerm = counted(raw);
     if (countedTerm.count !== 1n) return project(countedTerm.term).mul(project(String(countedTerm.count)));
     const children=page(countedTerm.term);
-    if(children)return value(children);
-    const text=String(raw).trim().replace(/^\+/, "");
+    if(children){
+      let coords=pageProjections.get(children);
+      if(!coords){
+        const folded=value(children);
+        coords=[folded.sign,folded.layer,folded.mag];
+        pageProjections.set(children,coords);
+      }
+      return Decimal.fromComponents_noNormalize(...coords);
+    }
+    const text=decimalSpelling(String(raw).trim().replace(/^\+/, ""));
     const m=/^(-?)(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text);
     let safe=text;
     if(m) {
@@ -143,6 +168,51 @@
     const cache = injectedCache;
     return cache ? cache.get('normalize', values, prepared => uncached_normalize(prepared)) : uncached_normalize(values);
   }
+  const coefficientLength = word => word.c===word._originalC ? word._coefficientLength : word.c.toString().length;
+  function mergeDecimalWords(words) {
+    words.sort((a,b) => a.e<b.e?-1:a.e>b.e?1:0);
+    const merged = [];
+    for (const word of words) {
+      const last = merged[merged.length-1];
+      const gap = last ? word.e-last.e : 0n;
+      if (last && gap <= BigInt(MAX_DIGITS) &&
+          BigInt(coefficientLength(word)) + gap <= BigInt(MAX_DIGITS * 2)) {
+        last.c += word.c * (injectedCache?.pow10(gap) ?? 10n ** gap);
+        if (!last.c) merged.pop();
+      } else if (last && gap < BigInt(coefficientLength(last) - (last.c<0n?1:0))) {
+        // The coefficients overlap but cannot fit in one local word. Cancel
+        // their common digits exactly, without allocating across exponent gaps.
+        return mergeDecimalWords(decimalBlocks(words));
+      } else merged.push({...word});
+    }
+    return merged;
+  }
+  function decimalBlocks(words) {
+    const width=BigInt(MAX_DIGITS*2), radix=10n**width, blocks=new Map();
+    for (const {c,e} of words) {
+      const offset=(e%width+width)%width;
+      let index=(e-offset)/width, digits=c*10n**offset;
+      while (digits) {
+        blocks.set(index,(blocks.get(index)||0n)+digits%radix);
+        digits/=radix; index++;
+      }
+    }
+    const indices=[...blocks.keys()].sort((a,b)=>a<b?-1:a>b?1:0), result=[];
+    for (let i=0;i<indices.length;i++) {
+      const index=indices[i], digits=blocks.get(index), carry=digits/radix;
+      const remainder=digits%radix;
+      if (remainder) {
+        const text=String(remainder), coefficient=text.replace(/0+$/, '');
+        result.push({c:BigInt(coefficient),e:index*width+BigInt(text.length-coefficient.length)});
+      }
+      if (carry) {
+        const next=index+1n;
+        if (!blocks.has(next)) indices.splice(i+1,0,next);
+        blocks.set(next,(blocks.get(next)||0n)+carry);
+      }
+    }
+    return result;
+  }
   function uncached_normalize(values, limit = MAX_TERMS) {
     const words = [], opaque = new Map();
     for (const raw of values) {
@@ -173,16 +243,7 @@
         }
       }
     }
-    words.sort((a,b) => a.e<b.e?-1:a.e>b.e?1:0);
-    const merged = [];
-    for (const word of words) {
-      const last = merged[merged.length-1];
-      if (last && word.e-last.e <= BigInt(MAX_DIGITS) &&
-          BigInt(word.c.toString().length) + word.e-last.e <= BigInt(MAX_DIGITS * 2)) {
-        last.c += word.c * (injectedCache?.pow10(word.e-last.e) ?? 10n ** BigInt(word.e-last.e));
-        if (last.c === 0n) merged.pop();
-      } else merged.push({ ...word });
-    }
+    const merged = mergeDecimalWords(words);
     const result = [...merged.filter(w=>w.c!==0n).map(wordText), ...Array.from(opaque, ([term, count]) => {
       if (count === 0n) return null;
       const magnitude = count < 0n ? -count : count;
@@ -266,7 +327,8 @@
   }
   function exactWord(text) {
     if(wordCache.has(text))return wordCache.get(text);
-    const m=/^(-?)(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(String(text));
+    const spelling=decimalSpelling(String(text));
+    const m=/^(-?)(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(spelling);
     if(!m)return null;
     if(m[2].length+(m[3]||'').length>8192||(m[4]||'').length>4096)
       throw new LedgerError('账本词项文本超过局部安全容量，输入保留');
@@ -516,8 +578,8 @@
     if(word && word.c!==0n && word.e<0) throw new LedgerError("宝物数量不能包含小数");
     return parsed;
   }
-  WIS.Core.SignedLedger=Object.freeze({...bounded(MAX_TERMS),setCache,LedgerError,Credit,bounded,scale,integer,safeNormalize,negate,
-    strict:Object.freeze({normalize,sign,add,subtract,compare}),exactSign,expand,MAX_TERMS,
+  WIS.Core.SignedLedger=Object.freeze({...bounded(MAX_TERMS),setCache,parseScalar,LedgerError,Credit,bounded,scale,integer,safeNormalize,negate,
+    strict:Object.freeze({normalize,sign,add,subtract,compare}),exactSign,expand,archiveChildren:page,MAX_TERMS,
     retryPrecision:()=>{retryGuardDigits=Math.min(65536,retryGuardDigits*2);}});
 }(window.WIS));
 

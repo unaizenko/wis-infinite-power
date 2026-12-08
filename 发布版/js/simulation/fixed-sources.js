@@ -8,9 +8,12 @@
   // Progress uses cultivation source descriptors, never the final scale rate.
   const progressDependencies=Object.freeze(["immortal"]);
   function finite(value, label) {
-    const n = B.BN(value);
-    if (!B.isFiniteBN(value) || !n.isFinite() || n.lt(0)) { const error=Error(`固定来源 ${label} 不是有限非负数；本段未提交`); error.code="formula-representation"; throw error; }
+    const n = B.parseFinite(value);
+    if (!n || n.lt(0)) { const error=Error(`固定来源 ${label} 不是有限非负数；本段未提交`); error.code="formula-representation"; throw error; }
     return n;
+  }
+  function finiteOrZero(value, key) {
+    return value === undefined ? B.ZERO : finite(value, key);
   }
   // Shared final X/Y source query: no treasure enumeration, income or clocks.
   function xiuzhenRates(snapshot, factor = WIS.Simulation.Compensation.factor()) {
@@ -101,11 +104,12 @@
   // Decimal until consumption is computed; no positive-underflow -> full-span.
   function calculateExact(balances,rates,seconds,processes,caps,rateQuantities){
     const A=WIS.Core.Amount;finite(seconds,'seconds');const duration=A.from(seconds),quantities={},debitQuantities={},activeQuantities=[];
-    const read=k=>balances.core&&balances.cultivation?WIS.Simulation.ResourceGroups.readExact(balances,k):A.from(balances[k]||0);
+    const read=k=>balances.core&&balances.cultivation?WIS.Simulation.ResourceGroups.readExact(balances,k):A.from(balances[k] === undefined ? 0 : balances[k]);
     const minimum=(a,b)=>A.compare(a,b)<=0?a:b,available=(a,b)=>A.compare(a,b)<=0?A.from(0):A.subtract(a,b);
     for(const key of keys()){
-      const rate=A.from(rateQuantities?.[key]??finite(rates[key]||0,key));
-      if(rateQuantities?.[key]!==undefined&&!B.eq(A.project(rate),finite(rates[key]||0,key)))throw Object.assign(Error('Full and projected source rate disagree: '+key),{code:'formula-representation'});
+      const projectedRate = finiteOrZero(rates[key], key), fullRate = rateQuantities?.[key];
+      const rate = A.from(fullRate === undefined ? projectedRate : fullRate);
+      if(fullRate!==undefined&&!B.eq(A.project(rate),projectedRate))throw Object.assign(Error('Full and projected source rate disagree: '+key),{code:'formula-representation'});
       quantities[key]=A.multiply(rate,duration);debitQuantities[key]=A.from(0);
     }
     for(const process of processes){let active=duration;
@@ -121,20 +125,20 @@
   function calculate(balances, rates, seconds, processes = [], caps = {}, rateQuantities=null) {
     if(WIS.Core.Amount?.enabled())return calculateExact(balances,rates,seconds,processes,caps,rateQuantities);
     finite(seconds,"seconds");
-    const gains = Object.fromEntries(keys().map(k => [k, finite(B.mul(rates[k] || 0,seconds),k)]));
+    const gains = Object.fromEntries(keys().map(k => [k, finite(B.mul(finiteOrZero(rates[k],k),seconds),k)]));
     const debits = Object.fromEntries(keys().map(k => [k,B.ZERO]));
     const active = [];
     for (const process of processes) {
       let duration = B.BN(seconds);
       for (const [key, rate] of Object.entries(process.consume || {})) {
         finite(rate,key);
-        if (B.gt(rate,0)) duration = B.min(duration,B.div(B.max(0,B.sub(balances[key] || 0,debits[key])),rate));
+        if (B.gt(rate,0)) duration = B.min(duration,B.div(B.max(0,B.sub(finiteOrZero(balances[key],key),debits[key])),rate));
       }
       active.push(duration);
       for (const [key,rate] of Object.entries(process.consume || {})) debits[key]=B.add(debits[key],B.mul(rate,duration));
       for (const [key,rate] of Object.entries(process.produce || {})) gains[key]=finite(B.add(gains[key],B.mul(finite(rate,key),duration)),key);
     }
-    for (const [key,cap] of Object.entries(caps)) gains[key]=B.min(gains[key],B.max(0,B.sub(finite(cap,key),B.sub(balances[key] || 0,debits[key]))));
+    for (const [key,cap] of Object.entries(caps)) gains[key]=B.min(gains[key],B.max(0,B.sub(finite(cap,key),B.sub(finiteOrZero(balances[key],key),debits[key]))));
     return {gains,debits,active};
   }
   function continuousWork(state, seconds, options={}) {

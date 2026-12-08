@@ -146,12 +146,26 @@
   }
   return out;
  }
- function rows(values){const result=[];for(const raw of L.expand(values)){const text=String(raw),m=/^(.*?)(?:\*([1-9]\d*))?$/.exec(text);if(m[2]?.length>2048)fail('Quantity product repetition capacity','amount-unresolved');const count=BigInt(m[2]||1);let parsed;
+ function largeSumInput(values){
+  return values.length>4096||values.some(word=>typeof word==='string'&&/^-?@sum:/.test(word));
+ }
+ function rows(values){
+  const result=[];let chunks=null,total=0;
+  for(const raw of L.expand(values)){const text=String(raw),m=/^(.*?)(?:\*([1-9]\d*))?$/.exec(text);if(m[2]?.length>2048)fail('Quantity product repetition capacity','amount-unresolved');const count=BigInt(m[2]||1);let parsed;
    if(isProduct(text))parsed=[token(text)];
    else if(/^-?@ratio:/.test(text))parsed=ratioRows(text);
    else {parsed=splitDecimalRows(m[1],count);if(!parsed){const value=atom(m[1]);parsed=[count===1n?value:canonical({...value,n:value.n*count})];}}
-   result.push(...parsed);if(result.length>4096)fail('Quantity product term capacity','amount-unresolved');
-  }return result;
+   total+=parsed.length;
+   if(total>65536)fail('quantity leaves exceed capacity','amount-unresolved');
+   result.push(...parsed);
+   if(result.length>4096){
+    // Consolidate the completed block exactly, including signed cancellation.
+    // Multiplication and proof output retain their own independent limits.
+    if(!chunks)chunks=[];
+    chunks.push(...collect(result.splice(0,4096)));
+   }
+  }
+  return chunks?collect(chunks.concat(collect(result))):result;
  }
  const factorKey=row=>{const f=row.f;if(factorKeys.has(f))return factorKeys.get(f);const key=JSON.stringify([...f].map(([k,v])=>[k,String(v)]));if(CanonicalFactors.has(f))factorKeys.set(f,key);return key;};
  const rowKey=r=>{if(rowKeys.has(r))return rowKeys.get(r);const key='['+JSON.stringify(String(r.e))+','+factorKey(r)+']';if(CanonicalRow.has(r))rowKeys.set(r,key);return key;};
@@ -546,9 +560,9 @@
   while(hi-lo>1n){const mid=(lo+hi)/2n;if(mid**16n<=target)lo=mid;else hi=mid;}
   return Object.freeze({lo,hi:lo**16n===target?lo:lo+1n});
  }));
- function roughTowerLog(value,tight=false){
+ function roughTowerLog(value,tight=false,scaleExponent){
   const m=/^(\d+)(?:\.(\d*))?$/.exec(String(Math.abs(value.mag)));if(!m)return null;
-  const denominator=10n**BigInt((m[2]||'').length),n=BigInt(m[1]+(m[2]||'')),k=n/denominator,remaining=n-k*denominator,factor=10n**k;
+  const denominator=10n**BigInt((m[2]||'').length),n=BigInt(m[1]+(m[2]||'')),k=n/denominator,remaining=n-k*denominator,factor=10n**(scaleExponent??k);
   let lo,hi;if(!remaining)lo=hi=factor;else{const bin=Number(remaining*16n/denominator),lower=roughTowerGrid[bin],upper=roughTowerGrid[bin+1];lo=factor*lower.lo/roughTowerScale;hi=(factor*upper.hi+roughTowerScale-1n)/roughTowerScale;}
   if(tight&&remaining){
    // Convexity puts 10^r below the chord 1+9r and above both endpoint
@@ -765,7 +779,56 @@
   }
   return polarity;
  }
- function sign(values){const r=prepare(values);if(!r.length)return 0;const signs=rowSigns.get(r);if(signs===1)return 1;if(signs===2)return -1;
+ // Enclose log10(abs(row)) as sparse decimal words. A layer-two atom with
+ // coordinate ±(k+r) contributes ±10^r * 10^k. Keep k in the exponent field
+ // so even opposite, individually unbounded factors can cancel or be ordered.
+ function sparseRowLog(row){
+  const numerator=abs(row.n),digits=BigInt(String(numerator).length-String(row.d).length);
+  let low=row.e,high=row.e;
+  if(numerator!==row.d){low+=digits-1n;high+=digits+1n;}
+  const lo=[],hi=[];
+  for(const [word,count] of row.f){
+   let bounds=boundedAtomLog(word,true),exponent=0n;
+   if(!bounds){
+    const v=B.BN(word);
+    if(v.sign!==1||v.layer!==2)return null;
+    bounds=roughTowerLog(v,true,6n);
+    if(!bounds)return null;
+    exponent=BigInt(Math.floor(Math.abs(v.mag)))-6n;
+   }
+   lo.push(String(count*(count>0n?bounds.lo:bounds.hi))+'e'+exponent);
+   hi.push(String(count*(count>0n?bounds.hi:bounds.lo))+'e'+exponent);
+  }
+  lo.push(String(low));hi.push(String(high));return {lo,hi};
+ }
+ function sparseSeparatedSign(rows){
+  if(!W.Core.Amount?.enabled()||rows.length>16)return null;
+  const bounds=rows.map(sparseRowLog);
+  if(bounds.some(b=>!b))return null;
+  for(let i=0;i<rows.length;i++){
+   const rivals=rows.map((row,j)=>(row.n>0n)!==(rows[i].n>0n)?j:-1).filter(j=>j!==-1);
+   // Multiplying each opposing row by their count bounds their whole sum.
+   // Round log10(count) upward, retaining the exact zero for a single rival.
+   const margin=String(rivals.length-1).length;
+   const correction=rivals.length===1?'0':String(-margin);
+   const exceeds=rivals.every(j=>L.exactSign([...bounds[i].lo,...L.negate(bounds[j].hi),correction])===1);
+   if(exceeds)return rows[i].n>0n?1:-1;
+  }
+  if(rows.length===2&&L.exactSign([...bounds[0].lo,...L.negate(bounds[1].hi)])===0&&
+     L.exactSign([...bounds[0].hi,...L.negate(bounds[1].lo)])===0)return 0;
+  return null;
+ }
+ function sign(values){
+  let r;
+  try{r=prepare(values);}catch(error){
+   // A plain signed decimal archive already supports an exact sparse comparison.
+   if(error.message!=='Quantity product term capacity'||
+      !largeSumInput(values))throw error;
+   const proven=L.exactSign(values);
+   if(proven===null)throw error;
+   return proven;
+  }
+  if(!r.length)return 0;const signs=rowSigns.get(r);if(signs===1)return 1;if(signs===2)return -1;
   const bounds=r.map(roughRowLog);if(bounds.every(Boolean)){
    const positive=bounds.filter((_,i)=>r[i].n>0n),negative=bounds.filter((_,i)=>r[i].n<0n),maximum=(values,key)=>values.reduce((v,b)=>v===null||b[key]>v?b[key]:v,null);
    if(maximum(positive,'lo')>maximum(negative,'hi')+BigInt(String(negative.length).length))return 1;
@@ -776,7 +839,7 @@
    if(e.capacity===true){
     const reduced=withoutCommonFactors(r)||r;
     const separated=remoteSeparatedSign(reduced,true);if(separated!==null)return separated;
-    const tower=towerSeparatedSign(reduced)??productDominatesSum(reduced);if(tower!==null)return tower;
+    const tower=towerSeparatedSign(reduced)??productDominatesSum(reduced)??sparseSeparatedSign(reduced);if(tower!==null)return tower;
    }
    if(e.code!=='rank-cost-unresolved')throw e;
   }fail('Product comparison unresolved','amount-unresolved');
@@ -957,8 +1020,61 @@
  // arithmetic boundary. The existing32-place directed certificate is unchanged.
  const oversizedCoefficient=row=>String(abs(row.n)).length>tailPolicy.coefficientDigits||String(row.d).length>tailPolicy.coefficientDigits;
  const needsCompaction=values=>{const rows=prepare(values);return rows.length>tailPolicy.capacity||rows.some(oversizedCoefficient);};
+ function boundFundingArchive(values){
+  // Each absolute decimal is strictly below 10^(digits(coefficient)+exponent).
+  // Keep the largest words exactly and enclose both omitted signs independently.
+  // Only the funding owner decides whether the resulting interval fits.
+  const decimals=[],other=[];
+  for(const word of L.expand(values)){
+   if(decimals.length+other.length>=65536)return null;
+   const match=/^(-?)([1-9]\d*)e(-?\d+)$/.exec(word);
+   if(!match||match[2].length>4096||match[3].length>32){
+    if(other.length>=8)return null;
+    other.push(word);continue;
+   }
+   decimals.push({word,negative:!!match[1],order:BigInt(match[3])+BigInt(match[2].length)});
+  }
+  if(decimals.length<64)return null;
+  decimals.sort((a,b)=>a.order>b.order?-1:a.order<b.order?1:0);
+  const retained=decimals.slice(0,tailPolicy.retainedFullRows).map(row=>row.word);
+  const omitted=[{count:0,order:0n},{count:0,order:0n}];
+  for(let i=retained.length;i<decimals.length;i++){
+   const row=decimals[i],bound=omitted[Number(row.negative)];
+   if(!bound.count)bound.order=row.order;
+   bound.count++;
+  }
+  const boundWord=bound=>bound.count+'e'+bound.order;
+  if(omitted[1].count)retained.push('-'+boundWord(omitted[1]));
+  const words=Object.freeze(other.concat(retained));
+  return {words,resultTerms:words.length,errorWords:omitted.filter(bound=>bound.count).map(boundWord)};
+ }
+ function compactArchive(values){
+  // Each block certifies a lower balance and its maximum shortfall. Adding
+  // those bounds also covers cancellation between blocks of opposite signs.
+  const partial=[],errors=[],block=[];
+  let sourceTerms=0;
+  function flush(){
+   const part=compact(block,{force:true});
+   partial.push(...part.words);errors.push(...part.errorWords);block.length=0;
+  }
+  for(const word of L.expand(values)){
+   if(++sourceTerms>65536)fail('quantity leaves exceed capacity','amount-unresolved');
+   block.push(word);
+   if(block.length===256)flush();
+  }
+  if(block.length)flush();
+  const result=compact(partial,{force:true});
+  return Object.freeze({...result,sourceTerms,compacted:true,
+   errorWords:Object.freeze([...errors,...result.errorWords])});
+ }
  function compact(values,{force=false,collapse=false,continuous=false}={}){
-  const input=prepare(values),original=preparedWords.get(input);
+  let input;
+  try{input=prepare(values);}catch(error){
+   if(error.message!=='Quantity product term capacity'||!W.Core.Amount?.enabled()||collapse||continuous||
+      !largeSumInput(values))throw error;
+   return compactArchive(values);
+  }
+  const original=preparedWords.get(input);
   if(!W.Core.Amount?.enabled()||!force&&input.length<=tailPolicy.capacity&&!input.some(oversizedCoefficient))return Object.freeze({words:original,errorWords:Object.freeze([]),sourceTerms:input.length,resultTerms:input.length,compacted:false,policyId:tailPolicy.id});
   return C.task('tail-cap|'+tailPolicy.id+'|'+collapse+'|'+continuous+'|'+proofIdentity(input),function*(){
    // Final-form fallback: one directed signed coefficient prevents the exact
@@ -1120,5 +1236,5 @@
  const economyPolicy=Object.freeze({version:1,priceDigits:18,incomeDigits:32,relativeErrorTarget:'1e-9'});
  const continuousPolicy=Object.freeze({id:'final-continuous-32-v1',version:1,coefficientDigits:96,terms:8,relativeErrorLimit:'1e-9'});
  const needsContinuousCompaction=values=>{const rows=prepare(values);return rows.length>continuousPolicy.terms||rows.some(row=>String(abs(row.n)).length>continuousPolicy.coefficientDigits||String(row.d).length>continuousPolicy.coefficientDigits);};
- W.Core.AmountProducts=Object.freeze({samePreparedSum,positivePreparedView,ownFundingWords,isOwnedFundingWords:words=>ownedFundingWords.has(words),economyPolicy,finiteEconomic,continuousPolicy,needsContinuousCompaction,splitInteger,compact,tailPolicy,needsCompaction,termCount:values=>prepare(values).length,wordKinds,compareRanges,numericIdentity,preparedView:values=>{const rows=preparedInput(values);return rows?preparedWords.get(rows):null;},extended:values=>{const rows=preparedInput(values);return rows?extendedRows.get(rows):null;},wordView:values=>preparedWords.get(prepare(values)),copyPrepared,sumView,isPrepared:values=>preparedInput(values)!==null,separatedPositiveProduct,mathWorkMemo,workMemo,inputKey,releaseWorkMemo,numericLog,coordinatePower10,isProduct,hasProduct,validate:raw=>{token(raw);return String(raw);},normalize,prepareNormalization,multiply,divide,sign,value,logarithm});
+ W.Core.AmountProducts=Object.freeze({samePreparedSum,positivePreparedView,ownFundingWords,isOwnedFundingWords:words=>ownedFundingWords.has(words),economyPolicy,finiteEconomic,continuousPolicy,needsContinuousCompaction,splitInteger,compact,boundFundingArchive,tailPolicy,needsCompaction,termCount:values=>prepare(values).length,wordKinds,compareRanges,numericIdentity,preparedView:values=>{const rows=preparedInput(values);return rows?preparedWords.get(rows):null;},extended:values=>{const rows=preparedInput(values);return rows?extendedRows.get(rows):null;},wordView:values=>preparedWords.get(prepare(values)),copyPrepared,sumView,isPrepared:values=>preparedInput(values)!==null,separatedPositiveProduct,mathWorkMemo,workMemo,inputKey,releaseWorkMemo,numericLog,coordinatePower10,isProduct,hasProduct,validate:raw=>{token(raw);return String(raw);},normalize,prepareNormalization,multiply,divide,sign,value,logarithm});
 }(window.WIS));

@@ -34,7 +34,16 @@
  function* logSteps(value,c){
   if(L.hasProduct?.(A.wordView(value))||L.hasRatio?.(A.wordView(value)))return yield ()=>L.productLogarithm(A.wordView(value),c);
 
-  const rawWords=[...L.expand(A.wordView(value))],bounds=rawWords.map(roughWordLog);let anchor=0;
+  const rawWords=[...L.expand(A.wordView(value))];
+  const memo=W.Core.AmountProducts.workMemo('rough-word-log');
+  const bounds=rawWords.map(raw=>{
+    const cached=memo.get(raw);
+    if(cached!==undefined)return cached;
+    const bound=roughWordLog(raw);
+    memo.set(raw,bound);
+    return bound;
+  });
+  let anchor=0;
   for(let i=1;i<bounds.length;i++)if(bounds[i]&&(!bounds[anchor]||bounds[i].lo>bounds[anchor].lo))anchor=i;
   const anchorRow=rawWords.length?yield ()=>wordLog(rawWords[anchor],c):null,rows=[];
   for(let i=0;i<rawWords.length;i++){

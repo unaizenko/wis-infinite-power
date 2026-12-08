@@ -62,7 +62,7 @@
       const progress = "进度：" + format(info.progress,4) + " / " + format(info.demand,4);
       const requirement = key === "skyCrystalImprint" ? "尚未取得中武时代成就" : key === "moheImprint" ? "尚未取得风云成就" : key === "willImprint" ? "尚未取得魂成就" : key === "lawImprint" ? "尚未取得源能法则成就" : "尚未取得四极成就";
       const paused = info.pausedReason === "当前未选择武道" || info.pausedReason === requirement;
-      const rule = key === "willImprint" ? "每获得或失去 1 心，积累 1 进度" : key === "lawImprint" ? "转换、自动产出与实际资源奖励均可积累；预览不计入" : "实际正向入账累计；预览、扣款与读取存档不计入";
+      const rule = key === "willImprint" ? `每获得或失去 1 心，积累 ${format(info.heartProgress,4)} 进度` : key === "lawImprint" ? "转换、自动产出与实际资源奖励均可积累；预览不计入" : "实际正向入账累计；预览、扣款与读取存档不计入";
       return {summary:paused ? info.pausedReason : progress, details:paused ? [source,progress] : [source,rule],
         lines:[source,progress,paused ? info.pausedReason : rule]};
     }

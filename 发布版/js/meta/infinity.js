@@ -83,7 +83,8 @@
   function cultivationActionStatus(s,target=null){
     const current=s.cultivation?.active;
     if(!['immortal','martial'].includes(current))return 'unselected';
-    if(s.activeChallenge||get(s)?.ringChallengeActive||(target && get(s)?.daluoPath && target!==get(s).daluoPath))return 'challenge';
+    const infinity=get(s);
+    if(s.activeChallenge||infinity?.ringChallengeActive||(infinity?.daluoPath && target!==infinity.daluoPath))return 'challenge';
     if(target!==null&&!['immortal','martial'].includes(target))return 'invalid-target';
     if(target!==null && WIS.Core.Registries.isCultivationActive(s,target))return 'same-system';
     return has(s,target===null?'C7-1':'C7-2')?'ready':'locked';
@@ -107,6 +108,7 @@
         copy.core.preferences.immortalAbilityAutomationEnabled=false;
         copy.core.preferences.immortalRealmAutomationEnabled=false;
       }
+      if(id==='martial')for(const key of WIS.Cultivation.Martial.resourceKeys)next.automation[key]=false;
       copy.cultivation.systems[id]=next;
     }
     copy.cultivation.active=target??current;

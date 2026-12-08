@@ -29,7 +29,8 @@
       if (!e) throw Error(`修真资源不存在：${shortName}`);
       return e;
     };
-    const definition={ id: `cultivation.immortal.${shortName}`, owner: "immortal", shortName, kind: "cultivation",
+    const sharedCoefficient = WIS.Meta.UniverseCoefficients.shared(shortName);
+    const definition={ exactFees: sharedCoefficient, id: `cultivation.immortal.${shortName}`, owner: "immortal", shortName, kind: "cultivation",
       // These resources have never been fields in the public Resources snapshot.
       // Preserve that shape; their logical identity does not relocate save data.
       snapshot: false,
@@ -57,7 +58,7 @@
       specialSpend: (s, cost) => WIS.Cultivation.Xiuzhen.spendResource(s, shortName, cost)
     };
     registry.register(definition);
-    if(WIS.Meta.UniverseCoefficients.shared(shortName))registry.register({...definition,id:"meta.universe."+shortName,owner:"universe",kind:"meta"});
+    if(sharedCoefficient)registry.register({...definition,id:"meta.universe."+shortName,owner:"universe",kind:"meta"});
   }
   WIS.Meta.HighMultiverse.registerResource();
 }(window.WIS));

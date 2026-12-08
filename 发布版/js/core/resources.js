@@ -41,6 +41,10 @@
   }
   function exactParts(key,value){const A=WIS.Core.Amount,parts=(['joules','power','mana','immortalPower'].includes(key)?A.boundedFieldParts:A.fieldParts)(value,key,key+'GainResidualTail');return {[key]:parts[key],[key+'GainResidual']:ZERO,[key+'GainResidualTail']:parts[key+'GainResidualTail']};}
   function readExact(id,explicit){return exactDefinitionValue(resolve(id),state(explicit),id);}
+  function requiredAmount(value) {
+    if(value===undefined)throw Object.assign(Error('缺少资源金额'),{code:'amount-invalid'});
+    return WIS.Core.Amount.from(value);
+  }
   function requireExactModel(){if(!exactEnabled())throw Object.assign(Error('精确余额模型未启用'),{code:'amount-model-disabled'});}
   // Internal synchronous scope: its caller owns the full candidate rollback.
   // It is used only for continuous credits, never purchase attempts/actions.
@@ -51,9 +55,9 @@
   }
   function mutateExact(s,definition,work){return WIS.Core.CertifiedRankMath.withWork(()=>mutateExactInWork(s,definition,work));}
   function mutateExactInWork(s,definition,work){WIS.Core.Runtime.assertMutable();if(privateCandidate&&s===WIS.Core.Runtime.state&&WIS.Core.Runtime.getState()===privateCandidate)s=privateCandidate;if(s===privateCandidate){const result=work(s);exactDefinitionValue(definition,s,definition.id);WIS.Core.Effects?.invalidate?.();return result;}const draft=WIS.Core.State.createDraft(s),result=work(draft.state);exactDefinitionValue(definition,draft.state,definition.id);const next=draft.finish();for(const key of ['core','powerSystem','cultivation','meta'])if(next[key]!==s[key])s[key]=next[key];WIS.Core.Effects?.invalidate?.();return result;}
-  function creditExact(id,value,explicit){requireExactModel();const s=state(explicit),d=requireResource(resolve(id),id),A=WIS.Core.Amount,a=A.from(value);if(A.compare(a,0)===0)return exactDefinitionValue(d,s,id);return mutateExact(s,d,candidate=>{d.add(candidate,A.project(a),A.words(a));return exactDefinitionValue(d,candidate,id);});}
-  function replaceExact(id,value,explicit){requireExactModel();const s=state(explicit),d=requireResource(resolve(id),id);if(typeof d.setExact!=='function')throw Object.assign(Error('资源缺少精确写入适配：'+id),{code:'amount-adapter-required'});const a=WIS.Core.Amount.from(value);return mutateExact(s,d,candidate=>{d.setExact(candidate,a);return exactDefinitionValue(d,candidate,id);});}
-  function debitExact(id,value,explicit){requireExactModel();const A=WIS.Core.Amount,a=A.from(value);return pay(resolve(id),A.project(a),state(explicit),A.words(a));}
+  function creditExact(id,value,explicit){requireExactModel();const s=state(explicit),d=requireResource(resolve(id),id),A=WIS.Core.Amount,a=requiredAmount(value);if(A.compare(a,0)===0)return exactDefinitionValue(d,s,id);return mutateExact(s,d,candidate=>{d.add(candidate,A.project(a),A.words(a));return exactDefinitionValue(d,candidate,id);});}
+  function replaceExact(id,value,explicit){requireExactModel();const s=state(explicit),d=requireResource(resolve(id),id);if(typeof d.setExact!=='function')throw Object.assign(Error('资源缺少精确写入适配：'+id),{code:'amount-adapter-required'});const a=requiredAmount(value);return mutateExact(s,d,candidate=>{d.setExact(candidate,a);return exactDefinitionValue(d,candidate,id);});}
+  function debitExact(id,value,explicit){requireExactModel();const A=WIS.Core.Amount,a=requiredAmount(value);return pay(resolve(id),A.project(a),state(explicit),A.words(a)) === true;}
   // Legacy migration validation must retain the historical merged reader.
   function legacyBalance(container,key){return ledger().normalize([container[key]??ZERO,container[`${key}GainResidual`]??ZERO,...(container[`${key}GainResidualTail`]||[])]);}
   function storedQuantity(container,key){return WIS.Core.Amount.field(container,key,key+'GainResidualTail',key+'GainResidual');}
@@ -170,7 +174,7 @@
     }
     const container=adapter.box(owner),key=adapter.key,current=numericInputCurrent(container,[key,key+'GainResidual',key+'GainResidualTail']),valueCurrent=quantityInputCurrent(value);
     return privateOperation(owner,perform,()=>{
-      const A=WIS.Core.Amount,a=A.from(value);if(A.compare(a,0)===0)return {zero:true,value:exactDefinitionValue(definition,owner,id)};
+      const A=WIS.Core.Amount,a=requiredAmount(value);if(A.compare(a,0)===0)return {zero:true,value:exactDefinitionValue(definition,owner,id)};
       const parts=prepareTerms(container,key,A.words(a)),next=A.field(parts,key,key+'GainResidualTail',key+'GainResidual');return {parts,value:next};
     },result=>{WIS.Core.Runtime.assertMutable();if(!result.zero){Object.assign(container,result.parts);WIS.Core.Effects?.invalidate?.();}return result.value;},()=>adapter.box(owner)===container&&current()&&valueCurrent());
   }
@@ -179,19 +183,26 @@
   function write(definition, value, s, id, rebase = false) {
     WIS.Core.Runtime.assertMutable();
     definition=requireResource(definition,id);
-    if(exactEnabled()){if(typeof definition.setExact!=='function')throw Object.assign(Error('资源缺少精确写入适配：'+id),{code:'amount-adapter-required'});return mutateExact(s,definition,candidate=>{const quantity=WIS.Core.Amount.from(value);definition.setExact(candidate,quantity);return WIS.Core.Amount.project(exactDefinitionValue(definition,candidate,definition.id));});}
+    if(exactEnabled()){if(typeof definition.setExact!=='function')throw Object.assign(Error('资源缺少精确写入适配：'+id),{code:'amount-adapter-required'});return mutateExact(s,definition,candidate=>{const quantity=requiredAmount(value);definition.setExact(candidate,quantity);return WIS.Core.Amount.project(exactDefinitionValue(definition,candidate,definition.id));});}
     return definition.set(s,value,rebase);
   }
-  function set(id, value, explicit) { return write(resolve(id), exactEnabled()?WIS.Core.Amount.from(value):sanitize(value), state(explicit), id); }
+  function set(id, value, explicit) { return write(resolve(id), exactEnabled()?value:sanitize(value), state(explicit), id); }
   function increase(definition, delta, s, id) {
     WIS.Core.Runtime.assertMutable();
     definition=requireResource(definition,id);
-    if(exactEnabled()){const parsed=WIS.Core.BigNum.parseFinite(delta);if(!parsed)throw Object.assign(Error('新增资源输入非法'),{code:'amount-invalid'});if(parsed.eq(0))return definition.get(s);return mutateExact(s,definition,candidate=>definition.add(candidate,delta));}
-    return definition.add(s,delta);
+    if(!exactEnabled())return definition.add(s,delta);
+    const parsed=WIS.Core.SignedLedger.parseScalar(delta);
+    if(!parsed)throw Object.assign(Error('新增资源输入非法'),{code:'amount-invalid'});
+    if(parsed.eq(0))return definition.get(s);
+    // The projection alone cannot represent every digit of a string input.
+    return mutateExact(s,definition,candidate=>{
+      if(typeof delta==='string')return definition.add(candidate,parsed,[delta]);
+      return definition.add(candidate,delta);
+    });
   }
   function add(id, delta, explicit) { return increase(resolve(id), delta, state(explicit), id); }
   function validCost(raw) {
-    const cost = WIS.Core.BigNum.parseFinite(raw);
+    const cost = exactEnabled() ? WIS.Core.SignedLedger.parseScalar(raw) : WIS.Core.BigNum.parseFinite(raw);
     return cost && !cost.lt(0) ? cost : null;
   }
   // -1: unavailable, 0: ordinary payment, 1: special adapter payment.
@@ -217,7 +228,7 @@
   const eligibility = (definition, cost, s, terms=null) => paymentMode(definition, cost, s, terms) >= 0;
   function pay(definition, cost, s, terms = null) {
     const mode = paymentMode(definition, cost, s, terms);
-    if (mode < 0) return false;
+    if (mode < 0) return;
     WIS.Core.Runtime.assertMutable();
     if(exactEnabled()?WIS.Core.Amount.compare(terms?WIS.Core.Amount.fromParts(0,terms):WIS.Core.Amount.from(cost),0)===0:cost.eq(0))return true;
     // Special hooks run against a private COW transaction. A false result or
@@ -239,9 +250,28 @@
     WIS.Core.Effects?.invalidate?.();
     return true;
   }
-  function pricePacket(raw,definition=null){const A=WIS.Core.Amount,cost=exactEnabled()&&A.isAmount(raw)?A.project(raw):validCost(raw);if(!exactEnabled()||cost===null)return {cost,terms:null};const price=definition?.kind==='meta'?A.from(raw):A.price(raw);return {cost:A.project(price),terms:A.words(price)};}
+  function feeQuantity(definition, raw) {
+    const amount = WIS.Core.Amount;
+    return definition.exactFees ? requiredAmount(raw) : amount.price(raw);
+  }
+  function quoteExact(id, raw) {
+    requireExactModel();
+    return feeQuantity(requireResource(resolve(id),id), raw);
+  }
+  function pricePacket(raw, definition) {
+    const A = WIS.Core.Amount, exact = exactEnabled();
+    const cost = exact && A.isAmount(raw) ? A.project(raw) : validCost(raw);
+    if (!exact || cost === null || !definition) return {cost, terms:null};
+    const price = feeQuantity(definition, raw);
+    return {cost:A.project(price), terms:A.words(price)};
+  }
   function canAfford(id, cost, explicit) {const d=resolve(id),p=pricePacket(cost,d);return eligibility(d,p.cost,state(explicit),p.terms);}
-  function spend(id, cost, explicit) {const d=resolve(id),p=pricePacket(cost,d);return pay(d,p.cost,state(explicit),p.terms);}
+  // undefined: ineligible, false: payment adapter declined, true: committed.
+  function spendIfAffordable(id, cost, explicit) {
+    const definition=resolve(id), price=pricePacket(cost,definition);
+    return pay(definition,price.cost,state(explicit),price.terms);
+  }
+  function spend(id, cost, explicit) {return spendIfAffordable(id,cost,explicit) === true;}
   function validTerms(costs) {
     // Signed compensation, counted words and pages are valid ledger inputs.
     // Validate leaves before normalization can cancel or silently drop them.
@@ -266,7 +296,7 @@
   }
   function spendTerms(id, costs, explicit) {
     const raw = validTerms(costs),valid=raw&&exactEnabled()?pricePacket(WIS.Core.Amount.fromParts(0,raw.terms),resolve(id)):raw;
-    return valid !== null && pay(resolve(id), valid.cost, state(explicit), valid.terms);
+    return valid !== null && pay(resolve(id), valid.cost, state(explicit), valid.terms) === true;
   }
   function getSystem(system, resource, explicit) {
     const s = state(explicit), definition = requireResource(resolveSystem(system, resource), `${system}.${resource}`);
@@ -275,21 +305,23 @@
     return sanitize(raw);
   }
   function setSystem(system, resource, amount, explicit) {
-    return write(resolveSystem(system, resource), exactEnabled()?WIS.Core.Amount.from(amount):sanitize(amount), state(explicit), `${system}.${resource}`);
+    return write(resolveSystem(system, resource), exactEnabled()?amount:sanitize(amount), state(explicit), `${system}.${resource}`);
   }
   function addSystem(system, resource, amount, explicit) {
     return increase(resolveSystem(system, resource), amount, state(explicit), `${system}.${resource}`);
   }
   function rebaseSystem(system, resource, amount, explicit) {
-    const main = exactEnabled()?WIS.Core.Amount.project(WIS.Core.Amount.from(amount)):BN(amount);
+    const main = exactEnabled()?WIS.Core.Amount.project(requiredAmount(amount)):BN(amount);
     if (!isFiniteBN(main) || main.lt(0)) throw Error("资源边界投影无效");
-    write(resolveSystem(system, resource), exactEnabled()?WIS.Core.Amount.from(amount):main, state(explicit), `${system}.${resource}`, true);
+    write(resolveSystem(system, resource), exactEnabled()?amount:main, state(explicit), `${system}.${resource}`, true);
   }
   function canAffordSystem(system, resource, cost, explicit) {
-    const p=pricePacket(cost);return eligibility(resolveSystem(system,resource),p.cost,state(explicit),p.terms);
+    const definition=resolveSystem(system,resource), p=pricePacket(cost,definition);
+    return eligibility(definition,p.cost,state(explicit),p.terms);
   }
   function spendSystem(system, resource, cost, explicit) {
-    const p=pricePacket(cost);return pay(resolveSystem(system,resource),p.cost,state(explicit),p.terms);
+    const definition=resolveSystem(system,resource), p=pricePacket(cost,definition);
+    return pay(definition,p.cost,state(explicit),p.terms) === true;
   }
 
   function sanitizeSigned(value) {
@@ -323,8 +355,8 @@
   }
 
   WIS.Core.Resources = Object.freeze({
-    bind, get, set, add, spend, canAfford, spendTerms, canAffordTerms, balance, prepare, prepareTerms, validateState, ledger,
-    privateOperation,createPrivateOperationWork,numericInputCurrent,quantityInputCurrent,creditExactOperation,withPrivateCandidate,readExact, creditExact, debitExact, replaceExact,
+    bind, get, set, add, spend, spendIfAffordable, canAfford, spendTerms, canAffordTerms, balance, prepare, prepareTerms, validateState, ledger,
+    privateOperation,createPrivateOperationWork,numericInputCurrent,quantityInputCurrent,creditExactOperation,withPrivateCandidate,quoteExact, readExact, creditExact, debitExact, replaceExact,
     getSystem, setSystem, rebaseSystem, addSystem, spendSystem, canAffordSystem, storedDefinition,
     accumulateResourceGain: add, accumulateSystemResourceGain: addSystem, snapshot
   });

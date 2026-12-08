@@ -41,9 +41,10 @@
   W.tmp.tick=committed.tick;W.tmp.rates=copy(committed.rates);
   // Only a fresh page or imported file can promote already registered debt.
   // Reservations and admitted input retain the exact economics of their prefix.
-  const historicalOnline=(host.historicalOnline??initial.fromSave)===true&&
-   !initial.reservation&&initial.pendingAction==null&&!pendingTrainingCombo&&!initial.importHeld;
-  if(initial.recovery&&!h.offline.restorePersistenceSnapshot(initial.recovery,0,{checkpoint:false,fromStorage:true,historicalOnline}))throw Error('unsupported recovery snapshot');
+  const coldOnline=(host.historicalOnline??initial.fromSave)===true&&
+   initial.pendingAction==null&&!pendingTrainingCombo&&!initial.importHeld;
+  const historicalOnline=coldOnline&&!initial.reservation;
+  if(initial.recovery&&!h.offline.restorePersistenceSnapshot(initial.recovery,0,{checkpoint:false,fromStorage:true,historicalOnline,discardPausedOnLoad:historicalOnline}))throw Error('unsupported recovery snapshot');
   function publish(){committed={tick:W.tmp.tick,rates:copy(W.tmp.rates)};host.changed();}
   function restore(snapshot){
    R.setState(W.Simulation.OfflineHeadless.restoreCheckpointDomain(snapshot.domain));
@@ -70,8 +71,9 @@
   });
   if(initial.loop)loop.restore(initial.loop,null,initial.publishedRates);
   if(pendingTrainingCombo)loop.setTrainingPrefix(initial.trainingComboPrefix??initial.loop?.trainingComboPrefix);
-  if(initial.loop&&historicalOnline)loop.handoffHistoricalOnline();
+  if(initial.loop&&coldOnline)loop.handoffHistoricalOnline(initial.reservation?.seconds);
   if(!initial.loop&&initial.fromSave){loop.setLastTickAt(h.getState().lastUpdateAt);loop.restoreClosedTime(initial.recovery,{historicalOnline});if(initial.imported)h.offline.holdCatchUpUntilUserStart('import');}else if(!initial.loop)loop.setLastTickAt(initial.now);
+  if(historicalOnline)h.offline.markLoadedRecovery();
   if(initial.importHeld)importHold=loop.beginImportHold(initial.now);
   if(initial.reservation)loop.restoreSessionReservation(initial.reservation);
   function updateActionProgress(state){
@@ -123,8 +125,9 @@
    }
    pendingTrainingCombo=false;trainingPredecessor=null;loop.setTrainingPrefix(null);
   }
-  function exportSave(){
-   h.offline.invalidateSourceModels();const state=S.cloneForSimulation(h.getState());state.lastUpdateAt=host.now();
+  function exportSave(preserveSourceModels=false){
+   if(!preserveSourceModels)h.offline.invalidateSourceModels();
+   const state=S.cloneForSimulation(h.getState());state.lastUpdateAt=host.now();
    saveText=JSON.stringify(W.Core.Save.envelope(state,false,{offlineRecoveryOverride:h.offline.getPersistenceSnapshot(),pendingTrainingCombo,trainingComboPrefix:loop.trainingPrefix()}));return saveText;
   }
   function finish(id,status,value){if(activeAction===id)activeAction=null;flushTrainingCombo();host.completed(id,status,value);publish();}
@@ -159,7 +162,8 @@
   function action(m,id){
    if(!A.accepts(m.group,m.method))throw Error('unsupported resource command');
    if(activeAction!==null||loop.isDeferredActionPending()||h.offline.getCatchUpStatus().locked)throw Error('action already pending');
-   const cooperative=m.group==='scale'&&m.method==='train'||m.group==='immortal'&&['breathe','explore'].includes(m.method);
+   const training=m.group==='scale'&&m.method==='train';
+   const cooperative=training||m.group==='immortal'&&['breathe','explore'].includes(m.method);
    if(!cooperative)return afterForeground(m,id,()=>{
     if(loop.beforePlayerAction()===false)return {status:'cancelled',value:false};
     loop.invalidateOnlineScheduler();
@@ -201,7 +205,7 @@
       throw error;
      }
     },cancel(reason){raw.cancel(reason);W.tmp.tick=committed.tick;W.tmp.rates=copy(committed.rates);}};
-   });
+   },{waitForHistory:training&&h.offline.getCatchUpStatus().historicalOnlinePending});
    promise.then(value=>finish(id,value===false?'cancelled':'done',value),error=>finish(id,'failed',String(error.message||error)));
    host.changed();return {status:'pending'};
   }
@@ -233,9 +237,9 @@
     devSpeed=m.value;return {status:'done'};
    }
    if(m.type==='clock'){at(m.at);loop.runMainTick();host.changed();return {status:'done'};}
-   if(m.type==='save'){at(m.at);loop.prepareSave({captureOnly:true,periodic:m.periodic===true});exportSave();host.changed();return {status:'done'};}
+   if(m.type==='save'){at(m.at);loop.prepareSave({captureOnly:true,periodic:m.periodic===true});exportSave(m.periodic===true);host.changed();return {status:'done'};}
    if(m.type==='freeze'){at(m.at);loop.prepareSave({closing:true,captureOnly:true});frozen=true;exportSave();host.changed();return {status:'done'};}
-   if(m.type==='return'){at(m.at);if(m.newPage===true)devSpeed=1;frozen=false;const seconds=loop.restoreClosedTime(h.offline.getPersistenceSnapshot());host.changed();return {status:'done',seconds};}
+   if(m.type==='return'){at(m.at);if(m.newPage===true)devSpeed=1;frozen=false;const seconds=loop.restoreClosedTime(h.offline.getPersistenceSnapshot());if(m.newPage===true&&historicalOnline)h.offline.markLoadedRecovery();host.changed();return {status:'done',seconds};}
    if(m.type==='importHold'){at(m.at);loop.captureForegroundTime(m.at);importHold=loop.beginImportHold(m.at);if(!importHold)throw Error('import already held');publish();return {status:'done'};}
    if(m.type==='importRelease'){
     at(m.at);
@@ -269,7 +273,11 @@
     const allowed=['simulateOfflineProgress','retryCatchUp','startCatchUp','pauseCatchUpByPlayer','acknowledgeCatchUp','abandonCatchUp','convertOfflineToCompensation'];
     if(!allowed.includes(m.method))throw Error('unsupported recovery command');
     captureActionTime(m);
-    loop.invalidateOnlineScheduler();
+    // Joining an existing runner, releasing its paint gate, or clearing its
+    // report does not replace the time queue or an admitted player's input.
+    const observesRecovery=(m.method==='simulateOfflineProgress' && !(m.args?.[0]>0)) ||
+     m.method==='startCatchUp' || m.method==='acknowledgeCatchUp';
+    if(!observesRecovery || !loop.isDeferredActionPending())loop.invalidateOnlineScheduler();
     if(m.method==='convertOfflineToCompensation'){loop.prepareSave();h.offline.sealOnlineTail();}
     const result=h.offline[m.method](...(m.args||[]));
     if(result&&typeof result.then==='function'){result.then(value=>{host.completed(id,'done',typeof value==='string'?value:true);publish();},error=>{host.completed(id,'failed',String(error.message||error));publish();});publish();return {status:'pending'};}
@@ -280,6 +288,7 @@
    throw Error('unsupported command');
   }
   return Object.freeze({
+   hasOnlineReservation:()=>reservation!==null,
    canGroupOnlineCheckpoint:()=>!frozen&&!importHold&&activeAction===null&&!pendingTrainingCombo&&
     !loop.isDeferredActionPending()&&loop.getUnprocessedOnlineClockSeconds()>1e-10&&
     !loop.settlementStatus().stopped&&!h.offline.getCatchUpStatus().locked&&

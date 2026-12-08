@@ -10,7 +10,54 @@
   return {key:JSON.stringify(['treasure-power',r,String(n0),String(award)]),scale:first,normalized:native?{scale:first,cost:n=>W.Meta.RankSettlement.powerSumRatio(xn,n,r.exponent)}:null,cost:m=>m.eq(0)?B.ZERO:m.eq(1)?first:factor.mul(W.Meta.ClosedRankCost.powerSum(x,m,r.exponent)),seed:f=>P.affordableEstimateForRule(r,key,n0,f,award),fee:m=>requirement(n0.add(award.mul(m)))};
  }
  const context=(state,key,award)=>{const r=rule(state,key);return {key,type:r.type,base:String(r.base),q:r.q==null?null:String(r.q),scale:r.scale??null,exponent:r.exponent??null,award:String(award)};};
- function down(words){const A=W.Core.Amount;let x=L.value(words);if(A?.enabled()&&A.compare(A.from(x),A.fromParts(0,words))>0){const d=new DataView(new ArrayBuffer(8));d.setFloat64(0,x.mag);d.setBigUint64(0,d.getBigUint64(0)+(x.mag<0?1n:-1n));x=B.Decimal.fromComponents(x.sign,x.layer,d.getFloat64(0));if(A.compare(A.from(x),A.fromParts(0,words))>0)throw Error('Closed treasure migration cannot round down');}return B.max(0,x);}
+ function down(words) {
+  const A = W.Core.Amount;
+  let projected = L.value(words);
+  if (!A?.enabled()) return B.max(0, projected);
+  const exact = A.fromParts(0, words);
+  if (!B.isFiniteBN(projected) || !projected.gt(0)) {
+   if (A.compare(exact, A.from(0)) === 0) return B.ZERO;
+   projected = A.project(exact);
+  }
+  // The public balance and the closed batch use different layer-zero serializers.
+  // Both stored spellings must be affordable on the next read.
+  function covered(value) {
+   const text = String(value);
+   if (A.compare(A.from(text), exact) > 0) return false;
+   const batchText = value.layer === 0 ? String(value.sign * value.mag) : text;
+   return text === batchText || A.compare(A.from(batchText), exact) <= 0;
+  }
+  if (covered(projected)) return projected;
+
+  // Search ordered finite binary64 coordinates. Adjacent coordinates can print
+  // identically, and a rational projection can overshoot by several ULPs.
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, Math.abs(projected.mag));
+  const bits = view.getBigUint64(0);
+  const start = projected.mag < 0 ? -bits : bits;
+  const minimum = projected.layer === 0 ? 0n : -0x7fefffffffffffffn;
+  function at(index) {
+   view.setBigUint64(0, index < 0n ? -index : index);
+   const magnitude = view.getFloat64(0);
+   return B.Decimal.fromComponents(1, projected.layer, index < 0n ? -magnitude : magnitude);
+  }
+  let upper = start, lower, candidate;
+  for (let distance = 1n; ; distance *= 2n) {
+   lower = start - distance;
+   if (lower < minimum) lower = minimum;
+   candidate = at(lower);
+   if (covered(candidate)) break;
+   if (lower === minimum) throw Error('Closed treasure balance has no supported lower coordinate');
+   upper = lower;
+  }
+  while (upper - lower > 1n) {
+   const middle = lower + (upper - lower) / 2n;
+   const value = at(middle);
+   if (covered(value)) { lower = middle; candidate = value; }
+   else upper = middle;
+  }
+  return candidate;
+ }
  function adopt(state,key,award){const n=down(L.stock(state,key)).floor(),p=down(L.progress(state,key));return C.create({n0:n,context:context(state,key,award),funding:p});}
  function fundingTailWords(stored){
   const words=stored.fundingTail??[];
@@ -31,6 +78,7 @@
   return yield* boundedProof(normalize,deadline);
  }
  const coreImprints=new Set(['sourceStoneImprint','emperorImprint']);
+ const martialFundingArchives=new Set(['lawImprint','sacredBodyImprint','moheImprint']);
  const martialBalances=new Set(['lawImprint','sacredBodyImprint','godBodyImprint','moheImprint']);
  const coordinates=n=>[n.sign,n.layer,n.mag];
  const sameCoordinates=(n,parts)=>Object.is(n.sign,parts[0])&&Object.is(n.layer,parts[1])&&Object.is(n.mag,parts[2]);
@@ -97,10 +145,10 @@
    return work.result();
   }finally{work.cancel();}
  }
- function* compactFundingTail(record,tail,funds,spent,deadline){
+ function* compactFundingTail(record,tail,funds,spent,deadline,quick){
   try{
    const products=W.Core.AmountProducts,A=W.Core.Amount;
-   const packed=yield* boundedProof(()=>products.compact(tail,{force:true}),tail.length>=256?deadline:null);
+   const packed=quick|| (yield* boundedProof(()=>products.compact(tail,{force:true}),tail.length>=256?deadline:null));
    if(packed.resultTerms>=tail.length)return tail;
    const words=yield ()=>fundingWords(record,packed.words);
    const after=yield ()=>effective(record,packed.words,words);
@@ -319,6 +367,21 @@
    const A=W.Core.Amount,start=B.BN(state.meta.treasures[key]||0),stored=state.meta.treasureBatch[key];
    let fundingTail=yield* initialFundingTail(stored,privateFunding,recovering);
    let n=start,r=C.read(stored),balance=finite(state.meta.treasureProgress[key]||0,'balance');
+   // Old saves can already own Mie with an unrooted price anchor. Only the
+   // balance left after paying the published inventory belongs to the new curve.
+   const baseRule=P.rules[key],activeRule=baseRule.immortal?P.ruleFor(state,key):baseRule;
+   const repriced=activeRule!==baseRule && (activeRule.type==='exponential' ?
+    String(activeRule.q)!==r.context.q : activeRule.exponent!==r.context.exponent);
+   if(repriced){
+    const oldAward=B.BN(r.context.award),batches=n.sub(r.n0).div(oldAward).ceil();
+    const paid=batches.eq(0)?B.ZERO:model(state,key,r.n0,oldAward,r.context).cost(batches);
+    if(!C.coversPublished(effective(r,fundingTail),paid))throw Error('Closed treasure unpaid inventory');
+    const unspentHead=L.subtract([String(r.funding)],[String(paid)]);
+    const remaining=L.add(L.add(unspentHead,[String(r.acc)]),fundingTail);
+    balance=B.max(0,L.value(remaining));
+    fundingTail=L.subtract(remaining,[String(balance)]);
+    r=C.create({n0:n,context:context(state,key,a),funding:balance});
+   }
    let discarded=B.ZERO,discardedCount=0,unabsorbedSignificant=0;
    // Funding and its signed tail can change after every row. Only the price
    // curve survives a credit; replacing the anchor or award starts a new one.
@@ -349,6 +412,7 @@
    const reuseWords=!privateFunding && A.enabled();
    const addWords=reuseWords?addFundingView:L.add;
    let composedRecord=null,composedTail=null,composedWords=null;
+   let checkedArchive=false;
    function currentFundingWords(){
     if(!reuseWords)return fundingWords(r,fundingTail);
     if(r!==composedRecord||fundingTail!==composedTail){
@@ -398,14 +462,28 @@
     const crossedFundingBlock=Math.floor(fundingTail.length/16)>Math.floor((stored.fundingTail?.length||0)/16);
     const compactCore=coreImprints.has(key)&&(fundingTail.length<256||crossedFundingBlock||fundingTail.length>=4096-64||
       recovering||state.meta.treasureProgressStatus[key]?.code==='closed-funding-capacity');
-    if((key==='originImprint'||compactCore)&&A.enabled()&&fundingTail.length>=64)
-     fundingTail=yield* compactFundingTail(r,fundingTail,funds,lastSettlement.spent,recovering);
+    // Inherited ordinary funding can contain thousands of leaves inside a
+    // few dozen pages. Run the same affordability and unspent-error checks
+    // once per posting before carrying that archive through the next tick.
+    const inheritedArchive=!checkedArchive&&baseRule.immortal&&fundingTail.length>=64&&
+      stored.fundingTail?.some(word=>word.startsWith('@sum:')||word.startsWith('-@sum:'));
+    if(A.enabled()&&fundingTail.length>=64){
+     // Fresh martial credits can rebuild a flat decimal tail before it pages.
+     // Keep prepared products on their own arithmetic path and try each purse once.
+     const martialArchive=!checkedArchive&&martialFundingArchives.has(key)&&ordinaryWords(fundingTail);
+     const quick=(martialArchive||inheritedArchive)&&(yield ()=>W.Core.AmountProducts.boundFundingArchive(fundingTail));
+     checkedArchive=true;
+     if(key==='originImprint'||compactCore||inheritedArchive||quick)
+      fundingTail=yield* compactFundingTail(r,fundingTail,funds,lastSettlement.spent,recovering,quick);
+    }
    }
    const rows=[],pending=state.meta.treasureProgressPending[key]||[];let deferred=[],prefixRecord=null;
    let capacityBlocked=false;
    const unpaid=row=>({units:A.words(row.full),gain:String(row.gain),award:String(row.award)});
    const blockedStatus=()=>({state:'blocked',code:'closed-funding-capacity',message:'宝物资金项已满，未结算来源按顺序保留。'});
-   const previousPrefix=stored.sourcePrefix;
+   // The published prefix is already in the rebased balance. Its queue owns
+   // just the unpaid suffix, so it must not replay the old anchor.
+   const previousPrefix=repriced?null:stored.sourcePrefix;
    if(previousPrefix&&pending.length&&(!u.gt(0)||!g.gt(0)))return B.ZERO;
    const proof=!previousPrefix&&pending.length>1&&state.meta.treasureProgressStatus[key]?.code==='closed-funding-capacity'?
     verifiedQueues.get(stored.funding):null;

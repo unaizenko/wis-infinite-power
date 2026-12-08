@@ -214,7 +214,7 @@
         const status = el("span");
         const start = button("开启挑战", "martial-challenge-button-" + key, () => {
           if (locked() || !active(R.getState())) return;
-          if (R.getState().activeChallenge === key) context.exitChallenge(); else context.startChallenge(key);
+          if (R.getState().activeChallenge === key) context.exitChallenge(key); else context.startChallenge(key);
           context.completePlayerAction(); renderChallenges(); renderSummary();
         });
         row.control.append(status, start); challengeRows.push({ key, ...row, status, start, rewardText });

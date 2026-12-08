@@ -2778,51 +2778,27 @@
   }
 
   function buyGym() {
-    if (!upgradesUnlocked() || state.gymPurchased || !WIS.Core.Resources.canAfford("power", GYM_COST)) return;
-    if (!WIS.Core.Resources.spend("power", GYM_COST)) return false;
-    state.gymPurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("gymPurchased", GYM_COST, upgradesUnlocked());
   }
 
   function buyExercise() {
-    if (!upgradesUnlocked() || state.exercisePurchased || !WIS.Core.Resources.canAfford("power", EXERCISE_COST)) return;
-    if (!WIS.Core.Resources.spend("power", EXERCISE_COST)) return false;
-    state.exercisePurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("exercisePurchased", EXERCISE_COST, upgradesUnlocked());
   }
 
   function buyTranscendent() {
-    if (!state.brickUnlocked || state.transcendentPurchased || !WIS.Core.Resources.canAfford("power", TRANSCENDENT_COST)) return;
-    if (!WIS.Core.Resources.spend("power", TRANSCENDENT_COST)) return false;
-    state.transcendentPurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("transcendentPurchased", TRANSCENDENT_COST, state.brickUnlocked);
   }
 
   function buyFocus() {
-    if (!state.brickUnlocked || state.focusPurchased || !WIS.Core.Resources.canAfford("power", FOCUS_COST)) return;
-    if (!WIS.Core.Resources.spend("power", FOCUS_COST)) return false;
-    state.focusPurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("focusPurchased", FOCUS_COST, state.brickUnlocked);
   }
 
   function buyBreathingMethod() {
-    if (!state.brickUnlocked || state.breathingMethodPurchased || !WIS.Core.Resources.canAfford("power", BREATHING_METHOD_COST)) return;
-    if (!WIS.Core.Resources.spend("power", BREATHING_METHOD_COST)) return false;
-    state.breathingMethodPurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("breathingMethodPurchased", BREATHING_METHOD_COST, state.brickUnlocked);
   }
 
   function buyExtremeExercise() {
-    if (!state.brickUnlocked || state.extremeExercisePurchased || !WIS.Core.Resources.canAfford("power", EXTREME_EXERCISE_COST)) return;
-    if (!WIS.Core.Resources.spend("power", EXTREME_EXERCISE_COST)) return false;
-    state.extremeExercisePurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("extremeExercisePurchased", EXTREME_EXERCISE_COST, state.brickUnlocked);
   }
 
   function buyRock() {
@@ -2835,171 +2811,87 @@
   }
 
   function buyWater() {
-    if (!state.wallUnlocked || state.waterPurchased || !WIS.Core.Resources.canAfford("power", WATER_COST)) return;
-    if (!WIS.Core.Resources.spend("power", WATER_COST)) return false;
-    state.waterPurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("waterPurchased", WATER_COST, state.wallUnlocked);
   }
 
   function buyGhostBrain() {
-    if (!state.wallUnlocked || state.ghostBrainPurchased || !WIS.Core.Resources.canAfford("power", GHOST_BRAIN_COST)) return;
-    if (!WIS.Core.Resources.spend("power", GHOST_BRAIN_COST)) return false;
-    state.ghostBrainPurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("ghostBrainPurchased", GHOST_BRAIN_COST, state.wallUnlocked);
   }
 
   function buyNaturalStrength() {
-    if (!state.wallUnlocked || state.naturalStrengthPurchased || !WIS.Core.Resources.canAfford("power", NATURAL_STRENGTH_COST)) return;
-    if (!WIS.Core.Resources.spend("power", NATURAL_STRENGTH_COST)) return false;
-    state.naturalStrengthPurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("naturalStrengthPurchased", NATURAL_STRENGTH_COST, state.wallUnlocked);
   }
 
   function buyMentalPower() {
-    if (!state.wallUnlocked || state.mentalPowerPurchased || !WIS.Core.Resources.canAfford("power", MENTAL_POWER_COST)) return;
-    if (!WIS.Core.Resources.spend("power", MENTAL_POWER_COST)) return false;
-    state.mentalPowerPurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("mentalPowerPurchased", MENTAL_POWER_COST, state.wallUnlocked);
   }
 
   function buyLifePower() {
-    if (!state.wallUnlocked || state.lifePowerPurchased || !WIS.Core.Resources.canAfford("power", LIFE_POWER_COST)) return;
-    if (!WIS.Core.Resources.spend("power", LIFE_POWER_COST)) return false;
-    state.lifePowerPurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("lifePowerPurchased", LIFE_POWER_COST, state.wallUnlocked);
   }
 
   function buyMyStyle() {
-    if (state.highestScaleIndex < 3 || state.myStylePurchased || !WIS.Core.Resources.canAfford("power", MY_STYLE_COST)) return;
-    if (!WIS.Core.Resources.spend("power", MY_STYLE_COST)) return false;
-    state.myStylePurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("myStylePurchased", MY_STYLE_COST, state.highestScaleIndex >= 3);
   }
 
   function buyIntuition() {
-    if (state.highestScaleIndex < 3 || state.intuitionPurchased || !WIS.Core.Resources.canAfford("power", INTUITION_COST)) return;
-    if (!WIS.Core.Resources.spend("power", INTUITION_COST)) return false;
-    state.intuitionPurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("intuitionPurchased", INTUITION_COST, state.highestScaleIndex >= 3);
   }
 
   function buySonicMovement() {
-    if (state.highestScaleIndex < 3 || state.sonicMovementPurchased || !WIS.Core.Resources.canAfford("power", SONIC_MOVEMENT_COST)) return;
-    if (!WIS.Core.Resources.spend("power", SONIC_MOVEMENT_COST)) return false;
-    state.sonicMovementPurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("sonicMovementPurchased", SONIC_MOVEMENT_COST, state.highestScaleIndex >= 3);
   }
 
   function buyCarbonLimit() {
-    if (state.highestScaleIndex < 3 || state.carbonLimitPurchased || !WIS.Core.Resources.canAfford("power", CARBON_LIMIT_COST)) return;
-    if (!WIS.Core.Resources.spend("power", CARBON_LIMIT_COST)) return false;
-    state.carbonLimitPurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("carbonLimitPurchased", CARBON_LIMIT_COST, state.highestScaleIndex >= 3);
   }
 
   function buyKillingIntent() {
-    if (state.highestScaleIndex < 3 || state.killingIntentPurchased || !WIS.Core.Resources.canAfford("power", KILLING_INTENT_COST)) return;
-    if (!WIS.Core.Resources.spend("power", KILLING_INTENT_COST)) return false;
-    state.killingIntentPurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("killingIntentPurchased", KILLING_INTENT_COST, state.highestScaleIndex >= 3);
   }
 
   function buyRockStrike() {
-    if (state.highestScaleIndex < 4 || state.rockStrikePurchased || !WIS.Core.Resources.canAfford("power", ROCK_STRIKE_COST)) return;
-    if (!WIS.Core.Resources.spend("power", ROCK_STRIKE_COST)) return false;
-    state.rockStrikePurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("rockStrikePurchased", ROCK_STRIKE_COST, state.highestScaleIndex >= 4);
   }
 
   function buyHighSpeedMetabolism() {
-    if (state.highestScaleIndex < 4 || state.highSpeedMetabolismPurchased || !WIS.Core.Resources.canAfford("power", HIGH_SPEED_METABOLISM_COST)) return;
-    if (!WIS.Core.Resources.spend("power", HIGH_SPEED_METABOLISM_COST)) return false;
-    state.highSpeedMetabolismPurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("highSpeedMetabolismPurchased", HIGH_SPEED_METABOLISM_COST, state.highestScaleIndex >= 4);
   }
 
   function buyEnduranceEnhancement() {
-    if (state.highestScaleIndex < 4 || state.enduranceEnhancementPurchased || !WIS.Core.Resources.canAfford("power", ENDURANCE_ENHANCEMENT_COST)) return;
-    if (!WIS.Core.Resources.spend("power", ENDURANCE_ENHANCEMENT_COST)) return false;
-    state.enduranceEnhancementPurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("enduranceEnhancementPurchased", ENDURANCE_ENHANCEMENT_COST, state.highestScaleIndex >= 4);
   }
 
   function buyBulletTime() {
-    if (state.highestScaleIndex < 4 || state.bulletTimePurchased || !WIS.Core.Resources.canAfford("power", BULLET_TIME_COST)) return;
-    if (!WIS.Core.Resources.spend("power", BULLET_TIME_COST)) return false;
-    state.bulletTimePurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("bulletTimePurchased", BULLET_TIME_COST, state.highestScaleIndex >= 4);
   }
 
   function buyDynamicFocus() {
-    if (state.highestScaleIndex < 4 || state.dynamicFocusPurchased || !WIS.Core.Resources.canAfford("power", DYNAMIC_FOCUS_COST)) return;
-    if (!WIS.Core.Resources.spend("power", DYNAMIC_FOCUS_COST)) return false;
-    state.dynamicFocusPurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("dynamicFocusPurchased", DYNAMIC_FOCUS_COST, state.highestScaleIndex >= 4);
   }
 
   function buySuperPerception() {
-    if (state.highestScaleIndex < 5 || state.superPerceptionPurchased || !WIS.Core.Resources.canAfford("power", SUPER_PERCEPTION_COST)) return;
-    if (!WIS.Core.Resources.spend("power", SUPER_PERCEPTION_COST)) return false;
-    state.superPerceptionPurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("superPerceptionPurchased", SUPER_PERCEPTION_COST, state.highestScaleIndex >= 5);
   }
 
   function buyInvulnerable() {
-    if (state.highestScaleIndex < 5 || state.invulnerablePurchased || !WIS.Core.Resources.canAfford("power", INVULNERABLE_COST)) return;
-    if (!WIS.Core.Resources.spend("power", INVULNERABLE_COST)) return false;
-    state.invulnerablePurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("invulnerablePurchased", INVULNERABLE_COST, state.highestScaleIndex >= 5);
   }
 
   function buyRegeneration() {
-    if (state.highestScaleIndex < 5 || state.regenerationPurchased || !WIS.Core.Resources.canAfford("power", REGENERATION_COST)) return;
-    if (!WIS.Core.Resources.spend("power", REGENERATION_COST)) return false;
-    state.regenerationPurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("regenerationPurchased", REGENERATION_COST, state.highestScaleIndex >= 5);
   }
 
   function buySuperpower() {
-    if (state.highestScaleIndex < 5 || state.superpowerPurchased || !WIS.Core.Resources.canAfford("power", SUPERPOWER_COST)) return;
-    if (!WIS.Core.Resources.spend("power", SUPERPOWER_COST)) return false;
-    state.superpowerPurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("superpowerPurchased", SUPERPOWER_COST, state.highestScaleIndex >= 5);
   }
 
   function buySuperSpeedThinking() {
-    if (state.highestScaleIndex < 5 || state.superSpeedThinkingPurchased || !WIS.Core.Resources.canAfford("power", SUPER_SPEED_THINKING_COST)) return;
-    if (!WIS.Core.Resources.spend("power", SUPER_SPEED_THINKING_COST)) return false;
-    state.superSpeedThinkingPurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("superSpeedThinkingPurchased", SUPER_SPEED_THINKING_COST, state.highestScaleIndex >= 5);
   }
 
   function buyMountainCollapse() {
-    if (state.highestScaleIndex < 5 || state.mountainCollapsePurchased || !WIS.Core.Resources.canAfford("power", MOUNTAIN_COLLAPSE_COST)) return;
-    if (!WIS.Core.Resources.spend("power", MOUNTAIN_COLLAPSE_COST)) return false;
-    state.mountainCollapsePurchased = true;
-    saveState();
-    render();
+    return purchasePowerUpgrade("mountainCollapsePurchased", MOUNTAIN_COLLAPSE_COST, state.highestScaleIndex >= 5);
   }
 
   function buyMindDivision() {
@@ -3011,20 +2903,21 @@
     render();
   }
 
-  function buyPowerOneTime(stateKey, cost, prerequisiteMet = true, requiredScaleIndex = 6) {
-    if (state.highestScaleIndex < requiredScaleIndex || !prerequisiteMet || state[stateKey] || !WIS.Core.Resources.canAfford("power", cost)) return;
-    if (!WIS.Core.Resources.spend("power", cost)) return false;
+  function purchasePowerUpgrade(stateKey, cost, unlocked) {
+    if (!unlocked || state[stateKey]) return;
+    const paid = WIS.Core.Resources.spendIfAffordable("power", cost);
+    if (paid !== true) return paid;
     state[stateKey] = true;
     saveState();
     render();
   }
 
+  function buyPowerOneTime(stateKey, cost, prerequisiteMet = true, requiredScaleIndex = 6) {
+    return purchasePowerUpgrade(stateKey, cost, state.highestScaleIndex >= requiredScaleIndex && prerequisiteMet);
+  }
+
   function buyStarPowerOneTime(stateKey, cost, requiredScaleIndex = 10) {
-    if (state.highestScaleIndex < requiredScaleIndex || state[stateKey] || !WIS.Core.Resources.canAfford("power", cost)) return;
-    if (!WIS.Core.Resources.spend("power", cost)) return false;
-    state[stateKey] = true;
-    saveState();
-    render();
+    return buyPowerOneTime(stateKey, cost, true, requiredScaleIndex);
   }
 
   function buyHyperRegeneration() {

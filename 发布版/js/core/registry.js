@@ -42,7 +42,7 @@
         for (const hook of ["specialCanAfford", "specialSpend"])
           if (definition[hook] !== undefined && typeof definition[hook] !== "function") throw Error("资源支付适配无效");
         if (!!definition.specialCanAfford !== !!definition.specialSpend) throw Error("资源支付适配必须成对提供");
-        const entry = registry.register(definition);
+        const entry = registry.register({ exactFees: kind === "meta", ...definition });
         if (!byKind) owners.set(kind, byKind = new Map());
         if (!byOwner) byKind.set(owner, byOwner = new Map());
         byOwner.set(shortName, entry);

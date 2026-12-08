@@ -136,11 +136,13 @@
     return pow(baseRequirement, "0.95");
   }
   function effects(state) {
+    const inChallenge = state.activeChallenge || WIS.Meta.Infinity.isChallengeActive(state, "infinityRing") ||
+      WIS.Meta.Infinity.isChallengeActive(state, "daluoCultivation");
     const longevityReward = reward(state, "longevity", "rewardMultipliers");
     const fiveReward = state.cultivation.active ? 1 : reward(state, "fiveMisfortunes", "rewardExponents");
     return [
-      { id: "stellarChallengePower", name: "恒星成就", group: "成就", target: "power", layer: "regionMultiplier", value: state.activeChallenge && WIS.Meta.Achievements.has(state, "scale11") ? WIS.Core.Config.achievementEffects.stellarChallengePowerMultiplier : 1 },
-      { id: "galaxyChallengeJ", name: "星系成就", group: "成就", target: "joules", layer: "regionMultiplier", value: state.activeChallenge && WIS.Meta.Achievements.has(state, "scale12") ? WIS.Core.Config.achievementEffects.galaxyChallengeJMultiplier : 1 },
+      { id: "stellarChallengePower", name: "恒星成就", group: "成就", target: "power", layer: "regionMultiplier", value: inChallenge && WIS.Meta.Achievements.has(state, "scale11") ? WIS.Core.Config.achievementEffects.stellarChallengePowerMultiplier : 1 },
+      { id: "galaxyChallengeJ", name: "星系成就", group: "成就", target: "joules", layer: "regionMultiplier", value: inChallenge && WIS.Meta.Achievements.has(state, "scale12") ? WIS.Core.Config.achievementEffects.galaxyChallengeJMultiplier : 1 },
       { id: "longevityJReward", name: "寿奖励", group: "挑战", target: "joules", layer: "regionMultiplier", celestialFiveDecline: true, value: longevityReward },
       { id: "longevityPowerReward", name: "寿奖励", group: "量级论", target: "power", layer: "regionMultiplier", celestialFiveDecline: true, value: longevityReward },
       { id: "fortuneJLimit", name: "福", group: "挑战", target: "joules", layer: "regionExponent", value: activeLimit(state, "innateDeficiency") },
@@ -319,10 +321,11 @@
     }
   }
 
-  function exitChallenge(challengeKeyToExit) {
-    if (definitions[challengeKeyToExit]?.ringReset && WIS.Meta.Infinity.isChallengeActive(state,challengeKeyToExit)) {
-      const ring=challengeKeyToExit==='infinityRing',field=ring?'ringChallengeActive':'daluoPath';
-      const previous=state.meta.infinity[field],name=definitions[challengeKeyToExit].name;
+  function exitChallenge(challengeKey = state.activeChallenge) {
+    if (!challengeKey || !WIS.Meta.Infinity.isChallengeActive(state,challengeKey)) return false;
+    if (definitions[challengeKey].ringReset) {
+      const ring=challengeKey==='infinityRing',field=ring?'ringChallengeActive':'daluoPath';
+      const previous=state.meta.infinity[field],name=definitions[challengeKey].name;
       state.meta.infinity[field]=ring?false:null;
       WIS.Core.Effects.invalidate();
       try { saveState(); }
@@ -332,8 +335,6 @@
       }
       render();showNotice(`已退出挑战：${name}`);return true;
     }
-    if (!state.activeChallenge) return;
-    const challengeKey = state.activeChallenge;
     const challengeName = CHALLENGE_DEFINITIONS[challengeKey].name;
     if (challengeKey === "qiRefiningHundredThousandYears") {
       state.bestQiLayer = Math.max(state.bestQiLayer, state.currentQiLayer);

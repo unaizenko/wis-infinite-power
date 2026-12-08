@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.2.4",
-  "versionCode": 30204,
+  "version": "0.3.2.5",
+  "versionCode": 30205,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.2.4/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.2.5/wis.apk",
     "mirror": null,
-    "sha256": "bb74779e94380d640d2d3f2024b801fcc997a603081896e9edf2826056fc2477",
-    "sizeBytes": 6727589
+    "sha256": "bbd5e31952bc26dec425dfc24d42ba9cf37bc9794d84354eb201e752fbc8aa75",
+    "sizeBytes": 6741889
   },
-  "notes": "修复读档恢复时因等待保存回执而误暂停的问题，减少补算短在线段时的重复计算。旧档中符合条件的长段历史在线欠时按段首收益快速结算。修复旧存档重开后重复弹出成就提示、闪电五连鞭部分连击未计入，以及四项武道兑换长按中断的问题。「按键确认」默认关闭，可在设置中开启。存档已记录的开关值会保留。顶部资源栏中，多元宇宙（N²）排在高阶多元之前。",
-  "publishedAt": "2026-12-07T13:48:18Z"
+  "notes": "打开或导入带有恢复暂停的存档时，自动舍弃旧队列中的未结时间，保留已结算收益和已有补偿余额。在线过载时舍弃无法及时结算的补偿时间，减少待结积压。优化武道法则、圣体和摩珂无量烙印的长账本入账，修复部分旧档的 TREE 取整与宝物结算问题。",
+  "publishedAt": "2026-12-08T03:49:07Z"
 }

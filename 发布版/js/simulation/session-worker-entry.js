@@ -25,7 +25,11 @@
  function kick(){
   if(running||proposal||dead||!queue.length)return;
   running=true;dirty=false;forceCheckpoint=false;
-  const deadline=monotonic()+Math.min(1000,5*lastAckMs);
+  const slowAck=lastAckMs>=80;
+  // With a fast ACK, coalesce only slices of an already started online calculation.
+  // Leave the durable journal and the next input boundary intact.
+  const deadline=monotonic()+(slowAck?Math.min(1000,5*lastAckMs):24);
+  const passive=task=>task.onlineTimer||(slowAck&&task.clock);
   function finish(){
    try{if(dirty&&!dead)publish();}catch(e){dead=true;emit({type:'fatal',message:String(e.message||e)});}
    finally{running=false;kick();}
@@ -33,18 +37,18 @@
   function run(){
    const task=queue.shift();
    try{
-    const group=lastAckMs>=80&&(task.clock||task.onlineTimer&&engine.canGroupOnlineCheckpoint());
     task();
+    const group=(task.clock||task.onlineTimer)&&(slowAck||engine.hasOnlineReservation?.());
     dispatchTask(()=>{
      try{
       if(!group||!dirty||forceCheckpoint||monotonic()>=deadline||
-         !engine.canGroupOnlineCheckpoint()||queue.some(next=>!next.onlineTimer&&!next.clock))return finish();
+         !engine.canGroupOnlineCheckpoint()||queue.some(next=>!passive(next)))return finish();
       if(queue.length)return run();
       if(!timers.size)return finish();
       // A zero-delay continuation can be posted just after MessageChannel.
       // Give it one turn, without waiting for a long scheduled timer.
       nativeTimer(()=>{
-       if(queue.length&&queue.every(next=>next.onlineTimer||next.clock)&&monotonic()<deadline)run();
+       if(queue.length&&queue.every(passive)&&monotonic()<deadline)run();
        else finish();
       },0);
      }catch(e){dead=true;emit({type:'fatal',message:String(e.message||e)});finish();}

@@ -11,21 +11,30 @@ function create({factory,store,build,onView=()=>{},onError=()=>{},filter=()=>tru
  // storage so an aborted transaction cannot change the published record.
  async function write(change,exported){const next={...data,slots:Object.fromEntries(Object.entries(data.slots).map(([slot,value])=>[slot,copySlot(value)]))};change(next);await store.write(next,exported);data=next;}
  const packet=(o,m)=>({protocol:'wis-session-v2',build,slot:o.slot,epoch:o.epoch,...m});
- function send(o,m){if(o.worker&&filter('out',packet(o,m)))o.worker.postMessage(packet(o,m));}
+ function send(o,m){if(!o.fatal&&o.worker&&filter('out',packet(o,m)))o.worker.postMessage(packet(o,m));}
  function finish(slot,id,r){const k=slot+':'+id,group=waiters.get(k);if(!group)return;waiters.delete(k);for(const w of group)r.status==='failed'?w.reject(Error(r.message)):w.resolve(clone(r));}
  function high(slot,s){if(!s.revision)return 0;const cached=highWatermarks.get(slot);if(cached?.revision===s.revision)return cached.high;const value=JSON.parse(s.checkpoint).high;highWatermarks.set(slot,{revision:s.revision,high:value});return value;}
- function waitFor(slot,seq){const s=data.slots[slot],r=s?.receipts[seq];if(r&&r.status!=='pending')return r.status==='failed'?Promise.reject(Error(r.message)):Promise.resolve(clone(r));if(s&&seq<=high(slot,s)&&!r)return Promise.reject(Error('receipt expired; command retired, not retried'));return new Promise((resolve,reject)=>{const k=slot+':'+seq,a=waiters.get(k)||[];a.push({resolve,reject});waiters.set(k,a);});}
- function accept(o,m){if(owner!==o||m.protocol!=='wis-session-v2'||m.build!==build||m.slot!==o.slot||m.epoch!==o.epoch||!filter('in',m))return;
-  if(m.type==='fatal'){o.fatal=true;error=m.message;onError(Error(error));o.reject?.(Error(error));return;}
+ function stopWorker(o,cause){
+  if(owner!==o||o.fatal)return;
+  const failure=Error('会话已停止，操作结果尚未确认，请重试保存以恢复会话。'+(cause?.message||cause||'Worker error'));
+  o.fatal=true;error=failure.message;clearClockTimer(o);
+  for(const group of waiters.values())for(const waiter of group)waiter.reject(failure);
+  waiters.clear();
+  o.reject?.(failure);o.resolve=o.reject=null;
+  onError(failure);
+ }
+ function waitFor(slot,seq){const s=data.slots[slot],r=s?.receipts[seq];if(r&&r.status!=='pending')return r.status==='failed'?Promise.reject(Error(r.message)):Promise.resolve(clone(r));if(owner?.fatal)return Promise.reject(Error(error));if(s&&seq<=high(slot,s)&&!r)return Promise.reject(Error('receipt expired; command retired, not retried'));return new Promise((resolve,reject)=>{const k=slot+':'+seq,a=waiters.get(k)||[];a.push({resolve,reject});waiters.set(k,a);});}
+ function accept(o,m){if(owner!==o||o.fatal||m.protocol!=='wis-session-v2'||m.build!==build||m.slot!==o.slot||m.epoch!==o.epoch||!filter('in',m))return;
+  if(m.type==='fatal'){stopWorker(o,m.message);return;}
   if(m.type!=='checkpoint')return;
-  void queue(async()=>{if(owner!==o)return;const s=data.slots[o.slot];try{
+  void queue(async()=>{if(owner!==o||o.fatal)return;const s=data.slots[o.slot];try{
    if(m.revision<s.revision)return;if(m.revision===s.revision){
     if(o.lastWire?(m.payload!==o.lastWire.payload||(m.encoding||'full')!==o.lastWire.encoding||m.baseRevision!==o.lastWire.baseRevision):m.payload!==s.checkpoint)throw Error('revision payload changed');
     if(JSON.stringify(m.receipts)!==JSON.stringify(s.receipts))throw Error('duplicate receipts changed');
     const ref=s.saveRef||null,newExport=ref===o.epoch+':'+m.revision;
     if(newExport){if(!m.saveBlob||m.saveBlob.id!==ref||typeof m.saveBlob.text!=='string')throw Error('duplicate save blob missing or changed');const saved=await store.readSave(o.slot,ref);if(owner!==o)return;if(saved.text!==m.saveBlob.text)throw Error('duplicate save text changed');}
     else if(m.saveBlob)throw Error('unexpected duplicate save blob');
-    if(owner!==o)return;error=null;send(o,{type:'ack',revision:m.revision});return;
+    if(owner!==o||o.fatal)return;error=null;send(o,{type:'ack',revision:m.revision});return;
    }
    if(m.revision!==s.revision+1||typeof m.payload!=='string'||!m.receipts)throw Error('checkpoint sequence');
    const encoding=m.encoding||'full';if(!['full','delta'].includes(encoding))throw Error('checkpoint encoding');
@@ -55,7 +64,7 @@ function create({factory,store,build,onView=()=>{},onError=()=>{},filter=()=>tru
     data={...data,active:o.slot,slots:{...data.slots,[o.slot]:z}};
    }else await write(d=>{const z=d.slots[o.slot];z.revision=m.revision;z.checkpoint=text();z.receipts=m.receipts;z.journal=z.journal.filter(c=>c.seq>x.high);z.saveRef=ref;z.saveText=null;d.active=o.slot;},m.saveBlob?{slot:o.slot,blob:m.saveBlob}:undefined);
    // A completed old transaction may be durable, but may not publish into a replacement session.
-   if(owner!==o)return;
+   if(owner!==o||o.fatal)return;
    packedBySlot.set(o.slot,{revision:m.revision,value:x});
    o.lastWire={payload:m.payload,encoding,baseRevision:m.baseRevision};
    highWatermarks.set(o.slot,{revision:m.revision,high:x.high});o.confirmedHigh=x.high;
@@ -71,13 +80,13 @@ function create({factory,store,build,onView=()=>{},onError=()=>{},filter=()=>tru
    // Startup may append return/importRelease only after the old journal prefix
    // has been durably replayed. Publishing its initial snapshot alone is not ready.
    if(x.high>=o.replayThrough){o.resolve?.(display);o.resolve=o.reject=null;}
-  }catch(e){if(owner===o){error=String(e.message||e);onError(e);if(o.reject){o.fatal=true;o.reject(e);o.resolve=o.reject=null;}}}});
+  }catch(e){if(owner===o&&!o.fatal){if(o.reject)stopWorker(o,e);else{error=String(e.message||e);onError(e);}}}});
  }
  function start(slot,initial,options={}){if(!/^[a-zA-Z0-9_.-]{1,64}$/.test(slot)||['__proto__','constructor','prototype'].includes(slot))return Promise.reject(Error('slot identity'));
   const old=owner;clearClockTimer(old);old?.worker?.terminate();old?.reject?.(Error('session replaced'));for(const [key,group]of waiters){for(const w of group)w.reject(Error('session replaced'));waiters.delete(key);}
   const o={slot,epoch:0,worker:null,replayed:false,reserved:0,stagedClock:null,clockTimer:null,clockDue:false,lastClockAt:null,sentClock:0,confirmedHigh:0};owner=o;
   const ready=new Promise((resolve,reject)=>{o.resolve=resolve;o.reject=reject;});
-  void queue(async()=>{if(owner!==o)throw Error('session replaced');if(options.replace&&Object.prototype.hasOwnProperty.call(data.slots,slot)){if(data.active===slot)throw Error('cannot replace active slot');await write(d=>{delete d.slots[slot];});}if(!Object.prototype.hasOwnProperty.call(data.slots,slot)&&typeof initial!=='string')throw Error('initial snapshot required');await write(d=>{if(!Object.prototype.hasOwnProperty.call(d.slots,slot))d.slots[slot]={initial,checkpoint:null,revision:0,receipts:{},journal:[],nextSeq:1,saveText:null};d.epoch++;});if(owner!==o)throw Error('session replaced');o.epoch=data.epoch;o.worker=factory();o.worker.onmessage=({data:m})=>accept(o,m);o.worker.onerror=e=>{if(owner===o){o.fatal=true;error=e.message;onError(Error(error));o.reject?.(Error(error));}};const s=data.slots[slot];o.replayThrough=s.nextSeq-1;const saveBlob=s.saveRef?await store.readSave(slot,s.saveRef):undefined;if(owner!==o)throw Error('session replaced');const historicalOnline=(options.coldStart===true||options.replace===true)&&s.journal.length===0&&!Object.values(s.receipts).some(r=>r.status==='pending');send(o,{type:'load',historicalOnline,incremental:!!(D&&store.commit),revision:s.revision,payload:s.checkpoint||s.initial,restore:!!s.checkpoint,...(saveBlob?{saveBlob}:{})});}).catch(e=>o.reject?.(e));return ready;
+  void queue(async()=>{if(owner!==o)throw Error('session replaced');if(options.replace&&Object.prototype.hasOwnProperty.call(data.slots,slot)){if(data.active===slot)throw Error('cannot replace active slot');await write(d=>{delete d.slots[slot];});}if(!Object.prototype.hasOwnProperty.call(data.slots,slot)&&typeof initial!=='string')throw Error('initial snapshot required');await write(d=>{if(!Object.prototype.hasOwnProperty.call(d.slots,slot))d.slots[slot]={initial,checkpoint:null,revision:0,receipts:{},journal:[],nextSeq:1,saveText:null};d.epoch++;});if(owner!==o)throw Error('session replaced');o.epoch=data.epoch;o.worker=factory();o.worker.onmessage=({data:m})=>accept(o,m);o.worker.onerror=e=>stopWorker(o,e.message||'Worker error');const s=data.slots[slot];o.replayThrough=s.nextSeq-1;const saveBlob=s.saveRef?await store.readSave(slot,s.saveRef):undefined;if(owner!==o)throw Error('session replaced');const historicalOnline=(options.coldStart===true||options.replace===true)&&s.journal.length===0&&!Object.values(s.receipts).some(r=>r.status==='pending');send(o,{type:'load',historicalOnline,incremental:!!(D&&store.commit),revision:s.revision,payload:s.checkpoint||s.initial,restore:!!s.checkpoint,...(saveBlob?{saveBlob}:{})});}).catch(e=>o.reject?.(e));return ready;
  }
  // An admitted heartbeat already survives a crash as an ordinary journal row.
  // While it is still private to admission, adjacent observations can extend it.
@@ -104,12 +113,14 @@ function create({factory,store,build,onView=()=>{},onError=()=>{},filter=()=>tru
  function submit(body,clockWindow){
   const o=owner;
   if(!o)return Promise.reject(Error('no owner'));
+  if(o.fatal)return Promise.reject(Error(error));
   if(bytes(body)>2048)return Promise.reject(Error('command too large'));
   if(o.reserved>=32)return Promise.reject(Error('command queue full'));
   const saved=clone(body),heartbeat=clockWindow!==undefined;
   o.reserved++;
   return queue(async()=>{
    if(owner!==o)throw Error('session replaced before admission');
+   if(o.fatal)throw Error(error);
    if(heartbeat&&!o.replayed)throw Error('clock before session replay');
    if(!heartbeat||o.stagedClock&&saved.at<o.stagedClock.body.at)sendClock(o);
    const previous=heartbeat?o.stagedClock:null,s=data.slots[o.slot];
@@ -122,7 +133,7 @@ function create({factory,store,build,onView=()=>{},onError=()=>{},filter=()=>tru
     catch(e){e.sessionPhase='admission';throw e;}
     data={...data,slots:{...data.slots,[o.slot]:Object.assign(copySlot(s),admitted)}};
    }
-   if(owner===o&&o.replayed){
+   if(owner===o&&o.replayed&&!o.fatal){
     if(heartbeat){
      o.stagedClock={seq,body:saved};
      const previousSent=o.lastClockAt;

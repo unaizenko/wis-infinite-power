@@ -11,14 +11,13 @@
   let displayKey=null,displayOwner=null,decodeConfirmed=null;
   let boundaryTimer=null,boundaryGeneration=0,wakePaused=false,nativeInactive=false,lifecycleGeneration=0;
   const pendingLifecycle=[];
+  let returnAdmission=null;
   const isAway=()=>nativeInactive||document.hidden;
   function schedulePulse(reset=false){
-   const wait=W.Simulation.SettlementLimit?.waitingClock??0.1;
    const cadence=W.Core.Config.fixedSettlement?.discreteCadenceSeconds??0.1;
    const speed=Math.max(1,view?.devSpeed||1);
-   // Send halfway through the empty queue's real capacity. The waiting slot
-   // is real time; only the current logical step scales with the multiplier.
-   const delay=Math.max(1,Math.round(500*(wait+cadence/speed)));
+   // A pulse funds one cadence. The boundary timer completes early partial pulses.
+   const delay=Math.max(1,Math.round(1000*cadence/speed));
    if(timer!==null&&delay===pulseMs&&!reset)return;
    if(timer!==null)window.clearInterval(timer);
    pulseMs=delay;timer=window.setInterval(tick,delay);
@@ -37,7 +36,7 @@
    const due=t.lastTickAt+Math.ceil((missing-1e-10)*1000/(v.devSpeed||1)),generation=boundaryGeneration,owner=displayOwner;
    boundaryTimer=window.setTimeout(()=>{if(generation!==boundaryGeneration||owner!==displayOwner||v!==view)return;boundaryTimer=null;void tick(true);},Math.max(1,due-Date.now()));
   }
-  function error(e){cancelBoundary();for(const fail of failures)fail(e);W.Core.Save.noteFailure(e,'进度尚未确认保存，请保留页面并重试。');notice?.(e.message||String(e));}
+  function error(e){finishReturnAdmission(false);cancelBoundary();for(const fail of failures)fail(e);W.Core.Save.noteFailure(e,'进度尚未确认保存，请保留页面并重试。');notice?.(e.message||String(e));}
   function changed(frame,packed){
    // Synchronous level-control presentation has explicit value dependencies.
    // Its lifecycle is the durable slot/epoch, not every rate/preview revision.
@@ -77,7 +76,12 @@
       pendingLifecycle.shift();
       if(edge.type==='return'&&!pendingLifecycle.length&&owner===displayOwner&&!closed&&!held&&!isAway()){
        wakePaused=false;resumeAfterFailedClose=false;
-       return recoveryCommand('simulateOfflineProgress',[0]);
+       const recovery=recoveryCommand('simulateOfflineProgress',[0]);
+       const status=view?.status;
+       // The return checkpoint already describes the queue the recovery command
+       // will start. A blocking offline queue retains its normal input gate.
+       finishReturnAdmission(!status?.locked&&!(status?.presentation==='blocking'&&status.pendingGameSeconds>1e-10));
+       return recovery;
       }
      },e=>{edge.receipt=null;throw e;});
     }
@@ -89,12 +93,36 @@
     }
    }
   }
+  function finishReturnAdmission(allowed){
+   if(!returnAdmission)return;
+   returnAdmission.resolve(allowed);
+   returnAdmission=null;
+  }
+  // Only the currently visible owner may admit a click from the return window.
+  // An ordinary foreground input still enters the journal synchronously here.
+  function foregroundInputGate(){
+   if(closed||held||isAway())return Promise.resolve(false);
+   if(returnAdmission){
+    const owner=displayOwner,generation=lifecycleGeneration;
+    return returnAdmission.promise.then(allowed=>allowed&&owner===displayOwner&&generation===lifecycleGeneration&&!closed&&!held&&!isAway());
+   }
+   return wakePaused||view?.frozen?Promise.resolve(false):null;
+  }
+  function foregroundCommand(body){
+   const send=()=>command({...body,at:Date.now()}),gate=foregroundInputGate();
+   return gate?gate.then(allowed=>allowed?send():{status:'cancelled'}):send();
+  }
   async function resumeForeground(){
    if(closed||held||!active||nativeInactive||document.hidden)return;
    if(!wakePaused&&!view?.frozen&&!pendingLifecycle.length)return;
+   if(returnAdmission)return flushLifecycle();
    lifecycleGeneration++;wakePaused=true;cancelBoundary();
    observeLifecycle('return');
-   await flushLifecycle();
+   let resolve;
+   const promise=new Promise(done=>{resolve=done;});
+   const admission=returnAdmission={promise,resolve};
+   try{await flushLifecycle();}
+   finally{if(returnAdmission===admission)finishReturnAdmission(false);}
   }
   function cancel(reason){
    // Freeze already invalidates the deferred action. Repeated UI cancellation
@@ -104,9 +132,11 @@
   }
   async function perform(body){
    if(!active||held||controller.error())throw Error('当前会话暂不能执行操作，请先重试保存');
-   if(busy)return false;
+   if(busy||closed||isAway())return false;
    cancelBoundary();busy++;const metadata=manual;
    try{
+    const gate=foregroundInputGate();
+    if(gate&&!await gate)return false;
     const request={...body,...(metadata?{manual:metadata}:{})};
     for(let tries=0;tries<3;tries++){
      try{const receipt=await controller.command({...request,at:Date.now()});return receipt.status==='done'?receipt.value===undefined?true:receipt.value:false;}
@@ -193,7 +223,7 @@
   function captureSave(type,periodic=false){return watchSave(()=>command({type,at:Date.now(),...(periodic?{periodic:true}:{})}));}
   async function save(options={}){
    if(!active)return false;
-   if(options.closing){lifecycleGeneration++;wakePaused=true;cancelBoundary();}
+   if(options.closing){finishReturnAdmission(false);lifecycleGeneration++;wakePaused=true;cancelBoundary();}
    const generation=lifecycleGeneration;
    const departure=options.closing&&isAway()&&!held;
    if(departure)observeLifecycle('freeze');
@@ -227,7 +257,7 @@
    return JSON.stringify(W.Core.Save.envelope(backup.state,false,{offlineRecoveryOverride:backup.recovery,pendingTrainingCombo:backup.pendingTrainingCombo,trainingComboPrefix:backup.trainingComboPrefix}));
   }
   async function beginImport(){
-   if(held)throw Error('导入事务尚未结束');held=true;lifecycleGeneration++;cancelBoundary();
+   if(held)throw Error('导入事务尚未结束');held=true;finishReturnAdmission(false);lifecycleGeneration++;cancelBoundary();
    try{if(pendingLifecycle.length)await watchSave(flushLifecycle);await command({type:'importHold',at:Date.now()});return confirmedBackup(view);}
    catch(e){held=false;scheduleBoundary();throw e;}
   }
@@ -274,27 +304,30 @@
    if(pendingLifecycle.length){await flushLifecycle();return;}
    if(resumeAfterFailedClose&&!isAway()){await resumeForeground();resumeAfterFailedClose=false;}
   }
-  function recoveryCommand(method,args=[]){return command({type:'recovery',method,args,at:Date.now()});}
+  function recoveryCommand(method,args=[]){
+   if(['pauseCatchUpByPlayer','abandonCatchUp','convertOfflineToCompensation'].includes(method))finishReturnAdmission(false);
+   return command({type:'recovery',method,args,at:Date.now()});
+  }
   return Object.freeze({
    displayOwner:()=>displayOwner,
    hasCheckpoint,checkpointTheme:()=>store?.activeTheme(),isAway,
    start,active:()=>active,readonly,dispatch,
    trainingCombo(times,owner){
-    if(owner!==displayOwner||!active||closed||held||wakePaused||view?.frozen||controller.error())return Promise.resolve(false);
+    if(owner!==displayOwner||!active||closed||held||controller.error())return Promise.resolve(false);
     // command() captures the controller's slot now, before the first await.
-    return command({type:'trainingCombo',times,at:Date.now()}).then(receipt=>receipt.status==='done');
+    return foregroundCommand({type:'trainingCombo',times}).then(receipt=>receipt.status==='done');
    },
    nativeActive(value){nativeInactive=!value;if(starting||!active||held||closed)return;void (value?resumeForeground():save({closing:true})).catch(error);},facade:(group,original)=>W.Simulation.SessionActions.facade(group,original,dispatch),
    withManual(meta,fn){const old=manual;manual=meta;try{return fn();}finally{manual=old;}},
    busy:()=>busy>0||held,view:()=>view,save,exportSave,exportConfirmedSave,beginImport,rollbackImport,importPrepared,
-   setDevSpeed:value=>command({type:'devSpeed',value,at:Date.now()}),
+   setDevSpeed:value=>foregroundCommand({type:'devSpeed',value}),
    resumeAfterExitFailure:()=>view?.frozen&&wakePaused?resumeForeground():Promise.resolve(),
-   preference:(key,value)=>command({type:'preference',key,value,at:Date.now()}).then(receipt=>receipt.status==='done'?value:false),
+   preference:(key,value)=>foregroundCommand({type:'preference',key,value}).then(receipt=>receipt.status==='done'?value:false),
    rebirth:options=>dispatch({type:'rebirth',options}),cancel,
    recovery:recoveryCommand,status:()=>view?.status||{phase:'idle',locked:false},
    subscribe(fn){subscribers.add(fn);return ()=>subscribers.delete(fn);},
    retry,
-   close(){closed=true;decodeConfirmed=null;lifecycleGeneration++;cancelBoundary();window.clearInterval(timer);window.clearInterval(watchdog);controller?.close();store?.close();releaseLock?.();}
+   close(){closed=true;finishReturnAdmission(false);decodeConfirmed=null;lifecycleGeneration++;cancelBoundary();window.clearInterval(timer);window.clearInterval(watchdog);controller?.close();store?.close();releaseLock?.();}
   });
  }
  W.Simulation.SessionClient=Object.freeze({create});

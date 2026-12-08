@@ -176,8 +176,7 @@
     return [...new Set(effect.dynamicResources.filter((key) => dynamicResourceKeys.has(key)))];
   }
 
-  function dynamicReadState(effect, state) {
-    const resources = effectDynamicResources(effect);
+  function dynamicReadState(resources, state) {
     if (resources.length === 0 || !state || typeof state !== "object") return state;
     const resourceSet = new Set(resources);
     const view = new Proxy(state, {
@@ -216,7 +215,7 @@
       effect.disableWhenDynamicResourcesSuppressed === true) {
       return neutralEffectValue(effect);
     }
-    return provider(dynamicReadState(effect, state));
+    return provider(dynamicReadState(resources, state));
   }
 
   function register(id, provider, { highestPowerEffects = null, excludedTargets = [], targetQueries = {} } = {}) {
@@ -414,6 +413,7 @@
     return effect;
   }
 
+  const immutableResourceStamp=Symbol('frozen resource inputs');
   function resolveDynamic(effect, state, cache = true) {
     // Unaffected effects keep their formal-resource cache key. Affected effects
     // have private, cleared slots and read the field through evaluationResource.
@@ -425,13 +425,17 @@
       }
       return effect;
     }
-    if (cache && sameLiveResources(effect._dynamicState, state)) return effect._dynamicResolved;
+    // This descriptor belongs to one immutable snapshot. A highest-power probe
+    // already clears the slots for affected descriptors when cloning its overlay.
+    const frozen=cache && frozenState && tickSnapshot?.state===frozenState && canonical(state)===frozenState;
+    if (cache && (frozen ? effect._dynamicState===immutableResourceStamp
+                         : effect._dynamicState!==immutableResourceStamp && sameLiveResources(effect._dynamicState,state)))
+      return effect._dynamicResolved;
     statistics.dynamicEvaluations += 1;
     const valueProvider = typeof effect._valueProvider === "function" ? effect._valueProvider : effect.value;
-    const resolved = resolvedEffect({ ...effect, value: valueProvider }, state);
-    const result = { ...effect, rawValue: resolved.rawValue, value: resolved.value };
+    const result = resolvedEffect(effect, state, valueProvider);
     if (cache) {
-      effect._dynamicState = liveResources(state);
+      effect._dynamicState = frozen ? immutableResourceStamp : liveResources(state);
       effect._dynamicResolved = result;
     }
     return result;

@@ -641,7 +641,9 @@
       const rewards={};
       // Capture/rewrite each finite ledger before applying the new curve. A
       // percentage conversion would discard progress already earned.
-      for(const key of T.keys) if(rules[key].immortal) L.write(state,key,L.progress(state,key));
+      if (!WIS.Meta.ClosedTreasures?.enabled(state)) {
+        for(const key of T.keys) if(rules[key].immortal) L.write(state,key,L.progress(state,key));
+      }
       for(const key of T.keys) if(rules[key].immortal && qualification(state,key)===null)
         rewards[key]=settle(state,key);
       return rewards;
@@ -725,9 +727,10 @@
     if(displayRemainingSeconds!==null&&!B.isFiniteBN(displayRemainingSeconds))displayRemainingSeconds=null;
     const remainingSeconds=certainty==='exact'?displayRemainingSeconds:null;
     const divisor=requirementDivisor(state,key);
-    const shengRate=!reason && key!=="originImprint" && rules[key].immortal && WIS.Cultivation.Xiuzhen.has(state,"kongXuanSheng")
-      ? BN(T.count(state,"originImprint")) : ZERO;
-    return { closedHigh:WIS.Meta.ClosedTreasures?.enabled(state)&&(demand.layer>=2||BN(T.count(state,key)).layer>=2), progress:progress.div(divisor), demand:demand.div(divisor), rate:rate.div(divisor), shengRate, sources, precision, pendingInputs:pending.length,
+    const shengRate=!reason && key!=="originImprint" && rules[key].immortal
+      ? WIS.Cultivation.Xiuzhen.shengIncome(state).rate : ZERO;
+    const heartProgress=key==="willImprint" && !reason ? unitGain(state,key) : ZERO;
+    return { closedHigh:WIS.Meta.ClosedTreasures?.enabled(state)&&(demand.layer>=2||BN(T.count(state,key)).layer>=2), progress:progress.div(divisor), demand:demand.div(divisor), rate:rate.div(divisor), shengRate, heartProgress, sources, precision, pendingInputs:pending.length,
       remainingPositive:remainingSign>0, award: T.getTreasureAwardMultiplier(state, key),
       remainderCertainty:certainty, remainingSeconds, displayRemainingSeconds,
       displayEtaMode:displayRemainingSeconds===null?'unavailable':certainty==='exact'?'exact':'conservative',

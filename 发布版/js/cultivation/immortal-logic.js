@@ -826,7 +826,7 @@
     return Math.min(1, Math.max(0, toNumber(quantityValue(currentImmortalPower)?WIS.Core.AmountFormulas.productQuotient([currentImmortalPower],[requirement]):div(maxBN(ZERO,currentImmortalPower),requirement),1)));
   }
 
-  function immortalPowerManaSuppressionExponent(currentImmortalPower = stockValue('immortalPower')) {
+  function immortalPowerManaSuppressionExponent(currentImmortalPower) {
     if (WIS.Cultivation.Xiuzhen?.yinYang(state)) return 1;
     if (!immortalPowerUnlocked()) return 1;
     if (state.advancedRealmLevel >= 7) {
@@ -839,7 +839,7 @@
     );
   }
 
-  function applyImmortalPowerManaSuppression(gain, currentImmortalPower = stockValue('immortalPower')) {
+  function applyImmortalPowerManaSuppression(gain, currentImmortalPower) {
     return applyGainExponent(gain, immortalPowerManaSuppressionExponent(currentImmortalPower));
   }
 
@@ -1237,7 +1237,18 @@
     ));
   }
 
-  function celestialFiveDeclineBaseExponent(currentImmortalPower = stockValue('immortalPower')){const run=()=>celestialFiveDeclineBaseExponentUncached(currentImmortalPower);return currentImmortalPower===state.immortalPower?WIS.Core.Effects.memoFrozen("immortal.celestialFiveDeclineBaseExponent",run,state):run();}
+  function currentDeclineValue(key,compute) {
+    if(!WIS.Core.Amount?.enabled() || runtime.getMathPolicy()!==runtime.MathPolicy.ONLINE_EXACT ||
+       WIS.Core.BigNum.coordinateArithmetic.active())return compute();
+    return WIS.Core.Effects.memoFrozen(key,compute,state);
+  }
+  function celestialFiveDeclineBaseExponent(currentImmortalPower) {
+    const E=WIS.Core.Effects;
+    if(currentImmortalPower===undefined)
+      return currentDeclineValue("immortal.celestialFiveDeclineBaseExponent.stock",()=>celestialFiveDeclineBaseExponentUncached(stockValue('immortalPower')));
+    const run=()=>celestialFiveDeclineBaseExponentUncached(currentImmortalPower);
+    return currentImmortalPower===state.immortalPower?E.memoFrozen("immortal.celestialFiveDeclineBaseExponent",run,state):run();
+  }
   function celestialFiveDeclineBaseExponentUncached(currentImmortalPower) {
     if (WIS.Cultivation.Xiuzhen?.yinYang(state)) return 1;
     const level = Math.max(0, Math.floor(Number(state.advancedRealmLevel) || 0));
@@ -1273,7 +1284,13 @@
     return 1;
   }
 
-  function celestialFiveDeclineExponent(currentImmortalPower = stockValue('immortalPower')){const run=()=>celestialFiveDeclineExponentUncached(currentImmortalPower);return currentImmortalPower===state.immortalPower?WIS.Core.Effects.memoFrozen("immortal.celestialFiveDeclineExponent",run,state):run();}
+  function celestialFiveDeclineExponent(currentImmortalPower) {
+    const E=WIS.Core.Effects;
+    if(currentImmortalPower===undefined)
+      return currentDeclineValue("immortal.celestialFiveDeclineExponent.stock",()=>celestialFiveDeclineExponentUncached());
+    const run=()=>celestialFiveDeclineExponentUncached(currentImmortalPower);
+    return currentImmortalPower===state.immortalPower?E.memoFrozen("immortal.celestialFiveDeclineExponent",run,state):run();
+  }
   function celestialFiveDeclineExponentUncached(currentImmortalPower) {
     const base = celestialFiveDeclineBaseExponent(currentImmortalPower);
     return state.flawlessJadeBodyUnlocked
@@ -1281,7 +1298,7 @@
       : base;
   }
 
-  function applyCelestialFiveDeclineToMultiplier(multiplier, currentImmortalPower = stockValue('immortalPower')) {
+  function applyCelestialFiveDeclineToMultiplier(multiplier, currentImmortalPower) {
     if (!isFiniteBN(multiplier) || isNaNBN(multiplier)) return ONE;
     const value = BN(multiplier);
     if (lt(value, ZERO)) return ONE;
@@ -1305,7 +1322,7 @@
     return !WIS.Cultivation.Xiuzhen?.yinYang(state) && immortalPowerUnlocked() && gt(nextImmortalPowerRealmCost(), ZERO);
   }
 
-  function celestialDeclineExponent(currentImmortalPower = stockValue('immortalPower')) {
+  function celestialDeclineExponent(currentImmortalPower) {
     if (WIS.Cultivation.Xiuzhen?.yinYang(state)) return 1;
     // 道祖彻底超脱天人五衰；不是缓解，也不再让任何五衰标记效果参与四类资源结算。
     if (daoAncestorActive()) return 1;
@@ -3163,80 +3180,27 @@
           ]);
   }
 
-  function geometricCostRange(anchor, ratio, startExponent, count) {
-    const safeCount = Math.max(0, Math.floor(Number(count) || 0));
-    if (safeCount <= 0) return ZERO;
-    const first = mul(anchor, pow(ratio, startExponent));
-    return eq(ratio, 1)
-      ? mul(first, safeCount)
-      : mul(first, div(sub(pow(ratio, safeCount), ONE), sub(ratio, ONE)));
-  }
-
-  function immortalApertureIntervalCost(startLevel, targetLevel) {
-    const start = Math.max(0, Math.floor(Number(startLevel) || 0));
-    const target = Math.max(start, Math.min(IMMORTAL_APERTURE_CAP, Math.floor(Number(targetLevel) || 0)));
-    const lateStart = IMMORTAL_APERTURE_CONFIG.lateRuleStartLevel;
-    const ultimateStart = IMMORTAL_APERTURE_CONFIG.ultimateRuleStartLevel;
-    let total = ZERO;
-
-    const earlyEnd = Math.min(target, lateStart + 1);
-    if (start < earlyEnd) {
-      total = add(total, geometricCostRange(
-        IMMORTAL_APERTURE_BASE_COST,
-        IMMORTAL_APERTURE_GROWTH,
-        start,
-        earlyEnd - start
-      ));
-    }
-
-    const lateRangeStart = Math.max(start, lateStart + 1);
-    const lateRangeEnd = Math.min(target, ultimateStart + 1);
-    const lateAnchor = mul(IMMORTAL_APERTURE_BASE_COST, pow(IMMORTAL_APERTURE_GROWTH, lateStart));
-    if (lateRangeStart < lateRangeEnd) {
-      total = add(total, geometricCostRange(
-        lateAnchor,
-        IMMORTAL_APERTURE_CONFIG.lateGrowth,
-        lateRangeStart - lateStart,
-        lateRangeEnd - lateRangeStart
-      ));
-    }
-
-    const ultimateRangeStart = Math.max(start, ultimateStart + 1);
-    if (ultimateRangeStart < target) {
-      const ultimateAnchor = mul(lateAnchor, pow(
-        IMMORTAL_APERTURE_CONFIG.lateGrowth,
-        ultimateStart - lateStart
-      ));
-      total = add(total, geometricCostRange(
-        ultimateAnchor,
-        IMMORTAL_APERTURE_CONFIG.ultimateGrowth,
-        ultimateRangeStart - ultimateStart,
-        target - ultimateRangeStart
-      ));
-    }
-    return total;
-  }
-
   function buyMaxImmortalAperture(unitCostCeiling = null) {
-    const startLevel = Math.max(0, state.immortalApertureLevel);
-    const maximumLevel = immortalApertureCap();
-    const availablePower = WIS.Core.Resources.getSystem("immortal", "immortalPower");
-    let lower = startLevel;
-    let upper = maximumLevel + 1;
-    while (upper - lower > 1) {
-      const target = Math.floor((lower + upper) * 0.5);
-      const lastUnitCost = immortalApertureCost(target - 1);
-      const respectsPriority = !unitCostCeiling || lte(lastUnitCost, unitCostCeiling);
-      const totalCost = respectsPriority ? immortalApertureIntervalCost(startLevel, target) : add(availablePower, ONE);
-      if (respectsPriority && WIS.Core.Resources.canAffordSystem("immortal", "immortalPower", totalCost)) lower = target;
-      else upper = target;
+    const resources = WIS.Core.Resources, amount = WIS.Core.Amount;
+    const exact = amount?.enabled(), id = "cultivation.immortal.immortalPower";
+    const balance = exact ? resources.readExact(id) : resources.getSystem("immortal", "immortalPower");
+    const start = state.immortalApertureLevel, cap = immortalApertureCap();
+    let target = start, total = exact ? amount.from(0) : ZERO;
+    while (target < cap) {
+      const unit = immortalApertureCost(target);
+      if (unitCostCeiling && gt(unit, unitCostCeiling)) break;
+      const next = exact ? amount.add(total, resources.quoteExact(id, unit)) : add(total, unit);
+      if (exact ? amount.compare(next, balance) > 0 : gt(next, balance)) break;
+      total = next;
+      target++;
     }
-    if (lower <= startLevel) return 0;
-    const totalCost = immortalApertureIntervalCost(startLevel, lower);
-    if (!WIS.Core.Resources.spendSystem("immortal", "immortalPower", totalCost)) return 0;
-    state.immortalApertureLevel = lower;
+    if (target === start) return 0;
+    // Each unit already carries the manual fee. Debit their sum without repricing it.
+    const paid = exact ? resources.debitExact(id, total) : resources.spendSystem("immortal", "immortalPower", total);
+    if (!paid) return 0;
+    state.immortalApertureLevel = target;
     WIS.Core.Effects.invalidate();
-    return lower - startLevel;
+    return target - start;
   }
 
   function manualImmortalAbilityHistory() {

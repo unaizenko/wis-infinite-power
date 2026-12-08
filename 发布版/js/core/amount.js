@@ -12,7 +12,7 @@
   const scalarTokens=new Map();let scalarTokenCharacters=0;
   function numericScalar(text){
     if(scalarTokens.has(text)){const entry=scalarTokens.get(text);scalarTokens.delete(text);scalarTokens.set(text,entry);return entry.value;}
-    if(!B.isNumericText(text))return null;const parsed=B.parseFinite(text)||L.project(text);if(!B.isFiniteBN(parsed))return null;
+    if(!B.isNumericText(text))return null;const parsed=L.parseScalar(text)||L.project(text);if(!B.isFiniteBN(parsed))return null;
     const value=Object.freeze(B.Decimal.fromComponents_noNormalize(parsed.sign,parsed.layer,parsed.mag)),characters=text.length+48;
     if(characters<=8192){while(scalarTokens.size>=4096||scalarTokenCharacters+characters>2097152){const key=scalarTokens.keys().next().value;scalarTokenCharacters-=scalarTokens.get(key).characters;scalarTokens.delete(key);}scalarTokens.set(text,{value,characters});}return value;
   }
@@ -39,6 +39,7 @@
     if(!numericScalar(body))fail('quantity atom invalid');
     return text;
   }
+  const ordinaryArchiveCounts=new WeakMap();
   function validateArchiveLeaves(text){
     const memo=WIS.Core.AmountProducts.workMemo('amount-verified-archive-leaves');
     let count=0;
@@ -47,7 +48,8 @@
       const ordinary=!word.includes('@product:')&&!word.includes('@ratio:');
       // Ordinary top-level atoms were just validated. A stored leaf count was
       // obtained by fully decoding this exact signed archive in the same work.
-      const known=ordinary?(archive?memo?.get(word):1):undefined;
+      const children=ordinary&&archive?L.archiveChildren(word):null;
+      const known=ordinary?(archive?(ordinaryArchiveCounts.get(children)??memo?.get(word)):1):undefined;
       if(known!==undefined){
         count+=known;
         if(count>65536)fail('quantity leaves exceed capacity','amount-unresolved');
@@ -58,6 +60,7 @@
         if(++count>65536)fail('quantity leaves exceed capacity','amount-unresolved');
         atom(leaf);
       }
+      if(children)ordinaryArchiveCounts.set(children,count-start);
       if(archive&&ordinary&&memo)memo.set(word,count-start);
     }
   }
@@ -72,6 +75,23 @@
   }
   const full=a=>[a.main,...a.tail];
   function make(values,knownKey){return WIS.Core.CertifiedRankMath.withWork(()=>makeInWork(values,knownKey));}
+  // A Decimal remainder can arrive through either the ordinary sum or a
+  // product coefficient. Store the same decimal spelling at both exits.
+  function projectionTail(words) {
+    let changed = null;
+    for (let i=0;i<words.length;i++) {
+      const text=words[i], separator=text.indexOf('e');
+      if(separator<1 || text[separator-1]!=='0')continue;
+      if(!/^-?[1-9]\d*e-?\d+$/.test(text))continue;
+      let end=separator;
+      while(text.charCodeAt(end-1)===48)end--;
+      const exponent=String(BigInt(text.slice(separator+1))+BigInt(separator-end));
+      if(exponent.length>4096)continue;
+      if(!changed)changed=words.slice();
+      changed[i]=text.slice(0,end)+'e'+exponent;
+    }
+    return changed||words;
+  }
   function makeInWork(values,knownKey){
     const words=normalized(values,knownKey),key=WIS.Core.AmountProducts.inputKey(words),memo=key===null?null:WIS.Core.AmountProducts.workMemo('amount-canonical-nodes');
     if(memo?.has(key))return memo.get(key);
@@ -86,7 +106,7 @@
       let main=L.value(words);
       if(sign>0&&B.lte(main,0))main=WIS.Core.AmountProducts.value(words);
       if(!B.isFiniteBN(main)||B.lt(main,0)||sign>0&&!B.gt(main,0))fail('quantity projection unresolved','amount-unresolved');
-      const tail=normalized(combineWords(words,[String(main)],true));
+      const tail=projectionTail(normalized(combineWords(words,[String(main)],true)));
       parts=Object.freeze({main:String(main),tail:Object.freeze(tail)});return parts;
     });
     const value=Object.freeze({kind:'wis-amount',version:1,get main(){return projection().main;},get tail(){return projection().tail;}});

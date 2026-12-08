@@ -1674,37 +1674,53 @@
     const Q=WIS.Core.Resources,statistics=state.meta.statistics,current=Q.numericInputCurrent(state,[key]),tailOwner=statistics.amountTails,tailCurrent=tailOwner?Q.numericInputCurrent(tailOwner,[key]):()=>!statistics.amountTails,valueCurrent=Q.quantityInputCurrent(value);
     return Q.privateOperation(state,perform,()=>A.boundedFieldParts(A.add(readStatistic(state,key),value),key),parts=>installStatisticParts(state,key,parts),()=>state.meta.statistics===statistics&&statistics.amountTails===tailOwner&&current()&&tailCurrent()&&valueCurrent());
   }
-  function maxStatistic(state,key,value){if(!WIS.Core.Amount?.enabled()){state[key]=maxBN(state[key],value);return state[key];}const A=WIS.Core.Amount,v=A.from(value);return A.compare(v,readStatistic(state,key))>0?installStatisticParts(state,key,A.boundedFieldParts(v,key)):state[key];}
+  function raiseStatistic(state,key,current,value){
+    const A=WIS.Core.Amount,candidate=A.from(value);
+    if(A.compare(candidate,current)<=0)return current;
+    // Reconcile later candidates against the amount actually stored after compaction.
+    const stored=A.compact(candidate).value;
+    installStatisticParts(state,key,A.fieldParts(stored,key));
+    return stored;
+  }
+  function statisticMaximum(state,key,first,second){
+    if(!WIS.Core.Amount?.enabled()){
+      state[key]=maxBN(state[key],first);
+      if(second!==undefined)state[key]=maxBN(state[key],second);
+      return state[key];
+    }
+    const current=raiseStatistic(state,key,readStatistic(state,key),first);
+    return second===undefined?current:raiseStatistic(state,key,current,second);
+  }
+  function maxStatistic(state,key,value){statisticMaximum(state,key,value);return state[key];}
   function statisticResource(state,key){if(!WIS.Core.Amount?.enabled())return state[key];return WIS.Core.Resources.readExact((['joules','power'].includes(key)?'core.':'cultivation.immortal.')+key,state);}
 
   // Explicit state keeps end-segment candidate statistics private until commit.
   function updateLifetimeStatistics(state,realmLevel){return WIS.Core.Amount?.enabled()?WIS.Core.CertifiedRankMath.withWork(()=>updateLifetimeStatisticsInWork(state,realmLevel)):updateLifetimeStatisticsInWork(state,realmLevel);}
   function updateLifetimeStatisticsInWork(state, realmLevel) {
     const joules=statisticResource(state,'joules');
-    maxStatistic(state,'lifetimeHighestJ',joules);
+    const peaks={lifetime:{},currentRebirth:{}};
+    peaks.lifetime.J=statisticMaximum(state,'lifetimeHighestJ',joules);
     const powerBalance = statisticResource(state,'power');
     const scalePeak = WIS.Core.Amount?.enabled() ? readStatistic(state,'highestPower') : state.highestPower;
-    maxStatistic(state,'lifetimeHighestPower',powerBalance);
-    maxStatistic(state,'lifetimeHighestPower',scalePeak);
+    peaks.lifetime.Power=statisticMaximum(state,'lifetimeHighestPower',powerBalance,scalePeak);
     state.lifetimeHighestScaleIndex = Math.max(state.lifetimeHighestScaleIndex, state.highestScaleIndex);
     const mana=statisticResource(state,'mana'),immortalPower=statisticResource(state,'immortalPower');
-    maxStatistic(state,'lifetimeHighestMana',mana);
-    maxStatistic(state,'lifetimeHighestImmortalPower',immortalPower);
+    peaks.lifetime.Mana=statisticMaximum(state,'lifetimeHighestMana',mana);
+    peaks.lifetime.ImmortalPower=statisticMaximum(state,'lifetimeHighestImmortalPower',immortalPower);
     state.lifetimeHighestCultivationRealmLevel = Math.max(state.lifetimeHighestCultivationRealmLevel, realmLevel);
-    maxStatistic(state,'currentRebirthHighestJ',joules);
+    peaks.currentRebirth.J=statisticMaximum(state,'currentRebirthHighestJ',joules);
     // Automatic purchases can spend power between reaching the scale peak and this update.
-    maxStatistic(state,'currentRebirthHighestPower',powerBalance);
-    maxStatistic(state,'currentRebirthHighestPower',scalePeak);
+    peaks.currentRebirth.Power=statisticMaximum(state,'currentRebirthHighestPower',powerBalance,scalePeak);
     state.currentRebirthHighestScaleIndex = Math.max(state.currentRebirthHighestScaleIndex, state.highestScaleIndex);
-    maxStatistic(state,'currentRebirthHighestMana',mana);
-    maxStatistic(state,'currentRebirthHighestImmortalPower',immortalPower);
+    peaks.currentRebirth.Mana=statisticMaximum(state,'currentRebirthHighestMana',mana);
+    peaks.currentRebirth.ImmortalPower=statisticMaximum(state,'currentRebirthHighestImmortalPower',immortalPower);
     // Loading enforces total >= peak. Directed tail compaction can otherwise
     // leave the independently accumulated total just below the stock peak.
     // Reconcile at the authoritative update boundary, not during rendering.
     if (WIS.Core.Amount?.enabled()) {
+      const totalPower=readStatistic(state,'totalPower');
       for (const prefix of ['lifetime','currentRebirth']) for (const suffix of ['J','Power','Mana','ImmortalPower']) {
-        maxStatistic(state,prefix+'Total'+suffix,readStatistic(state,prefix+'Highest'+suffix));
-        if (suffix==='Power') maxStatistic(state,prefix+'Total'+suffix,readStatistic(state,'totalPower'));
+        statisticMaximum(state,prefix+'Total'+suffix,peaks[prefix][suffix],suffix==='Power'?totalPower:undefined);
       }
     }
     state.currentRebirthHighestCultivationRealmLevel = Math.max(

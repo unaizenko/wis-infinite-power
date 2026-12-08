@@ -1,7 +1,7 @@
 (function defineSettlementLimit(WIS){
   'use strict';
   // Metadata only. Never evaluate sources, change RNG, or mutate input parts.
-  function planDiscard(parts,{reservedClock=0,maxWaitingClock=0.1}={}){
+  function planDiscard(parts,{reservedClock=0,maxWaitingClock=0}={}){
     if(!Array.isArray(parts)||![reservedClock,maxWaitingClock].every(n=>Number.isFinite(n)&&n>=0))throw Error('结算时间限额无效');
     let remaining=reservedClock+maxWaitingClock,discardedClock=0,discardedGame=0;
     if(!Number.isFinite(remaining))throw Error('结算时间限额溢出');
@@ -16,5 +16,5 @@
     if(!Number.isFinite(discardedClock)||!Number.isFinite(discardedGame))throw Error('舍弃时间累计溢出');
     return {keep,drop,discardedClock,discardedGame};
   }
-  WIS.Simulation.SettlementLimit=Object.freeze({planDiscard,maxForegroundParts:64,waitingClock:0.1,candidateTimeoutMs:2000,recoveryBudgetMs:100});
+  WIS.Simulation.SettlementLimit=Object.freeze({planDiscard,maxForegroundParts:64,waitingClock:0,candidateTimeoutMs:2000,recoveryBudgetMs:100});
 }(window.WIS));

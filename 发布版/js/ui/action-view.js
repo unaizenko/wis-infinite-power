@@ -10,7 +10,8 @@
     const distant = B.gt(stock, 0) && B.gt(B.sub(B.log10(amount), B.log10(stock)), 6);
     return { status: distant ? "distant" : "ready", amount };
   }
-  function training({ enough, busy, previewGain }) {
+  function training({ enough, busy, waitingForHistory, previewGain }) {
+    if (busy && waitingForHistory) return { enabled: false, reasonCode: "busy", label: "等待在线结算…", reason: "已收到锻炼操作，点击前的在线时间结清后会自动执行。" };
     if (busy) return { enabled: false, reasonCode: "busy", label: "正在处理…", reason: "当前操作完成后即可继续。" };
     if (!enough) return { enabled: false, reasonCode: "need-j", label: "锻炼", reason: "至少需要 10 J。" };
     const low = previewGain != null && B.isFiniteBN(previewGain) && !B.isNaNBN(previewGain) && B.gte(previewGain, 0) && B.lt(previewGain, 1);

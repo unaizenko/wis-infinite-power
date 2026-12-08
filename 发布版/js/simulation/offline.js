@@ -88,6 +88,8 @@
       let catchUpAwaitingStart = false;
       let catchUpStartReason = null;
       const pauseNotices = createPauseNotices();
+      const loadedRecoveryTasks = new WeakSet();
+      function markLoadedRecovery() { for (const task of catchUpTasks) loadedRecoveryTasks.add(task); }
       let pauseRestored = false;
       let catchUpSessionBefore = null;
       let catchUpSessionStartedAt = 0;
@@ -302,6 +304,9 @@
         );
         return Object.freeze({
           phase,
+          historicalOnlinePending: !catchUpPaused && !awaySuspended && !treasureRecoveryJob &&
+            pendingCatchUpSeconds > epsilon && catchUpTasks.every(task => task.sealed &&
+              (task.source === 'discard' || task.source === 'online' && task.historicalOnline !== undefined)),
           calculation:getCalculationProgress(),
           treasureRecovery:treasureRecoveryJob?.status()||treasureRecoveryResult,
           locked: !!treasureRecoveryJob || phase === "paused" || (phase === "running"&&presentation==='blocking'&&!inlineOnline),
@@ -454,6 +459,26 @@
         publishCatchUpStatus();
       }
 
+      function applyRecoveryLoss(state,tasks,reason) {
+        const ledger=state.core.runtime.timeLedger;
+        const segments=tasks.map(task=>({source:task.source,clock:task.remainingClockSeconds,speed:task.speed,compensationEligible:task.compensationEligible,reason:task.reason}));
+        // Foreground intervals outside this recovery FIFO keep their ownership.
+        const pending=ledger.pendingDiscard;
+        if(pending?.clock>0){
+          const firstOffline=segments.findIndex(part=>part.source==='offline');
+          segments.splice(firstOffline<0?segments.length:firstOffline,0,{source:'discard',...pending});
+        }
+        // Keep each confirmed negative clock boundary between the newly abandoned portions.
+        let batch=[];
+        for(const part of segments){
+          if(part.source!=='discard'){batch.push(part);continue;}
+          if(batch.length){WIS.Simulation.DiscardEffects.apply(state,batch,reason);batch=[];}
+          WIS.Simulation.DiscardEffects.apply(state,[{source:'online',clock:part.clock,speed:part.speed??part.game/part.clock,compensationEligible:false}],part.reason);
+        }
+        if(batch.length)WIS.Simulation.DiscardEffects.apply(state,batch,reason);
+        ledger.pendingDiscard=null;state.core.runtime.onlineCadenceRemaining=0;
+      }
+
       function abandonCatchUp() { return discardCatchUp('player-abandoned'); }
 
       // Only a deliberate player action may write a new loss. Older aggregate
@@ -473,24 +498,7 @@
         const previousInternal=internalWork;internalWork=true;
         try {
           const draft={...world,domain:WIS.Core.State.cloneForSimulation(world.domain)};
-          const ledger=draft.domain.core.runtime.timeLedger;
-          const segments=tasks.map(task=>({source:task.source,clock:task.remainingClockSeconds,speed:task.speed,compensationEligible:task.compensationEligible,reason:task.reason}));
-          // The dialog owns only its recovery FIFO. Time admitted to the foreground
-          // Loop during this work must remain payable after the player abandons it.
-          const pending=ledger.pendingDiscard;
-          if(pending?.clock>0){
-            const firstOffline=segments.findIndex(part=>part.source==='offline');
-            segments.splice(firstOffline<0?segments.length:firstOffline,0,{source:'discard',...pending});
-          }
-          // Keep each confirmed negative clock boundary between the newly abandoned portions.
-          let batch=[];
-          for(const part of segments){
-            if(part.source!=='discard'){batch.push(part);continue;}
-            if(batch.length){WIS.Simulation.DiscardEffects.apply(draft.domain,batch,reason);batch=[];}
-            WIS.Simulation.DiscardEffects.apply(draft.domain,[{source:'online',clock:part.clock,speed:part.speed??part.game/part.clock,compensationEligible:false}],part.reason);
-          }
-          if(batch.length)WIS.Simulation.DiscardEffects.apply(draft.domain,batch,reason);
-          ledger.pendingDiscard=null;draft.domain.core.runtime.onlineCadenceRemaining=0;
+          applyRecoveryLoss(draft.domain,tasks,reason);
           restoreState(draft);
           pendingCatchUpSeconds=0;pendingCatchUpClockSeconds=0;catchUpTasks.length=0;
           const now=Date.now();getState().lastUpdateAt=now;
@@ -829,6 +837,19 @@
 
       
 
+      function pauseOrDiscardLoadTask(task,diagnostic) {
+        if (!loadedRecoveryTasks.has(task) || !(task.remainingClockSeconds > 0)) {
+          pauseCatchUp(diagnostic);
+          return;
+        }
+        // Work was never installed, or its step was rolled back. The usual discard
+        // checkpoint will commit this remaining cursor before the next FIFO entry.
+        catchUpTasks[0] = makeCatchUpTask(task.remainingGameSeconds,task.remainingClockSeconds,{
+          id:task.id, source:'discard', reason:'load-paused', speed:task.remainingGameSeconds/task.remainingClockSeconds,
+          clockCursor:task.clockCursor, originalCompensationEligible:task.compensationEligible, randomMode:'state'
+        });
+      }
+
       function pauseCatchUp(diagnostic) {
         if (catchUpPaused) return;
         catchUpPaused = true;
@@ -1055,7 +1076,7 @@
         };
       }
 
-      function restorePersistenceSnapshot(snapshot, newlyOfflineSeconds = 0, { checkpoint = true, fromStorage = false, historicalOnline = false } = {}) {
+      function restorePersistenceSnapshot(snapshot, newlyOfflineSeconds = 0, { checkpoint = true, fromStorage = false, historicalOnline = false, discardPausedOnLoad = false } = {}) {
         snapshot=WIS.Core.Save.migrateRecovery(snapshot);
         if (![1,2].includes(snapshot?.version) || !Array.isArray(snapshot.tasks) ||
             !snapshot.tasks.length || catchUpTasks.length || catchUpInProgress) return false;
@@ -1072,6 +1093,12 @@
         for (const savedTask of snapshot.tasks) {
           // Historical random snapshots have no gameplay consumer. Preserve the
           // saved state and time metadata; never seed or overwrite state RNG here.
+          if(historicalOnline&&savedTask.source==='online'&&savedTask.compensationEligible===true&&savedTask.clockSeconds>0){
+            appendCatchUpTask(savedTask.gameSeconds,savedTask.clockSeconds,{id:savedTask.id,source:'discard',
+              speed:savedTask.gameSeconds/savedTask.clockSeconds,clockCursor:savedTask.clockCursor,
+              reason:'online-overload',originalCompensationEligible:true,sealed:true,randomMode:'state'});
+            continue;
+          }
           const task = appendCatchUpTask(savedTask.gameSeconds, savedTask.clockSeconds,
             { ...savedTask, ...(!['online','offline','discard'].includes(savedTask.source)?{source:'online',compensationEligible:false}:{}),
               historicalOnline:savedTask.historicalOnline??(historicalOnline&&savedTask.source==='online'&&savedTask.sealed===true&&savedTask.randomMode==='state'?true:undefined),sealed:true });
@@ -1103,14 +1130,8 @@
             WIS.Meta.TreasureProgress?.importLegacyTransient(getState(), snapshot.transient);
           else context.restoreTransient?.(snapshot.transient);
         }
-        // Time AFTER a normal close is genuine new offline time. A crash checkpoint
-        // has no close timestamp, so interrupted recovery waiting cannot be awarded.
-        appendCatchUpTask(newlyOfflineSeconds, newlyOfflineSeconds);
-        presentation=snapshot.presentation==='quiet'?'quiet':snapshot.presentation==='notice'?'notice':'blocking';
-        if(catchUpTasks.some(task=>task.source==='offline')||pendingCatchUpClockSeconds>5+epsilon)presentation='blocking';
-        awaySuspended=snapshot.awaySuspended===true;
-        catchUpOriginalClockLocked = true;
-        const capabilityRecovery=!processedEvidence&&snapshot.paused===true&&
+        const discardSavedPause=discardPausedOnLoad && snapshot.paused===true;
+        const capabilityRecovery=!discardSavedPause&&!processedEvidence&&snapshot.paused===true&&
           snapshot.pauseReason?.eventCommitted!==true&&!(Number(snapshot.pauseReason?.reportedProcessedSeconds)>0)&&
           WIS.Simulation.LegacySettlementCheckpoints.isCapabilityError(snapshot.pauseReason?.error);
         if(capabilityRecovery){
@@ -1120,6 +1141,33 @@
         }
         catchUpPaused = snapshot.paused === true && !capabilityRecovery &&
           !(fromStorage && isFixedSettlementPause(snapshot));
+        if (discardSavedPause) {
+          // The load/installation transaction publishes this domain and empty queue together.
+          // Register any genuinely new absence only after retiring the old paused remainder.
+          const world = snapshotState();
+          const draft = {...world,domain:WIS.Core.State.cloneForSimulation(world.domain)};
+          applyRecoveryLoss(draft.domain,catchUpTasks,'load-paused');
+          restoreState(draft);
+          catchUpTasks.length = 0;
+          pendingCatchUpSeconds = pendingCatchUpClockSeconds = 0;
+          catchUpPaused = false;
+          catchUpPauseReason = null;
+          pauseRestored = awaySuspended = false;
+          resetCatchUpSession();
+          appendCatchUpTask(newlyOfflineSeconds,newlyOfflineSeconds);
+          markLoadedRecovery();
+          publishCatchUpStatus();
+          if (checkpoint) checkpointCatchUp();
+          return true;
+        }
+        // Time AFTER a normal close is genuine new offline time. A crash checkpoint
+        // has no close timestamp, so interrupted recovery waiting cannot be awarded.
+        appendCatchUpTask(newlyOfflineSeconds, newlyOfflineSeconds);
+        presentation=snapshot.presentation==='quiet'?'quiet':snapshot.presentation==='notice'?'notice':'blocking';
+        if(catchUpTasks.some(task=>task.source==='offline')||pendingCatchUpClockSeconds>5+epsilon)presentation='blocking';
+        awaySuspended=snapshot.awaySuspended===true;
+        catchUpOriginalClockLocked = true;
+        if (discardPausedOnLoad) markLoadedRecovery();
         catchUpPauseReason = catchUpPaused ? snapshot.pauseReason : null;
         pauseRestored = catchUpPaused && catchUpPauseReason?.reason!=="player-paused";
         // Older snapshots have no such field, so they restore as "not waiting"
@@ -1391,7 +1439,7 @@
                   }
                   watchedJob=null;
                   task.onlineToken=work.token;task.onlineWork=null;
-                }catch(error){task.onlineWork?.close?.();task.onlineWork=null;task.onlineToken=null;pauseCatchUp(catchUpDiagnostic('online-plan-failed',task,bridgeSeconds,null,error));break;}
+                }catch(error){task.onlineWork?.close?.();task.onlineWork=null;task.onlineToken=null;pauseOrDiscardLoadTask(task,catchUpDiagnostic('online-plan-failed',task,bridgeSeconds,null,error));break;}
               }
               if(task.source==='offline'&&typeof context.prepareFixedWork!=='function') {
                 pauseCatchUp(catchUpDiagnostic('fixed-income-unavailable',task,bridgeSeconds,null,
@@ -1411,7 +1459,7 @@
                   task.fixedWork?.close?.();task.fixedWork=null;task.fixedToken=null;
                   task.macroPlan=null;
                   if(frozenHistorical&&retryHistoricalAsExact(task,error)){planningYieldRequested=true;break;}
-                  pauseCatchUp(catchUpDiagnostic("fixed-income-failed",task,bridgeSeconds,null,error));break;
+                  pauseOrDiscardLoadTask(task,catchUpDiagnostic("fixed-income-failed",task,bridgeSeconds,null,error));break;
                 }
               }
               clearAssignedCatchUpStep(task);
@@ -1562,7 +1610,9 @@
                 if(frozenHistorical&&stepRolledBack&&!transactionEndFailed&&acceptedSeconds===0&&retryHistoricalAsExact(task,stepError)){
                   planningYieldRequested=true;break;
                 }
-                pauseCatchUp(catchUpDiagnostic("exception", task, requestedSeconds, result, stepError));
+                const diagnostic=catchUpDiagnostic("exception",task,requestedSeconds,result,stepError);
+                if(stepRolledBack&&!transactionEndFailed)pauseOrDiscardLoadTask(task,diagnostic);
+                else pauseCatchUp(diagnostic);
                 break;
               }
               if (acceptedSeconds > 0) {
@@ -1578,7 +1628,7 @@
               if (!(acceptedSeconds > 0) && !result?.eventCommitted) {
                 const diagnostic = catchUpDiagnostic("zero-progress", task, requestedSeconds, result);
                 // Fixed rules never retry with the obsolete frame/integration engine.
-                pauseCatchUp(diagnostic);
+                pauseOrDiscardLoadTask(task,diagnostic);
                 break;
               }
               task.preparedStepPlan = null;
@@ -1691,7 +1741,7 @@
         isInternalWork:()=>internalWork,
         getPersistenceSnapshot,
         claimPauseNotice: status => pauseNotices.claim(status),
-        restorePersistenceSnapshot,
+        restorePersistenceSnapshot, markLoadedRecovery,
         getCatchUpStatus,
         subscribeCatchUpStatus,
         isCatchUpInProgress: () => catchUpInProgress,

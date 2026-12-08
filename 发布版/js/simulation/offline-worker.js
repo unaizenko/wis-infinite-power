@@ -159,6 +159,7 @@
       },
       isInternalWork:()=>internal||active||local.isInternalWork(),getPersistenceSnapshot:snapshot,
       claimPauseNotice:view=>notices.claim(view),
+      markLoadedRecovery:(...args)=>delegate('markLoadedRecovery',...args),
       restorePersistenceSnapshot:(...args)=>delegate('restorePersistenceSnapshot',...args),getCatchUpStatus:status,
       subscribeCatchUpStatus(fn){listeners.add(fn);fn(status());return ()=>listeners.delete(fn);},
       isCatchUpInProgress:()=>active||local.isCatchUpInProgress(),getPendingCatchUpSeconds:()=>active?latest.status.pendingGameSeconds:local.getPendingCatchUpSeconds(),

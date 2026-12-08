@@ -431,8 +431,9 @@
   const setLastTickAt = (value) => simulationLoop?.setLastTickAt(value);
   function restoreOfflineRecovery(snapshot, historicalOnline = false) {
     invalidateOnlineScheduler();
-    const restored = offlineSimulation.restorePersistenceSnapshot(snapshot, 0, { checkpoint: false, fromStorage: true, historicalOnline });
+    const restored = offlineSimulation.restorePersistenceSnapshot(snapshot, 0, { checkpoint: false, fromStorage: true, historicalOnline, discardPausedOnLoad: historicalOnline });
     const newlyAway = simulationLoop.restoreClosedTime(snapshot,{historicalOnline});
+    if(historicalOnline)offlineSimulation.markLoadedRecovery();
     return restored || newlyAway > 0;
   }
   // Import registers the freshly installed save's unsettled time and takes the
@@ -527,6 +528,22 @@
     return result;
   }
 
+  async function acquireProtectedImportOwner() {
+    if (!window.indexedDB || !window.crypto?.subtle || !navigator.locks)
+      throw Error("当前浏览器不支持可靠会话存储，请使用受支持的浏览器");
+    const owner = WIS.Simulation.SessionClient.create({});
+    try {
+      // hasCheckpoint acquires the same exclusive lock used by normal startup.
+      // A newer tab may have created a slot even if its mirror write failed.
+      if (await owner.hasCheckpoint())
+        throw Error("另一页面已建立正式存档，请重新打开游戏后再导入。");
+      return owner;
+    } catch (error) {
+      owner.close();
+      throw error;
+    }
+  }
+
   const protectedMirror=!WIS.Core.Save.sessionPolicy().persistenceAllowed;
   if(protectedMirror&&!hasActiveSlot){
     session.close();
@@ -535,7 +552,7 @@
   }
   assertBootHealthy();
   const UI = WIS.UI.App.create({session,
-    canPerformSavedAction, canPersistConfirmedState,
+    canPerformSavedAction, canPersistConfirmedState, acquireProtectedImportOwner,
     saveState, simulateOfflineProgress, cancelCatchUp, abandonCatchUp, convertOfflineToCompensation, retryCatchUp, startCatchUp, pauseCatchUpByPlayer, acknowledgeCatchUp,
     captureImportState: captureImportStateSnapshot,
     restoreImportState: restoreImportStateSnapshot,
