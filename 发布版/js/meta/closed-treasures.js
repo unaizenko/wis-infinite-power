@@ -145,18 +145,19 @@
    return work.result();
   }finally{work.cancel();}
  }
- function* compactFundingTail(record,tail,funds,spent,deadline,quick){
+ const ARCHIVE_ERROR_RATIO = 1e-24;
+ function* compactFundingTail(record,tail,funds,spent,deadline,quick,minimumReduction){
   try{
    const products=W.Core.AmountProducts,A=W.Core.Amount;
    const packed=quick|| (yield* boundedProof(()=>products.compact(tail,{force:true}),tail.length>=256?deadline:null));
-   if(packed.resultTerms>=tail.length)return tail;
+   if(packed.resultTerms + minimumReduction > tail.length)return tail;
    const words=yield ()=>fundingWords(record,packed.words);
    const after=yield ()=>effective(record,packed.words,words);
    if(!after.funding.eq(funds.funding)||!after.acc.eq(funds.acc))return tail;
    if(packed.errorWords.length){
     const available=yield ()=>L.subtract(words,[String(spent)]);
     if((yield ()=>L.sign(available))<=0)return tail;
-    const limit=yield ()=>A.scale(A.fromParts(0,available),'1e-24');
+    const limit=yield ()=>A.scale(A.fromParts(0,available),ARCHIVE_ERROR_RATIO);
     if((yield ()=>A.compare(A.fromParts(0,packed.errorWords),limit))>0)return tail;
    }
    return packed.words;
@@ -471,10 +472,12 @@
      // Fresh martial credits can rebuild a flat decimal tail before it pages.
      // Keep prepared products on their own arithmetic path and try each purse once.
      const martialArchive=!checkedArchive&&martialFundingArchives.has(key)&&ordinaryWords(fundingTail);
-     const quick=(martialArchive||inheritedArchive)&&(yield ()=>W.Core.AmountProducts.boundFundingArchive(fundingTail));
+     const covered=key==='originImprint'||coreImprints.has(key)||baseRule.immortal||martialFundingArchives.has(key);
+     const generalArchive=!checkedArchive&&!covered&&ordinaryWords(fundingTail);
+     const quick=(martialArchive||inheritedArchive||generalArchive)&&(yield ()=>W.Core.AmountProducts.boundFundingArchive(fundingTail));
      checkedArchive=true;
      if(key==='originImprint'||compactCore||inheritedArchive||quick)
-      fundingTail=yield* compactFundingTail(r,fundingTail,funds,lastSettlement.spent,recovering,quick);
+      fundingTail=yield* compactFundingTail(r,fundingTail,funds,lastSettlement.spent,recovering,quick,generalArchive?8:1);
     }
    }
    const rows=[],pending=state.meta.treasureProgressPending[key]||[];let deferred=[],prefixRecord=null;

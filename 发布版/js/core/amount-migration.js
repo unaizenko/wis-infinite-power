@@ -28,7 +28,15 @@
   W.Meta.HighMultiverse.normalize(meta.highMultiverse);
   W.Meta.BigNumbers.normalize(meta.bigNumbers);
   W.Cultivation.Xiuzhen.validate(state);
-  for(const key of W.Meta.Treasures.keys){W.Meta.Treasures.quantity(state,key);W.Meta.TreasureLedger.progress(state,key);}
+  // Resume at the current treasure when a ledger proof yields during import.
+  S.normalizationTask('validate-treasure-ledgers',[state],function*(){
+    for(const key of W.Meta.Treasures.keys){
+      yield ()=>{
+        W.Meta.Treasures.quantity(state,key);
+        W.Meta.TreasureLedger.progress(state,key);
+      };
+    }
+  });
   return state;
  }
  W.Core.AmountMigration=Object.freeze({version:1,assertEnvelope,upgradeLegacy,validate});

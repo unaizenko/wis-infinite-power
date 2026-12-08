@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.2.5",
-  "versionCode": 30205,
+  "version": "0.3.2.6",
+  "versionCode": 30206,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.2.5/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.2.6/wis.apk",
     "mirror": null,
-    "sha256": "bbd5e31952bc26dec425dfc24d42ba9cf37bc9794d84354eb201e752fbc8aa75",
-    "sizeBytes": 6741889
+    "sha256": "4b20d333614d7a1bc026102143b324d6f0e315a0bce3e32e7046be51b5df8edb",
+    "sizeBytes": 6790244
   },
-  "notes": "打开或导入带有恢复暂停的存档时，自动舍弃旧队列中的未结时间，保留已结算收益和已有补偿余额。在线过载时舍弃无法及时结算的补偿时间，减少待结积压。优化武道法则、圣体和摩珂无量烙印的长账本入账，修复部分旧档的 TREE 取整与宝物结算问题。",
-  "publishedAt": "2026-12-08T03:54:53Z"
+  "notes": "缩短含帝经、源石等长账本存档的导入等待。分片恢复时从当前宝物继续校验。优化十一种宝物的长账本入账，减少后续结算的尾项堆积。",
+  "publishedAt": "2026-12-08T08:36:02Z"
 }
