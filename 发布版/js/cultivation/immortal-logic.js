@@ -396,8 +396,7 @@
   }
 
   function manaJRawBonus() {
-    const exponent = state.advancedRealmLevel >= IMMORTAL_POWER_CONFIG.unlockAdvancedRealmLevel ? 0.83 : 0.8;
-    return state.qiRefiningUnlocked ? mul(10,ratioPower(stockValue('mana'),1,exponent)) : ZERO;
+    return state.qiRefiningUnlocked ? mul(10,ratioPower(stockValue('mana'),1,0.85)) : ZERO;
   }
 
   function manaJBonus() {
@@ -735,7 +734,7 @@
   }
 
   function breathingJCurveExponent() {
-    let exponent = 2.5;
+    let exponent = 3;
     if (state.manaLiquefactionUnlocked) exponent += 0.3;
     if (state.manaSolidificationUnlocked) exponent += 0.4;
     if (state.abundantAuraUnlocked) {

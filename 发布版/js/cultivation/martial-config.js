@@ -12,6 +12,11 @@
   const abilities = [
     ...huntianForms.map(([key,name,tier], index) => [key,name,"huntian",1,10 * (index + 1),{},[],
       "根据当前气，提升" + tier + "强化的数值收益。烙印·天晶可进一步提升加成。"]),
+    ["acupoints","穴窍","neijia",1296,100,{},[],"每级让体提供的战力倍率增加 1/12，满级为 109 倍。"],
+    ["fistIntent","拳意实质","neijia",1,1200,{},[],"神魂越多，战力区域指数越高，最多趋近 1.10。"],
+    ["fleshRebirth","血肉衍生","neijia",1,3000,{},[],"气提供的 J 乘以 1 + log10(1 + 当前体)。"],
+    ["myriadForms","千变万化","neijia",1,10000,{},[],"体获取指数 ×1.10。连续收益按每秒速率计算，低于 1 的收益保底。"],
+    ["shatterVoid","粉碎真空","neijia",1,30000,{},[],"永久解锁武道挑战·眀还日月，暗反虚空。"],
     ["mingJin", "明劲", "neijia", 1, 1, { body: 3 }, [], "根据当前J，提升体提供的战力来源。"],
     ["yiJin", "易筋", "neijia", 1, 1, { body: 3 }, [], "提高锻体的兑换效率。"],
     ["anJin", "暗劲", "neijia", 1, 2, { body: 10 }, ["mingJin"], "提升体提供的战力来源。"],
@@ -75,5 +80,9 @@
     relative:Object.freeze({qi:Object.freeze({support:"heart",floor:50,factor:5,power:.5}),body:Object.freeze({support:"heart",floor:50,factor:5,power:.5}),heart:Object.freeze({support:"soul",floor:10,factor:3,power:.5})}),
     heartReliefCap:.6,heartReliefPower:2
   });
-  WIS.Cultivation.MartialConfig = Object.freeze({ balance, huntianForms, abilities:Object.freeze(abilities), branches, heartThresholds:Object.freeze({ "墙":1,"屋":10,"楼":40,"街":120,"城":1000 }) });
+  WIS.Cultivation.MartialConfig = Object.freeze({ balance, huntianForms, abilities:Object.freeze(abilities), branches, heartThresholds:Object.freeze({ "墙":1,"屋":10,"楼":40,"街":120,"城":1000 }),
+    // Extend the city-to-country log slope and publish three significant digits past country.
+    lateHeartThresholds:Object.freeze({
+      "爆国":20150,"爆大陆":101000,"地表":503000,"爆星":18900000,
+      "恒星":5070000000,"星系":9380000000000,"超星系团":200000000000000,"宇宙结构":"193000000000000000" }) });
 }(window.WIS));

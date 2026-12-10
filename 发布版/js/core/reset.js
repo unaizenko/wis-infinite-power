@@ -85,6 +85,8 @@
     if (preserve.includes("treasureImprints")) progressKeys.forEach(key => { result.meta[key] = clone(currentDomain.meta[key]); });
     if (clear.includes("treasureImprints") || clearPaths.includes("meta.treasures"))
       progressKeys.forEach(key => { result.meta[key] = clone(freshDomain.meta[key]); });
+    if (currentDomain.meta.challenges.dragonlessBestHeart)
+      result.meta.challenges.dragonlessBestHeart=clone(currentDomain.meta.challenges.dragonlessBestHeart);
     if (profile.rebirthLevel && profile.rebirthLevel <= REBIRTH_LEVEL.INFINITE &&
         WIS.Meta.Achievements.has(currentDomain,"eternalWitness")) {
       for (const [key,challenge] of Object.entries(WIS.Core.Config.challenges)) {

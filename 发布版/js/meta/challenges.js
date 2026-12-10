@@ -287,7 +287,7 @@
     const rewardlessRepeat = challenge.achievementKey
       ? WIS.Meta.Achievements.has(state, challenge.achievementKey)
       : completed >= challenge.maxCompletions;
-    const runLabel = rewardlessRepeat ? "重复挑战（不再获得完成奖励）" : `第${completed + 1}次挑战`;
+    const runLabel = challengeKey === 'martialDragonless' ? '（退出时结算心的最高纪录）' : rewardlessRepeat ? "重复挑战（不再获得完成奖励）" : `第${completed + 1}次挑战`;
     if (!window.confirm(`开启「${challenge.name}」${runLabel}将重置行动、强化与体系进度，并把本轮散功、转世次数重置为0；永久灵根与挑战完成次数保留。挑战成功或退出时不会再次重置。确定开启吗？`)) return;
     const snapshot = {
       state: WIS.Core.State.toSerializable(state),
@@ -336,6 +336,13 @@
       render();showNotice(`已退出挑战：${name}`);return true;
     }
     const challengeName = CHALLENGE_DEFINITIONS[challengeKey].name;
+    if (challengeKey === 'martialDragonless') {
+      const martial=WIS.Cultivation.Martial, A=WIS.Core.Amount, heart=martial.quantity(state,'heart');
+      if (A.compare(heart,martial.dragonlessBestHeart(state))>0) {
+        state.meta.challenges.dragonlessBestHeart=A.fieldParts(heart);
+        state.challengeCompletions[challengeKey]=1;
+      }
+    }
     if (challengeKey === "qiRefiningHundredThousandYears") {
       state.bestQiLayer = Math.max(state.bestQiLayer, state.currentQiLayer);
       if (state.currentQiLayer >= CHALLENGE_DEFINITIONS[challengeKey].targetQiLayer) {

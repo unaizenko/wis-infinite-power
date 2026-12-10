@@ -77,7 +77,7 @@
     function mount() {
       if (mounted) return; mounted = true;
       const actions = el("div", "", "upgrade-groups martial-section"); actions.id = "martial-actions"; actions.hidden = true;
-      const actionGroup = group(actions, "武道行动", "自动转换可在设置中开启。", true);
+      const actionGroup = group(actions, "武道行动", "自动转换可在设置中开启。气、体、心、神魂入账达到 100 万时向下取整，兑换到账为零时不扣费。", true);
       actionGroup.details.addEventListener("toggle", () => { if (!actionGroup.details.open) leaveActions(); });
       const descriptions = { qi: "将J凝练为气。", body: "将战力转为体。", heart: "以气、体炼心。", soul: "以气、体、心凝练神魂。" };
       for (const key of M.resourceKeys) {
@@ -126,7 +126,9 @@
       for (const stage of WIS.Core.Config.softcaps) {
         const need = M.heartRequirement(stage);
         const whole = Math.ceil(B.toNumber(need));
-        const target = Number.isSafeInteger(whole) ? whole.toLocaleString("en-US") : "约 " + f(need);
+        const literal = C.lateHeartThresholds[stage.name];
+        const target = literal !== undefined ? BigInt(literal).toLocaleString("en-US") :
+          Number.isSafeInteger(whole) ? whole.toLocaleString("en-US") : "约 " + f(need);
         const value = el("div");
         heartGroup.list.append(value);
         heartRows.push({ stage, target, value });
@@ -196,6 +198,8 @@
         ['martialSoulWound','神伤','神魂获取指数为 0.5。目标：达到爆国量级。','神魂兑换不再消耗气、体、心。'],
         ['martialEmperor','大帝劫','气、体、心、神魂获取指数为0.75。目标：战力达到宇宙结构。','解锁秘境流·5境合一。'],
         ['martialSeverDao','仙三斩道','J和战力获取减慢，原本的收益越高，削弱越明显。目标：战力达到地表（'+f(WIS.Core.Config.challenges.martialSeverDao.targetMartialPower)+'）。','心对登仙台炼化神魂的加成增强。'],
+        ['martialSunMoon',WIS.Core.Config.challenges.martialSunMoon.name,'气、体、心、神魂各自按本项库存减产，除数为 1 + log10(1 + 库存)/4。目标：本轮达到爆星量级。',WIS.Core.Config.challenges.martialSunMoon.rewardDescription],
+        ['martialDragonless',WIS.Core.Config.challenges.martialDragonless.name,'挑战期间无法获得神魂。主动退出时，按当时持有的心刷新最高纪录。',WIS.Core.Config.challenges.martialDragonless.rewardDescription],
         ['martialAutumn','秋风未动蝉先觉','心不再弱化或解除普通J/战力软上限。目标：体≥20000、心≥2000、J≥3.033e16、战力≥3.033e15。','心获取×50。'],
         ["martialStealHeaven", "盗天机", "挑战中关闭心对正常量级软上限的解除与弱化。目标：当前心达到30。", "按当前心提升气、体获取指数，解锁自动炼心。"],
         ["martialIntentQi", "意与气合", "气提供的J来源停用。目标：当前气≥100，且J≥1e9。", "气的J来源×3。三合挑战全部完成后解锁自动神魂。"],
@@ -208,6 +212,7 @@
         const prerequisiteKey = WIS.Core.Config.challenges[key]?.martialPrerequisite;
         const prerequisite = C.abilities.find(a => a.key === prerequisiteKey);
         if (WIS.Core.Config.challenges[key]?.unlockAchievementKey === 'martialGrandHarmony') row.content.append(el('p','开启资格：取得武道成就·大三合。'));
+        else if(key==='martialDragonless')row.content.append(el('p','开启资格：武道成就·单体。'));
         else if(key==='martialAutumn')row.content.append(el('p','开启资格：成就·打破虚空，见神不坏；资格获得后永久保留。'));
         else if (prerequisite) row.content.append(el("p", `开启资格：解锁${prerequisite.name}；资格获得后永久保留。`));
         const rewardText = el("p", "奖励：" + reward); row.content.append(rewardText);
@@ -229,7 +234,7 @@
     }
     const displayOwner=s=>context.session?.displayOwner() ?? s;
     function setQuoteAvailability(row,disabled,awaiting = false) {
-      row.convert.disabled = disabled;
+      if(row.convert.disabled!==disabled)row.convert.disabled=disabled;
       row.awaitingQuote = awaiting;
       if (!awaiting && row.resumeHold) {
         const resume = row.resumeHold;
@@ -239,25 +244,31 @@
       }
     }
     function disableQuote(row,message,awaiting = false) {
-      row.costs.hidden=true;
-      row.costs.textContent="";
-      row.gain.textContent=message;
+      row.quoteOwner=null;
+      if(!row.costs.hidden)row.costs.hidden=true;
+      setText(row.costs,"");
+      setText(row.gain,message);
       setQuoteAvailability(row,true,awaiting);
     }
-    function pauseQuotes(message,awaiting = false) {
-      for(const row of rows)disableQuote(row,message,awaiting);
+    function waitForQuotes(owner) {
+      for(const row of rows){
+        if(row.quoteOwner===owner)setQuoteAvailability(row,true,true);
+        else disableQuote(row,"正在计算收益…",true);
+      }
     }
-    function publishQuote(row,s,p) {
+    function publishQuote(row,s,p,owner) {
       if(p.precisionLimited) {
         disableQuote(row,p.reason);
         return;
       }
       const costs=positiveEntries(p.costs || p.consumed).map(([key,value])=>f(value)+" "+(labels[key] || key));
-      row.costs.textContent=M.freeConversion(s,row.key) ? "本次免消耗" : costs.length ? "本次消耗："+costs.join("、") : "";
-      row.costs.hidden=!row.costs.textContent;
-      row.gain.textContent="预计 +"+f(p.gain)+" "+labels[row.key]+(p.reason ? " · "+p.reason : "");
+      const costText=M.freeConversion(s,row.key) ? "本次免消耗，按来源资源直接折算" : costs.length ? "本次消耗："+costs.join("、") : "";
       const rewards=positiveEntries(p.heartRewards);
-      if(rewards.length)row.gain.textContent+="；消耗心额外获得："+rewards.map(([key,value])=>"+"+f(value)+" "+labels[key]).join("、");
+      const bonus=rewards.length ? "；消耗心额外获得："+rewards.map(([key,value])=>"+"+f(value)+" "+labels[key]).join("、") : "";
+      setText(row.costs,costText);
+      if(row.costs.hidden!==!costText)row.costs.hidden=!costText;
+      setText(row.gain,"预计 +"+f(p.gain)+" "+labels[row.key]+(p.reason ? " · "+p.reason : "")+bonus);
+      row.quoteOwner=owner;
       setQuoteAvailability(row,!p.allowed || !B.gt(p.gain,B.ZERO));
     }
     function startQuotes(s,owner,rules,failed) {
@@ -279,7 +290,7 @@
               const quote=next.work.result();
               next.work.cancel();
               if(actionRules(live,rows.map(r=>M.amount(live,r.key)))!==rules){invalidateActionQuotes();renderActions();return;}
-              publishQuote(row,snapshot,quote);
+              publishQuote(row,snapshot,quote,owner);
             }else{
               // One expensive quote cannot occupy the slices for every conversion.
               batch.queue.push(next);
@@ -303,10 +314,11 @@
     }
     function renderActions() {
       mount(); const s=R.getState(), enabled=active(s);
-      $("martial-actions").hidden=!enabled;
+      const panel=$("martial-actions");
+      if(panel.hidden!==!enabled)panel.hidden=!enabled;
       if(!enabled || !actionsVisible()){
         leaveActions();
-        if(!enabled)for(const row of rows)row.convert.disabled=true;
+        if(!enabled)for(const row of rows){row.quoteOwner=null;if(!row.convert.disabled)row.convert.disabled=true;}
         return;
       }
       const stocks=rows.map(row=>M.amount(s,row.key));
@@ -315,15 +327,21 @@
         if(row.amount.textContent!==inventory)row.amount.textContent=inventory;
       }
       if(locked()){
-        if(context.getCatchUpStatus?.().locked)leaveActions();else invalidateActionQuotes();
-        pauseQuotes("结算期间暂停收益预览。");return;
+        if(context.getCatchUpStatus?.().locked){
+          leaveActions();
+          for(const row of rows)disableQuote(row,"结算期间暂停收益预览。");
+        }else{
+          invalidateActionQuotes();
+          waitForQuotes(displayOwner(s));
+        }
+        return;
       }
       const owner=displayOwner(s), rules=actionRules(s,stocks), now=Date.now();
       if(pendingQuotes?.owner===owner && pendingQuotes.rules===rules)return;
       cancelPendingQuotes();
       const reusable=lastQuoteBatch?.owner===owner && lastQuoteBatch.rules===rules;
       if(reusable && (lastQuoteBatch.failed.size===rows.length || now>=lastQuoteBatch.at && now-lastQuoteBatch.at<1000))return;
-      if(!reusable)pauseQuotes("正在计算收益…",true);
+      if(!reusable)waitForQuotes(owner);
       startQuotes(s,owner,rules,reusable?lastQuoteBatch.failed:new Set());
     }
     // Values come from the same read-only helpers used by production effects.
@@ -338,6 +356,9 @@
       const tier = C.huntianForms.findIndex(([id]) => id === key) + 1;
       if (tier) return "对应强化收益增加 " + f(100 * (M.huntianFactor(s,tier,true) - 1)) + "%";
       if (key === "wind" || key === "cloud") return "额外"+(key === "wind" ? "气" : "体")+"的衰减前比例 "+f(B.mul(100,M.windCloudRatio(s)))+"%";
+      if(key==='shatterVoid')return '解锁挑战·眀还日月，暗反虚空';
+      if(key==='fistIntent')return '战力区域指数 ×'+f(M.abilityMultiplier(s,key,level));
+      if(key==='myriadForms')return '体获取指数 ×1.10';
       if(key==='dragonTransform')return "打岩来源倍率 ×"+f(M.abilityMultiplier(s,key,level));
       if(key==='fiveRealms')return "当前每秒获得的单体宇宙系数 N："+f(M.fiveRealmsRate(s));
       if(key==='immortalPlatform')return "神魂转换指数 "+f(M.abilityMultiplier(s,key,level));
@@ -366,7 +387,7 @@
       const target = {
         geneEnergy: "凝气、锻体效率及直接气、体获取", crystalMeditation: "炼心、神魂兑换效率",
         gangJin: "战力获取", danJin: "凝气、锻体效率与长生诀基础产气",
-        mingJin: "体的战力来源", anJin: "体的战力来源", huaJin: "体的战力来源",
+        acupoints: "体的战力来源", fleshRebirth: "气的J来源", mingJin: "体的战力来源", anJin: "体的战力来源", huaJin: "体的战力来源",
         yiJin: "锻体效率", yiGu: "锻体效率", yiSui: "锻体效率",
         ganDong: "炼心效率", duGu: "炼心效率", sanTi: "J获取",
         taiJi: "J、战力获取", xingYi: "J、战力获取", baGua: "J、战力获取",
@@ -410,7 +431,7 @@
       for (const row of abilities) {
         const {key,family} = row.definition;
         if (family !== activeFamily) continue;
-        if (key === 'wind' || key === 'cloud' || WIS.Cultivation.Martial.essenceKeys.includes(key)) row.article.hidden = !s.unlockedAchievements.martialMiddleEra;
+        if (key === 'wind' || key === 'cloud' || WIS.Cultivation.Martial.essenceKeys.includes(key) || M.middleHumanArts.includes(key)) row.article.hidden = !s.unlockedAchievements.martialMiddleEra;
         if (!context.isControlVisible(row.article)) continue;
         const v = M.abilityView(s, key);
         setText(row.level, `层级：${v.level}/${v.maxLevel}`);
@@ -433,11 +454,14 @@
       for (const row of challengeRows) {
         const running = s.activeChallenge === row.key, count = s.challengeCompletions?.[row.key] || 0;
         const unlocked = meta.challengeUnlocked(row.key); if (count) completed++;
-        row.article.hidden = !running && (!meta.challengeVisible(row.key) || Boolean(count && s.hideCompletedChallenges));
+        row.article.hidden = !running && (!meta.challengeVisible(row.key) || Boolean(count && s.hideCompletedChallenges && !WIS.Core.Config.challenges[row.key].repeatable));
         const reward = WIS.Core.Config.challenges[row.key]?.rewardDescription;
         if (reward) setText(row.rewardText, "奖励：" + reward);
-        setText(row.status, running ? "挑战进行中" : count ? "已完成 · 奖励永久生效" : unlocked ? "资格已解锁" : "资格未解锁");
-        setText(row.start, running ? "退出挑战" : count ? "重试（无额外奖励）" : "开启挑战");
+        const dragonless=row.key==='martialDragonless';
+        const martial=WIS.Cultivation.Martial;
+        if(dragonless && !row.article.hidden) setText(row.status,(running?'本次心 '+f(martial.amount(s,'heart'))+' · ':'')+'退出最高心 '+f(WIS.Core.Amount.project(martial.dragonlessBestHeart(s)))+' · 当前 ×'+f(martial.dragonlessMultiplier(s)));
+        else setText(row.status, running ? "挑战进行中" : count ? "已完成 · 奖励永久生效" : unlocked ? "资格已解锁" : "资格未解锁");
+        setText(row.start, running ? "退出挑战" : count && dragonless ? "挑战更高纪录" : count ? "重试（无额外奖励）" : "开启挑战");
         row.start.disabled = locked() || !enabled || (!running && !meta.challengeStartable(row.key));
       }
       setText($("martial-challenge-count"), `完成 ${completed}/${challengeRows.length}`);

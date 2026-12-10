@@ -757,7 +757,9 @@
       }
 
       function returnFromAway(start=true) {
-        awaySuspended=false;publishCatchUpStatus();
+        awaySuspended=false;
+        holdCatchUpUntilUserStart("offline-choice");
+        publishCatchUpStatus();
         if(start&&!catchUpPaused&&!catchUpAwaitingStart&&pendingCatchUpSeconds>epsilon)return simulateOfflineProgress(0,0);
         return Promise.resolve("");
       }
@@ -1223,6 +1225,11 @@
         // A paused queue already waits for the player through retry/abandon.
         // Do not stack a second wait state on top of that.
         if (catchUpPaused) return false;
+        if (reason === "offline-choice") {
+          if (getState().autoCloseOfflineDialogEnabled !== false ||
+              !catchUpTasks.some(task => task.source === "offline" && task.remainingClockSeconds > 0)) return false;
+          presentation = "blocking";
+        }
         catchUpAwaitingStart = true;
         catchUpStartReason = String(reason || "import");
         publishCatchUpStatus();
@@ -1718,7 +1725,7 @@
         catchUpNoticePromise = promise;
         void promise.then((report) => {
           if (catchUpNoticePromise === promise) catchUpNoticePromise = null;
-          if (report) showNotice(report, 6000);
+          if (report) showNotice?.(report, 6000);
           requestRender();
         });
       }

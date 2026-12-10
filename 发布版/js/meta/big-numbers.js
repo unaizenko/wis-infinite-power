@@ -432,8 +432,14 @@
     const raw = B.add(1, B.mul(0.5, B.log10(B.div(i, TREE_INDEX_BASE))));
     return B.lte(raw, 5) ? raw : B.mul(5, B.pow(B.div(raw, 5), 0.75));
   }
+  function treeTempoEntryMultiplier(state){
+    const base=treeState(state).superEntryMultiplier,tempo=I.lateTempoMultiplier(state,7);
+    return tempo===1?base:B.mul(base,tempo);
+  }
   function treeSuperSources(state) {
     const t=treeState(state),sources=[{name:t.phase==="explicit"?"进入基础":"进入时锁定基础",multiplier:B.BN(t.phase==="explicit"?treeSuperMultiplier(state):t.superEntryMultiplier)}];
+    const tempo=I.lateTempoMultiplier(state,7);
+    if(tempo!==1)sources.push({name:'无限节奏',multiplier:B.BN(tempo)});
     if(I.has(state,'D11-1')){
       const A=WIS.Core.Amount,whole=A?.enabled(),elapsed=whole?Object.prototype.hasOwnProperty.call(t,'elapsedBudget')?A.fromParts(0,WIS.Core.AmountLedger.fromQ(WIS.Core.RankBudget.Q.read(t.elapsedBudget))):A.from(t.superElapsedSeconds):null;
       sources.push({name:'超构造停留时间',multiplier:B.add(1,whole?WIS.Core.AmountFormulas.powerRatio(elapsed,IC.treeTimeBoostSeconds,.5):B.pow(B.div(t.superElapsedSeconds,IC.treeTimeBoostSeconds),.5))});
@@ -547,7 +553,7 @@
     const target=targetTreeRank(state),limit=stopAtTarget?1:maximum===null?SAFE_RANK:maximum-Number(target)+1;
     const rankGrowth=I.has(state,'D11-3')?IC.treeRankBoost:1;
     const exposure=treeTimeExposure(t.superElapsedSeconds,seconds,I.has(state,'D11-1'));
-    const factors=[t.superEntryMultiplier,I.has(state,'D11-2')?treeEffect(state,'amplify'):B.ONE,B.pow(rankGrowth,t.rank)];
+    const factors=[treeTempoEntryMultiplier(state),I.has(state,'D11-2')?treeEffect(state,'amplify'):B.ONE,B.pow(rankGrowth,t.rank)];
     const requirement=treeSuperRequirement(state,target);
     const available=nonnegative(normalizedTreeQuotient([exposure,...factors],requirement,()=>{
       const multiplier=B.mul(B.mul(factors[0],factors[1]),factors[2]);
@@ -582,7 +588,7 @@
       // Continuous super construction earns D8 points for the full interval.
       // Its settlement prices the batch directly in the archived funding units.
       const continuous=I.has(state,'D10');
-      const remaining=continuous?seconds:B.toNumber(B.div(B.mul(B.max(0,B.sub(1,t.superProgress)),treeSuperRequirement(state,targetTreeRank(state))),t.superEntryMultiplier),Infinity);
+      const remaining=continuous?seconds:B.toNumber(B.div(B.mul(B.max(0,B.sub(1,t.superProgress)),treeSuperRequirement(state,targetTreeRank(state))),treeTempoEntryMultiplier(state)),Infinity);
       if(I.has(state,"D8")){
         const duration=Math.min(seconds,remaining),gain=WIS.Core.Amount?.enabled()?treeConstructionQuantityGain(state,duration):treeConstructionGain(state,duration);
         addTreeQuantity(t,'construction',gain);
@@ -635,7 +641,7 @@
           cost: treeUpgradeCost(state, key), canPurchase: canPurchaseTreeUpgrade(state, key) }])) };
   }
   // Only structural TREE changes invalidate predictors. Work/progress remains a fresh interval input.
-  const treeSignature = state => { const t = treeState(state); return [treeUnlocked(state), t.rank, t.phase, t.upgrades.node, t.upgrades.branch, t.upgrades.label, t.upgrades.amplify, t.superEntryMultiplier, I.has(state,"D10")?state.treeSuperAutomationEnabled:null, I.has(state,"D11-1")?String(t.superElapsedSeconds):null]; };
+  const treeSignature = state => { const t = treeState(state); return [treeUnlocked(state), t.rank, t.phase, t.upgrades.node, t.upgrades.branch, t.upgrades.label, t.upgrades.amplify, t.superEntryMultiplier, I.lateTempoMultiplier(state,7), I.has(state,"D10")?state.treeSuperAutomationEnabled:null, I.has(state,"D11-1")?String(t.superElapsedSeconds):null]; };
 
   // Monotone Decimal search. Exponent bracketing handles e/ee counts in bounded
   // work; native-count callers keep the existing solver and payment ordering.
@@ -811,7 +817,8 @@
       const q = WIS.Core.Amount?.enabled()?quantity(state,4):amount(state,4);
       const oldIndex = n.gIndex;
       const startingRates = options.fixedSources && !WIS.Core.Amount?.enabled() ? rates(state) : null;
-      const modified = gModifiersActive(state);
+      // Tempo changes the time of a G64 crossing, independently of the price schedule.
+      const modified = gModifiersActive(state) || I.lateTempoMultiplier(state,4)!==1;
       const earlyTree=I.has(state,'D5') && rankCompare(oldIndex,1)>=0;
       const findCrossing=modified&&!earlyTree&&rankCompare(oldIndex,0)>0&&rankCompare(oldIndex,64)<0;
       let crossingSeconds=seconds,milestoneCrossings;
@@ -1294,6 +1301,6 @@
     syncUnlock, syncMilestones, rankQuantity,treeConstructionQuantityRate,treeQuantity,setTreeQuantity,addTreeQuantity,quantity,quantityRates,baseYRate, currentBaseYRate, sampledYGain, rates, amount, canPurchase, purchase, milestoneMultiplier, fractalMultiplier,
     exposure,exposureQuantity, gModifiersActive, advance, prepare, prepareWork, captureFrozen, prepareFrozen, prepareFrozenWork, headerSummary, view, compareSymbolic, maximumGIndex: 64, maximumG, maximumTree,
     MAX_TREE_RANK, TREE_UPGRADES, freshTree, normalizeTree, treeUnlocked, targetTreeRank, treeSuperThresholdWork, treeDecayThresholdWork, treeSuperRequirement, treeSuperSeconds,
-    treeEffect, treeUpgradeCost, treeConstructionQuantityGain,treeSequenceQuantityGain,treeConstructionRate, treeConstructionGain, treeSequenceGain, treeSequenceIndex, treeSuperMultiplier, treeEffectiveSuperMultiplier, treeSuperSources, treeTimeExposure, treeSuperSpeed,
+    treeEffect, treeUpgradeCost, treeConstructionQuantityGain,treeSequenceQuantityGain,treeConstructionRate, treeConstructionGain, treeSequenceGain, treeSequenceIndex, treeSuperMultiplier, treeEffectiveSuperMultiplier, treeTempoEntryMultiplier, treeSuperSources, treeTimeExposure, treeSuperSpeed,
     automate, canPurchaseTreeUpgrade, purchaseTreeUpgrade, canEnterTreeSuper, enterTreeSuper, startNextTree, treeView, treeSignature });
 }(window.WIS));

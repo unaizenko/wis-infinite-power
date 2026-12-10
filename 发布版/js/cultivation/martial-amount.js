@@ -365,6 +365,7 @@
  }
  function preview(s,key,purpose='preview'){
   if(!M().active(s)||!M().resourceKeys.includes(key))return emptyPreview(key);
+  if(key==='soul' && M().soulBlocked(s))return emptyPreview(key,'挑战中无法获得神魂');
   const automatic=purpose==='automatic'&&A.enabled();
   return C.withWork(()=>{
    // A synchronous automatic attempt consumes this quote immediately. Only a
@@ -384,23 +385,25 @@
    else if(key==='heart'){for(const k of ['qi','body']){const value=stock(s,k);inputs[k]= !free && m.harmony(s)?A.subtract(value,min(value,supportStock(s,'heart'))):value;}input=A.divide(min(inputs.qi,inputs.body),5);}
    else {for(const k of ['qi','body','heart'])inputs[k]=stock(s,k);input=min(A.divide(inputs.qi,10),min(A.divide(inputs.body,10),inputs.heart));}
    const exponent=['qi','body'].includes(key)?m.conversionExponent(s):key==='soul'?m.soulExponent(s):B.ONE,efficiency=m.efficiency(s,key),investment=A.multiply(input,efficiency),current=stock(s,key);
-   return {result,input,exponent,efficiency,investment,current};
+   return {result,input,exponent,efficiency,investment,current,free};
   };
-  const prepared=yield initial,{result,input,exponent,efficiency,investment,current}=prepared;if(input===undefined)return result;
+  const prepared=yield initial,{result,input,exponent,efficiency,investment,current,free}=prepared;if(input===undefined)return result;
   result.efficiency=efficiency;result.heartExponent=exponent;result.investmentQuantity=investment;
   const skipPotential=automatic&&key!=='heart'&&!B.coordinateArithmetic.active()&&B.eq(exponent,1)&&
    (yield ()=>smallQuoteDecimal(current)&&smallQuoteDecimal(investment));
-  if(!skipPotential){
+  if(!skipPotential && !free){
    result.investment=yield ()=>A.project(investment);
    result.potentialQuantity=yield ()=>A.add(potential(inverseStock(current,exponent)),investment);
    result.potential=yield ()=>A.project(result.potentialQuantity);
   }
   result.gainQuantity=(yield ()=>positive(input))?yield ()=>{
+   if(free)return power(investment,exponent);
    const reference=B.gte(A.project(current),A.project(investment))?current:investment;
    const proof=A.project(reference).layer>=3?integralInputs(s,key,investment,1,1):null;
    return coarseGainCell(current,exponent,proof,1,false,false,reference)??balanced(s,key,current,investment,exponent);
-  }:zero();return yield ()=>{result.gainQuantity=m.powerGain(result.gainQuantity,m.gainExponent(s,key));result.gainQuantity=W.Core.Penalties.cultivationGain(s,result.gainQuantity);result.gainQuantity=W.Core.Penalties.settleGoogolGain(key,current,result.gainQuantity,s);result.gain=A.project(result.gainQuantity);result.costs=Object.fromEntries(Object.entries(result.costQuantities).map(([k,v])=>[k,A.project(v)]));result.consumed=result.costs;
-  result.allowed=positive(input)&&positive(result.gainQuantity);result.reason=result.allowed?'':'投入不足或没有可表示的收益';result.heartRewards={qi:B.ZERO,body:B.ZERO};return result;};
+  }:zero();return yield ()=>{result.gainQuantity=m.applyDragonlessReward(s,key,m.humanGain(m.powerGain(result.gainQuantity,m.gainExponent(s,key)),m.humanGainRule(s,key)));result.gainQuantity=W.Core.Penalties.cultivationGain(s,result.gainQuantity);result.gainQuantity=W.Core.Penalties.settleGoogolGain(key,current,result.gainQuantity,s);const rawGain=result.gainQuantity;
+  result.gainQuantity=m.creditableGain(current,rawGain);result.gain=A.project(result.gainQuantity);result.costs=Object.fromEntries(Object.entries(result.costQuantities).map(([k,v])=>[k,A.project(v)]));result.consumed=result.costs;
+  result.allowed=positive(input)&&positive(result.gainQuantity);result.reason=result.allowed?'':positive(rawGain)?'百万库存取整后，本次到账为零':'投入不足或没有可表示的收益';result.heartRewards={qi:B.ZERO,body:B.ZERO};return result;};
  }
  function naturalGain(profile,seconds,{frozen=false}={}){
   if(!profile||!profile.kinds||!positive(seconds))return zero();const full=profile.quantities||profile;
@@ -571,12 +574,12 @@
    for(const t of thresholds)if(A.compare(current,t.value)>0){attenuation+=t.power;coefficient=product([coefficient],[power(t.value,t.power)]);}
    rate=!positive(current)&&B.gt(exponent,1)?zero():product([base],[segment(current,exponent,attenuation,coefficient).slope(current)]);
   }
-  return W.Core.Penalties.settleGoogolGain(key,current,M().powerGain(rate,p.gainExponent),s,{frozen:true});
+  return W.Core.Penalties.settleGoogolGain(key,current,M().applyDragonlessReward(s,key,M().humanGain(M().powerGain(rate,p.gainExponent),p.humanGainRule)),s,{frozen:true});
  }
  function capturePassive(s,{includeFrozenRates=true}={}){
   const m=M(),owned={mindPlanet:m.level(s,'mindPlanet'),innerWorld:m.level(s,'innerWorld')};if(!m.active(s)||(!owned.mindPlanet&&!owned.innerWorld))return {};
   const inputs={};if(owned.mindPlanet){const base=A.scale(power(A.add(1,supportStock(s,'heart')),.5),2*owned.mindPlanet);inputs.qi=base;inputs.body=base;}
-  if(owned.innerWorld){const least=min(stock(s,'qi'),stock(s,'body'));inputs.heart=A.scale(least,.5);inputs.soul=A.scale(least,.05);}
+  if(owned.innerWorld){const least=min(stock(s,'qi'),stock(s,'body'));inputs.heart=A.scale(least,.5);if(!m.soulBlocked(s))inputs.soul=A.scale(least,.05);}
   const result={};for(const [key,input]of Object.entries(inputs)){
    const acquisition=m.acquisitionMultiplier(s,key),rawBase=A.multiply(input,acquisition),base=W.Core.Penalties.cultivationGain(s,rawBase),current=stock(s,key),exponent=['qi','body'].includes(key)?m.conversionExponent(s):key==='soul'?m.soulExponent(s):B.ONE,rows=incomeThresholds(s,key);
    let integralInput;
@@ -590,6 +593,7 @@
     integralInput=integralInputs(s,key,source,(mind?.5:1)*membership,membership===1?A.scale(acquisition,factor):power(A.scale(acquisition,factor),membership));
    }
    const item={gainExponent:m.gainExponent(s,key),base,current,exponent,thresholds:rows,integralInput};
+   const rule=m.humanGainRule(s,key);if(rule)item.humanGainRule=rule;
    if(includeFrozenRates)item.rate=frozenPassiveRate(s,key,item);
    result[key]=item;
   }return result;
@@ -597,6 +601,7 @@
  function* passiveGainStages(profile,seconds,{frozen=false,state=W.Core.Runtime.getState(),penaltyStrengthGroup}={}){
   const result={};
   for(const key of M().resourceKeys){
+   if(key==='soul' && M().soulBlocked(state)){result[key]=zero();continue;}
    const p=profile?.[key];
    if(!p){result[key]=zero();continue;}
    if(frozen){
@@ -615,6 +620,7 @@
      const powered=yield ()=>M().powerGain(rate,p.gainExponent);
      gain=yield ()=>A.multiply(powered,seconds);
     }
+    gain=M().applyDragonlessReward(state,key,M().humanGain(gain,p.humanGainRule,seconds));
     gain=yield W.Core.Penalties.prepareGoogolGain(key,p.current,gain,state,penaltyStrengthGroup);
    }
    result[key]=gain;

@@ -46,9 +46,27 @@
     ['E3-3','tempo','离线-2',7,['E2-3'],null,'offline','tempoSoftcap',2,2,'J、战力量级软上限削弱效果从10%升至55%，约27小时增长至最高。'],
     ['E4','tempo','节奏挑战-1',9,['E3-1','E3-2','E3-3'],null,null,'fastChallenge',3,0,'解锁无限挑战·快速：开启时进行一次无限转生，5秒内抵达宇宙结构。']
   ];
+  const lateTempo=Object.freeze({
+    4:Object.freeze({target:'分形1–5获取',price:12,onlineStart:5e6,onlineEnd:5e4,steady:1e5,offlineStart:1e4,offlineEnd:1e6,minutes:30,hours:6}),
+    5:Object.freeze({target:'超分形进度速度',price:18,onlineStart:64,onlineEnd:16,steady:32,offlineStart:8,offlineEnd:48,minutes:60,hours:8}),
+    6:Object.freeze({target:'树构造点获取',price:27,onlineStart:2e6,onlineEnd:2e4,steady:5e5,offlineStart:1e4,offlineEnd:1e6,minutes:90,hours:12}),
+    7:Object.freeze({target:'超构造倍率',price:40,onlineStart:64,onlineEnd:16,steady:32,offlineStart:8,offlineEnd:48,minutes:120,hours:16})
+  });
+  for(const [tier,v] of Object.entries(lateTempo)){
+    const routes=[
+      ['online','在线',`从 ×${v.onlineStart} 线性降至 ×${v.onlineEnd}，本周目 ${v.minutes} 分钟后维持下限。舍弃时间计入衰减。`],
+      ['steady','常规',`固定 ×${v.steady}。`],
+      ['offline','离线',`从 ×${v.offlineStart} 线性升至 ×${v.offlineEnd}，本周目已结算 ${v.hours} 小时后维持上限。`]
+    ];
+    routes.forEach(([route,label,description],column)=>{
+      const slot=column+1;
+      rows.push([`E${tier}-${slot}`,'tempo',`${label}-${tier-1}`,v.price,[`E${tier-1}-${slot}`],null,route,
+        'tempoE'+tier,Number(tier),column,v.target+description]);
+    });
+  }
   const nodes=Object.freeze(Object.fromEntries(rows.map(([id,branch,name,price,prerequisites,exclusiveGroup,route,effectId,row,column,description])=>
     [id,Object.freeze({id,branch,name,price,implemented:true,prerequisites:Object.freeze(prerequisites),prerequisiteMode:id==='E4'?'any':'all',exclusiveGroup,route,effectId,position:Object.freeze({row,column}),description})])));
-  WIS.Meta.InfinityConfig=Object.freeze({nodes,branches:Object.freeze({regular:'常规',systems:'体系',numbers:'大数',tempo:'节奏'}),
+  WIS.Meta.InfinityConfig=Object.freeze({nodes,lateTempo,branches:Object.freeze({regular:'常规',systems:'体系',numbers:'大数',tempo:'节奏'}),
     highMultiverse:Object.freeze({firstCost:500,costNumerator:11,costDenominator:10,minimumCoefficient:10}),
     minimumTree:3,treasureCap:999,pointMultiplier:2,softcapWeakening:.30,googolWeakening:.35,earlyLastStage:'恒星',
     retainedChallenges:Object.freeze(['innateDeficiency','powerless','longevity','fiveMisfortunes']),

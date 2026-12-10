@@ -46,8 +46,9 @@
   }
 
   function challengesUnlocked() {
+    if (hasAchievement('martialSingleUniverse') && WIS.Core.Registries.isCultivationActive(state,'martial')) return true;
     return hasAchievement("scale4") || hasAchievement("dualCultivation") || WIS.Core.Registries.isCultivationActive(state,"martial") &&
-      ["stealHeaven", "innerHarmony", "innate", "shenJin", "dragonTransform", "immortalPlatform", "emperorTribulation"].some(key=>state.meta.martialQualifications?.[key] === true ||
+      ["stealHeaven", "innerHarmony", "innate", "shenJin", "dragonTransform", "immortalPlatform", "emperorTribulation", "shatterVoid"].some(key=>state.meta.martialQualifications?.[key] === true ||
         (WIS.Cultivation.Martial.get(state).abilities[key] || 0)>0);
   }
 
@@ -118,7 +119,7 @@
         reward:includeDetails ? `根据当前 N^N 库存提升 N、N²、N^k 获取指数。当前 ^${format(infiniteBoxExponent(state),4)}` : '',
         completed:completedAchievement("infiniteBox",WIS.Cultivation.Xiuzhen.reachedInfiniteBox(state)) },
       { key:"thickEarth", system:"仙道", name:"厚土", description:"抵达仙道·修真道·第九步。", reward:includeDetails ? '本源自然奖励数量×当前N的阶位，与道源叠加；当前 ×'+format(multiverseAchievementMultiplier(state,"thickEarth"),2) : '', completed:completedAchievement("thickEarth",(WIS.Cultivation.Xiuzhen.get(state).highestRealm||0)>=16) },
-      {key:'martialMiddleEra',system:'武道',name:'中武时代',description:'选择武道时，本轮量级达到爆城。',reward:'解锁金古黄梁强化·风、云、龙元、凤元、浑天宝鉴十式及武道宝物烙印·天晶',completed:completedAchievement('martialMiddleEra',false)},
+      {key:'martialMiddleEra',system:'武道',name:'中武时代',description:'选择武道时，本轮量级达到爆城。',reward:'解锁金古黄梁强化·风、云、龙元、凤元、浑天宝鉴十式、国术—人仙的穴窍至粉碎真空五项能力及武道宝物烙印·天晶',completed:completedAchievement('martialMiddleEra',false)},
       {key:'martialWindCloud',system:'武道',name:'风云',description:'同时学会风和云。',reward:'解锁武道宝物烙印·摩珂无量',completed:completedAchievement('martialWindCloud',false)},
       {key:'martialHighEra',system:'武道',name:'高武时代',description:'选择武道时，本轮量级达到爆星。',reward:'解锁武道能力自动升级，优先购买费用最低的能力',completed:completedAchievement('martialHighEra',false)},
       {key:'martialInnerMastery',system:'武道',name:'内功娴熟',description:'同时拥有 5 门不同的内功。',reward:'永久增加 1 个内功名额',completed:completedAchievement('martialInnerMastery',false)},
@@ -126,6 +127,7 @@
       {key:'martialHeart',system:'武道',name:'心',description:'首次成功炼心。',reward:'凝气、锻体兑换效率 ×1.25',completed:completedAchievement('martialHeart',false)},
       {key:'martialSoul',system:'武道',name:'魂',description:'首次成功凝练神魂。',reward:'解锁武道烙印·意志',completed:completedAchievement('martialSoul',false)},
       {key:'martialGodBody',system:'武道',name:'打破虚空，见神不坏',description:'解锁神劲。',reward:'解锁武道挑战·秋风未动蝉先觉',completed:completedAchievement('martialGodBody',(WIS.Cultivation.Martial.get(state).abilities.shenJin||0)>0)},
+      {key:'martialSingleUniverse',system:'武道',name:'单体',description:'以武道抵达单体宇宙量级。',reward:'解锁武道挑战·无龙心法（未完成）',completed:completedAchievement('martialSingleUniverse',WIS.Meta.UniverseCoefficients.martialSingleUniverse(state))},
       {key:'martialFourPoles',system:'武道',name:'四极',description:'解锁四极。',reward:'解锁烙印·帝经、圣体、神王体、源石',completed:completedAchievement('martialFourPoles',(WIS.Cultivation.Martial.get(state).abilities.fourPoles||0)>0)},
       {key:'martialDragon',system:'武道',name:'化龙',description:'解锁化龙九变。',reward:'解锁挑战·化龙',completed:completedAchievement('martialDragon',(WIS.Cultivation.Martial.get(state).abilities.dragonTransform||0)>0)},
       {key:'martialImmortalPlatform',system:'武道',name:'仙台',description:'解锁登仙台。',reward:'解锁挑战·仙三斩道',completed:completedAchievement('martialImmortalPlatform',(WIS.Cultivation.Martial.get(state).abilities.immortalPlatform||0)>0)},

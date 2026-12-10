@@ -73,6 +73,7 @@
   if(pendingTrainingCombo)loop.setTrainingPrefix(initial.trainingComboPrefix??initial.loop?.trainingComboPrefix);
   if(initial.loop&&coldOnline)loop.handoffHistoricalOnline(initial.reservation?.seconds);
   if(!initial.loop&&initial.fromSave){loop.setLastTickAt(h.getState().lastUpdateAt);loop.restoreClosedTime(initial.recovery,{historicalOnline});if(initial.imported)h.offline.holdCatchUpUntilUserStart('import');}else if(!initial.loop)loop.setLastTickAt(initial.now);
+  if(initial.loop && coldOnline)h.offline.holdCatchUpUntilUserStart('offline-choice');
   if(historicalOnline)h.offline.markLoadedRecovery();
   if(initial.importHeld)importHold=loop.beginImportHold(initial.now);
   if(initial.reservation)loop.restoreSessionReservation(initial.reservation);

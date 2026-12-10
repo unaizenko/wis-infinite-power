@@ -45,16 +45,27 @@
         WIS.Core.Runtime.assertMutable();
         if(WIS.Core.Amount?.enabled()){
           const A=WIS.Core.Amount,L=WIS.Core.AmountLedger,original=L.safeNormalize(terms||[delta]),sign=L.strict.sign(original);
-          const income=sign>0&&M.gainExponent(s,shortName)!==1?A.words(M.powerGain(A.fromParts(0,original),M.gainExponent(s,shortName))):original;if(!sign)return entry(s).amount;
+          if(!sign)return entry(s).amount;
+          let income=original;
+          if(sign>0){
+            const exponent=M.gainExponent(s,shortName), rule=M.humanGainRule(s,shortName);
+            if(exponent!==1 || rule)income=A.words(M.humanGain(M.powerGain(A.fromParts(0,original),exponent),rule));
+          }
           const m=M.normalize(M.get(s)),e=m.resources[shortName],change=A.fromParts(0,sign>0?income:L.negate(income));
-          A.recordCredit(e,change,{terms:income,statistic:sign>0?'total':'spent'});
+          const credited=sign>0?M.creditableGain(A.field(e),change):change;
+          if(sign>0&&A.compare(credited,0)===0)return e.amount;
+          A.recordCredit(e,credited,{terms:credited===change?income:A.words(credited),statistic:sign>0?'total':'spent'});
           if(shortName==='heart'&&sign<0)M.applyHeartSpendRewards(s,m,change);
-          install(s,m,{reward:true,credit:sign>0||shortName==='heart'?{key:sign<0?'heartSpent':shortName,value:change}:null});return e.amount;
+          install(s,m,{reward:true,credit:sign>0||shortName==='heart'?{key:sign<0?'heartSpent':shortName,value:credited}:null});return e.amount;
         }
         if (!terms && !B.parseFinite(delta)) throw Error("武道新增资源非法");
         if (!terms && B.eq(delta,0)) return entry(s).amount;
         const m=M.normalize(M.get(s)),e=m.resources[shortName];
-        if(M.gainExponent(s,shortName)!==1&&B.gt(delta,0)){delta=M.powerGain(delta,M.gainExponent(s,shortName));terms=null;}
+        if(B.gt(delta,0)){
+          const exponent=M.gainExponent(s,shortName), rule=M.humanGainRule(s,shortName);
+          if(exponent!==1 || rule){delta=M.humanGain(M.powerGain(delta,exponent),rule);terms=null;}
+        }
+        if(B.gt(delta,0)){const credited=M.creditableGain(e.amount,delta);if(!B.eq(credited,delta)){delta=credited;terms=null;}}
         const next=WIS.Core.Resources.prepareTerms({amount:e.amount},"amount",terms||[delta]).amount;
         const total=B.sub(next,e.amount);
         e.amount=next;e.total=B.add(e.total,B.max(0,total));e.spent=B.add(e.spent,B.max(0,B.mul(total,-1)));e.peak=B.max(e.peak,next);

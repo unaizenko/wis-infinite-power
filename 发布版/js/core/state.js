@@ -220,7 +220,7 @@
     return {
       ...defaults,
       symbolicPowerMilestones: { graham64: false, tree3: false, infiniteBox: false },
-      challengeCompletions: Object.fromEntries(Object.keys(WIS.Core.Config.challenges).map((key) => [key, 0])),
+      challengeCompletions: Object.fromEntries(Object.entries(WIS.Core.Config.challenges).filter(([,challenge])=>!challenge.sparseCompletion).map(([key]) => [key, 0])),
       unlockedAchievements: {},
       ...(WIS.Core.Config.saveVersion>=75?{closedBatchModel:1,treasureBatch:{},closedBatchMigration:null}:{}),
       treasureProgress: {}, treasureProgressResidual: {}, treasureQualifications: {}, treasureProgressVersion: 1,
@@ -725,7 +725,7 @@
           ? Math.min(config.challenges.longevity.timeToLimitSeconds, Number(source.activeChallengeElapsedSeconds) || 0)
           : Number(source.activeChallengeElapsedSeconds) || 0)
         : 0,
-      challengeCompletions: Object.fromEntries(Object.entries(config.challenges).map(([key, challenge]) => [
+      challengeCompletions: Object.fromEntries(Object.entries(config.challenges).filter(([key,challenge]) => !challenge.sparseCompletion || Number(source.challengeCompletions?.[key])>0).map(([key, challenge]) => [
         key,
         Math.max(0, Math.min(challenge.maxCompletions, Math.floor(Number(source.challengeCompletions?.[key]) || 0)))
       ])),
@@ -1401,9 +1401,13 @@
     WIS.Meta.UniverseCoefficients.install(domain,normalizedXiuzhen);
     WIS.Meta.UniverseCoefficients.bindLegacyView(domain);
     domain.cultivation.systems.martial = (yield ()=>(WIS.Cultivation.Martial.normalize(source.cultivation?.systems?.martial)));
+    if (source.meta?.challenges?.dragonlessBestHeart !== undefined) {
+      const A=WIS.Core.Amount, best=yield ()=>A.field(source.meta.challenges.dragonlessBestHeart);
+      if (A.compare(best,0)>0) domain.meta.challenges.dragonlessBestHeart=yield ()=>A.fieldParts(best);
+    }
     if (source.meta?.statistics?.martialHistory !== undefined)
       domain.meta.statistics.martialHistory = yield () => WIS.Cultivation.Martial.normalizeHistory(source.meta.statistics.martialHistory);
-    domain.meta.martialQualifications = Object.fromEntries(["stealHeaven", "innerHarmony", "innate", "shenJin", "dragonTransform", "immortalPlatform", "emperorTribulation", ...WIS.Cultivation.Martial.essenceKeys].filter(key => source.meta?.martialQualifications?.[key] === true).map(key => [key, true]));
+    domain.meta.martialQualifications = Object.fromEntries(["stealHeaven", "innerHarmony", "innate", "shenJin", "dragonTransform", "immortalPlatform", "emperorTribulation", "shatterVoid", ...WIS.Cultivation.Martial.essenceKeys].filter(key => source.meta?.martialQualifications?.[key] === true).map(key => [key, true]));
     attachLegacyAliases(domain);
     // Membership is sparse so existing single-system saves keep their original shape.
     delete domain.cultivation.additional;

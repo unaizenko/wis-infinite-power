@@ -136,6 +136,20 @@
     if(has(s,prefix+'2'))return table.steady;
     if(has(s,prefix+'3'))return table.offline.floor+table.offline.amplitude*(-Math.expm1(-Math.LN2*t/table.offline.halfLife));
     return prefix==='E2-'?1:0;}
+  function lateTempoMultiplier(s,tier){
+    const n=get(s),upgrades=n?.upgrades,rule=C.lateTempo[tier];
+    if(upgrades?.[`E${tier}-1`]){
+      const elapsed=n.runElapsed+(n.discardedRunElapsed||0);
+      const fraction=Math.min(1,elapsed/(rule.minutes*60));
+      return rule.onlineStart+(rule.onlineEnd-rule.onlineStart)*fraction;
+    }
+    if(upgrades?.[`E${tier}-2`])return rule.steady;
+    if(upgrades?.[`E${tier}-3`]){
+      const fraction=Math.min(1,n.runElapsed/(rule.hours*3600));
+      return rule.offlineStart+(rule.offlineEnd-rule.offlineStart)*fraction;
+    }
+    return 1;
+  }
   const tempoMultiplier=s=>B.BN((has(s,'E1')?C.quickMultiplier:1)*tempoValue(s,C.tempo,'E2-'));
   const dynamicTempo=s=>['E2-1','E2-3','E3-1','E3-3'].some(id=>has(s,id));
   function softcapWeakening(s,stage){const stages=WIS.Core.Config.scales,early=stages.findIndex(x=>x.name===stage)<=stages.findIndex(x=>x.name===C.earlyLastStage);
@@ -145,7 +159,8 @@
   function fractalGainMultiplier(s,order){const N=WIS.Meta.BigNumbers;
     const A=WIS.Core.Amount,F=WIS.Core.AmountFormulas,whole=A?.enabled();
     const factor=i=>B.add(1,B.pow(whole?F.logOnePlusRatio(N.quantity(s,i)):B.log10(B.add(N.amount(s,i),C.fractalLogOffset)),C.fractalPower));
-    let m=B.BN(rewardUnlocked(s,'trueG1')?C.fractalReward:1);
+    let m=B.BN(lateTempoMultiplier(s,4));
+    if(rewardUnlocked(s,'trueG1'))m=B.mul(m,C.fractalReward);
     if(order===0&&has(s,'C3'))m=B.mul(m,whole?F.power(A.add(1,WIS.Meta.UniverseCoefficients.quantity(s,'universeCoefficient')),4):B.pow(B.add(1,WIS.Meta.UniverseCoefficients.amount(s,'universeCoefficient')),4));
     if(order>0&&has(s,'D2-1'))m=B.mul(m,factor(order-1));
     if(s.activeChallenge==='trueG1')for(let i=0;i<order;i++)m=B.div(m,factor(i));return m;}
@@ -190,7 +205,8 @@
     return gRequirementAfterRank(s,afterRank);
   }
   function gSpeedMultiplier(s){
-    if(!has(s,'D12'))return B.ONE;
+    const tempo=B.BN(lateTempoMultiplier(s,5));
+    if(!has(s,'D12'))return tempo;
     const N=WIS.Meta.BigNumbers,A=WIS.Core.Amount,F=WIS.Core.AmountFormulas,whole=A?.enabled();
     // All five fractal stocks are sampled at the online step's start. Offline
     // captures this factor in the existing frozen G income, exactly once.
@@ -198,9 +214,9 @@
     return C.superFractalWeights.reduce((total,weight,order)=>{
       const log=whole?F.logOnePlusRatio(N.quantity(s,order)):B.log10(B.add(1,N.amount(s,order)));
       return B.mul(total,B.add(1,B.mul(weight,log)));
-    },B.ONE);
+    },tempo);
   }
-  const treeGainMultiplier=s=>B.mul(has(s,'D2-2')?WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.power(WIS.Core.Amount.add(1,WIS.Core.Amount.divide(ranks().rankQuantity(ranks().get(s).gIndex),C.gTreeDivisor)),C.gTreePower):B.pow(B.add(1,B.div(exact()?projected(ranks().get(s).gIndex):ranks().get(s).gIndex,C.gTreeDivisor)),C.gTreePower):1,rewardUnlocked(s,'trueTree3')?C.treeReward:1);
+  const treeGainMultiplier=s=>B.mul(has(s,'D2-2')?WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.power(WIS.Core.Amount.add(1,WIS.Core.Amount.divide(ranks().rankQuantity(ranks().get(s).gIndex),C.gTreeDivisor)),C.gTreePower):B.pow(B.add(1,B.div(exact()?projected(ranks().get(s).gIndex):ranks().get(s).gIndex,C.gTreeDivisor)),C.gTreePower):1,lateTempoMultiplier(s,6)*(rewardUnlocked(s,'trueTree3')?C.treeReward:1));
   function effects(s){return [
     {id:'infinityJ',name:'无限节奏',group:'无限',target:'joules',layer:'regionMultiplier',value:tempoMultiplier(s)},
     {id:'infinityPower',name:'无限节奏',group:'无限',target:'power',layer:'regionMultiplier',value:tempoMultiplier(s)},
@@ -290,6 +306,7 @@
       // An outer challenge must allow the inner system challenges needed for realm 7.
       const next=WIS.Core.State.fresh();
       next.unlockedAchievements={...s.unlockedAchievements};
+      if(s.meta.challenges.dragonlessBestHeart)next.meta.challenges.dragonlessBestHeart=s.meta.challenges.dragonlessBestHeart;
       for(const key of WIS.Cultivation.Martial.essenceKeys)
         if(WIS.Cultivation.Martial.essenceUnlocked(s,key))next.meta.martialQualifications[key]=true;
       next.totalElapsedSeconds=s.totalElapsedSeconds;
@@ -336,5 +353,5 @@
     return next;
   }
   WIS.Meta.Infinity=Object.freeze({cultivationActionStatus,prepareCultivationAction,changeCultivation,fresh,normalize,get,quantity,investedQuantity,silverSeaQuantityRate,has,hasInfinityUpgrade:has,status,purchase,invested,previewRebirth,silverSeaRate,awardSilverSea,prepareRebirth,
-    commitRebirth,completed,rewardUnlocked,isInfinityChallenge,isChallengeActive,challengeEntryAllowed,recordChallengeReward,rapidChallengeStepSeconds,rapidPointMultiplier,tempoMultiplier,dynamicTempo,softcapWeakening,interpolate,fractalGainMultiplier,gDivisorFactor,gBaseRequirement,gRequirementBeforeRank,gRequirementDivisor,gRequirementAfterRank,gRankPolynomial,gRequirement,gSpeedMultiplier,treeGainMultiplier,effects});
+    commitRebirth,completed,rewardUnlocked,isInfinityChallenge,isChallengeActive,challengeEntryAllowed,recordChallengeReward,rapidChallengeStepSeconds,rapidPointMultiplier,tempoMultiplier,lateTempoMultiplier,dynamicTempo,softcapWeakening,interpolate,fractalGainMultiplier,gDivisorFactor,gBaseRequirement,gRequirementBeforeRank,gRequirementDivisor,gRequirementAfterRank,gRankPolynomial,gRequirement,gSpeedMultiplier,treeGainMultiplier,effects});
 }(window.WIS));

@@ -600,17 +600,12 @@
 
   function openOfflineProgressDialog() {
     const dialog = rawById("offline-progress-dialog");
-    if (dialog?.classList.contains("offline-completed-presentation")) {
-      if (dialog.open) WIS.UI.Dialog.close(dialog);
-      dialog.classList.remove("offline-completed-presentation");
-    }
     if (dialog && !dialog.open) WIS.UI.Dialog.open(dialog);
   }
 
   function closeOfflineProgressDialog() {
     const dialog = rawById("offline-progress-dialog");
     if (dialog?.open) WIS.UI.Dialog.close(dialog);
-    dialog?.classList.remove("offline-completed-presentation");
   }
 
   function canChangeRecovery() {
@@ -676,7 +671,6 @@
     setText('offline-progress-total-label',online?'本次追赶时间':offline?'本次离线时间':'本次恢复时间');
     setText('offline-progress-pending-label',online?'待追赶':offline?'待结算':'待恢复');
     setText('offline-pause-title',activity+'已暂停');
-    setText('offline-complete-title',mixed?'混合恢复结果':offline?'离线收益汇总':'游戏进度恢复结果');
     setText('retry-offline-progress',online?'重试追赶':'重试结算');
     const intro = online ? '正在处理此前积压的前台在线时间。'
       : offline ? '按离开时的速率结算离线资源与宝物进度。新增宝物效果在返回后生效。'
@@ -709,14 +703,14 @@
     if (pauseButton) pauseButton.hidden = status?.phase !== "running" && !awaitingStart;
     const startButton = rawById("start-offline-progress");
     if (startButton) {
-      startButton.hidden = true;
-      startButton.disabled = true;
+      startButton.hidden = !awaitingOfflineChoice(status);
+      startButton.disabled = startButton.hidden || offlineAbandonPending;
     }
     const remainingSeconds = Math.max(0, Number(status?.pendingClockSeconds) || 0);
     const title = rawById("offline-progress-title");
     const detail = rawById("offline-progress-detail");
     const pausePanel = rawById("offline-pause-panel");
-    const completePanel = rawById("offline-complete-panel");
+    const closeButton = rawById("close-offline-progress");
     const abandonActions = rawById("offline-abandon-actions");
     const abandonButton = rawById("abandon-offline-progress");
     const progressBar = rawById("offline-progress-bar");
@@ -725,7 +719,7 @@
     const originalTotal = rawById("offline-progress-original-total");
     const originalProcessed = rawById("offline-progress-original-processed");
     const originalPending = rawById("offline-progress-original-pending");
-    if (!title || !detail || !pausePanel || !completePanel || !progressBar || !percent ||
+    if (!title || !detail || !pausePanel || !closeButton || !progressBar || !percent ||
         !remaining || !originalTotal || !originalProcessed || !originalPending) return;
 
     progressBar.setAttribute("aria-label",activity+"进度");
@@ -744,7 +738,7 @@
     );
     pausePanel.hidden = status?.phase !== "paused";
     if(status?.phase!=="paused")rawById("offline-pause-reason").textContent="";
-    completePanel.hidden = status?.phase !== "completed";
+    closeButton.hidden = status?.phase !== "completed" || status?.treasureRecovery?.active === true;
     if (abandonActions) abandonActions.hidden = !awaitingStart && !["running", "paused"].includes(status?.phase);
     if (abandonButton) {
       abandonButton.disabled = offlineAbandonPending || typeof context.abandonCatchUp !== "function";
@@ -769,10 +763,12 @@
       title.textContent = activity+"已暂停";
       detail.textContent = "剩余时间已保留，可手动继续。"+(status?.convertibleClockSeconds>0?"仅尚未处理的实际离线时间可以转换为两倍在线收益。":"");
       rawById("offline-pause-reason").textContent = offlinePauseDescription(status.pauseReason,status.pauseOrigin,source);
+    } else if (awaitingOfflineChoice(status)) {
+      title.textContent = "选择离线收益";
+      detail.textContent = "开始结算离线收益，或将剩余离线时间转为双倍在线收益。";
     } else if (status?.phase === "completed") {
       title.textContent = activity+"完成";
-      detail.textContent = "游戏已恢复正常在线推进，可阅读本次"+(mixed?"在线和离线混合恢复结果":offline?"离线收益报告":"进度恢复结果")+"，点击继续游戏关闭。";
-      rawById("offline-progress-summary").textContent = status.report || "本次进度恢复完成，当前没有可自动获取的资源。";
+      detail.textContent = "";
     } else {
       title.textContent = online?"正在追赶在线进度":offline?"正在结算离线收益":"正在恢复游戏进度";
       detail.textContent = online?"在线积压按当前可安全结算区间追赶；系统会在境界、自动化、宝物等状态变化点自动切段。在线时间不可转换为离线补偿。":
@@ -840,15 +836,7 @@
     handleOfflineCatchUpStatus(getCatchUpStatus());
   }
   function presentOfflineSummary() {
-    const dialog = rawById('offline-progress-dialog');
-    if (!dialog) return;
-    // Settlement is complete: keep the summary visible without a modal top
-    // layer intercepting clicks on the now-unlocked game underneath it.
-    if (!dialog.classList.contains('offline-completed-presentation')) {
-      if (dialog.open) WIS.UI.Dialog.close(dialog);
-      dialog.classList.add('offline-completed-presentation');
-    }
-    if (!dialog.open) dialog.show();
+    openOfflineProgressDialog();
     if (offlineSummaryFrame !== null) return;
     const summary = offlineCompletedSummary, id = offlineSessionId(summary);
     // Mark the manual report as seen after paint; game simulation keeps running.
@@ -856,7 +844,7 @@
       offlineSummaryFrame = window.requestAnimationFrame(() => {
         offlineSummaryFrame = null;
         if (offlineCompletedSummary !== summary || getCatchUpStatus().locked || document.hidden ||
-            !rawById('offline-progress-dialog')?.open || rawById('offline-complete-panel')?.hidden) return;
+            !rawById('offline-progress-dialog')?.open || rawById('close-offline-progress')?.hidden) return;
         offlineSummarySeen.add(id);
         if (offlineSummarySeen.size > 32) offlineSummarySeen.delete(offlineSummarySeen.values().next().value);
       });
@@ -871,15 +859,20 @@
     deferredRecoveryStart = null;
   }
 
+  function awaitingOfflineChoice(status) {
+    return status?.awaitingStart === true && status.convertibleClockSeconds > 0 &&
+      state.autoCloseOfflineDialogEnabled === false && !status.treasureRecovery?.active;
+  }
+
   function scheduleRecoveryAfterPaint(status) {
     if (status?.awaitingStart !== true || status.phase === "paused" ||
-        !recoveryOwnerAvailable(status) || deferredRecoveryStart) return;
+        !recoveryOwnerAvailable(status) || awaitingOfflineChoice(status) || deferredRecoveryStart) return;
     const pending = { state: runtime.getState(), session: offlineSessionId(status), frame: null, timer: null };
     deferredRecoveryStart = pending;
     const current = () => {
       const latest = getCatchUpStatus();
       return deferredRecoveryStart === pending && runtime.getState() === pending.state &&
-        recoveryOwnerAvailable(latest) && latest.awaitingStart === true &&
+        recoveryOwnerAvailable(latest) && !awaitingOfflineChoice(latest) && latest.awaitingStart === true &&
         latest.phase !== "paused" && offlineSessionId(latest) === pending.session;
     };
     // The first callback precedes paint. A second frame and a later host task
@@ -959,7 +952,7 @@
     if (offlineAcknowledgement && (status?.phase !== "completed" ||
         offlineAcknowledgement.owner !== completionAcknowledgementOwner() ||
         offlineAcknowledgement.id !== offlineSessionId(status))) offlineAcknowledgement = null;
-    if (status?.awaitingStart !== true || status.phase === "paused" ||
+    if (status?.awaitingStart !== true || status.phase === "paused" || awaitingOfflineChoice(status) ||
         (deferredRecoveryStart && (runtime.getState() !== deferredRecoveryStart.state ||
           offlineSessionId(status) !== deferredRecoveryStart.session))) cancelDeferredRecoveryStart();
     // Only presentation is throttled. The latest status and player actions remain
@@ -1024,7 +1017,7 @@
       if (offlineCatchUpStatus.awaitingStart === true) { openOfflineProgressDialog(); return; }
       // Registered blocking debt whose worker has not started yet. An already
       // visible recovery window must survive that gap instead of flickering closed.
-      if (!(shouldPresentRecoveryBeforeStart(offlineCatchUpStatus) &&
+      if (!(offlineCatchUpStatus.pendingGameSeconds > 0 && offlineCatchUpStatus.presentation === "blocking" &&
           rawById("offline-progress-dialog")?.open)) closeOfflineProgressDialog();
       return;
     }
@@ -1065,20 +1058,14 @@
     const node = rawById("settlement-limit-status");
     if (!node) return;
     const status = WIS.Game?.getSettlementStatus?.();
-    const ledger = state.core?.runtime?.timeLedger || {};
-    const seconds = value => Number.isFinite(value) ? Math.max(0, value).toFixed(2) : "0.00";
-    const pending=(ledger.pendingContinuousTime||[]).reduce((sum,row)=>row.source==="online"?sum+row.clock:sum,0);
+    setHiddenIfChanged(rawById("online-settlement-recovery"),!status?.stopped);
     setHiddenIfChanged(rawById("retry-online-settlement"),!status?.stopped);
+    if (!status?.stopped) return;
     const reasonCode = status?.reason;
     const detail = status?.message || (reasonCode === 'online-candidate-timeout' ? '计算超时'
       : reasonCode === 'online-no-progress' ? '计算未能推进' : '');
     const reason = detail && reasonCode && detail !== reasonCode ? detail + '（' + reasonCode + '）' : detail || reasonCode;
-    const stopped = status?.stopped ? '自动结算已停止，待结时间已保留。' + (reason ? '原因：' + reason + '。 ' : ' ') : '';
-    setTextIfChanged(node, stopped +
-      "待结在线时间 "+seconds(pending)+" 现实秒。 " +
-      (status?.pendingDiscard || ledger.pendingDiscard || ledger.pendingContinuousTime?.some(part=>part.source==="discard") ? "正在保存本次在线舍弃记录。 " : "") +
-      `在线累计已舍弃：现实时间 ${seconds(ledger.discardedClock)} 秒；游戏时间 ${seconds(ledger.discardedGame)} 秒。舍弃时间没有资源或宝物收益，限时挑战仍会计时。` +
-      (ledger.lastDiscard ? ` 最近一次舍弃现实时间 ${seconds(ledger.lastDiscard.clock)} 秒、游戏时间 ${seconds(ledger.lastDiscard.game)} 秒。` : ""));
+    setTextIfChanged(node,'自动结算已停止，待结时间已保留。' + (reason ? '原因：' + reason + '。' : ''));
   }
   function performSavedAction(action, update, afterCommit) {
     if(session)return (async()=>{
@@ -2173,18 +2160,19 @@
         : `（+${f(v.rate)}/秒）`);
     }
     const martial = WIS.Cultivation.Martial.active(state);
-    const n = X.get(state), active = !martial && immortalCultivationActive() && X.available(state);
+    const n = X.get(state), active = immortalCultivationActive() && X.available(state);
     const status=getCatchUpStatus();
     // Ordinary short online work is not a recovery session. Completed reports
     // may retain blocking presentation, so remaining debt is also required.
     const recovering=status.pendingGameSeconds>0 && (status.presentation==="blocking" || status.offlinePendingGameSeconds>0);
     const paused = status.phase === "paused";
     const H=WIS.Meta.HighMultiverse;
-    const boxActive=X.tenthStepActive(state);
-    const highestUniverse=boxActive ? "infiniteBoxCoefficient" : H.highestVisible(state);
-    const universeKeys=["universeCoefficient","multiverseCoefficient","infiniteBoxCoefficient",H.key];
+    const universeKeys=["infiniteBoxCoefficient",H.key,"multiverseCoefficient","universeCoefficient"];
+    const eligibleUniverse=X.tenthStepActive(state) ? "infiniteBoxCoefficient" : H.highestVisible(state);
+    const highestUniverse=universeKeys.find(key => key===eligibleUniverse ||
+      gtBN(key===H.key ? H.amount(state) : X.amount(state,key),ZERO));
     for (const key of [...X.resourceKeys,H.key]) {
-      const visible = universeKeys.includes(key) ? highestUniverse===key || !boxActive && (key===H.key ? gtBN(H.amount(state),ZERO) : gtBN(X.amount(state,key),ZERO)) : active &&
+      const visible = universeKeys.includes(key) ? highestUniverse===key : active &&
         (n.abilities[key] || n.realm >= ({xianForce:2,yuanForce:3,nieForce:7}[key]));
       setHiddenIfChanged(byId(key + "-resource"), !visible);
       if (visible) {
@@ -2239,8 +2227,14 @@
     if(!portraitResources?.matches||phoneExpanded)return;
     let preferred=[];
     if(activePage==="cultivation"||activePage==="treasures"){
-      preferred=((activePage==="cultivation" && viewedCultivation) || state.cultivation.active)==="martial"?["martial-summary-qi","martial-summary-body"]:
-        ["mana","nieForce","yuanForce","xianForce","immortal-power"];
+      const immortal=["mana","nieForce","yuanForce","xianForce","immortal-power"];
+      const martial=["martial-summary-qi","martial-summary-body"];
+      const martialFirst=(activePage==="cultivation"?displayedCultivation():state.cultivation.active)==="martial";
+      preferred=martialFirst?martial:immortal;
+      if(WIS.Cultivation.Martial.active(state)&&immortalCultivationActive()){
+        const firstImmortal=immortal.find(id=>!rawById(id).closest("[hidden]"));
+        if(firstImmortal)preferred=martialFirst?[martial[0],firstImmortal]:[firstImmortal,martial[0]];
+      }
     }else if(activePage==="actions"&&["tree-tab","big-number-tab"].some(id=>rawById(id)?.getAttribute("aria-selected")==="true")){
       preferred=["big-number-dominant","power"];
     }
@@ -2283,13 +2277,16 @@
     setTextIfChanged(byId("joules-rate"), committedRateText("joules",state.joules,gain,rateStatus));
     setTextIfChanged(byId("power-rate"), committedRateText("power",state.power,passivePowerGain,rateStatus));
     setHiddenIfChanged(byId("power-rate"), false);
-    const martial = WIS.Cultivation.Martial.active(state);
-    setHiddenIfChanged(byId("mana-resource"), martial || !immortalCultivationActive() || !state.qiRefiningUnlocked);
-    setHiddenIfChanged(byId("immortal-power-resource"), martial || !immortalPowerUnlocked());
-    if (!martial) {
+    const manaVisible = immortalCultivationActive() && state.qiRefiningUnlocked;
+    const spiritVisible = immortalPowerUnlocked();
+    setHiddenIfChanged(byId("mana-resource"), !manaVisible);
+    setHiddenIfChanged(byId("immortal-power-resource"), !spiritVisible);
+    if (manaVisible) {
       setTextIfChanged(byId("mana"), format(state.mana));
       setTextIfChanged(byId("mana-rate"), committedRateText("mana",state.mana,passiveManaGain,rateStatus));
       setHiddenIfChanged(byId("mana-rate"), false);
+    }
+    if (spiritVisible) {
       setTextIfChanged(byId("immortal-power"), format(state.immortalPower));
       setTextIfChanged(byId("immortal-power-rate"), committedRateText("immortal-power",state.immortalPower,passiveImmortalPowerGain,rateStatus));
       setHiddenIfChanged(byId("immortal-power-rate"), false);
@@ -2966,13 +2963,17 @@
     setPreviewText(byId("sky-split-preview"), () => `${state.skySplitPurchased ? "当前：" : "解锁后："}鬼脑来源倍率 ×${format(huntian(6,skySplitPotentialMultiplier()), 2)}`);
     }
     if (renderActions) {
-    setHiddenIfChanged(byId("breathing-action"), !immortalCultivationActive() || !state.qiRefiningUnlocked);
-    setHiddenIfChanged(byId("exploration-action"), !immortalCultivationActive() || !state.goldenCoreUnlocked);
-    if (immortalCultivationActive() && state.qiRefiningUnlocked && previewVisible(byId("breathing-preview"))) {
+    const immortalActionsActive=immortalCultivationActive();
+    const breathingVisible=immortalActionsActive && state.qiRefiningUnlocked;
+    const explorationVisible=immortalActionsActive && state.goldenCoreUnlocked;
+    setHiddenIfChanged(byId("immortal-actions"), !breathingVisible && !explorationVisible);
+    setHiddenIfChanged(byId("breathing-action"), !breathingVisible);
+    setHiddenIfChanged(byId("exploration-action"), !explorationVisible);
+    if (breathingVisible && previewVisible(byId("breathing-preview"))) {
       const breathingElement = byId("breathing-preview");
       renderBreathingPreviewResult(explorationPreviewSnapshot('breathing',breathingElement),breathingElement);
     }
-    if (immortalCultivationActive() && state.goldenCoreUnlocked) {
+    if (explorationVisible) {
     const explorationBusy=context.isDeferredActionPending?.()===true;
     setTextIfChanged(byId("exploration-button"),explorationBusy?"计算中…":"探寻");
     byId("exploration-button").setAttribute("aria-busy",explorationBusy?"true":"false");
@@ -4168,7 +4169,7 @@
       if (event.target?.closest?.("#training-combo-practice") && comboAvailable()) return;
       // Recovery actions bypass ordinary gameplay admission, but must never
       // mutate the session captured by an active import transaction.
-      const recoveryControl = event.target?.closest?.("#retry-online-settlement, #pause-offline-progress, #retry-offline-progress, #abandon-offline-progress, #convert-offline-progress, #convert-quiet-catch-up, #continue-after-offline, #retry-failed-save");
+      const recoveryControl = event.target?.closest?.("#retry-online-settlement, #start-offline-progress, #pause-offline-progress, #retry-offline-progress, #abandon-offline-progress, #convert-offline-progress, #convert-quiet-catch-up, #close-offline-progress, #retry-failed-save");
       if (recoveryControl) {
         if (recoveryControl.id==='retry-failed-save' && importTransaction?.phase==='release-failed') return;
         if (canChangeRecovery()) return;
@@ -4669,6 +4670,17 @@
       renderAutoCloseSetting();
       handleOfflineCatchUpStatus(getCatchUpStatus());
     });
+    rawById("start-offline-progress")?.addEventListener("click", async event => {
+      if (!canChangeRecovery() || !awaitingOfflineChoice(getCatchUpStatus()) || offlineAbandonPending) return;
+      event.currentTarget.disabled = true;
+      try {
+        await context.startCatchUp();
+      } catch (error) {
+        safeOperationNotice("离线结算启动失败：" + (error?.message || error));
+      } finally {
+        handleOfflineCatchUpStatus(getCatchUpStatus());
+      }
+    });
     byId("pause-offline-progress").addEventListener("click", () => {
       if (canChangeRecovery()) context.pauseCatchUpByPlayer();
     });
@@ -4703,7 +4715,9 @@
       if (event.target === automationDialog) WIS.UI.Dialog.close(automationDialog);
     });
     offlineProgressDialog.addEventListener("cancel", (event) => {
-      if (getCatchUpStatus().phase !== 'paused') event.preventDefault();
+      if (getCatchUpStatus().phase === 'paused') return;
+      event.preventDefault();
+      if (offlineCompletedSummary && !getCatchUpStatus().locked && canChangeRecovery()) dismissOfflineSummary();
     });
     byId('dismiss-paused-catch-up').addEventListener('click', () => closeOfflineProgressDialog());
     byId('show-paused-catch-up').addEventListener('click', () => openOfflineProgressDialog());
@@ -4729,7 +4743,7 @@
     byId("abandon-offline-progress").addEventListener("click", () => {
       void abandonOfflineProgress();
     });
-    byId("continue-after-offline").addEventListener("click", () => {
+    byId("close-offline-progress").addEventListener("click", () => {
       if (!canChangeRecovery()) return;
       dismissOfflineSummary();
     });

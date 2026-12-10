@@ -136,14 +136,14 @@
  }
  function income(state,record,seconds){
   if(seconds===0)return Q.decimal(0);const t=M().get(state).tree;
-  const factors=[t.superEntryMultiplier,I().has(state,'D11-2')?M().treeEffect(state,'amplify'):B.ONE];
+  const factors=[M().treeTempoEntryMultiplier(state),I().has(state,'D11-2')?M().treeEffect(state,'amplify'):B.ONE];
   if(record.mode==='boosted')factors.push(M().treeRankFactor(state,record.originRank));
   const target=W.Core.RankBasis.target(record.originRank),ratio=W.Core.RankMath.evaluatePowerRatio(factors,[M().treeRequirementFactor(state,target)]);
   if(!I().has(state,'D11-1'))return Q.multiply(Q.decimal(String(ratio)),Q.decimal(String(seconds)));
   const elapsed=Q.project(t.elapsedBudget||Q.decimal(String(t.superElapsedSeconds))),exposure=M().treeTimeExposure(elapsed,seconds,true);
   return Q.decimal(String(B.mul(ratio,exposure)));
  }
- function fundedTree(state,record,seconds){const t=M().get(state).tree,key=JSON.stringify([record,seconds,t.superEntryMultiplier,t.superElapsedSeconds,t.elapsedBudget,t.upgrades.amplify,I().has(state,'D11-1'),I().has(state,'D11-2')]);
+ function fundedTree(state,record,seconds){const t=M().get(state).tree,key=JSON.stringify([record,seconds,M().treeTempoEntryMultiplier(state),t.superElapsedSeconds,t.elapsedBudget,t.upgrades.amplify,I().has(state,'D11-1'),I().has(state,'D11-2')]);
   return W.Core.CertifiedRankMath.task('tree-funding|'+key,function*(){const earned=yield ()=>income(state,record,seconds);return yield ()=>Budget.credit(record,earned);});
  }
  function advanceTreeRaw(state,seconds,maximum,stopAtTarget=false){

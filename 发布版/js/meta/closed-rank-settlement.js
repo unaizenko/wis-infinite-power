@@ -189,7 +189,8 @@
  function treeIncome(state,seconds,exactCredit=false){
   const t=M.get(state).tree,exposure=M.treeTimeExposure(t.superElapsedSeconds,seconds,I.has(state,'D11-1'));
   const amplify=I.has(state,'D11-2')?M.treeEffect(state,'amplify'):1;
-  return exactCredit?A.multiply(t.superEntryMultiplier,A.multiply(amplify,exposure)):B.mul(t.superEntryMultiplier,B.mul(amplify,exposure));
+  const entry=M.treeTempoEntryMultiplier(state);
+  return exactCredit?A.multiply(entry,A.multiply(amplify,exposure)):B.mul(entry,B.mul(amplify,exposure));
  }
  function completedTreeWork(t){
   const r=readFunding(t.batch),prior=settleFunding(r,treeModel(r),{previous:rank(t.rank),limit:0});

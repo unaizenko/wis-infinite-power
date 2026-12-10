@@ -615,9 +615,6 @@
     recordCurrentAchievements,
     notifyNewAchievements,
     markAchievementsDirty,
-    showNotice: (message, duration) => {
-      if (state.autoCloseOfflineDialogEnabled === false) showNotice(message, duration);
-    },
     requestRender,
     formatElapsedTime,
     format,
@@ -821,10 +818,9 @@
 
   // Historical recovery owns its own gate. Base UI readiness never waits for
   // its potentially long promise, and Worker writes retain their durable ACK.
-  let initialOfflineReport="";
   try {
     if(WIS.Core.Save.sessionPolicy().durableRecoveryAllowed && !(session && (startedAway || session.isAway())))
-      initialOfflineReport=await simulateOfflineProgress(0);
+      await simulateOfflineProgress(0);
   } catch(error) {
     WIS.Core.Save.noteFailure(error);
     showNotice("离线恢复已暂停，剩余时间仍保留："+(error.message||error),6000);
@@ -835,7 +831,6 @@
   scheduleRender(Date.now());
   try {if (!(session && (startedAway || session.isAway()))) await saveState();} catch(error) {WIS.Core.Save.noteFailure(error);}
   if(!offlineSimulation.isCatchUpPaused()&&!WIS.Core.Save.getLoadError())notifyNewAchievements();
-  if(initialOfflineReport&&state.autoCloseOfflineDialogEnabled===false)showNotice(initialOfflineReport,6000);
   // Periodic saves must not accumulate while an earlier save awaits durable
   // confirmation. Manual, closing and import saves retain independent receipts.
   let periodicSavePending=false;

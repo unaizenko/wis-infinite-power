@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.2.7",
-  "versionCode": 30207,
+  "version": "0.3.3.0",
+  "versionCode": 30300,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.2.7/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.3.0/wis.apk",
     "mirror": null,
-    "sha256": "2cff3f0b7035b435c5214708596dbdc036c35c4d2c386756f8230a6f47d28f50",
-    "sizeBytes": 6802532
+    "sha256": "38d8b9c4c80a317ed3e2a56f015325434912d656065a723f2b602b616ef39829",
+    "sizeBytes": 6760997
   },
-  "notes": "修复部分长账本在最终结果可容纳时仍被拒绝的问题，减少大账本分片合并时的重复计算。保留精确扣款后的余额，改进吐纳与探寻的法力预算处理。宝物页现在能区分暂停兼修与尚未选择体系。",
-  "publishedAt": "2026-12-10T04:51:22Z"
+  "notes": "新增无限强化·节奏 E4–E7、武道无龙心法与国术人仙内容。调整吐纳、武道心门槛及免消耗兑换，优化武道行动收益预览、手机竖屏资源栏和兼修资源显示。关闭自动关闭离线弹窗后，可先选择结算或转为双倍在线收益。",
+  "publishedAt": "2026-12-10T10:21:46Z"
 }
