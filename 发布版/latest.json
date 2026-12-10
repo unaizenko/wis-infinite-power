@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.3.3",
-  "versionCode": 30303,
+  "version": "0.3.3.4",
+  "versionCode": 30304,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.3.3/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.3.4/wis.apk",
     "mirror": null,
-    "sha256": "653cf7cbfb68a26a7c343092e63efb73fbdc3391cb6726b457bf3dcd0665fc6b",
-    "sizeBytes": 6762357
+    "sha256": "3739572a0aba1803e6dfe70d29be672a23281a6272a1662010edc22727af5a3a",
+    "sizeBytes": 6762765
   },
-  "notes": "修复部分旧 Tap 版升级后启动时提示「store format」的问题。覆盖安装后，游戏会校验并恢复原有进度。",
-  "publishedAt": "2026-12-10T14:09:42Z"
+  "notes": "修复部分武道存档在长生诀计算气收益时，J 和战力自动结算暂停的问题。",
+  "publishedAt": "2026-12-10T14:25:31Z"
 }

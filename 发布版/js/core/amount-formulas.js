@@ -62,8 +62,8 @@
  }
  // A small tail can put a stock strictly above or below 10^k while
  // its logarithm still encloses k at every available precision.
- function* powerBaseLog(value,c){
-  const log=yield ()=>logarithm(value,c);
+ function* powerBaseLog(value,c,knownLog){
+  const log=knownLog||(yield ()=>logarithm(value,c));
   if(log.lo===log.hi||log.hi-log.lo>=c.scale)return log;
   const decade=log.lo/c.scale+(log.lo%c.scale>0n?1n:0n),edge=decade*c.scale;
   if(edge>log.hi||abs(decade)>=9000000000000000n)return log;
@@ -401,6 +401,19 @@
           if(deltaPowerLog.lo>=bound.lo){bound.lo=deltaPowerLog.lo;bound.openLo=true;}
           bound.openHi=true;
         }
+        try{return yield* fromLog(bound,c,sign);}
+        catch(error){
+          if(input.q.n<=input.q.d||error.code!=='rank-cost-unresolved'||!error.rounded)throw error;
+        }
+        // A remote signed tail can straddle an exact decade in the log enclosure.
+        // Compare the full amounts with that decade before scaling either bound.
+        // For p>1 and positive start, both power bounds are strict even at equality.
+        const lower=yield* powerBaseLog(input.delta,c,deltaLog);
+        const endpoint=yield ()=>A.add(input.value,input.delta);
+        const upper=yield* powerBaseLog(endpoint,c,endLog);
+        const lo=c.times(lower,input.q.n,input.q.d).lo,hi=c.times(upper,input.q.n,input.q.d).hi;
+        if(lo>=bound.lo){bound.lo=lo;bound.openLo=true;}
+        if(hi<bound.hi)bound.hi=hi;
         return yield* fromLog(bound,c,sign);
       }
       const v=yield ()=>c.pow10(difference),incrementLog=yield ()=>c.log10(c.sub(v,c.fraction(1n)));return yield* fromLog(c.add(c.mul(p,sign>0?startLog:endLog),incrementLog),c,sign);
