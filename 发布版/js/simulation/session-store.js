@@ -31,7 +31,10 @@ async function open({name,mode='delta',maxRecords=16,maxBytes=262144}={}){
  const key=(slot,part)=>'slot/'+slot+'/'+part;
  async function readRows(){return new Promise((resolve,reject)=>{const t=db.transaction('kv','readonly'),s=t.objectStore('kv'),k=s.getAllKeys(),v=s.getAll();t.oncomplete=()=>resolve(new Map(k.result.map((k,i)=>[k,v.result[i]])));t.onabort=()=>reject(t.error||Error('read aborted'));});}
  async function checkBlob(blob,id){if(!validRef(id)||!blob||blob.id!==id||typeof blob.text!=='string'||await hash({id:blob.id,text:blob.text})!==blob.hash)throw Error('saved export missing or corrupt');return {id:blob.id,text:blob.text};}
- async function load(){loaded=false;const rows=await readRows(),root=rows.get('@root');if(!root){if(rows.size)throw Error('orphan records: root manifest missing');version=0;manifest={active:null,epoch:0,slots:[]};cache=new Map();unavailableSlots=new Set();legacyLoaded=false;loaded=true;return empty();}if(root.format!==undefined&&root.format!==2&&root.format!==3&&root.format!==4&&root.format!==5)throw Error('store format');const next={active:root.active,epoch:root.epoch,slots:{}},c=new Map();
+ async function load(){loaded=false;const rows=await readRows(),root=rows.get('@root');if(!root){if(rows.size)throw Error('orphan records: root manifest missing');version=0;manifest={active:null,epoch:0,slots:[]};cache=new Map();unavailableSlots=new Set();legacyLoaded=false;loaded=true;return empty();}
+  // Tap rollback builds used the same verified rows under a channel-specific root.
+  const tapRollback=root.format===6&&root.rollbackReader===1;
+  if(!tapRollback&&root.format!==undefined&&root.format!==2&&root.format!==3&&root.format!==4&&root.format!==5)throw Error('store format');const next={active:root.active,epoch:root.epoch,slots:{}},c=new Map();
   if(root.active!==null&&(!validSlot(root.active)||!root.slots.includes(root.active)))throw Error('active slot missing');
   const unavailable=new Set();
   async function readSlot(slot){const h=rows.get(key(slot,'head')),base=rows.get(key(slot,'base'));if(!h||!base||h.count<0||h.count>maxRecords||h.bytes>maxBytes||h.baseSerial!==base.serial)throw Error('checkpoint/log bounds');let value=D.freeze(base.value),serial=base.serial,size=0,digest=null;
@@ -54,9 +57,9 @@ async function open({name,mode='delta',maxRecords=16,maxBytes=262144}={}){
   }
   // Preserve unverifiable inactive records while the healthy active slot continues.
   unavailableFormat=Math.max(4,root.format||2);
-  let required=unavailable.size?unavailableFormat:(root.format||2);
+  let required=unavailable.size?unavailableFormat:(tapRollback?2:(root.format||2));
   for(const entry of c.values())required=Math.max(required,slotReaderFormat(entry.stateFormat,entry.commands));
-  if(required>(root.format||2)){
+  if(required>(root.format||2)||(tapRollback&&!unavailable.size)){
    // A previous writer may already have put newer data behind a format-2 root.
    // Fence it before handing the caller a usable slot. The version check also
    // stops a tab that loaded the database before this migration from taking it over.
@@ -64,7 +67,9 @@ async function open({name,mode='delta',maxRecords=16,maxBytes=262144}={}){
    if(root.format===undefined)for(const [slot,entry] of c)if(!rows.has(key(slot,'commands'))){
     legacyRows.push([key(slot,'commands'),{value:entry.commands,hash:await hash(entry.commands,entry.commandText)}]);
    }
-   await transaction(root.version,{...root,format:required,version:root.version+1},(_,put)=>{
+   const upgraded={...root,format:required,version:root.version+1};
+   if(tapRollback)delete upgraded.rollbackReader;
+   await transaction(root.version,upgraded,(_,put)=>{
     for(const [rowKey,row] of legacyRows)put(row,rowKey);
    });
   }else{
@@ -72,7 +77,10 @@ async function open({name,mode='delta',maxRecords=16,maxBytes=262144}={}){
   }
   unavailableSlots=unavailable;cache=c;loaded=true;return next;
  }
- async function transaction(expected,root,work,queueWrites=false){let written=0;const t0=performance.now();await new Promise((resolve,reject)=>{const t=db.transaction('kv','readwrite'),s=t.objectStore('kv');let why=null,first=true;const put=(value,k,size)=>{written+=size??D.bytes(value);const r=s.put(value,k);if(first&&fault==='after-request')r.onsuccess=()=>{why=Error('injected request-success abort');t.abort();};first=false;};
+ async function transaction(expected,root,work,queueWrites=false){
+  // An unreadable inactive rollback slot still needs the original reader fence.
+  if(root.format===6&&unavailableFormat===6)root.rollbackReader=1;
+  let written=0;const t0=performance.now();await new Promise((resolve,reject)=>{const t=db.transaction('kv','readwrite'),s=t.objectStore('kv');let why=null,first=true;const put=(value,k,size)=>{written+=size??D.bytes(value);const r=s.put(value,k);if(first&&fault==='after-request')r.onsuccess=()=>{why=Error('injected request-success abort');t.abort();};first=false;};
    const submit=()=>{const begin=performance.now();work(s,put);put(root,'@root');metrics.maxSubmitMs=Math.max(metrics.maxSubmitMs,performance.now()-begin);if(fault==='before-complete'){why=Error('injected atomic abort');t.abort();}};
    t.oncomplete=resolve;t.onabort=()=>{metrics.aborts++;reject(why||t.error||Error('transaction aborted'));};
    // Requests run in order, but all writes remain provisional until completion.

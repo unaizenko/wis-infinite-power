@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.3.2",
-  "versionCode": 30302,
+  "version": "0.3.3.3",
+  "versionCode": 30303,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.3.2/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.3.3/wis.apk",
     "mirror": null,
-    "sha256": "c143555c499f7bc15952c971541ba93c676de3d8a3fd07e1a03c63b5d4d45fe2",
-    "sizeBytes": 6762245
+    "sha256": "653cf7cbfb68a26a7c343092e63efb73fbdc3391cb6726b457bf3dcd0665fc6b",
+    "sizeBytes": 6762357
   },
-  "notes": "手机竖屏的已解锁页面可从底部一键切换，展开资源栏后每行显示两项余额。桌面资源移至左侧导航下方，行动页优先显示最终收益。",
-  "publishedAt": "2026-12-10T11:22:57Z"
+  "notes": "修复部分旧 Tap 版升级后启动时提示「store format」的问题。覆盖安装后，游戏会校验并恢复原有进度。",
+  "publishedAt": "2026-12-10T14:07:38Z"
 }
