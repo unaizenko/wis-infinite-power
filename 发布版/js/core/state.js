@@ -43,7 +43,7 @@
   const greatest = (...values) => values.reduce((result, value) => maxBN(result, value), ZERO);
   const MAX_SAFE_INTEGER_BN = BN(Number.MAX_SAFE_INTEGER);
 
-  function treasureCount(value) {
+  function normalizeTreasureCount(value) {
     return maxBN(ZERO, WIS.Meta.TreasureLedger?.project(value ?? ZERO) ?? BN(value)).floor();
   }
 
@@ -60,7 +60,7 @@
   }
 
   function compatibleTreasureCount(value) {
-    const count = treasureCount(value);
+    const count = normalizeTreasureCount(value);
     return gte(MAX_SAFE_INTEGER_BN, count) ? toNumber(count, 0) : count;
   }
 
@@ -377,32 +377,32 @@
       : Math.max(0, Math.min(3, Math.floor(Number(source.reincarnationLevel) || 0)));
     const joules = maxBN(ZERO, BN(source.joules));
     const treasureImprints = {
-      tianNiPearl: treasureCount(source.treasureImprints?.tianNiPearl),
-      mysteriousGreenBottle: treasureCount(source.treasureImprints?.mysteriousGreenBottle),
-      fuBao: treasureCount(source.treasureImprints?.fuBao),
-      fitnessMembershipCard: treasureCount(source.treasureImprints?.fitnessMembershipCard),
-      xuTianDing: treasureCount(source.treasureImprints?.xuTianDing),
-      baLingChi: treasureCount(source.treasureImprints?.baLingChi),
-      wanYaoFan: treasureCount(source.treasureImprints?.wanYaoFan),
-      phantomHeavenMirror: treasureCount(source.treasureImprints?.phantomHeavenMirror),
-      mysticHeavenSacredTree: treasureCount(source.treasureImprints?.mysticHeavenSacredTree),
-      mysticHeavenSpiritSlayingSword: treasureCount(source.treasureImprints?.mysticHeavenSpiritSlayingSword),
-      fiveElementsTreasure: treasureCount(source.treasureImprints?.fiveElementsTreasure),
-      immortalCrystal: treasureCount(source.treasureImprints?.immortalCrystal),
-      yuanCrystal: treasureCount(source.treasureImprints?.yuanCrystal),
-      superLollipop: treasureCount(source.treasureImprints?.superLollipop),
-      skyCrystal: treasureCount(source.treasureImprints?.skyCrystal),
-      fiveSpiritStone: treasureCount(source.treasureImprints?.fiveSpiritStone),
-      cosmicFiber: treasureCount(source.treasureImprints?.cosmicFiber),
-      cosmicWill: treasureCount(source.treasureImprints?.cosmicWill),
-      ...Object.fromEntries(['emperorImprint','sacredBodyImprint','godBodyImprint','sourceStoneImprint'].map(k=>[k,treasureCount(source.treasureImprints?.[k])])),
-      willImprint: treasureCount(source.treasureImprints?.willImprint),
-      dragonEssence: treasureCount(source.treasureImprints?.dragonEssence),
-      phoenixEssence: treasureCount(source.treasureImprints?.phoenixEssence),
-      skyCrystalImprint: treasureCount(source.treasureImprints?.skyCrystalImprint),
-      moheImprint: treasureCount(source.treasureImprints?.moheImprint),
-      lawImprint: treasureCount(source.treasureImprints?.lawImprint),
-      originImprint: treasureCount(source.treasureImprints?.originImprint)
+      tianNiPearl: normalizeTreasureCount(source.treasureImprints?.tianNiPearl),
+      mysteriousGreenBottle: normalizeTreasureCount(source.treasureImprints?.mysteriousGreenBottle),
+      fuBao: normalizeTreasureCount(source.treasureImprints?.fuBao),
+      fitnessMembershipCard: normalizeTreasureCount(source.treasureImprints?.fitnessMembershipCard),
+      xuTianDing: normalizeTreasureCount(source.treasureImprints?.xuTianDing),
+      baLingChi: normalizeTreasureCount(source.treasureImprints?.baLingChi),
+      wanYaoFan: normalizeTreasureCount(source.treasureImprints?.wanYaoFan),
+      phantomHeavenMirror: normalizeTreasureCount(source.treasureImprints?.phantomHeavenMirror),
+      mysticHeavenSacredTree: normalizeTreasureCount(source.treasureImprints?.mysticHeavenSacredTree),
+      mysticHeavenSpiritSlayingSword: normalizeTreasureCount(source.treasureImprints?.mysticHeavenSpiritSlayingSword),
+      fiveElementsTreasure: normalizeTreasureCount(source.treasureImprints?.fiveElementsTreasure),
+      immortalCrystal: normalizeTreasureCount(source.treasureImprints?.immortalCrystal),
+      yuanCrystal: normalizeTreasureCount(source.treasureImprints?.yuanCrystal),
+      superLollipop: normalizeTreasureCount(source.treasureImprints?.superLollipop),
+      skyCrystal: normalizeTreasureCount(source.treasureImprints?.skyCrystal),
+      fiveSpiritStone: normalizeTreasureCount(source.treasureImprints?.fiveSpiritStone),
+      cosmicFiber: normalizeTreasureCount(source.treasureImprints?.cosmicFiber),
+      cosmicWill: normalizeTreasureCount(source.treasureImprints?.cosmicWill),
+      ...Object.fromEntries(['emperorImprint','sacredBodyImprint','godBodyImprint','sourceStoneImprint'].map(k=>[k,normalizeTreasureCount(source.treasureImprints?.[k])])),
+      willImprint: normalizeTreasureCount(source.treasureImprints?.willImprint),
+      dragonEssence: normalizeTreasureCount(source.treasureImprints?.dragonEssence),
+      phoenixEssence: normalizeTreasureCount(source.treasureImprints?.phoenixEssence),
+      skyCrystalImprint: normalizeTreasureCount(source.treasureImprints?.skyCrystalImprint),
+      moheImprint: normalizeTreasureCount(source.treasureImprints?.moheImprint),
+      lawImprint: normalizeTreasureCount(source.treasureImprints?.lawImprint),
+      originImprint: normalizeTreasureCount(source.treasureImprints?.originImprint)
     };
     // Keep serialized principals separate from tails, but use complete balances
     // for qualification and natural-treasure limits (including v49 bad principals).
@@ -1106,7 +1106,7 @@
             : Reflect.get(treasures, key, receiver),
           set: (treasures, key, value, receiver) => {
             if(domain.meta.treasureStockResidual) delete domain.meta.treasureStockResidual[key];
-            return Reflect.set(treasures,key,treasureCount(value),receiver);
+            return Reflect.set(treasures,key,normalizeTreasureCount(value),receiver);
           }
         });
         return treasureView;
@@ -1114,7 +1114,7 @@
       set: (value) => {
         const source = value && typeof value === "object" ? value : {};
         domain.meta.treasures = Object.fromEntries(
-          Object.entries(source).map(([key, count]) => [key, treasureCount(count)])
+          Object.entries(source).map(([key, count]) => [key, normalizeTreasureCount(count)])
         );
         domain.meta.treasureStockResidual = {};
         treasureView = null;
@@ -1297,7 +1297,7 @@
       const tail=raw[`${key}GainResidualTail`]??[];
       if(!Array.isArray(tail))throw Error("资源残差账本格式无效");
       const A=WIS.Core.Resources;
-      const parts=yield ()=>A.prepareTerms({},key,[principal,compensation,...tail]);Object.assign(container,parts);
+      const parts=yield ()=>A.prepareTerms({},key,[principal,compensation,...tail],{exactBalance:true});Object.assign(container,parts);
     }
   }
   function normalizeExplorationRewards(source) {

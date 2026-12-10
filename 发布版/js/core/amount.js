@@ -208,25 +208,44 @@
     const head=B.BN(main);storedPairs.set(tail,{main,value,head:inputStamp(head),conversion:head.toString,primitive:head[Symbol.toPrimitive]});return {[key]:head,[tailKey]:tail};
   }
 
+  const shortUnpagedTail=tail=>tail.length<=WIS.Core.AmountProducts.tailPolicy.capacity&&!tail.some(w=>/^-?@(?:sum|ratio|product):/.test(w));
   function compact(value){return WIS.Core.CertifiedRankMath.withWork(()=>compactInWork(value));}
   function compactInWork(value){
-    value=from(value);const P=WIS.Core.AmountProducts,tail=value.tail;
-    if(!enabled()||!tail.length||tail.length<=P.tailPolicy.capacity&&!tail.some(w=>/^-?@(?:sum|ratio|product):/.test(w)))return Object.freeze({value,lossUpper:from(0),compacted:false,policyId:P.tailPolicy.id});
-    if(!P.needsCompaction(tail))return Object.freeze({value,lossUpper:from(0),compacted:false,policyId:P.tailPolicy.id});
-    // Complete immutable amounts may recur in stock/peak/total owners within
-    // one candidate. Never retain partial proofs or cross-candidate results.
-    const memo=WIS.Core.RankExact.memo('amount-compaction|'+P.tailPolicy.id);
-    let results=memo.get('values');if(!results){results=new WeakMap();memo.set('values',results);}
-    if(results.has(value))return results.get(value);
-    const tailOnly=P.termCount(tail)<=P.tailPolicy.capacity;
-    let result=P.compact(tailOnly?tail:wordView(value),{force:true}),next;
-    try{next=make(tailOnly?[value.main,...result.words]:result.words);}catch(error){if(error.code==='amount-negative')fail('Tail compression cannot preserve a nonnegative balance','amount-compaction-unresolved');throw error;}
-    if(P.termCount(next.tail)>P.tailPolicy.target||P.needsCompaction(next.tail)){
-      result=P.compact(wordView(value),{force:true,collapse:true});next=make(result.words);
-      if(P.termCount(next.tail)>P.tailPolicy.target||P.needsCompaction(next.tail))fail('Tail compression capacity certificate failed','amount-compaction-unresolved');
+    value=from(value);const P=WIS.Core.AmountProducts,tail=value.tail,policy=P.tailPolicy;
+    const unchanged=()=>Object.freeze({value,lossUpper:from(0),compacted:false,policyId:policy.id});
+    if(!enabled()||!tail.length)return unchanged();
+    const shortTail=shortUnpagedTail(tail);
+    if(shortTail&&!tail.some(word=>{
+      if(word.length<=policy.coefficientDigits)return false;
+      const decimal=/^[+-]?(\d+)(?:\.(\d*))?(?:e[+-]?\d+)?$/i.exec(word);
+      return decimal&&decimal[1].length+(decimal[2]?.length||0)>policy.coefficientDigits;
+    }))return unchanged();
+    try{
+      if(!P.needsCompaction(tail))return unchanged();
+      // Complete immutable amounts may recur in stock/peak/total owners within
+      // one candidate. Never retain partial proofs or cross-candidate results.
+      const memo=WIS.Core.RankExact.memo('amount-compaction|'+P.tailPolicy.id);
+      let results=memo.get('values');if(!results){results=new WeakMap();memo.set('values',results);}
+      if(results.has(value))return results.get(value);
+      const tailOnly=P.termCount(tail)<=P.tailPolicy.capacity;
+      let result=P.compact(tailOnly?tail:wordView(value),{force:true}),next;
+      try{next=make(tailOnly?[value.main,...result.words]:result.words);}catch(error){if(error.code==='amount-negative')fail('Tail compression cannot preserve a nonnegative balance','amount-compaction-unresolved');throw error;}
+      if(P.termCount(next.tail)>P.tailPolicy.target||P.needsCompaction(next.tail)){
+        result=P.compact(wordView(value),{force:true,collapse:true});next=make(result.words);
+        if(P.termCount(next.tail)>P.tailPolicy.target||P.needsCompaction(next.tail))fail('Tail compression capacity certificate failed','amount-compaction-unresolved');
+      }
+      const completed=Object.freeze({value:next,lossUpper:make(result.errorWords),compacted:result.compacted,sourceTerms:result.sourceTerms,resultTerms:result.resultTerms,policyId:result.policyId});
+      results.set(value,completed);return completed;
+    }catch(error){
+      // Only the newly opted-in short tail may retain its exact input on a failed proof.
+      if(shortTail&&(error.code==='amount-compaction-unresolved'||error.code==='ledger-capacity'||
+        error.code==='amount-unresolved'&&(error.capacity===true||[
+          'Quantity product digit capacity','Quantity decimal product capacity','Quantity product term capacity',
+          'Quantity product expansion capacity','Quantity sum term capacity','quantity leaves exceed capacity',
+          'quantity words exceed capacity','Product exponent coordinate capacity','Private numeric identity capacity'
+        ].includes(error.capacityReason??error.message))))return unchanged();
+      throw error;
     }
-    const completed=Object.freeze({value:next,lossUpper:make(result.errorWords),compacted:result.compacted,sourceTerms:result.sourceTerms,resultTerms:result.resultTerms,policyId:result.policyId});
-    results.set(value,completed);return completed;
   }
   function price(value){return WIS.Core.CertifiedRankMath.withWork(()=>{
     value=from(value);const P=WIS.Core.AmountProducts;
@@ -244,10 +263,48 @@
       return Object.freeze({value:next,lossUpper,compacted:true,policyId:P.continuousPolicy.id});
     }catch(error){if(['economic-policy-unresolved','amount-compaction-unresolved','amount-unresolved','rank-cost-unresolved'].includes(error.code))return unchanged();throw error;}
   });}
-  function boundedFieldParts(value,key='amount',tailKey=fieldTail(key)){return fieldParts(compact(value).value,key,tailKey);}
+  function boundedFieldParts(value,key='amount',tailKey=fieldTail(key),previous){
+    const proof=compact(value);
+    // Protect positive credits admitted by the v3 long-coefficient trigger.
+    // The pre-existing paged and over-capacity paths still bound the owner tail.
+    if(previous!==undefined&&proof.compacted&&shortUnpagedTail(from(value).tail)&&compare(proof.value,previous)<=0&&compare(value,previous)>0)
+      return fieldParts(value,key,tailKey);
+    return fieldParts(proof.value,key,tailKey);
+  }
+
+  function creditFieldParts(value,key,exact=false,previous){
+    const A=WIS.Core.Amount;
+    return exact||key==='spent'?A.fieldParts(value,key):A.boundedFieldParts(value,key,undefined,previous);
+  }
+  function recordCredit(entry,gain,{terms=null,statistic='total',ledgerIncome=null,updatePeak=true}={}){
+    const A=WIS.Core.Amount;
+    let peakValue;
+    if(ledgerIncome){
+      // Xiuzhen writes the bounded balance before computing its total, then
+      // compares the stored balance (including any compaction) to the peak.
+      const addIncome=key=>A.fromParts(0,WIS.Core.AmountLedger.add(A.words(A.field(entry,key)),ledgerIncome));
+      Object.assign(entry,creditFieldParts(addIncome('amount'),'amount',false,A.field(entry)));
+      Object.assign(entry,creditFieldParts(addIncome('total'),'total'));
+      peakValue=A.field(entry);
+    }else{
+      const previous=A.field(entry);
+      const balance=terms?A.fromParts(0,[...A.words(previous),...terms])
+        :statistic==='spent'?A.subtract(previous,gain):A.add(previous,gain);
+      const addStatistic=()=>A.add(A.field(entry,statistic),gain??A.fromParts(0,
+        statistic==='spent'?WIS.Core.AmountLedger.negate(terms):terms));
+      // The Xiuzhen registry computes the statistic before preparing either
+      // field. Other owners bound the balance first. Both install them together.
+      const preparedStatistic=gain==null?addStatistic():null;
+      Object.assign(entry,creditFieldParts(balance,'amount',statistic==='spent',previous),creditFieldParts(preparedStatistic??addStatistic(),statistic));
+      peakValue=balance;
+    }
+    if(updatePeak&&A.compare(peakValue,A.field(entry,'peak'))>0){
+      Object.assign(entry,creditFieldParts(ledgerIncome?A.field(entry):peakValue,'peak'));
+    }
+  }
 
   let legacyDepth=0;
   const enabled=()=>WIS.Core.Config?.saveVersion>=75&&legacyDepth===0;
   function withLegacy(work){legacyDepth++;try{return work();}finally{legacyDepth--;}}
-  WIS.Core.Amount=Object.freeze({price,boundContinuousGain,compact,boundedFieldParts,isCanonicalTail:tail=>storedPairs.has(tail)||WIS.Core.AmountProducts.isOwnedFundingWords(tail),isCanonicalAmount:value=>known.has(value),enabled,withLegacy,field,fieldParts,from:(value=0)=>from(value),fromParts,read,serialize,wordView,words,add,addWords,subtract,compare,project,normalize,splitInteger,integerPart,floor,scale,multiply,divide,isAmount:v=>known.has(v)||!!v&&typeof v==='object'&&v.kind==='wis-amount'});
+  WIS.Core.Amount=Object.freeze({recordCredit,creditFieldParts,price,boundContinuousGain,compact,boundedFieldParts,isCanonicalTail:tail=>storedPairs.has(tail)||WIS.Core.AmountProducts.isOwnedFundingWords(tail),isCanonicalAmount:value=>known.has(value),enabled,withLegacy,field,fieldParts,from:(value=0)=>from(value),fromParts,read,serialize,wordView,words,add,addWords,subtract,compare,project,normalize,splitInteger,integerPart,floor,scale,multiply,divide,isAmount:v=>known.has(v)||!!v&&typeof v==='object'&&v.kind==='wis-amount'});
 }(window.WIS));

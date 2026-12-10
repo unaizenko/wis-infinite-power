@@ -50,7 +50,12 @@
     if(precisionCache.size>=8)precisionCache.delete(precisionCache.keys().next().value);
     precisionCache.set(digits,ctx);return ctx;
   }
-  const pack=(c,e)=>{if(!c)return null;while(c%10n===0n){c/=10n;e++;}return `${c}e${e}`;};
+  function pack(c,e){
+    if(!c)return null;
+    const zeros=WIS.Core.SignedLedger.integerTrailingZeros(c);
+    if(zeros){c/=10n**zeros;e+=zeros;}
+    return String(c)+'e'+String(e);
+  }
   function parse(word){const counted=/^(.*?)\*([1-9]\d*)$/.exec(String(word));
     const text=String(counted?counted[1]:word).replace(/^(-?)\./,(_m,sign)=>sign+'0.');
     const m=/^(-?)(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text);

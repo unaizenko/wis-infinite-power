@@ -56,22 +56,29 @@
     return "当前无法获取";
   }
   const imprintSources = Object.freeze({skyCrystalImprint:"心",moheImprint:"风、云额外给予的气和体",willImprint:"心", emperorImprint:"战力", sacredBodyImprint:"体", godBodyImprint:"体", sourceStoneImprint:"J", lawImprint:"气、体"});
-  function progressView(key, info, format) {
+  function pausedCultivationMessage(reason, pausedCultivations) {
+    if (reason === "当前未选择武道" && pausedCultivations?.includes("martial")) return "武道兼修已暂停，恢复后继续积累";
+    if (reason === "当前未选择仙道" && pausedCultivations?.includes("immortal")) return "仙道兼修已暂停，恢复后继续积累";
+    return "";
+  }
+  function progressView(key, info, format, pausedCultivations) {
+    const cultivationMessage = pausedCultivationMessage(info.pausedReason, pausedCultivations);
     if (imprintSources[key]) {
       const source = key === "willImprint" ? "来源：获得或失去心" : "来源：实际获得" + imprintSources[key];
       const progress = "进度：" + format(info.progress,4) + " / " + format(info.demand,4);
       const requirement = key === "skyCrystalImprint" ? "尚未取得中武时代成就" : key === "moheImprint" ? "尚未取得风云成就" : key === "willImprint" ? "尚未取得魂成就" : key === "lawImprint" ? "尚未取得源能法则成就" : "尚未取得四极成就";
       const paused = info.pausedReason === "当前未选择武道" || info.pausedReason === requirement;
       const rule = key === "willImprint" ? `每获得或失去 1 心，积累 ${format(info.heartProgress,4)} 进度` : key === "lawImprint" ? "转换、自动产出与实际资源奖励均可积累；预览不计入" : "实际正向入账累计；预览、扣款与读取存档不计入";
-      return {summary:paused ? info.pausedReason : progress, details:paused ? [source,progress] : [source,rule],
-        lines:[source,progress,paused ? info.pausedReason : rule]};
+      const status = cultivationMessage || info.pausedReason;
+      return {summary:paused ? status : progress, details:paused ? [source,progress] : [source,rule],
+        lines:[source,progress,paused ? status : rule]};
     }
     const sources = (info.sources || []).map(s => sourceNames[s]).filter(Boolean).join("、") || sourcesByKey[key] || "暂无来源";
     const direct = B.gt(info.shengRate || 0, 0);
     const lines = ["来源：" + sources];
     if (direct) lines.push(`空玄·生：每秒 +${format(info.shengRate, 4)} 件`);
     const details = [lines[0]], summary = lines.slice(1);
-    const pause = pauseReason(key, info);
+    const pause = cultivationMessage || pauseReason(key, info);
     const blocked = info.remainderCertainty === 'blocked' || info.precision?.state === "blocked";
     if (info.closedHigh && !blocked) {
       const income = "进度收入：每秒 " + format(info.rate,4);
@@ -118,8 +125,8 @@
     return {lines, details, summary:summary.join(" · ")};
   }
 
-  function acquisition(key, info, format) {
-    return progressView(key,info,format).lines.join("\n");
+  function acquisition(key, info, format, pausedCultivations) {
+    return progressView(key,info,format,pausedCultivations).lines.join("\n");
   }
 
   const knownCards = new WeakSet(), changedCatalogs = new WeakSet();
@@ -144,9 +151,9 @@
     content.append(details);
   }
 
-  function renderProgress(progress, key, info, format) {
+  function renderProgress(progress, key, info, format, pausedCultivations) {
     if (!progress) return;
-    const view = progressView(key, info, format);
+    const view = progressView(key, info, format, pausedCultivations);
     const summary = progress.previousElementSibling?.tagName === "SUMMARY" ? progress.previousElementSibling : null;
     const text = (summary ? view.details : view.lines).join("\n");
     if (progress.textContent !== text) progress.textContent = text;

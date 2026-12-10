@@ -14,7 +14,7 @@
             s.cultivation.systems.immortal.xiuzhen.manaDebitResidual = [];
           return result;
         },
-        setExact(s,value){const result=base.setExact(s,value);if(s.cultivation.systems.immortal.xiuzhen)s.cultivation.systems.immortal.xiuzhen.manaDebitResidual=[];return result;},
+        setExact(s,value,exactBalance=false){const result=base.setExact(s,value,exactBalance);if(s.cultivation.systems.immortal.xiuzhen)s.cultivation.systems.immortal.xiuzhen.manaDebitResidual=[];return result;},
         specialCanAffordExact:(s,cost)=>WIS.Cultivation.Xiuzhen.canSpend(s,'mana',cost),
         specialSpendExact:(s,cost)=>WIS.Cultivation.Xiuzhen.spendMana(s,cost),
         specialCanAfford: (s, cost) => usesDebit(s) ? WIS.Cultivation.Xiuzhen.canSpend(s, "mana", cost) : null,
@@ -42,10 +42,9 @@
         const e = requireEntry(s);
         if(WIS.Core.Amount?.enabled()){
           const A=WIS.Core.Amount,L=WIS.Core.AmountLedger,income=L.safeNormalize(terms||[delta]),sign=L.strict.sign(income);
-          if(!sign)return e.amount;const value=A.fromParts(0,[...A.words(A.field(e)),...income]);
-          const statistics=A.add(A.field(e,sign>0?'total':'spent'),A.fromParts(0,sign>0?income:L.negate(income)));
-          Object.assign(e,A.boundedFieldParts(value),A[sign>0?'boundedFieldParts':'fieldParts'](statistics,sign>0?'total':'spent'));
-          if(A.compare(value,A.field(e,'peak'))>0)Object.assign(e,A.boundedFieldParts(value,'peak'));return e.amount;
+          if(!sign)return e.amount;
+          A.recordCredit(e,null,{terms:income,statistic:sign>0?'total':'spent'});
+          return e.amount;
         }
         if (!terms && (!B.isFiniteBN(delta) || B.isNaNBN(delta))) throw Error("新增资源无效，未提交");
         if (!terms && B.BN(delta).eq(0)) return e.amount;

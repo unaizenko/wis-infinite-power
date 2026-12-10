@@ -59,7 +59,13 @@
  const emptyFactors=new CanonicalFactors(new Map());
  const sumRanges=new WeakMap(),wordRanges=new WeakMap(),normalizedInputs=new WeakMap(),encodedInputs=new WeakMap(),tokenCache=new Map(),atomCache=new Map();let tokenBytes=0,atomBytes=0;
  const gcd=(a,b)=>{a=abs(a);while(b){const t=a%b;a=b;b=t;}return a||1n;};
- const digits=(n,limit=2048)=>{if(abs(n).toString().length>limit)fail('Quantity product digit capacity','amount-unresolved');return n;};
+ const digitBounds=new Map();
+ const digits=(n,limit=2048)=>{
+  let bound=digitBounds.get(limit);
+  if(bound===undefined){bound=10n**BigInt(limit);digitBounds.set(limit,bound);}
+  if(abs(n)>=bound)fail('Quantity product digit capacity','amount-unresolved');
+  return n;
+ };
  // Decimal's negative layer coordinate encodes the reciprocal of the same
  // positive tower. Match the canonical words exactly, before logarithm proofs.
  function cancelReciprocalTowers(factors){
@@ -75,9 +81,11 @@
   }
  }
  function canonical(row,splitWide=false){if(CanonicalRow.has(row))return row;let {n,d,e}=row;if(d<=0n)fail('Quantity product denominator');const g=gcd(n,d);n/=g;d/=g;
-  while(d%10n===0n){d/=10n;e--;}
+  const denominatorZeros=L.integerTrailingZeros(d);
+  if(denominatorZeros){d/=10n**denominatorZeros;e-=denominatorZeros;}
   let twos=0,fives=0;while(d%2n===0n){d/=2n;twos++;}while(d%5n===0n){d/=5n;fives++;}const shift=Math.max(twos,fives);if(shift){n*=2n**BigInt(shift-twos)*5n**BigInt(shift-fives);e-=BigInt(shift);}
-  if(n)while(n%10n===0n){n/=10n;e++;}
+  const numeratorZeros=L.integerTrailingZeros(n);
+  if(numeratorZeros){n/=10n**numeratorZeros;e+=numeratorZeros;}
   digits(d);digits(e,4096);let f=row.f;
   // These maps never escape the private canonical row decoder. Arithmetic
   // that changes factors first creates another map; scalar work borrows them.
@@ -138,7 +146,7 @@
  }
  function splitDecimalCoefficient(coefficient,exponent,d=1n,f=emptyFactors){
   const digits=String(abs(coefficient)),out=[];
-  const endOfCoefficient=digits.replace(/0+$/,'').length;
+  const endOfCoefficient=digits.length-L.trailingZeroCount(digits);
   const origin=exponent+BigInt(digits.length-endOfCoefficient);
   for(let end=endOfCoefficient;end>0;end-=2048){
    const chunk=BigInt(digits.slice(Math.max(0,end-2048),end));
@@ -189,22 +197,70 @@
   const result=[];index=0;try{for(const word of merged){const r=canonical({n:word.c,d:denominator,e:word.e,f:emptyFactors});result.push(Object.freeze({n:r.n,d:r.d,e:r.e}));if(++index%8===0)yield;}}
   catch(error){if(error.code!=='amount-unresolved')throw error;return null;}return Object.freeze(result);
  }
+ function finishSteps(steps){
+  let next=steps.next();
+  while(!next.done)next=steps.next();
+  return next.value;
+ }
+ // Existing small direct collectors retain their group work and attribution boundary.
  function compactCoefficients(rows){
-  const groups=new Map();for(const row of rows){const key=factorKey(row);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);}
+  return finishSteps(compactCoefficientsSteps(rows,false,true));
+ }
+ function* compactCoefficientsSteps(rows,sliced,allowSuspend){
+  let processed=0;
+  const groups=new Map();for(const row of rows){
+   const key=factorKey(row);
+   if(!groups.has(key))groups.set(key,[]);
+   groups.get(key).push(row);
+   if(sliced&&++processed%64===0)yield;
+  }
   const result=[];
   for(const group of groups.values()){
-   if(group.length<2){result.push(...group);continue;}
-   let key='';for(const row of group)key+=coefficientKey(row)+';';
-   const memo=key.length>1048576?null:workMemo('amount-coefficient-groups');let compact;
-   // Player groups of 2..21 rows regressed when every small group suspended.
-   // Keep that bounded prefix synchronous; larger groups retain their cursor.
-   if(memo?.has(key))compact=memo.get(key);else{compact=C.isWorkActive()&&group.length>=32?C.task('amount-coefficients|'+key,()=>compactGroupSteps(group)):compactGroup(group);if(memo)memo.set(key,compact);}
-   if(compact===null)result.push(...group);else{const original=new Map();for(const row of group)original.set(coefficientKey(row),row);for(const row of compact)result.push(original.get(coefficientKey(row))||canonical({...row,f:group[0].f}));}
-  }return result;
+   if(group.length<2){result.push(group[0]);if(sliced&&++processed%64===0)yield;continue;}
+   // Direct calls on small inputs retain the original proof key and operation budget.
+   const legacyTask=allowSuspend&&group.length>=32&&C.isWorkActive();
+   let key='';
+   for(const row of group){
+    key+=coefficientKey(row)+';';
+    if(!legacyTask&&key.length>1048576){key=null;break;}
+    if(sliced&&++processed%64===0)yield;
+   }
+   const memo=key!==null&&key.length<=1048576?workMemo('amount-coefficient-groups'):null;
+   let compact;
+   if(memo?.has(key))compact=memo.get(key);
+   else{
+    if(legacyTask)compact=C.task('amount-coefficients|'+key,()=>compactGroupSteps(group));
+    else if(sliced&&group.length>=32)compact=yield* compactGroupSteps(group);
+    else compact=compactGroup(group);
+    if(memo)memo.set(key,compact);
+   }
+   if(compact===null){
+    result.push(...group);
+   }else{
+    const original=new Map();
+    for(const row of group){
+     original.set(coefficientKey(row),row);
+     if(sliced&&++processed%64===0)yield;
+    }
+    for(const row of compact){
+     result.push(original.get(coefficientKey(row))||canonical({...row,f:group[0].f}));
+     if(sliced&&++processed%64===0)yield;
+    }
+   }
+   if(sliced&&++processed%64===0)yield;
+  }
+  return result;
  }
- function collect(input){
+ const productRowsLimit=4096,productPairLimit=8192;
+ // Each pair can split an 8192-digit numerator into four 2048-digit rows.
+ const workingRowsLimit=productPairLimit*4;
+ function collect(input,limit=productRowsLimit){
+  return finishSteps(collectSteps(input,limit,false));
+ }
+ function* collectSteps(input,limit,sliced=true){
+  let processed=0;
   if(input.length===1){const row=canonical(input[0]);return row.n?[row]:[];}
-  const table=new Map();for(const raw of input){const r=canonical(raw);if(!r.n)continue;const key=rowKey(r),old=table.get(key);
+  const table=new Map();for(const raw of input){if(sliced&&++processed%64===0)yield;const r=canonical(raw);if(!r.n)continue;const key=rowKey(r),old=table.get(key);
    if(old){let n=old.d===r.d?old.n+r.n:old.n*r.d+r.n*old.d,d=old.d===r.d?old.d:old.d*r.d;const g=gcd(n,d);n/=g;d/=g;const merged={...old,n,d};
     // Bound temporary coefficients before splitting the final net numerator.
     if(abs(n)>=coefficientLimit||d>=coefficientLimit){
@@ -217,10 +273,16 @@
   // no structural carry remains; every pass reduces or canonicalizes a term.
   const result=[];
   for(const row of table.values()){
+   if(sliced&&++processed%64===0)yield;
    if(!row.n)continue;
-   appendArithmeticRow(result,row);
+   appendArithmeticRow(result,row,limit);
   }
-  const compacted=compactCoefficients(result);if(compacted.length<result.length)return collect(compacted);if(result.some(r=>table.get(rowKey(r))!==undefined&&table.get(rowKey(r)).e!==r.e)||new Set(result.map(rowKey)).size!==result.length)return collect(result);return result.sort((a,b)=>rowKey(a)<rowKey(b)?-1:rowKey(a)>rowKey(b)?1:0);
+  const compacted=!sliced&&input.length<256?compactCoefficients(result):
+   yield* compactCoefficientsSteps(result,sliced,false);
+  if(compacted.length<result.length)return yield* collectSteps(compacted,limit,sliced);
+  if(result.some(r=>table.get(rowKey(r))!==undefined&&table.get(rowKey(r)).e!==r.e)||new Set(result.map(rowKey)).size!==result.length)
+   return yield* collectSteps(result,limit,sliced);
+  return result.sort((a,b)=>rowKey(a)<rowKey(b)?-1:rowKey(a)>rowKey(b)?1:0);
  }
  function pack(r){r=canonical(r);if(packedRows.has(r))return packedRows.get(r);const result=packRow(r);packedRows.set(r,result);return result;}
  function packRow(r){r=canonical(r);if(!r.n)return null;const sign=r.n<0n?'-':'',n=abs(r.n);
@@ -409,17 +471,71 @@
   if(rows.length>=32)fundingBlocks.set(rows,next);
   return preparedWords.get(rows);
  }
- function collectAddition(left,right){
-  const touched=new Set(right.map(factorKey)),unchanged=[],changed=[];
-  for(const row of left)(touched.has(factorKey(row))?changed:unchanged).push(row);
-  const updates=collect([...changed,...right]);if(!unchanged.length)return updates;
-  const result=[];let i=0,j=0;while(i<unchanged.length&&j<updates.length){if(rowKey(unchanged[i])<rowKey(updates[j]))result.push(unchanged[i++]);else result.push(updates[j++]);}
+ function collectAddition(left,right,limit=productRowsLimit){
+  return finishSteps(collectAdditionSteps(left,right,limit,false,false));
+ }
+ function* collectAdditionSteps(left,right,limit,inverse,sliced=true){
+  const touched=new Set(),unchanged=[],changed=[],incoming=inverse?[]:right;
+  let processed=0;
+  for(const row of right){
+   touched.add(factorKey(row));
+   if(inverse)incoming.push(negateRow(row));
+   if(sliced&&++processed%64===0)yield;
+  }
+  for(const row of left){
+   (touched.has(factorKey(row))?changed:unchanged).push(row);
+   if(sliced&&++processed%64===0)yield;
+  }
+  const updates=yield* collectSteps(changed.concat(incoming),limit,sliced);
+  if(!unchanged.length)return updates;
+  const result=[];let i=0,j=0;
+  while(i<unchanged.length&&j<updates.length){
+   if(rowKey(unchanged[i])<rowKey(updates[j]))result.push(unchanged[i++]);else result.push(updates[j++]);
+   if(sliced&&++processed%64===0)yield;
+  }
   return result.concat(unchanged.slice(i),updates.slice(j));
  }
  // Both prepared lists are ordered by exponent and factors, with at most one
  // row per key. Cancel identical signed rationals before allocating the net
  // difference. Independent rows retain the same arithmetic work limit.
- function sumTermCapacity(){throw Object.assign(Error('Quantity sum term capacity'),{code:'amount-unresolved',sumTermCapacity:true});}
+ // Calculate digit lengths only after a refusal, using already decoded numerators.
+ function maxCoefficientDigits(rows){
+  if(!rows)return null;
+  let largest=0n;
+  for(const row of rows){const n=abs(row.n);if(n>largest)largest=n;}
+  return rows.length?String(largest).length:0;
+ }
+ function describeCapacity(error,operation,left,right){
+  const detail=error?.capacityDiagnostic;
+  if(!detail)return;
+  detail.operation=operation;
+  detail.leftTerms=left?.length??null;
+  detail.rightTerms=right?.length??null;
+  detail.leftMaxDigits=maxCoefficientDigits(left);
+  detail.rightMaxDigits=maxCoefficientDigits(right);
+  // The session/worker boundary forwards message and code, not custom Error properties.
+  const frames=String(new Error().stack||'').split('\n');
+  const caller=frames.slice(3,9).map(frame=>{
+   const line=frame.trim().replace(/^at /,'');
+   return line.split(' (')[0].split(/[\\/]/).pop();
+  }).join(' <- ').replace(/["\\\u0000-\u001f]/g,' ')||operation;
+  // Startup and save diagnostics retain only the first 500 characters.
+  const prefix=error.capacityReason+' [WIS capacity] ';
+  detail.caller='';
+  detail.caller=caller.slice(0,Math.max(0,500-prefix.length-JSON.stringify(detail).length));
+  error.message=prefix+JSON.stringify(detail);
+ }
+ function capacityFailure(reason,operation,intermediate=null,stage='intermediate'){
+  const error=Object.assign(Error(reason),{code:'amount-unresolved',capacityReason:reason,
+   capacityDiagnostic:{stage,intermediateTerms:intermediate?.length??0,intermediateMaxDigits:maxCoefficientDigits(intermediate)}});
+  if(reason==='Quantity sum term capacity')error.sumTermCapacity=true;
+  describeCapacity(error,operation,null,null);
+  throw error;
+ }
+ function finalRows(rows,reason,operation){
+  if(rows.length>productRowsLimit)capacityFailure(reason,operation,rows,'result');
+  return rows;
+ }
  function largeDifference(left,right){
   let i=0,j=0;
   const rows=[];
@@ -435,9 +551,9 @@
      if(a.n!==b.n||a.d!==b.d)rows.push(a,negateRow(b));
     }
    }
-   if(rows.length>4096)sumTermCapacity();
+   if(rows.length>workingRowsLimit)capacityFailure('Quantity sum term capacity','subtract',rows);
   }
-  return preparedWords.get(finalizedRows(collect(rows)));
+  return preparedWords.get(finalizedRows(finalRows(collect(rows,workingRowsLimit),'Quantity sum term capacity','subtract')));
  }
  // An immediately preceding credit can supply its already canonical sum.
  // Only singleton, unchanged factor groups can bypass the collector. Recollect
@@ -471,34 +587,73 @@
   return preparedWords.get(expected);
  }
  function sumView(a,b,inverse=false,known=null){
-  const left=prepare(a),right=prepare(b);
-  if(left.length+right.length>4096){
-   if(inverse)return largeDifference(left,right);
-   sumTermCapacity();
-  }
-  const memo=mathWorkMemo('amount-product-sum-views'),key=inverse+'|'+proofIdentity(left)+'|'+proofIdentity(right);
-  if(memo?.has(key))return memo.get(key);
-  const words=fundingSum(left,right,inverse)||known&&!inverse&&confirmedFundingSum(left,right,known)||preparedWords.get(finalizedRows(collectAddition(left,inverse?right.map(negateRow):right)));
-  if(memo)memo.set(key,words);return words;
+  let left,right;
+  try{
+   left=prepare(a);right=prepare(b);
+   if(left.length+right.length>4096){
+    if(inverse)return largeDifference(left,right);
+    const rows=finalRows(collectAddition(left,right,workingRowsLimit),'Quantity sum term capacity','add');
+    return preparedWords.get(finalizedRows(rows));
+   }
+   const memo=mathWorkMemo('amount-product-sum-views'),key=inverse+'|'+proofIdentity(left)+'|'+proofIdentity(right);
+   if(memo?.has(key))return memo.get(key);
+   let words=fundingSum(left,right,inverse)||known&&!inverse&&confirmedFundingSum(left,right,known);
+   if(!words){
+    if(C.isWorkActive()&&left.length+right.length>=256){
+     const rows=C.task('amount-sum-collect|'+key,()=>collectAdditionSteps(left,right,productRowsLimit,inverse));
+     words=preparedWords.get(finalizedRows(rows.slice()));
+    }else words=preparedWords.get(finalizedRows(collectAddition(left,inverse?right.map(negateRow):right)));
+   }
+   if(memo)memo.set(key,words);return words;
+  }catch(error){describeCapacity(error,inverse?'subtract':'add',left,right);throw error;}
  }
- function appendArithmeticRow(result,row){
+ function appendArithmeticRow(result,row,limit=productRowsLimit){
   const value=canonical(row,true);
   if(Array.isArray(value))result.push(...value);else result.push(value);
-  if(result.length>4096)fail('Quantity product term capacity','amount-unresolved');
+  if(result.length>limit)capacityFailure('Quantity product term capacity','collect',result);
  }
  function combine(a,b,inverse=false){const f=!b.f.size?a.f:!a.f.size&&!inverse?b.f:new Map(a.f);if(f!==a.f&&f!==b.f)for(const [k,v]of b.f)f.set(k,(f.get(k)||0n)+(inverse?-v:v));return {n:a.n*(inverse?b.d:b.n),d:a.d*(inverse?abs(b.n):b.d),e:a.e+(inverse?-b.e:b.e),f};}
+ function* multiplyBlocks(left,right){
+  let retained=[],block=[],pairs=0;
+  for(const x of left)for(const y of right){
+   const term=canonical(combine(x,y),true);
+   const count=Array.isArray(term)?term.length:1;
+   if(block.length+count>productRowsLimit){
+    retained=yield* collectSteps(retained.concat(block),workingRowsLimit,C.isWorkActive());
+    block=[];
+   }
+   if(Array.isArray(term))block.push(...term);else block.push(term);
+   if(++pairs%16===0)yield;
+  }
+  const rows=yield* collectSteps(retained.concat(block),workingRowsLimit,C.isWorkActive());
+  return preparedWords.get(finalizedRows(finalRows(rows,'Quantity product term capacity','multiply')));
+ }
  function multiply(a,b){
-  const left=prepare(a),right=prepare(b),result=[];
-  if(left.length*right.length>4096)fail('Quantity product expansion capacity','amount-unresolved');
-  for(const x of left)for(const y of right)appendArithmeticRow(result,combine(x,y));
-  return copyPrepared(preparedWords.get(finalizedRows(collect(result))));
+  let left,right;
+  try{
+   left=prepare(a);right=prepare(b);const pairs=left.length*right.length;
+   if(pairs>productPairLimit)capacityFailure('Quantity product expansion capacity','multiply');
+   // An 8192-digit numerator splits into at most four 2048-digit rows.
+   if(pairs>productRowsLimit/4){
+    const key='quantity-multiply|'+proofIdentity(left)+'|'+proofIdentity(right);
+    return copyPrepared(C.task(key,()=>multiplyBlocks(left,right)));
+   }
+   const result=[];
+   for(const x of left)for(const y of right)appendArithmeticRow(result,combine(x,y));
+   return copyPrepared(preparedWords.get(finalizedRows(collect(result))));
+  }catch(error){describeCapacity(error,'multiply',left,right);throw error;}
  }
  function divide(a,b){
-  const denominator=prepare(b),result=[];
-  if(denominator.length!==1||!denominator[0].n)fail('Quantity quotient requires a single confirmed monomial','amount-unresolved');
-  if(denominator[0].n<0n)fail('Quantity quotient denominator negative');
-  for(const x of prepare(a))appendArithmeticRow(result,combine(x,denominator[0],true));
-  return copyPrepared(preparedWords.get(finalizedRows(collect(result))));
+  let left,right;
+  try{
+   right=prepare(b);
+   const result=[];
+   if(right.length!==1||!right[0].n)fail('Quantity quotient requires a single confirmed monomial','amount-unresolved');
+   if(right[0].n<0n)fail('Quantity quotient denominator negative');
+   left=prepare(a);
+   for(const x of left)appendArithmeticRow(result,combine(x,right[0],true));
+   return copyPrepared(preparedWords.get(finalizedRows(collect(result))));
+  }catch(error){describeCapacity(error,'divide',left,right);throw error;}
  }
  // Completed proofs of numeric atoms contain only immutable integer bounds.
  // They have no state, source, policy, callback or candidate owner in the key.
@@ -822,7 +977,7 @@
   let r;
   try{r=prepare(values);}catch(error){
    // A plain signed decimal archive already supports an exact sparse comparison.
-   if(error.message!=='Quantity product term capacity'||
+   if((error.capacityReason??error.message)!=='Quantity product term capacity'||
       !largeSumInput(values))throw error;
    const proven=L.exactSign(values);
    if(proven===null)throw error;
@@ -1070,7 +1225,7 @@
  function compact(values,{force=false,collapse=false,continuous=false}={}){
   let input;
   try{input=prepare(values);}catch(error){
-   if(error.message!=='Quantity product term capacity'||!W.Core.Amount?.enabled()||collapse||continuous||
+   if((error.capacityReason??error.message)!=='Quantity product term capacity'||!W.Core.Amount?.enabled()||collapse||continuous||
       !largeSumInput(values))throw error;
    return compactArchive(values);
   }

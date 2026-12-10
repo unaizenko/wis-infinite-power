@@ -153,14 +153,24 @@
     const cache = injectedCache;
     return cache ? cache.get('decimalWord', text, prepared => uncached_decimalWord(prepared)) : uncached_decimalWord(text);
   }
+  function trailingZeroCount(digits) {
+    let end = digits.length;
+    while (end && digits.charCodeAt(end - 1) === 48) end--;
+    return digits.length - end;
+  }
+  function integerTrailingZeros(value) {
+    return value && value % 10n === 0n ? BigInt(trailingZeroCount(String(value))) : 0n;
+  }
   function uncached_decimalWord(text) {
     const m = /^(-?)(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text);
     if (!m) return null;
     const digits = m[2] + (m[3] || ""), e = Number(m[4] || 0) - (m[3] || "").length;
     if (!Number.isSafeInteger(e) || digits.length > MAX_DIGITS * 2) return null;
-    let c = BigInt((m[1] || "") + digits), exponent = e;
-    while (c !== 0n && c % 10n === 0n) { c /= 10n; exponent++; }
-    return { c, e: exponent };
+    const zeros = trailingZeroCount(digits);
+    if (zeros === digits.length) return { c: 0n, e };
+    const c = BigInt(m[1] + digits.slice(0, digits.length - zeros));
+    // Successive Number increments stop changing the exponent at 2^53.
+    return { c, e: zeros ? Math.min(2 ** 53, e + zeros) : e };
   }
   const wordText = w => injectedCache?.wordText(w) ?? `${w.c}e${w.e}`;
   function normalize(values, limit = MAX_TERMS) {
@@ -202,7 +212,7 @@
       const index=indices[i], digits=blocks.get(index), carry=digits/radix;
       const remainder=digits%radix;
       if (remainder) {
-        const text=String(remainder), coefficient=text.replace(/0+$/, '');
+        const text=String(remainder), coefficient=text.slice(0,text.length-trailingZeroCount(text));
         result.push({c:BigInt(coefficient),e:index*width+BigInt(text.length-coefficient.length)});
       }
       if (carry) {
@@ -578,7 +588,7 @@
     if(word && word.c!==0n && word.e<0) throw new LedgerError("宝物数量不能包含小数");
     return parsed;
   }
-  WIS.Core.SignedLedger=Object.freeze({...bounded(MAX_TERMS),setCache,parseScalar,LedgerError,Credit,bounded,scale,integer,safeNormalize,negate,
+  WIS.Core.SignedLedger=Object.freeze({...bounded(MAX_TERMS),setCache,parseScalar,trailingZeroCount,integerTrailingZeros,LedgerError,Credit,bounded,scale,integer,safeNormalize,negate,
     strict:Object.freeze({normalize,sign,add,subtract,compare}),exactSign,expand,archiveChildren:page,MAX_TERMS,
     retryPrecision:()=>{retryGuardDigits=Math.min(65536,retryGuardDigits*2);}});
 }(window.WIS));

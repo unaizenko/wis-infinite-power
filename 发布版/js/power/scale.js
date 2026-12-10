@@ -52,6 +52,12 @@
   const fitnessCapEffect = state => ({ id: "biologicalQuantificationCap", name: "生体量化", group: "量级论", target: "fitnessLevelCap", layer: "sourceAdditive", value: state.biologicalQuantificationPurchased ? 30 : 0 });
   const rockCapEffect = state => ({ id: "destroyCountryCap", name: "灭国", group: "量级论", target: "rockLevelCap", layer: "sourceAdditive", value: state.destroyCountryPurchased ? 50 : 0 });
   const capQuery = descriptor => state => state.powerSystem?.active === "scale" ? applyEnhancementTiers(state, [descriptor(state)]) : [];
+  const largeScaleAdaptationEffect = state => ({ id: "largeScaleAdaptation", name: "大尺度适应", group: "超星系团", target: "googolPenalty", layer: "strengthMultiplier", value: state.largeScaleAdaptationPurchased ? 0.95 : 1 });
+  const scaleUnificationEffect = state => ({ id: "scaleUnification", name: "尺度统一", group: "宇宙结构", target: "googolPenalty", layer: "strengthMultiplier", value: state.scaleUnificationPurchased ? 0.85 : 1 });
+  function googolPenaltyEffects(state) {
+    if (state.powerSystem?.active !== "scale") return [];
+    return applyEnhancementTiers(state, [largeScaleAdaptationEffect(state), scaleUnificationEffect(state)]);
+  }
   function effects(state) {
     if (state.powerSystem?.active !== "scale") return [];
     const M = WIS.Cultivation.Martial;
@@ -107,10 +113,10 @@
       ,{ id: "galacticReturn", name: "银河回流", group: "星系", target: "joules", layer: "regionMultiplier", value: state.galacticReturnPurchased ? 1e12 : 1 }
       ,{ id: "stellarResonance", name: "群星共振", group: "星系", target: "power", layer: "regionMultiplier", value: state.stellarResonancePurchased ? 1e4 : 1 }
       ,{ id: "greatAttractor", name: "巨引源", group: "超星系团", target: "joules", layer: "regionExponent", value: state.greatAttractorPurchased ? 1.02 : 1 }
-      ,{ id: "largeScaleAdaptation", name: "大尺度适应", group: "超星系团", target: "googolPenalty", layer: "strengthMultiplier", value: state.largeScaleAdaptationPurchased ? 0.95 : 1 }
+      ,largeScaleAdaptationEffect(state)
       ,{ id: "superclusterCollapse", name: "超团坍缩", group: "超星系团", target: "power", layer: "regionExponent", value: state.superclusterCollapsePurchased ? 1.02 : 1 }
       ,{ id: "cosmicWeb", name: "宇宙网", group: "宇宙结构", target: "joules", layer: "regionExponent", value: state.cosmicWebPurchased ? 1.03 : 1 }
-      ,{ id: "scaleUnification", name: "尺度统一", group: "宇宙结构", target: "googolPenalty", layer: "strengthMultiplier", value: state.scaleUnificationPurchased ? 0.85 : 1 }
+      ,scaleUnificationEffect(state)
       ,{ id: "spacetimeFramework", name: "时空骨架", group: "宇宙结构", target: "power", layer: "regionExponent", value: state.spacetimeFrameworkPurchased ? 1.03 : 1 }
     ];
     return applyEnhancementTiers(state, descriptors);
@@ -139,7 +145,7 @@
   }
 
   WIS.Core.Effects.register("scale", effects, { highestPowerEffects: ["water"],
-    targetQueries: { fitnessLevelCap: capQuery(fitnessCapEffect), rockLevelCap: capQuery(rockCapEffect) } });
+    targetQueries: { googolPenalty: googolPenaltyEffects, fitnessLevelCap: capQuery(fitnessCapEffect), rockLevelCap: capQuery(rockCapEffect) } });
 
   let fitnessCardRollAccumulator = 0;
   let skyCrystalRollAccumulator = 0;

@@ -464,7 +464,23 @@
     return awarded;
   }
 
+  function rollRewardAttempts(state, attempts, available, probability, award, options = {}, getPreparation) {
+    if (options.treasureKey) {
+      const gained = WIS.Meta.TreasureProgress.advance(state, options.treasureKey, attempts, getPreparation
+        ? { available: available(), prepareGain: getPreparation() }
+        : { available: available() });
+      return gained.lte(Number.MAX_SAFE_INTEGER) ? gained.toNumber() : gained;
+    }
+    const awardMultiplier = options.treasureKey
+      ? WIS.Meta.Treasures?.getTreasureAwardMultiplier?.(state, options.treasureKey) ?? 1
+      : 1;
+    const gained = rollDynamicAttempts(attempts, available, probability, award, { ...options, awardMultiplier });
+    if (gt(gained, ZERO)) WIS.Core.Effects.invalidate();
+    return gained;
+  }
+
   WIS.Core.Probability = Object.freeze({
+    rollRewardAttempts,
     clamp: clampProbability,
     multipliedChance,
     decayingChance,

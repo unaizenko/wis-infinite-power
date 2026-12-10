@@ -670,7 +670,7 @@
       function retryHistoricalAsExact(task,error) {
         // Some numeric error codes also represent invalid input. Only recognized
         // range/proof limits may retire this segment's optional frozen calculation.
-        const message=error?.message, code=error?.code;
+        const message=error?.capacityReason??(typeof error?.message==='string'?error.message.split(' [WIS capacity] ',1)[0]:error?.message), code=error?.code;
         const capacity=code==='amount-unresolved'&&(
           /^Quantity (?:product (?:digit|factor|input|term|expansion|repetition)|decimal product) capacity$/.test(message)||
           /^quantity (?:repetition exceeds|leaves exceed|page exceeds) capacity$/.test(message)||

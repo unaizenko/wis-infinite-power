@@ -150,7 +150,9 @@
   try{
    const products=W.Core.AmountProducts,A=W.Core.Amount;
    const packed=quick|| (yield* boundedProof(()=>products.compact(tail,{force:true}),tail.length>=256?deadline:null));
-   if(packed.resultTerms + minimumReduction > tail.length)return tail;
+   // A page can contain many rows. During a capacity retry the real posting
+   // decides whether enough space was freed, independent of top-level length.
+   if(minimumReduction!==null&&packed.resultTerms + minimumReduction > tail.length)return tail;
    const words=yield ()=>fundingWords(record,packed.words);
    const after=yield ()=>effective(record,packed.words,words);
    if(!after.funding.eq(funds.funding)||!after.acc.eq(funds.acc))return tail;
@@ -435,7 +437,7 @@
    }
    const canCertify=A.enabled()&&idleKeys.has(key);
    let settledFunds=null,idle=false;
-   function* settle(){
+   function* settle(allowCompaction=true){
     const funds=yield ()=>effective(r,fundingTail,fundingTail.length?currentFundingWords():null,key);
     if(canCertify){
      settledFunds=funds;
@@ -468,7 +470,7 @@
     // once per posting before carrying that archive through the next tick.
     const inheritedArchive=!checkedArchive&&baseRule.immortal&&fundingTail.length>=64&&
       stored.fundingTail?.some(word=>word.startsWith('@sum:')||word.startsWith('-@sum:'));
-    if(A.enabled()&&fundingTail.length>=64){
+    if(allowCompaction&&A.enabled()&&fundingTail.length>=64){
      // Fresh martial credits can rebuild a flat decimal tail before it pages.
      // Keep prepared products on their own arithmetic path and try each purse once.
      const martialArchive=!checkedArchive&&martialFundingArchives.has(key)&&ordinaryWords(fundingTail);
@@ -478,6 +480,47 @@
      checkedArchive=true;
      if(key==='originImprint'||compactCore||inheritedArchive||quick)
       fundingTail=yield* compactFundingTail(r,fundingTail,funds,lastSettlement.spent,recovering,quick,generalArchive?8:1);
+    }
+   }
+   function* postExact(row,demand,compactAfter=true){
+    const {income,target}=yield ()=>exactCredit(state,key,row,r,n,balance,fundingTail,demand,curveFor);
+    if(income){
+     if(A.compare(income,0)>0){
+      const next=C.credit(r,A.project(income)).record;
+      // Preserve the persisted ordering when extended terms cancel into plain signed words.
+      const funded=yield ()=>addWords(currentFundingWords(),reuseWords?A.wordView(income):A.words(income));
+      fundingTail=yield ()=>L.subtract(funded,[String(next.funding),String(next.acc)]);
+      r=next;
+      if(reuseWords&&fundingMemo(key,r)&&fundingTail.length>=16){
+       const products=W.Core.AmountProducts;
+       const known=products.extended(fundingTail)===true&&products.isPrepared(funded)?
+        products.sumView([String(r.funding),String(r.acc)],fundingTail,false,funded):
+        ordinaryRoundTrip(r,fundingTail,funded)?funded:null;
+       if(known){composedWords=known;composedRecord=r;composedTail=fundingTail;}
+      }
+     }
+    }else{
+     const current=currentFundingWords();
+     if(L.compare(target,current)>0){
+      r=C.credit(r,A.project(A.fromParts(0,L.subtract(target,current)))).record;
+      fundingTail=yield ()=>L.subtract(target,[String(r.funding),String(r.acc)]);
+     }
+    }
+    yield* settle(compactAfter);
+   }
+   // A reduced purse is private until this same FIFO source has actually posted.
+   function* retryCapacity(row,demand,spent){
+    try{
+     const tail=fundingTail;
+     const funds=yield ()=>effective(r,tail);
+     const quick=ordinaryWords(tail)&&(yield ()=>W.Core.AmountProducts.boundFundingArchive(tail));
+     fundingTail=yield* compactFundingTail(r,tail,funds,spent,recovering,quick,null);
+     if(fundingTail===tail)return false;
+     yield* postExact(row,demand,false);
+     return true;
+    }catch(error){
+     if(['amount-compaction-unresolved','amount-unresolved','rank-cost-unresolved'].includes(error.code))return false;
+     throw error;
     }
    }
    const rows=[],pending=state.meta.treasureProgressPending[key]||[];let deferred=[],prefixRecord=null;
@@ -518,7 +561,8 @@
     if(previousPrefix&&last&&last.gain.eq(g)&&last.award.eq(a)){last.full=A.add(last.full,incoming);last.units=A.project(last.full);}
     else rows.push({full:incoming,units:A.project(incoming),gain:g,award:a});
    }
-   yield* settle();
+   let openingTail=fundingTail;
+   yield* settle(!(pending.length&&state.meta.treasureProgressStatus[key]?.code==='closed-funding-capacity'));
    if(idle){
     // Preserve the exact normalized rows this work would publish, including
     // hidden prepared-row identity. The remaining published fields were checked.
@@ -531,7 +575,9 @@
     const firstRetry=retryHead;retryHead=false;
     if(capacityBlocked){deferred.push(unpaid(row));continue;}
     if(deferred.length){deferred=P.Pending.append(deferred,row.full,row.gain,row.award);continue;}
-    const committedRecord=r,committedTail=fundingTail,committedCount=n,committedBalance=balance;
+    const committedRecord=r,committedTail=openingTail??fundingTail,committedCount=n,committedBalance=balance;
+    openingTail=null;
+    const committedSpent=lastSettlement.spent;
     const spec=context(state,key,row.award);
     if(Object.keys(spec).some(k=>String(spec[k])!==String(r.context[k]))){r=C.create({n0:n,context:spec,funding:balance,acc:r.acc});cachedCurve=null;}
     const demand=P.requirement(key,n,state);let income;
@@ -540,35 +586,17 @@
      // unfused residual of the two closed-batch funding coordinates.
      const previousRecord=r,previousTail=fundingTail;
      try{
-      const {income,target}=yield ()=>exactCredit(state,key,row,r,n,balance,fundingTail,demand,curveFor);
-      if(income){
-       if(A.compare(income,0)>0){
-        const next=C.credit(r,A.project(income)).record;
-        // Preserve the persisted ordering when extended terms cancel into plain signed words.
-        const funded=yield ()=>addWords(currentFundingWords(),reuseWords?A.wordView(income):A.words(income));
-        fundingTail=yield ()=>L.subtract(funded,[String(next.funding),String(next.acc)]);
-        r=next;
-        if(reuseWords&&fundingMemo(key,r)&&fundingTail.length>=16){
-         const products=W.Core.AmountProducts;
-         const known=products.extended(fundingTail)===true&&products.isPrepared(funded)?
-          products.sumView([String(r.funding),String(r.acc)],fundingTail,false,funded):
-          ordinaryRoundTrip(r,fundingTail,funded)?funded:null;
-         if(known){composedWords=known;composedRecord=r;composedTail=fundingTail;}
-        }
-       }
-      }else{
-       const current=currentFundingWords();
-       if(L.compare(target,current)>0){
-        r=C.credit(r,A.project(A.fromParts(0,L.subtract(target,current)))).record;
-        fundingTail=yield ()=>L.subtract(target,[String(r.funding),String(r.acc)]);
-       }
-      }
-      yield* settle();continue;
+      yield* postExact(row,demand);
+      continue;
      }catch(error){
       // Initial settlement already verified the published purse. Only the
       // attempted credit exceeds the independent-row budget; roll back its
       // anchor as well as its funds before keeping the original source.
-      if(error.sumTermCapacity && previousTail.length){
+      if(error.sumTermCapacity && (previousTail.length||committedTail.length)){
+       r=previousRecord;fundingTail=committedTail;n=committedCount;balance=committedBalance;
+       cachedCurve=null;lastSettlement=null;
+       if(error.capacityDiagnostic?.stage==='result'&&A.enabled()&&
+          (yield* retryCapacity(row,demand,r===committedRecord?committedSpent:B.ZERO)))continue;
        if(previousPrefix && row===rows[0]){
         const queue=pending.slice();
         if(g.gt(0)&&A.compare(full,0)>0)queue.push(unpaid({full,gain:g,award:a}));
@@ -577,11 +605,18 @@
        }
        r=committedRecord;fundingTail=committedTail;n=committedCount;balance=committedBalance;
        capacityBlocked=true;
-       if(firstRetry){
+       // Legacy/chunked sources must still pass through unpaid() so that
+       // their resolved award and individual units survive the next retry.
+       const intactHead=!verified&&!previousPrefix&&pending.length&&row===rows[0]&&pending.every(entry=>
+        !entry.unitChunks&&Array.isArray(entry.units)&&typeof entry.gain==='string'&&typeof entry.award==='string');
+       if(firstRetry||intactHead){
         // The first source still cannot post. Preserve every already checked
         // successor, and append only the newly validated income.
-        deferred=pending.slice();nextProof=proof.slice();
-        if(rows.length){const fresh=unpaid(rows[0]);deferred.push(fresh);nextProof.push(sourceSnapshot(fresh));}
+        deferred=pending.slice();nextProof=firstRetry?proof.slice():null;
+        if(g.gt(0)&&A.compare(full,0)>0){
+         const fresh=unpaid({full,gain:g,award:a});
+         deferred.push(fresh);nextProof?.push(sourceSnapshot(fresh));
+        }
         break;
        }
        deferred.push(unpaid(row));continue;

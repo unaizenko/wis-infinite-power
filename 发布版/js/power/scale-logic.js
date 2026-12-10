@@ -19,7 +19,7 @@
   const log10=a=>WIS.Simulation?.Profiler?.enabled()?measure('BigNum.log10',()=>rawLog10(a)):rawLog10(a);
   const {
     decayingChance, multipliedChance,
-    rollDynamicAttempts: rollProbabilityAttempts
+    rollRewardAttempts
   } = WIS.Core.Probability;
   const POWER_COSTS = CONFIG.costs.power;
   const GYM_COST = POWER_COSTS.gym, EXERCISE_COST = POWER_COSTS.exercise, TRANSCENDENT_COST = POWER_COSTS.transcendent;
@@ -123,7 +123,7 @@
     return WIS.Core.Effects.dynamicResourceValue(source, resourceKey);
   }
 
-  function treasureCount(key, source = state) {
+  function sourceImprintCount(key, source = state) {
     return maxBN(ZERO, BN(source?.treasureImprints?.[key] ?? ZERO)).floor();
   }
 
@@ -1207,7 +1207,7 @@
   }
 
   function superLollipopCount() {
-    return treasureCount("superLollipop");
+    return sourceImprintCount("superLollipop");
   }
 
   function superLollipopChance(count = superLollipopCount()) {
@@ -1241,7 +1241,7 @@
   }
 
   function skyCrystalCount() {
-    return treasureCount("skyCrystal");
+    return sourceImprintCount("skyCrystal");
   }
 
   function treasureQuantityDecay(count, scale, exponent) {
@@ -1279,7 +1279,7 @@
   }
 
   function cosmicFiberCount() {
-    return treasureCount("cosmicFiber");
+    return sourceImprintCount("cosmicFiber");
   }
 
   function cosmicFiberAvailable(source = state) {
@@ -1315,7 +1315,7 @@
   }
 
   function cosmicWillCount() {
-    return treasureCount("cosmicWill");
+    return sourceImprintCount("cosmicWill");
   }
 
   function cosmicWillAvailable(source = state) {
@@ -1852,7 +1852,7 @@
   }
 
   function fitnessMembershipCardCount() {
-    return treasureCount("fitnessMembershipCard");
+    return sourceImprintCount("fitnessMembershipCard");
   }
 
   function fitnessMembershipCardFitnessBonus() {
@@ -2465,7 +2465,7 @@
   }
 
   function fiveSpiritStoneCount() {
-    return treasureCount("fiveSpiritStone");
+    return sourceImprintCount("fiveSpiritStone");
   }
 
   function fiveSpiritStoneChance(count = fiveSpiritStoneCount()) {
@@ -3004,37 +3004,11 @@
   }
 
   function rollDynamicAttempts(attempts, available, probability, award, options = {}) {
-    if (options.treasureKey) {
-      const gained = WIS.Meta.TreasureProgress.advance(state, options.treasureKey, attempts, { available: available() });
-      return gained.lte(Number.MAX_SAFE_INTEGER) ? gained.toNumber() : gained;
-    }
-    const awardMultiplier = options.treasureKey
-      ? WIS.Meta.Treasures?.getTreasureAwardMultiplier?.(state, options.treasureKey) ?? 1
-      : 1;
-    const gained = rollProbabilityAttempts(attempts, available, probability, award, {
-      ...options,
-      awardMultiplier
-    });
-    if (gt(gained, ZERO)) WIS.Core.Effects.invalidate();
-    return gained;
+    return rollRewardAttempts(state, attempts, available, probability, award, options);
   }
 
   function purchaseCheapestAvailable(candidates, resourceKey = "power") {
-    const affordableCandidates = candidates
-      .filter((candidate) => candidate.available())
-      .map((candidate, candidateIndex) => ({ ...candidate, candidateIndex, currentCost: candidate.cost() }))
-      .filter((candidate) => gt(candidate.currentCost, ZERO) && WIS.Core.Resources.canAfford(resourceKey, candidate.currentCost))
-      .sort((left, right) => BN(left.currentCost).cmp(right.currentCost) || left.candidateIndex - right.candidateIndex);
-    const affordable = affordableCandidates[0];
-    if (!affordable) return false;
-    if (typeof affordable.buyMax === "function") {
-      const nextCompetingCost = affordableCandidates.find((candidate) => candidate !== affordable)?.currentCost || null;
-      return affordable.buyMax(nextCompetingCost);
-    }
-    if (!WIS.Core.Resources.spend(resourceKey, affordable.currentCost)) return false;
-    affordable.apply();
-    WIS.Core.Effects.invalidate();
-    return 1;
+    return WIS.Core.Resources.purchaseCheapestAvailable(candidates, resourceKey);
   }
 
   const actions = Object.freeze({

@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.2.6",
-  "versionCode": 30206,
+  "version": "0.3.2.7",
+  "versionCode": 30207,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.2.6/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.2.7/wis.apk",
     "mirror": null,
-    "sha256": "4b20d333614d7a1bc026102143b324d6f0e315a0bce3e32e7046be51b5df8edb",
-    "sizeBytes": 6790244
+    "sha256": "2cff3f0b7035b435c5214708596dbdc036c35c4d2c386756f8230a6f47d28f50",
+    "sizeBytes": 6802532
   },
-  "notes": "缩短含帝经、源石等长账本存档的导入等待。分片恢复时从当前宝物继续校验。优化十一种宝物的长账本入账，减少后续结算的尾项堆积。",
-  "publishedAt": "2026-12-08T08:37:47Z"
+  "notes": "修复部分长账本在最终结果可容纳时仍被拒绝的问题，减少大账本分片合并时的重复计算。保留精确扣款后的余额，改进吐纳与探寻的法力预算处理。宝物页现在能区分暂停兼修与尚未选择体系。",
+  "publishedAt": "2026-12-10T04:50:22Z"
 }

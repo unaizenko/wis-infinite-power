@@ -51,7 +51,7 @@
     // must itself pass the persisted quota before it is returned to callers.
     values = values.map(value => {
       const match=/^(-?\d+)e([+-]?\d+)$/.exec(value);
-      if(match){const coefficient=match[1].replace(/0+$/, "");value=coefficient+"e"+String(BigInt(match[2])+BigInt(match[1].length-coefficient.length));}
+      if(match){const digits=match[1],coefficient=digits.slice(0,digits.length-L.trailingZeroCount(digits));value=coefficient+"e"+String(BigInt(match[2])+BigInt(match[1].length-coefficient.length));}
       const compact = value.replace(/^(-?\d+)e0$/, "$1");
       if (compact.length > MAX_WORD) throw new RankError("阶位规范结果超过容量", "rank-unresolved");
       return word(compact);

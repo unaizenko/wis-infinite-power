@@ -81,7 +81,7 @@
  }
  function previous(value){const v=A.project(value),buffer=new DataView(new ArrayBuffer(8));buffer.setFloat64(0,v.mag);buffer.setBigUint64(0,buffer.getBigUint64(0)+(v.mag>0?-1n:1n));return q(B.Decimal.fromComponents(v.sign,v.layer,buffer.getFloat64(0)));}
  function publish(value){let out=q(A.project(value));if(A.compare(out,value)>0)out=previous(value);if(!positive(out)&&positive(value))throw Object.assign(Error('Positive martial gain has no confirmed representation'),{code:'amount-formula-unresolved'});return out;}
- const gridPrecisionCodes=new Set(['amount-unresolved','amount-formula-unresolved','amount-boundary-unresolved',
+ const optionalPrecisionCodes=new Set(['amount-unresolved','amount-formula-unresolved','amount-boundary-unresolved',
   'amount-budget-unresolved','amount-integer-unresolved','amount-compaction-unresolved','rank-cost-unresolved',
   'rank-unresolved','signed-interval','ledger-capacity']);
  function* findAffordableGain(s,budget,high){
@@ -144,7 +144,7 @@
      if(funded!==fits)return funded?yield* bisect(last,index,lastGain,seed.layer):yield* bisect(index,last,probe,seed.layer);
      last=index;lastGain=probe;
     }
-   }catch(error){if(!gridPrecisionCodes.has(error?.code))throw error;}
+   }catch(error){if(!optionalPrecisionCodes.has(error?.code))throw error;}
    return null;
   }
   if(cap.layer>=2){
@@ -244,7 +244,7 @@
       // skipped predecessor would still have left low at zero.
       if(yield ()=>A.compare(endCost,budget)>0){high=end;break;}
      }
-    }catch(error){if(!gridPrecisionCodes.has(error?.code))throw error;}
+    }catch(error){if(!optionalPrecisionCodes.has(error?.code))throw error;}
    }
    if(newtonCandidate===undefined){
     const slope=yield ()=>s.slope(A.add(s.start,high)),step=yield ()=>product([A.subtract(cost,budget)],[slope]);
@@ -297,13 +297,53 @@
   if(B.eq(exponent,1))return delta;
   return increment(unpowered,delta,exponent);
  }
+ // The passive heart segment after its first attenuation has p=17/8 and
+ // r=9/8. Keep the proof within small, directly readable input ledgers.
+ function shortHeartLedger(value){
+  const words=A.wordView(value);
+  if(words.length>64)return false;
+  return words.every(word=>{
+   if(word.length>256)return false;
+   // A scalar ratio may contain one tower monomial (ordinary dual-save tails).
+   // Products, archives, general rational sums and larger coordinates keep the full quote.
+   const atom=word.startsWith('@')||word.startsWith('-@')
+    ? /^-?@ratio:1:\{"terms":\["([^"]+)"\],"denominator":"[1-9]\d{0,15}"\}$/.exec(word)?.[1] : word;
+   if(!atom)return false;
+   const tower=/^-?ee(-?\d+(?:\.\d+)?)(?:\*[1-9]\d{0,15})?$/.exec(atom);
+   if(tower)return Math.abs(Number(tower[1]))<=200;
+   const decimal=/^-?\d{1,240}(?:e(-?\d{1,11}))?(?:\*[1-9]\d{0,15})?$/.exec(atom);
+   return !!decimal&&Math.abs(Number(decimal[1]||0))<=1e10;
+  });
+ }
+ function heartThresholdUnreachable(part,delta,budget){
+  if(part.p!==2.125||part.r!==1.125||B.coordinateArithmetic.active()||
+      W.Core.Runtime.getMathPolicy()!==W.Core.Runtime.MathPolicy.ONLINE_EXACT)return false;
+  const head=A.project(budget);
+  if(head.sign!==1||!(head.layer===1&&head.mag>=100&&head.mag<=1e10 ||
+                      head.layer===2&&head.mag>=20&&head.mag<=200))return false;
+  if(![delta,part.start,budget,part.a,part.b].every(shortHeartLedger))return false;
+  // For start>=0 and d>=X, the first increment is >=d^p>=X^2.
+  // Both X and X^(3/2) lie below that lower bound, even after rounding:
+  // on layer 1 the log gap to X^(3/2) is >=50, on layer 2 the
+  // coordinate gap is log10(2/1.5)>0.12. Multiplication by >=1/16
+  // costs at most log10(16) decades; the second term is nonnegative.
+  const witness=q(B.Decimal.fromComponents(1,head.layer,Math.ceil(head.mag)));
+  try{
+   return A.compare(part.start,0)>=0&&A.compare(part.a,.0625)>=0&&A.compare(part.b,0)>=0&&
+     A.compare(budget,witness)<0&&A.compare(delta,witness)>=0;
+  }catch(error){
+   if(optionalPrecisionCodes.has(error?.code))return false;
+   throw error;
+  }
+ }
  function balanced(s,key,current,investment,exponent,preparedRows=null){const rows=preparedRows||thresholds(s,key);
   return C.task('martial-balanced|'+JSON.stringify([rows,current,investment,exponent]),function*(){
    let legacy;
    if(yield ()=>A.compare(current,rows[0].value)<0){legacy=yield ()=>unattenuated(current,investment,exponent);if(yield ()=>A.compare(A.add(current,legacy),rows[0].value)<=0)return legacy;}
    let value=q(current),remaining=q(investment),gained=zero(),attenuation=0,coefficient=q(1);const e=B.BN(exponent);
-   for(const t of rows){if(yield ()=>A.compare(value,t.value)<0){const delta=yield ()=>A.subtract(t.value,value),part=yield ()=>segment(value,e,attenuation,coefficient),cost=yield ()=>part.cost(delta);
-     if(yield ()=>A.compare(remaining,cost)<0){if(!attenuation)return legacy;const gain=yield ()=>solve(part,remaining,delta);return yield ()=>A.add(gained,gain);}
+   for(const t of rows){if(yield ()=>A.compare(value,t.value)<0){const delta=yield ()=>A.subtract(t.value,value),part=yield ()=>segment(value,e,attenuation,coefficient);
+     const cost=yield ()=>s===null&&key==='heart'&&heartThresholdUnreachable(part,delta,remaining)?null:part.cost(delta);
+     if(yield ()=>cost===null||A.compare(remaining,cost)<0){if(!attenuation)return legacy;const gain=yield ()=>solve(part,remaining,delta);return yield ()=>A.add(gained,gain);}
      const next=yield ()=>({remaining:A.subtract(remaining,cost),gained:A.add(gained,delta)});remaining=next.remaining;gained=next.gained;value=t.value;
     }attenuation+=t.power;coefficient=yield ()=>product([coefficient],[power(t.value,t.power)]);
    }

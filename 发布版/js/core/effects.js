@@ -101,7 +101,7 @@
     return Math.max(0, Number(completions?.galaxy) || 0);
   }
 
-  function treasureCount(source, key) {
+  function effectTreasureBalanceCount(source, key) {
     if (source?.meta?.treasures && WIS.Meta.Treasures?.balance)
       return BN(WIS.Meta.Treasures.count(source,key));
     return maxBN(
@@ -120,7 +120,7 @@
       const diminishing=F.powerRatio(A.add(count,treasureConfig.galaxyDecayScale),treasureConfig.galaxyDecayScale,treasureConfig.galaxyDecayExponent);
       return add(treasureConfig.galaxyBaseExponent,mul(treasureConfig.galaxyPerItemExponent,F.productQuotient([count],[diminishing])));
     }
-    const count = treasureCount(source, "cosmicFiber");
+    const count = effectTreasureBalanceCount(source, "cosmicFiber");
     const diminishing = pow(add(ONE, div(count, treasureConfig.galaxyDecayScale)), treasureConfig.galaxyDecayExponent);
     return add(
       treasureConfig.galaxyBaseExponent,
@@ -259,7 +259,7 @@
       && previous.immortalPower === state?.immortalPower
       && (frozenState===canonical(state) || (previous.activeChallenge === activeChallenge(state)
       && previous.galaxyCompletions === galaxyCompletionCount(state)
-      && eq(previous.cosmicFiberCount, treasureCount(state, "cosmicFiber"))));
+      && eq(previous.cosmicFiberCount, effectTreasureBalanceCount(state, "cosmicFiber"))));
   }
 
   function liveResources(state) {
@@ -269,7 +269,7 @@
       highestPower: state?.highestPower,
       mana: state?.mana,
       immortalPower: state?.immortalPower,
-      ...memoFrozen("dynamicMetadata",()=>({activeChallenge:activeChallenge(state),galaxyCompletions:galaxyCompletionCount(state),cosmicFiberCount:treasureCount(state,"cosmicFiber")}),state)
+      ...memoFrozen("dynamicMetadata",()=>({activeChallenge:activeChallenge(state),galaxyCompletions:galaxyCompletionCount(state),cosmicFiberCount:effectTreasureBalanceCount(state,"cosmicFiber")}),state)
     };
   }
 

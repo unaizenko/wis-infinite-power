@@ -14,7 +14,7 @@
   const {
     decayingChance, multipliedChance, formatPercent,
     geometricAttemptsUntilSuccess,
-    rollDynamicAttempts: rollProbabilityAttempts
+    rollRewardAttempts
   } = WIS.Core.Probability;
   const legacyApplyGoogolPenalty=WIS.Core.Penalties.applyGoogolPenalty;
   function applyGoogolPenalty(resource,currentAmount,rate,currentState){const A=WIS.Core.Amount;if(!A?.enabled())return legacyApplyGoogolPenalty(resource,currentAmount,rate,currentState);
@@ -124,7 +124,7 @@
   const canAffordMana = (cost) => WIS.Core.Resources.canAffordSystem("immortal", "mana", cost);
   const canAffordImmortalPower = (cost) => WIS.Core.Resources.canAffordSystem("immortal", "immortalPower", cost);
 
-  function treasureCount(key) {
+  function currentImprintCount(key) {
     return maxBN(ZERO, BN(state.treasureImprints?.[key] ?? ZERO)).floor();
   }
 
@@ -367,7 +367,7 @@
   }
 
   function baLingChiCount() {
-    return treasureCount("baLingChi");
+    return currentImprintCount("baLingChi");
   }
 
   function baLingChiFitnessMultiplier() {
@@ -1077,7 +1077,7 @@
   }
 
   function fiveElementsTreasureCount() {
-    return treasureCount("fiveElementsTreasure");
+    return currentImprintCount("fiveElementsTreasure");
   }
 
   function fiveElementsTreasureRawMultiplier() {
@@ -1115,7 +1115,7 @@
   }
 
   function immortalCrystalCount() {
-    return treasureCount("immortalCrystal");
+    return currentImprintCount("immortalCrystal");
   }
 
   function immortalCrystalChance(count = immortalCrystalCount()) {
@@ -1386,7 +1386,7 @@
   }
 
   function xuTianDingCount() {
-    return treasureCount("xuTianDing");
+    return currentImprintCount("xuTianDing");
   }
 
   function xuTianDingMultiplier() {
@@ -1399,7 +1399,7 @@
   }
 
   function wanYaoFanCount() {
-    return treasureCount("wanYaoFan");
+    return currentImprintCount("wanYaoFan");
   }
 
   function wanYaoFanMultiplier() {
@@ -1411,7 +1411,7 @@
   }
 
   function phantomHeavenMirrorCount() {
-    return treasureCount("phantomHeavenMirror");
+    return currentImprintCount("phantomHeavenMirror");
   }
 
   function phantomHeavenMirrorChance(count = phantomHeavenMirrorCount()) {
@@ -1424,7 +1424,7 @@
   }
 
   function mysticHeavenSacredTreeCount() {
-    return treasureCount("mysticHeavenSacredTree");
+    return currentImprintCount("mysticHeavenSacredTree");
   }
 
   function mysticHeavenSacredTreeChance(count = mysticHeavenSacredTreeCount()) {
@@ -1432,7 +1432,7 @@
   }
 
   function mysticHeavenSpiritSlayingSwordCount() {
-    return treasureCount("mysticHeavenSpiritSlayingSword");
+    return currentImprintCount("mysticHeavenSpiritSlayingSword");
   }
 
   function mysticHeavenSpiritSlayingSwordChance(count = mysticHeavenSpiritSlayingSwordCount()) {
@@ -1449,7 +1449,7 @@
   }
 
   function tianNiPearlCount() {
-    return treasureCount("tianNiPearl");
+    return currentImprintCount("tianNiPearl");
   }
 
   function tianNiPearlRawManaMultiplier() {
@@ -1476,7 +1476,7 @@
   }
 
   function mysteriousGreenBottleCount() {
-    return treasureCount("mysteriousGreenBottle");
+    return currentImprintCount("mysteriousGreenBottle");
   }
 
   function mysteriousGreenBottleMultiplier() {
@@ -1488,7 +1488,7 @@
   }
 
   function fuBaoCount() {
-    return treasureCount("fuBao");
+    return currentImprintCount("fuBao");
   }
 
   function fuBaoChance(count = fuBaoCount()) {
@@ -1680,6 +1680,62 @@
     });}
     const iterator=factory();let next=iterator.next();while(!next.done)next=iterator.next(next.value());return next.value;
   }
+  function manaBudgetProofUnavailable(error){
+    return ['economic-policy-unresolved','amount-compaction-unresolved','amount-unresolved','rank-cost-unresolved','ledger-capacity'].includes(error.code);
+  }
+
+  function projectedManaBudget(fraction,needed,gain){
+    const A=WIS.Core.Amount;
+    const P=WIS.Core.AmountProducts;
+    // Large rational tails can move the stored display head by more than 1e-13.
+    // Project the complete operands to short decimals before estimating their ratio.
+    const project=(value,up)=>A.project(A.fromParts(0,P.finiteEconomic(A.wordView(value),17,up).words));
+    let target,estimate;
+    try{
+      target=A.multiply(fraction,needed);
+      estimate=div(project(target,true),project(gain,false));
+    }catch(error){if(manaBudgetProofUnavailable(error))return null;throw error;}
+    const mantissa=estimate.mantissa,exponent=estimate.exponent;
+    if(!Number.isFinite(mantissa)||mantissa<=0||!Number.isSafeInteger(exponent))return null;
+    // Projection only seeds the search. Certify the same decimal that will be spent.
+    for(let retry=0;retry<=8;retry++){
+      const coefficient=mantissa*(1+4*Number.EPSILON*2**retry);
+      const u=coefficient.toPrecision(17)+'e'+exponent;
+      try{
+        if(A.compare(A.scale(gain,u),target)>=0)return A.from(u);
+      }catch(error){if(!manaBudgetProofUnavailable(error))throw error;}
+    }
+    return null;
+  }
+
+  function linearManaBoundaryBudget(fraction,needed,gain){
+    const A=WIS.Core.Amount,P=WIS.Core.AmountProducts;
+    let ratio;
+    try{ratio=A.divide(needed,gain);}
+    catch(error){
+      if(error.code!=='amount-unresolved'||error.message!=='Quantity quotient requires a single confirmed monomial')throw error;
+      const budget=projectedManaBudget(fraction,needed,gain);
+      if(budget!==null)return budget;
+      // A positive lower bound on the gain gives an upper bound on the budget.
+      // Keep the stock and the segment reward exact; only the divisor changes.
+      let lower;
+      try{
+        const {words}=P.finiteEconomic(A.wordView(gain),32,false);
+        if(P.termCount(words)!==1)throw error;
+        // A decimal power of ten adds no coefficient factors to the segment's
+        // existing budget denominator. Symbolic monomials keep their proved bound.
+        const decimal=/^([1-9]\d*)e([+-]?\d+)$/.exec(words[0]);
+        lower=decimal?A.from('1e'+(BigInt(decimal[2])+BigInt(decimal[1].length-1))):A.fromParts(0,words);
+        if(A.compare(lower,0)<=0||A.compare(lower,gain)>0)throw error;
+      }catch(proofError){
+        if(manaBudgetProofUnavailable(proofError))throw error;
+        throw proofError;
+      }
+      ratio=A.divide(needed,lower);
+    }
+    return A.multiply(fraction,ratio);
+  }
+
   function settleManaQuantityProgressive(totalBudget,calculateGain,commitBudget,applyToState,linearBudget,maximumBudgetForSegment,googolPenalty,prepareRate){
     const A=WIS.Core.Amount,F=WIS.Core.AmountFormulas,budget=Number(totalBudget);
     if(!Number.isFinite(budget)||budget<0||typeof calculateGain!=='function')throw Object.assign(Error('Manual quantity budget invalid'),{code:'amount-invalid'});
@@ -1761,7 +1817,7 @@
       }
       if(A.compare(evaluation.mana,0)<=0||!boundary||A.compare(evaluation.mana,A.add(needed,gainTolerance))<=0){return {fraction,gain:evaluation.mana,evaluation};}
       let upper=fraction,upperEvaluation=evaluation;
-      if(linearBudget)upper=A.multiply(fraction,A.divide(needed,evaluation.mana));
+      if(linearBudget)upper=linearManaBoundaryBudget(fraction,needed,evaluation.mana);
       else {let lower=A.from(0);for(let i=0;i<48;i++){const middle=A.scale(A.add(lower,upper),.5),sample=evaluate(middle,current);if(A.compare(sample.mana,needed)>=0){upper=middle;upperEvaluation=sample;}else lower=middle;}}
       if(A.compare(upper,0)<=0||A.compare(upper,fraction)>=0)return {fraction,gain:evaluation.mana,evaluation};
       return {fraction:upper,gain:needed,evaluation:upperEvaluation};
@@ -4158,40 +4214,12 @@
   }
 
   function rollDynamicAttempts(attempts, available, probability, award, options = {}) {
-    if (options.treasureKey) {
-      const gained = WIS.Meta.TreasureProgress.advance(state, options.treasureKey, attempts, { available: available(), prepareGain: manualRewardGainPreparation });
-      return gained.lte(Number.MAX_SAFE_INTEGER) ? gained.toNumber() : gained;
-    }
-    const awardMultiplier = options.treasureKey
-      ? WIS.Meta.Treasures?.getTreasureAwardMultiplier?.(state, options.treasureKey) ?? 1
-      : 1;
-    const gained = rollProbabilityAttempts(attempts, available, probability, award, {
-      ...options,
-      awardMultiplier
-    });
-    if (gt(gained, ZERO)) WIS.Core.Effects.invalidate();
-    return gained;
+    return rollRewardAttempts(state, attempts, available, probability, award, options, () => manualRewardGainPreparation);
   }
 
   function purchaseCheapestAvailable(candidates, resourceKey) {
-    const isCultivationResource = resourceKey === "mana" || resourceKey === "immortalPower";
-    const affordableCandidates = candidates
-      .filter((candidate) => candidate.available())
-      .map((candidate, candidateIndex) => ({ ...candidate, candidateIndex, currentCost: candidate.cost() }))
-      .filter((candidate) => gt(candidate.currentCost, ZERO) && (isCultivationResource
-        ? WIS.Core.Resources.canAffordSystem("immortal", resourceKey, candidate.currentCost)
-        : WIS.Core.Resources.canAfford(resourceKey, candidate.currentCost)))
-      .sort((left, right) => BN(left.currentCost).cmp(right.currentCost) || left.candidateIndex - right.candidateIndex);
-    const affordable = affordableCandidates[0];
-    if (!affordable) return false;
-    if (typeof affordable.buyMax === "function") {
-      const nextCompetingCost = affordableCandidates.find((candidate) => candidate !== affordable)?.currentCost || null;
-      return affordable.buyMax(nextCompetingCost);
-    }
-    if (!(isCultivationResource ? WIS.Core.Resources.spendSystem("immortal", resourceKey, affordable.currentCost) : WIS.Core.Resources.spend(resourceKey, affordable.currentCost))) return false;
-    affordable.apply();
-    WIS.Core.Effects.invalidate();
-    return 1;
+    const owner = resourceKey === "mana" || resourceKey === "immortalPower" ? "immortal" : null;
+    return WIS.Core.Resources.purchaseCheapestAvailable(candidates, resourceKey, owner);
   }
 
 

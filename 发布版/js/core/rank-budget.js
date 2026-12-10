@@ -32,7 +32,10 @@
  const integerCapacity=10n**BigInt(MAX_DIGITS),negativeIntegerCapacity=-integerCapacity;const check=n=>{if(n>=integerCapacity||n<=negativeIntegerCapacity)fail('exact rational digit capacity');return n;};
  function canonicalWord(text){
   const m=/^(-?)(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text);if(!m)return text;
-  let n=BigInt(m[1]+m[2]+(m[3]||'')),e=BigInt(m[4]||0)-BigInt((m[3]||'').length);if(!n)return '0';while(n%10n===0n){n/=10n;e++;}return String(n)+'e'+String(e);
+  const fraction=m[3]||'',digits=m[2]+fraction,zeros=L.trailingZeroCount(digits);
+  if(zeros===digits.length)return '0';
+  const n=BigInt(m[1]+digits.slice(0,digits.length-zeros));
+  return String(n)+'e'+String(BigInt(m[4]||0)-BigInt(fraction.length)+BigInt(zeros));
  }
  function normalizeWords(inputs){
   let words=inputs.map(validWord);for(let pass=0;pass<=L.MAX_TERMS+1;pass++){
@@ -86,7 +89,14 @@
  function compare(a,b){if(exact(a)||exact(b))return W.Core.RankExact.compare(a,b);a=readQ(a);b=readQ(b);const x=BigInt(a.denominator),y=BigInt(b.denominator),g=gcd(x,y);return L.strict.compare(L.scale(a.terms,String(y/g)),L.scale(b.terms,String(x/g)));}
  function pair(v){v=readQ(v);const p=denseWords(v.terms);if(!p)fail('rational expansion capacity');let n=p.n,d=p.d*BigInt(v.denominator),g=gcd(n,d);n/=g;d/=g;return {n:check(n),d:check(d)};}
  function sparseProduct(a,b){a=readQ(a);b=readQ(b);const parse=word=>{const m=/^(-?)(\d+)e([+-]?\d+)$/.exec(word);if(!m)fail('non-decimal product needs a factor proof');return {n:BigInt(m[1]+m[2]),e:BigInt(m[3])};},terms=[];
-  for(const aw of a.terms)for(const bw of b.terms){const x=parse(aw),y=parse(bw);let n=x.n*y.n,e=x.e+y.e;while(n&&n%10n===0n){n/=10n;e++;}check(n);if(abs(e).toString().length>MAX_DIGITS)fail('sparse product exponent capacity');terms.push(String(n)+'e'+String(e));}
+  for(const aw of a.terms)for(const bw of b.terms){
+   const x=parse(aw),y=parse(bw);
+   let n=x.n*y.n,e=x.e+y.e;
+   const zeros=L.integerTrailingZeros(n);
+   if(zeros){n/=10n**zeros;e+=zeros;}
+   check(n);if(abs(e).toString().length>MAX_DIGITS)fail('sparse product exponent capacity');
+   terms.push(String(n)+'e'+String(e));
+  }
   return make(terms,BigInt(a.denominator)*BigInt(b.denominator));
  }
  function multiply(a,b){if(exact(a)||exact(b))return W.Core.RankExact.multiply(a,b);let p;try{p=pair(b);}catch(error){if(error.code!=='rank-cost-unresolved')throw error;try{p=pair(a);return scale(b,p.n,p.d);}catch(next){if(next.code!=='rank-cost-unresolved')throw next;return sparseProduct(a,b);}}return scale(a,p.n,p.d);}

@@ -22,7 +22,7 @@
     if(typeof raw!=='object'||Array.isArray(raw)||raw.version!==1)throw Error('高阶多元存档无效');
     const n={version:1,order:integerOrder(raw.order),owner:raw.owner??null,
       amount:nonnegative(raw.amount),total:nonnegative(raw.total),peak:nonnegative(raw.peak)};
-    if(WIS.Core.Amount?.enabled())for(const field of ['amount','total','peak','spent'])Object.assign(n,WIS.Core.Amount[field==='spent'?'fieldParts':'boundedFieldParts'](WIS.Core.Amount.field(raw,field),field));
+    if(WIS.Core.Amount?.enabled())for(const field of ['amount','total','peak','spent'])Object.assign(n,WIS.Core.Amount[field==='spent'||field==='amount'?'fieldParts':'boundedFieldParts'](WIS.Core.Amount.field(raw,field),field));
     if(n.order==='0'?(n.owner!==null||B.gt(n.amount,0)||B.gt(n.total,0)||B.gt(n.peak,0)):
       (typeof n.owner!=='string'||!WIS.Core.Registries.cultivationSystems.get(n.owner)))throw Error('高阶多元所属体系无效');
     if(raw.highest!=null){
@@ -185,9 +185,9 @@
     WIS.Core.Runtime.assertMutable();
     if(WIS.Core.Amount?.enabled()){
       const A=WIS.Core.Amount,L=WIS.Core.AmountLedger,income=L.safeNormalize(terms||[delta]),sign=L.strict.sign(income);if(!sign)return amount(s);if(!unlocked(s))throw Error('未解锁高阶多元库存');
-      const n=normalize(get(s)),change=A.fromParts(0,sign>0?income:L.negate(income)),value=A.fromParts(0,[...A.words(A.field(n)),...income]);
-      Object.assign(n,A.boundedFieldParts(value),A[sign>0?'boundedFieldParts':'fieldParts'](A.add(A.field(n,sign>0?'total':'spent'),change),sign>0?'total':'spent'));
-      if(A.compare(value,A.field(n,'peak'))>0)Object.assign(n,A.boundedFieldParts(value,'peak'));n.highest=record(n);s.meta={...s.meta,highMultiverse:n};return n.amount;
+      const n=normalize(get(s)),change=A.fromParts(0,sign>0?income:L.negate(income));
+      A.recordCredit(n,change,{terms:income,statistic:sign>0?'total':'spent'});
+      n.highest=record(n);s.meta={...s.meta,highMultiverse:n};return n.amount;
     }
     const d=terms?WIS.Meta.TreasureLedger.value(WIS.Meta.TreasureLedger.normalize(terms)):B.parseFinite(delta);
     if(!d||!B.isFiniteBN(d))throw Error('高阶多元库存变化无效');

@@ -18,7 +18,7 @@
     for (const box of ["resources","abilities","automation"]) if (raw[box] !== undefined && !record(raw[box])) throw Error("武道存档分支格式非法");
     for (const key of resourceKeys) {
       const e = raw.resources?.[key]; if (e !== undefined && !record(e)) throw Error("武道资源格式非法");
-      for (const f of ["amount","total","spent","peak"]) {if(WIS.Core.Amount?.enabled())Object.assign(n.resources[key],WIS.Core.Amount[f==='spent'?'fieldParts':'boundedFieldParts'](WIS.Core.Amount.field(e||{},f),f));else n.resources[key][f] = nonnegative(e?.[f]);}
+      for (const f of ["amount","total","spent","peak"]) {if(WIS.Core.Amount?.enabled())Object.assign(n.resources[key],WIS.Core.Amount[f==='spent'||f==='amount'?'fieldParts':'boundedFieldParts'](WIS.Core.Amount.field(e||{},f),f));else n.resources[key][f] = nonnegative(e?.[f]);}
       const toggle = raw.automation?.[key]; if (toggle !== undefined && typeof toggle !== "boolean") throw Error("武道自动化格式非法");
       n.automation[key] = toggle ?? n.automation[key];
     }
@@ -420,7 +420,7 @@
   }
   function grant(n,key,gain) {
     const e = n.resources[key]; gain = WIS.Core.Amount?.enabled()?WIS.Core.Amount.from(gain):nonnegative(gain);
-    if(WIS.Core.Amount?.enabled()){const A=WIS.Core.Amount,value=A.add(A.field(e),gain);Object.assign(e,A.boundedFieldParts(value),A.boundedFieldParts(A.add(A.field(e,'total'),gain),'total'));if(A.compare(value,A.field(e,'peak'))>0)Object.assign(e,A.boundedFieldParts(value,'peak'));}
+    if(WIS.Core.Amount?.enabled())WIS.Core.Amount.recordCredit(e,gain);
     else {e.amount = B.add(e.amount,gain); e.total = B.add(e.total,gain); e.peak = B.max(e.peak,e.amount);}
     rememberGain(n,key,gain);
     if (key === "heart") {
@@ -430,7 +430,7 @@
   }
   function debit(n,key,cost) {
     const e = n.resources[key]; cost = WIS.Core.Amount?.enabled()?WIS.Core.Amount.from(cost):nonnegative(cost);
-    if(WIS.Core.Amount?.enabled()){const A=WIS.Core.Amount;if(A.compare(A.field(e),cost)<0)throw Error('武道候选余额不足');Object.assign(e,A.boundedFieldParts(A.subtract(A.field(e),cost)),A.fieldParts(A.add(A.field(e,'spent'),cost),'spent'));}
+    if(WIS.Core.Amount?.enabled()){const A=WIS.Core.Amount;if(A.compare(A.field(e),cost)<0)throw Error('武道候选余额不足');A.recordCredit(e,cost,{statistic:'spent',updatePeak:false});}
     else {if (B.lt(e.amount,cost)) throw Error("武道候选余额不足");e.amount = B.sub(e.amount,cost); e.spent = B.add(e.spent,cost);}
     if (key === "heart") {
       rememberGain(n,'heartSpent',cost);
@@ -637,11 +637,28 @@
     }
     return result;
   }
+  function archiveHeartInvestment(value) {
+    const A = WIS.Core.Amount, P = WIS.Core.AmountProducts;
+    const tail = value.tail;
+    if (tail.length <= P.tailPolicy.capacity && !tail.some(word => /^-?@sum:/.test(word))) return value;
+    try {
+      // Both production compactors return a lower bound and an upper bound on its shortfall.
+      const packed = P.boundFundingArchive(tail);
+      const proof = packed ? {value: A.fromParts(value.main, packed.words), lossUpper: A.fromParts(0, packed.errorWords)} : A.compact(value);
+      const lower = proof.value;
+      if (lower === value || lower.main !== value.main) return value;
+      // Comparing against the lower value is conservative even with mixed signs.
+      return A.compare(proof.lossUpper, A.scale(lower, '1e-24')) <= 0 ? lower : value;
+    } catch (error) {
+      if (error.code === 'amount-negative' || error.code === 'rank-cost-unresolved' || /^amount-.*unresolved$/.test(error.code)) return value;
+      throw error;
+    }
+  }
   function applyConversion(s,n,key,p){
     const A=WIS.Core.Amount,core={};
-    for(const [k,cost]of Object.entries(p.costQuantities)){if(resourceKeys.includes(k))debit(n,k,cost);else Object.assign(core,WIS.Core.Resources.prepareTerms({},k,A.words(A.subtract(WIS.Core.Resources.readExact('core.'+k,s),cost))));}
+    for(const [k,cost]of Object.entries(p.costQuantities)){if(resourceKeys.includes(k))debit(n,k,cost);else Object.assign(core,WIS.Core.Resources.prepareTerms({},k,A.words(A.subtract(WIS.Core.Resources.readExact('core.'+k,s),cost)),{exactBalance:true}));}
     grant(n,key,p.gainQuantity);applyHeartSpendRewards(s,n,p.costQuantities.heart);
-    if(key==='heart'){Object.assign(n,A.fieldParts(p.potentialQuantity,'heartPotential'),A.fieldParts(A.add(A.field(n,'heartInvestment'),p.investmentQuantity),'heartInvestment'));n.heartLedgerExponent=p.heartExponent;}
+    if(key==='heart'){Object.assign(n,A.fieldParts(p.potentialQuantity,'heartPotential'),A.fieldParts(archiveHeartInvestment(A.add(A.field(n,'heartInvestment'),p.investmentQuantity)),'heartInvestment'));n.heartLedgerExponent=p.heartExponent;}
     return Object.keys(core).length?core:null;
   }
   function consumeCadence(n,cursor) {

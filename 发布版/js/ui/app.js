@@ -1095,7 +1095,7 @@
     try {committed=action();} catch(error) {
       storage.diagnose("operation",error);
       let unchanged=false;
-      try {unchanged=before!==null && before===JSON.stringify(WIS.Core.State.toSerializable(state));} catch(_) {}
+      try {unchanged=before!==null && before===JSON.stringify(WIS.Core.State.toSerializable(state));} catch(snapshotError) {storage.diagnose("operation-snapshot-compare",snapshotError);}
       if (!unchanged) storage.noteFailure(error,"操作异常，无法确认是否完整提交；请勿重复购买或刷新，请先导出当前进度。");
       safeOperationNotice(unchanged ? "购买失败，资源未扣除。" : "操作异常，状态可能已变化，不能确认购买未生效。请勿重复操作。");
       return false;
@@ -3668,7 +3668,7 @@
         if (row.revision === treasureRevision) continue;
         row.drawText();
         const info = WIS.Meta.TreasureProgress.view(current, row.key);
-        WIS.UI.Treasures.renderProgress(row.element, row.key, info, format);
+        WIS.UI.Treasures.renderProgress(row.element, row.key, info, format, current.cultivation.paused);
         row.revision = treasureRevision;
         if (performance.now() >= stop) break;
       }
@@ -3679,7 +3679,7 @@
   function renderTreasureProgress(element,key,drawText) {
     if (!treasureObserver) {
       drawText();
-      WIS.UI.Treasures.renderProgress(element, key, WIS.Meta.TreasureProgress.view(state, key), format);
+      WIS.UI.Treasures.renderProgress(element, key, WIS.Meta.TreasureProgress.view(state, key), format, state.cultivation.paused);
       return;
     }
     const card = element.closest("article");

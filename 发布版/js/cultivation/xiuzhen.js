@@ -120,7 +120,7 @@
     n.abilities = Object.fromEntries(abilities.filter(a => raw.abilities?.[a.key] === true).map(a => [a.key, true]));
     for (const key of resourceKeys) {
       const from = raw.resources?.[key] || {}, to = n.resources[key];
-      if(WIS.Core.Amount?.enabled()){for(const field of ["amount","total","spent","peak"])Object.assign(to,WIS.Core.Amount[field==='spent'?'fieldParts':'boundedFieldParts'](WIS.Core.Amount.field(from,field),field));continue;}
+      if(WIS.Core.Amount?.enabled()){for(const field of ["amount","total","spent","peak"])Object.assign(to,WIS.Core.Amount[field==='amount'||field==='spent'?'fieldParts':'boundedFieldParts'](WIS.Core.Amount.field(from,field),field));continue;}
       for (const k of ["amount", "total", "spent", "peak"]) to[k] = nonnegative(from[k]);
       for (const k of ["residual", "totalResidual", "spentResidual"]) to[k] = tails(from[k]);
       for (const field of ["amount","total","spent"]) if(typeof from[field]==="string") {
@@ -167,7 +167,7 @@
   const tailKey = field => field === "amount" ? "residual" : field + "Residual";
   const words = (e, field = "amount") => WIS.Core.Amount?.enabled()?WIS.Core.Amount.words(WIS.Core.Amount.field(e,field)):[String(B.BN(e[field]))];
   function write(e, terms, field = "amount", accounting = L(), exact = false) {
-    if(WIS.Core.Amount?.enabled()){Object.assign(e,WIS.Core.Amount[exact||field==='spent'?'fieldParts':'boundedFieldParts'](WIS.Core.Amount.fromParts(0,terms),field));return;}
+    if(WIS.Core.Amount?.enabled()){Object.assign(e,WIS.Core.Amount.creditFieldParts(WIS.Core.Amount.fromParts(0,terms),field,exact));return;}
     const normalized = accounting.normalize(terms);
     if (accounting.sign(normalized) < 0) throw Error("修真道账本余额不足，未提交");
     const value = accounting.value(normalized);
@@ -178,13 +178,13 @@
   function validate(state) {
     const n = state.cultivation.systems.immortal.xiuzhen || (state.cultivation.systems.immortal.xiuzhen = fresh());
     for (const key of resourceKeys) for (const field of ["amount", "total", "spent"])
-      write(resourceEntry(state,key), L().normalize([resourceEntry(state,key)[field],...(resourceEntry(state,key)[tailKey(field)]||[])]), field);
-    const mana = WIS.Core.Resources.prepare(state.cultivation.systems.immortal.resources, "mana", B.ZERO);
+      write(resourceEntry(state,key), L().normalize([resourceEntry(state,key)[field],...(resourceEntry(state,key)[tailKey(field)]||[])]), field, L(), field==="amount");
+    const mana = WIS.Core.Resources.prepareTerms(state.cultivation.systems.immortal.resources, "mana", [B.ZERO], {exactBalance:true});
     const resources = state.cultivation.systems.immortal.resources;
     const combined = WIS.Core.Resources.ledger().normalize([...WIS.Core.Resources.balance(mana, "mana"), ...n.manaDebitResidual]);
     if (WIS.Core.Resources.ledger().sign(combined) < 0) throw Error("法力借记余额无效");
-    const e = { amount: B.ZERO }; write(e, combined, "amount", WIS.Core.Resources.ledger());
-    Object.assign(resources, WIS.Core.Resources.prepareTerms({}, "mana", [e.amount, ...e.residual]));
+    const e = { amount: B.ZERO }; write(e, combined, "amount", WIS.Core.Resources.ledger(),true);
+    Object.assign(resources, WIS.Core.Resources.prepareTerms({}, "mana", [e.amount, ...e.residual],{exactBalance:true}));
     n.manaDebitResidual = [];
     return state;
   }
@@ -220,13 +220,13 @@
     const n = get(state), remaining = (key === "mana" ? WIS.Core.Resources.ledger() : L()).subtract(availableWords(state, key), WIS.Core.Amount?.enabled()?WIS.Core.Amount.words(cost):[cost]);
     if (key === "mana") {
       const e = { amount: state.mana }, spent = { amount: n.manaSpent, residual: n.manaSpentResidual };
-      write(e, remaining, "amount", WIS.Core.Resources.ledger()); write(spent, L().add(words(spent), WIS.Core.Amount?.enabled()?WIS.Core.Amount.words(cost):[cost]),"amount",L(),true);
+      write(e, remaining, "amount", WIS.Core.Resources.ledger(),true); write(spent, L().add(words(spent), WIS.Core.Amount?.enabled()?WIS.Core.Amount.words(cost):[cost]),"amount",L(),true);
       Object.assign(state.cultivation.systems.immortal.resources,
-        WIS.Core.Resources.prepareTerms({}, "mana", [e.amount, ...e.residual]));
+        WIS.Core.Resources.prepareTerms({}, "mana", [e.amount, ...e.residual],{exactBalance:true}));
       n.manaDebitResidual = [];
       n.manaSpent = spent.amount; n.manaSpentResidual = spent.residual;
     } else {
-      const e = resourceEntry(state,key); write(e, remaining); write(e, L().add(words(e, "spent"), WIS.Core.Amount?.enabled()?WIS.Core.Amount.words(cost):[cost]), "spent");
+      const e = resourceEntry(state,key); write(e, remaining,"amount",L(),true); write(e, L().add(words(e, "spent"), WIS.Core.Amount?.enabled()?WIS.Core.Amount.words(cost):[cost]), "spent");
     }
     return true;
   }
@@ -500,8 +500,12 @@
               !B.eq(B.mul(repeat.term,repeat.count),gain)) throw Error("修真道重复收益计划无效，未提交");
           income = [`${repeat.term}*${repeat.count}`];
         }
-        write(e, L().add(words(e), income));
-        write(e, L().add(words(e, "total"), income), "total"); if(WIS.Core.Amount?.enabled()){const A=WIS.Core.Amount;if(A.compare(A.field(e),A.field(e,"peak"))>0)Object.assign(e,A.boundedFieldParts(A.field(e),"peak"));}else e.peak = B.max(e.peak, e.amount);
+        if(WIS.Core.Amount?.enabled())WIS.Core.Amount.recordCredit(e,null,{ledgerIncome:income});
+        else {
+          write(e, L().add(words(e), income));
+          write(e, L().add(words(e, "total"), income), "total");
+          e.peak = B.max(e.peak, e.amount);
+        }
     return e;
   }
   function prepare(state, gains) {

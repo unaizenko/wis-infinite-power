@@ -170,7 +170,7 @@
       const e = raw.resources?.[i] || {};
       // Economic coefficients and statistics merge legacy words once, then
       // retain their represented Decimal value. Rank strings retain exact units.
-      if(WIS.Core.Amount?.enabled()){const record={};for(const field of ['amount','total','spent','peak'])Object.assign(record,WIS.Core.Amount[field==='spent'?'fieldParts':'boundedFieldParts'](WIS.Core.Amount.field(e,field),field));return record;}
+      if(WIS.Core.Amount?.enabled()){const record={};for(const field of ['amount','total','spent','peak'])Object.assign(record,WIS.Core.Amount[field==='amount'||field==='spent'?'fieldParts':'boundedFieldParts'](WIS.Core.Amount.field(e,field),field));return record;}
       return { amount: merge(e.amount,e.residual), residual: [],
         total: merge(e.total,e.totalResidual), totalResidual: [],
         spent: merge(e.spent,e.spentResidual), spentResidual: [],
@@ -238,8 +238,8 @@
     if(WIS.Core.Amount?.enabled())return WIS.Core.Amount.words(WIS.Core.Amount.field(e,field));
     return [String(B.BN(e[field]))];
   }
-  function write(e, words, field = "amount") {
-    if(WIS.Core.Amount?.enabled()){Object.assign(e,WIS.Core.Amount[field==='spent'?'fieldParts':'boundedFieldParts'](WIS.Core.Amount.fromParts(0,words),field));return;}
+  function write(e, words, field = "amount", exactBalance=false) {
+    if(WIS.Core.Amount?.enabled()){Object.assign(e,WIS.Core.Amount[exactBalance||field==='spent'?'fieldParts':'boundedFieldParts'](WIS.Core.Amount.fromParts(0,words),field));return;}
     const L = ledger(), normalized = L.normalize(words);
     if (L.sign(normalized) < 0) throw Error("大数系数余额不足，未提交");
     const main = L.value(normalized);
@@ -249,7 +249,7 @@
   const amount = (state, order) => ledger().value(terms(get(state).resources[order]));
   const quantity=(state,order)=>WIS.Core.Amount.field(get(state).resources[order]);
   function credit(e, gain) {
-    if(WIS.Core.Amount?.enabled()){const A=WIS.Core.Amount,value=A.from(gain);if(A.compare(value,0)===0)return;Object.assign(e,A.boundedFieldParts(A.add(A.field(e),value)),A.boundedFieldParts(A.add(A.field(e,'total'),value),'total'));if(A.compare(A.field(e),A.field(e,'peak'))>0)Object.assign(e,A.boundedFieldParts(A.field(e),'peak'));return;}
+    if(WIS.Core.Amount?.enabled()){const A=WIS.Core.Amount,value=A.from(gain);if(A.compare(value,0)===0)return;const previous=A.field(e);Object.assign(e,A.boundedFieldParts(A.add(previous,value),'amount',undefined,previous),A.boundedFieldParts(A.add(A.field(e,'total'),value),'total'));if(A.compare(A.field(e),A.field(e,'peak'))>0)Object.assign(e,A.boundedFieldParts(A.field(e),'peak'));return;}
     if (!B.isFiniteBN(gain) || B.lt(gain, 0)) throw Error("大数新增收益无效，未提交");
     if (B.eq(gain, 0)) return;
     write(e, ledger().add(terms(e), [gain]));
@@ -344,7 +344,7 @@
     if (!canPurchase(state, level)) return false;
     transaction(state, n => {
       const e = n.resources[Math.max(0, level - 2)], cost = COSTS[level - 1];
-      write(e, ledger().subtract(terms(e), [cost]));
+      write(e, ledger().subtract(terms(e), [cost]), "amount", true);
       write(e, ledger().add(terms(e, "spent"), [cost]), "spent");
       n.fractalLevel = level; n.purchases[level - 1] = true;
       if (level === 5) { n.gIndex = 1; n.beyondFractal = true; }

@@ -46,9 +46,8 @@
         if(WIS.Core.Amount?.enabled()){
           const A=WIS.Core.Amount,L=WIS.Core.AmountLedger,original=L.safeNormalize(terms||[delta]),sign=L.strict.sign(original);
           const income=sign>0&&M.gainExponent(s,shortName)!==1?A.words(M.powerGain(A.fromParts(0,original),M.gainExponent(s,shortName))):original;if(!sign)return entry(s).amount;
-          const m=M.normalize(M.get(s)),e=m.resources[shortName],change=A.fromParts(0,sign>0?income:L.negate(income)),value=A.fromParts(0,[...A.words(A.field(e)),...income]);
-          Object.assign(e,A.boundedFieldParts(value),A[sign>0?'boundedFieldParts':'fieldParts'](A.add(A.field(e,sign>0?'total':'spent'),change),sign>0?'total':'spent'));
-          if(A.compare(value,A.field(e,'peak'))>0)Object.assign(e,A.boundedFieldParts(value,'peak'));
+          const m=M.normalize(M.get(s)),e=m.resources[shortName],change=A.fromParts(0,sign>0?income:L.negate(income));
+          A.recordCredit(e,change,{terms:income,statistic:sign>0?'total':'spent'});
           if(shortName==='heart'&&sign<0)M.applyHeartSpendRewards(s,m,change);
           install(s,m,{reward:true,credit:sign>0||shortName==='heart'?{key:sign<0?'heartSpent':shortName,value:change}:null});return e.amount;
         }

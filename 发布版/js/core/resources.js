@@ -39,7 +39,7 @@
     if(typeof definition.getExact!=='function')throw Object.assign(Error('资源缺少精确余额适配：'+id),{code:'amount-adapter-required'});
     return A.from(definition.getExact(s));
   }
-  function exactParts(key,value){const A=WIS.Core.Amount,parts=(['joules','power','mana','immortalPower'].includes(key)?A.boundedFieldParts:A.fieldParts)(value,key,key+'GainResidualTail');return {[key]:parts[key],[key+'GainResidual']:ZERO,[key+'GainResidualTail']:parts[key+'GainResidualTail']};}
+  function exactParts(key,value,exactBalance=false,previous){const A=WIS.Core.Amount,parts=(!exactBalance&&['joules','power','mana','immortalPower'].includes(key)?A.boundedFieldParts:A.fieldParts)(value,key,key+'GainResidualTail',previous);return {[key]:parts[key],[key+'GainResidual']:ZERO,[key+'GainResidualTail']:parts[key+'GainResidualTail']};}
   function readExact(id,explicit){return exactDefinitionValue(resolve(id),state(explicit),id);}
   function requiredAmount(value) {
     if(value===undefined)throw Object.assign(Error('缺少资源金额'),{code:'amount-invalid'});
@@ -64,10 +64,10 @@
   function prepare(container, key, delta) {
     return prepareTerms(container, key, [delta]);
   }
-  function prepareTerms(container, key, income) {
+  function prepareTerms(container, key, income, {exactBalance=false}={}) {
     if(exactEnabled()){
       const A=WIS.Core.Amount,prior=Object.prototype.hasOwnProperty.call(container,key)?storedQuantity(container,key):A.from(0);
-      return exactParts(key,A.addWords(prior,income));
+      return exactParts(key,A.addWords(prior,income),exactBalance,prior);
     }
     // Ordinary economic balances retain only their represented Decimal value.
     // Empty-container construction is the legacy migration boundary: merge all
@@ -91,7 +91,7 @@
       [candidate.cultivation.systems.immortal.resources, ["mana", "immortalPower"]]]) {
       for (const key of keys) {
         if(!exactEnabled())container[key] = ledger().value(legacyBalance(container, key));
-        Object.assign(container, prepare(container, key, ZERO));
+        Object.assign(container, prepareTerms(container, key, [ZERO], {exactBalance:true}));
       }
     }
     return candidate;
@@ -110,7 +110,7 @@
       id, owner, shortName, kind, snapshot,
       get: s => container(s)?.[shortName],
       getExact:s=>WIS.Core.Amount.field(box(s),shortName,shortName+'GainResidualTail',shortName+'GainResidual'),
-      setExact(s,value){Object.assign(box(s),exactParts(shortName,value));return value;},
+      setExact(s,value,exactBalance=false){Object.assign(box(s),exactParts(shortName,value,exactBalance));return value;},
       set(s, value, rebase = false) {
         const resources = box(s);
         resources[shortName] = value;
@@ -120,7 +120,7 @@
         return value;
       },
       add(s,delta,terms){
-        const parts=prepareTerms(box(s),shortName,terms||[delta]);
+        const parts=prepareTerms(box(s),shortName,terms||[delta],{exactBalance:WIS.Core.BigNum.lt(delta,0)});
         const M=WIS.Cultivation.Martial,A=WIS.Core.Amount;let meta=null;
         if(kind==='core'&&['joules','power'].includes(shortName)&&M?.hasCoreGainRewards(s)){
           const positive=terms&&A?.enabled()?WIS.Core.AmountLedger.sign(terms)>0:gt(delta,0);
@@ -183,7 +183,7 @@
   function write(definition, value, s, id, rebase = false) {
     WIS.Core.Runtime.assertMutable();
     definition=requireResource(definition,id);
-    if(exactEnabled()){if(typeof definition.setExact!=='function')throw Object.assign(Error('资源缺少精确写入适配：'+id),{code:'amount-adapter-required'});return mutateExact(s,definition,candidate=>{const quantity=requiredAmount(value);definition.setExact(candidate,quantity);return WIS.Core.Amount.project(exactDefinitionValue(definition,candidate,definition.id));});}
+    if(exactEnabled()){if(typeof definition.setExact!=='function')throw Object.assign(Error('资源缺少精确写入适配：'+id),{code:'amount-adapter-required'});return mutateExact(s,definition,candidate=>{const quantity=requiredAmount(value);definition.setExact(candidate,quantity,rebase);return WIS.Core.Amount.project(exactDefinitionValue(definition,candidate,definition.id));});}
     return definition.set(s,value,rebase);
   }
   function set(id, value, explicit) { return write(resolve(id), exactEnabled()?value:sanitize(value), state(explicit), id); }
@@ -354,7 +354,30 @@
     return result;
   }
 
+  function purchaseCheapestAvailable(candidates, resourceKey, system = null) {
+    const affordableCandidates = candidates
+      .filter(candidate => candidate.available())
+      .map((candidate, candidateIndex) => ({ ...candidate, candidateIndex, currentCost: candidate.cost() }))
+      .filter(candidate => gt(candidate.currentCost, ZERO) && (system
+        ? WIS.Core.Resources.canAffordSystem(system, resourceKey, candidate.currentCost)
+        : WIS.Core.Resources.canAfford(resourceKey, candidate.currentCost)))
+      .sort((left, right) => BN(left.currentCost).cmp(right.currentCost) || left.candidateIndex - right.candidateIndex);
+    const affordable = affordableCandidates[0];
+    if (!affordable) return false;
+    if (typeof affordable.buyMax === "function") {
+      const nextCompetingCost = affordableCandidates.find(candidate => candidate !== affordable)?.currentCost || null;
+      return affordable.buyMax(nextCompetingCost);
+    }
+    const paid = system ? WIS.Core.Resources.spendSystem(system, resourceKey, affordable.currentCost)
+      : WIS.Core.Resources.spend(resourceKey, affordable.currentCost);
+    if (!paid) return false;
+    affordable.apply();
+    WIS.Core.Effects.invalidate();
+    return 1;
+  }
+
   WIS.Core.Resources = Object.freeze({
+    purchaseCheapestAvailable,
     bind, get, set, add, spend, spendIfAffordable, canAfford, spendTerms, canAffordTerms, balance, prepare, prepareTerms, validateState, ledger,
     privateOperation,createPrivateOperationWork,numericInputCurrent,quantityInputCurrent,creditExactOperation,withPrivateCandidate,quoteExact, readExact, creditExact, debitExact, replaceExact,
     getSystem, setSystem, rebaseSystem, addSystem, spendSystem, canAffordSystem, storedDefinition,
