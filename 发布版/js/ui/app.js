@@ -1628,7 +1628,6 @@
     const scrollY = window.scrollY;
     host.hidden = !open;
     picker.setAttribute("aria-expanded", String(open));
-    if (open) host.parentElement.scrollTop = 0;
     // Expanding a sticky header can make browser scroll anchoring move the page below it.
     if (window.scrollY !== scrollY) window.scrollTo(0, scrollY);
   }

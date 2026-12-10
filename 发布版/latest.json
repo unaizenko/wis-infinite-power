@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.3.0",
-  "versionCode": 30300,
+  "version": "0.3.3.1",
+  "versionCode": 30301,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.3.0/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.3.1/wis.apk",
     "mirror": null,
-    "sha256": "38d8b9c4c80a317ed3e2a56f015325434912d656065a723f2b602b616ef39829",
-    "sizeBytes": 6760997
+    "sha256": "b4bad082d7fe1dbde96f2c6d12cb62cccedc33e902daaf7323849d1e7950321f",
+    "sizeBytes": 6760913
   },
-  "notes": "新增无限强化·节奏 E4–E7、武道无龙心法与国术人仙内容。调整吐纳、武道心门槛及免消耗兑换，优化武道行动收益预览、手机竖屏资源栏和兼修资源显示。关闭自动关闭离线弹窗后，可先选择结算或转为双倍在线收益。",
-  "publishedAt": "2026-12-10T10:28:12Z"
+  "notes": "手机竖屏展开「行动」后，七个导航按钮固定在资源列表上方。上下滑动资源时仍可直接切换页面。",
+  "publishedAt": "2026-12-10T10:40:56Z"
 }
