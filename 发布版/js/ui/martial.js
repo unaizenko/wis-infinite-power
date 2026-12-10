@@ -167,7 +167,7 @@
           const prerequisites = (a.prerequisites || []).map(key => C.abilities.find(other => other.key === key)?.name || key);
           if (prerequisites.length) row.content.append(el("p", "能力前置：" + prerequisites.join("、")));
           row.article.id = "martial-ability-" + a.key;
-          const level = el("span"), requirements = el("small"), price = el("small"), reason = el("small", "", "martial-reason");
+          const level = el("span"), requirements = el("small"), price = el("small", "", "martial-ability-price"), reason = el("small", "", "martial-reason");
           const buy = button("解锁", "martial-buy-" + a.key, () => perform(s => M.buy(s, a.key), () => { renderCultivation(); renderActions(); }));
           const effect = el("small", "", "martial-ability-effect"), nextEffect = el("small", "", "martial-ability-next");
           row.content.append(effect, nextEffect, requirements);
@@ -444,6 +444,7 @@
         row.requirements.hidden = requirements.length === 0;
         setText(row.price, `${labels[v.costResource] || "神魂"}价格：${f(v.cost)}`);
         setText(row.reason, v.reason || ""); setText(row.buy, v.level >= v.maxLevel ? "已满级" : v.level ? "升级" : "解锁");
+        row.article.classList.toggle("at-cap", v.level >= v.maxLevel);
         row.buy.disabled = locked() || !v.allowed; row.article.classList.toggle("purchased", v.level > 0);
       }
     }

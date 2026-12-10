@@ -885,17 +885,11 @@ button, input, select { font: inherit; }
     align-self: stretch;
     min-height: 0;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: start;
-    gap: inherit;
+    align-items: stretch;
+    gap: 4px 6px;
     overflow-y: auto;
     overscroll-behavior-y: contain;
   }
-  .resource-panel:not(.resources-focused):has(> #portrait-navigation-host:not([hidden])) {
-    grid-template-rows: auto auto minmax(0, 1fr);
-    max-height: min(50vh, 320px);
-    max-height: min(50dvh, 320px);
-  }
-  #portrait-navigation-host:not([hidden]) + .resource-list { grid-row: 3; }
   .resource-panel .resource-row {
     display: grid;
     grid-template-columns: 34px minmax(0, 1fr);
@@ -915,9 +909,7 @@ button, input, select { font: inherit; }
   }
   .resource-panel .resource-value strong { max-width: 100%; font-size: 15px; font-size: clamp(14px, 12cqi, 15px); line-height: 1.2; overflow-wrap: anywhere; }
   .resource-panel .resource-value small { max-width: 100%; font-size: var(--fs-xs); line-height: 1.3; white-space: normal; overflow-wrap: anywhere; }
-  .resource-panel #universeCoefficient-resource,
-  .resource-panel #highMultiverseCoefficient-resource,
-  .resource-panel #multiverseCoefficient-resource { grid-column: 1 / -1; grid-template-columns: max-content minmax(0, 1fr); }
+
 }
 
 /* Short mobile viewports (landscape or an open keyboard) need the page space. */
@@ -951,6 +943,16 @@ button, input, select { font: inherit; }
 }
 @media (max-width: 600px) and (orientation: portrait) {
   .resource-panel { gap: 6px 8px; }
+  .resource-panel:not(.resources-focused) .resource-items .resource-row {
+    grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+    align-content: start;
+    gap: 1px 4px;
+    padding: 3px 6px;
+  }
+  .resource-panel:not(.resources-focused) .resource-row > span { white-space: normal; overflow-wrap: anywhere; }
+  .resource-panel:not(.resources-focused) .resource-value { display: contents; }
+  .resource-panel:not(.resources-focused) .resource-value > * { min-width: 0; text-align: end; }
+  .resource-panel:not(.resources-focused) .resource-value small { grid-column: 1 / -1; }
 }
 /* TREE has one vertical flow at every width; only the upgrades may share a row. */
 .tree-panel, .tree-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
@@ -1119,26 +1121,28 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
   .training-row { min-height:158px; background:linear-gradient(100deg,var(--accent-soft),var(--surface) 68%); }
   .training-row .action-control { padding-inline-start:20px; border-inline-start:1px solid var(--border); }
 }
-#portrait-page-picker { display:none; }
 @media (max-width:600px) and (orientation:portrait) {
-  .sidebar { display:none; }
-  #portrait-page-picker {
-    display:block; grid-column:2; grid-row:1;
-    justify-self:end; align-self:center; min-height:44px; max-width:100%;
-    padding:0 4px; font:inherit; font-size:13px; font-weight:600; cursor:pointer;
-    color:var(--text); background-color:var(--surface); border:1px solid var(--border); border-radius:6px;
+  :root { --page-nav-height:calc(49px + env(safe-area-inset-bottom,0px)); }
+  html { scroll-padding-bottom:var(--page-nav-height); }
+  .app-body { padding-bottom:var(--page-nav-height); }
+  .sidebar {
+    display:block; position:fixed; inset:auto 0 0; z-index:var(--layer-sticky);
+    padding:0 env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);
+    background:var(--surface); border-top:1px solid var(--border);
   }
-  #portrait-page-picker::after { content:""; display:inline-block; width:6px; height:6px; margin:0 4px 3px 6px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(45deg); }
-  #portrait-page-picker[aria-expanded="true"]::after { transform:rotate(225deg); margin-bottom:0; }
-  #portrait-navigation-host { grid-column:1 / -1; grid-row:2; }
-  #portrait-navigation-host .navigation { position:static; display:grid; grid-template-columns:repeat(auto-fit,minmax(72px,1fr)); gap:4px; }
-  #portrait-navigation-host .nav-item { min-height:44px; min-width:0; color:var(--text); background:var(--subtle); border:1px solid var(--border); }
-  #portrait-navigation-host .nav-item.active { color:#fff; background:#38483f; }
-  .resource-panel:not(.resources-focused) .resource-panel-toggle { grid-column:1; grid-row:1; }
-  .resources-focused #portrait-page-picker { position:static; grid-column:4; }
+  .sidebar .navigation { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:0; }
+  .sidebar .nav-item {
+    min-width:0; width:100%; min-height:48px; padding:0 2px;
+    justify-content:center; border-radius:0; font-size:var(--fs-sm); white-space:nowrap;
+    color:var(--muted); background:var(--surface);
+  }
+  .sidebar .nav-item.active { color:var(--text); background:var(--accent-soft); box-shadow:inset 0 3px var(--accent); font-weight:700; }
+  .sidebar .nav-item:focus-visible { outline:2px solid var(--accent); outline-offset:-3px; }
+  #notice, #catch-up-notice, .save-failure-panel { bottom:calc(var(--page-nav-height) + 8px); }
+  .resource-panel:not(.resources-focused) .resource-panel-toggle { grid-column:1 / -1; grid-row:1; }
   .main-panel { padding-top:14px; }
   .resource-panel.resources-focused {
-    grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto auto;
+    grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;
     align-items:stretch; padding:6px 10px; gap:6px; overflow:visible; max-height:none;
   }
   .resources-focused .resource-row:not(.focus-resource) { display:none; }
@@ -1174,4 +1178,109 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
   #training-goal { margin-top:12px; }
   #ordinary-actions-panel .training-row .item-content { align-self:stretch; }
   #training-goal { max-width:none; }
+}
+
+/* Desktop rail groups balances vertically. */
+@media (min-width:901px) {
+  .resource-panel:not(.resources-focused) .resource-list {
+    display:block; width:100%; min-width:0; text-align:start;
+  }
+  .resource-panel:not(.resources-focused) .resource-items,
+  .resource-panel:not(.resources-focused) .martial-summary {
+    display:block; margin:0; padding:0; border:0;
+  }
+  .resource-panel:not(.resources-focused) .resource-items .resource-row {
+    display:grid; grid-template-columns:minmax(4em,.62fr) minmax(0,1.35fr) minmax(0,1.25fr);
+    align-items:baseline; gap:2px 8px; margin:0; padding:6px 0;
+    border:0; border-bottom:1px solid var(--border); border-radius:0; background:transparent;
+  }
+  .resource-panel:not(.resources-focused) .resource-row > span {
+    font-size:var(--fs-xs); white-space:normal; overflow-wrap:anywhere;
+  }
+  .resource-panel:not(.resources-focused) .resource-value { display:contents; }
+  .resource-panel:not(.resources-focused) .resource-value > * {
+    min-width:0; text-align:end; white-space:normal; overflow-wrap:anywhere; line-height:1.35;
+  }
+  .resource-panel:not(.resources-focused) .resource-value strong { font-size:var(--fs-md); }
+  .resource-panel:not(.resources-focused) .resource-value small { font-size:var(--fs-xs); }
+  .resource-panel:not(.resources-focused) .resource-items::before,
+  .resource-panel:not(.resources-focused) .martial-summary::before {
+    display:block; margin:9px 0 2px; color:var(--muted); font-size:var(--fs-xs); font-weight:650;
+  }
+  .resource-panel:not(.resources-focused) .resource-base::before { content:"基础"; }
+  .resource-panel:not(.resources-focused) .resource-special:has(> .resource-row:not([hidden]))::before { content:"仙道／修真"; }
+  .resource-panel:not(.resources-focused) .martial-summary::before { content:"武道"; }
+}
+@media (min-width:901px) {
+  .app { width:min(1280px,calc(100% - 32px)); }
+  .app-body { grid-template-columns:clamp(210px,19vw,248px) minmax(0,1fr); }
+  .sidebar {
+    position:sticky; top:0; align-self:start; max-height:100vh; max-height:100dvh;
+    display:flex; flex-direction:column; overflow-y:auto; padding:12px 10px; gap:12px;
+  }
+  .sidebar .navigation { position:static; flex:none; }
+  .sidebar .resource-panel {
+    position:static; color:var(--text); min-height:0; min-width:0; padding:4px 12px 10px;
+    border:0; border-radius:var(--radius); align-items:stretch;
+  }
+  .sidebar .resource-panel.resources-collapsed { padding-bottom:4px; }
+  .sidebar .resource-list { overflow-y:auto; min-height:0; }
+  .sidebar .resource-panel .resource-items .resource-row { grid-template-columns:minmax(3.6em,.65fr) minmax(0,1.6fr); }
+  .sidebar .resource-value small { grid-column:1 / -1; }
+}
+[data-fold-source] { color:var(--text); font-size:var(--fs-sm); line-height:1.45; }
+[data-fold-source] summary { cursor:pointer; font-weight:600; }
+[data-fold-source] details small { color:var(--muted); }
+#portrait-settings-info:empty { display:none; }
+#portrait-settings-info { display:grid; gap:4px; color:var(--muted); font-size:var(--fs-xs); }
+@media (max-width:600px) and (orientation:portrait) {
+  .app-header { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; }
+  .brand-title > span:not(.version-actions), .scale-prefix { display:none; }
+  .resource-panel.resources-focused .focus-resource {
+    flex-flow:row wrap; align-content:center; align-items:baseline; justify-content:space-between; gap:2px 4px;
+  }
+  .resources-focused .focus-resource .resource-value { display:contents; }
+  .resources-focused .focus-resource small { flex-basis:100%; }
+
+  .header-status, .header-status .scale-progress { display:contents; }
+  .header-status .scale-progress p { order:0; margin:0 auto 0 0; }
+  .header-status #online-compensation-balance { order:1; flex-basis:100%; }
+  .action-heading:has(#big-number-tabs:not([hidden])) .action-banner { 
+    position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
+  }
+  #ordinary-actions-panel :is(.training-row,#breathing-action,#exploration-action,#running-action,#rock-action,#martial-actions .item-row),
+  #martial-ability-acupoints {
+    display:grid; grid-template-columns:minmax(0,1fr) 5.4rem;
+    align-items:start; gap:3px 10px; padding:12px;
+  }
+  #ordinary-actions-panel :is(.training-row,#breathing-action,#exploration-action,#running-action,#rock-action,#martial-actions .item-row) > :is(.action-control,.purchase-control),
+  #martial-ability-acupoints .purchase-control { display:contents; }
+  #ordinary-actions-panel :is(.training-row,#breathing-action,#exploration-action,#running-action,#rock-action,#martial-actions .item-row) > .item-content,
+  #martial-ability-acupoints .item-content { min-width:0; grid-column:1; grid-row:1; }
+  #ordinary-actions-panel :is(.action-control,.purchase-control) > :not(button),
+  #martial-ability-acupoints .purchase-control > :not(button) { grid-column:1; min-width:0; text-align:start; }
+  #ordinary-actions-panel :is(.training-row,#breathing-action,#exploration-action,#running-action,#rock-action,#martial-actions .item-row) .primary-button,
+  #martial-ability-acupoints .primary-button,
+  #ordinary-actions-panel #training-tap-surface {
+    grid-row:1; grid-column:2; align-self:start; min-width:0; width:100%; min-height:44px;
+  }
+  #training-tap-surface > #train-button { grid-area:auto; }
+  #ordinary-actions-panel #training-combo-practice { grid-column:1 / -1; }
+  #ordinary-actions-panel :is(#running-cost,#rock-cost), #martial-ability-acupoints .martial-ability-price {
+    grid-column:2; grid-row:2 / span 2; text-align:end; overflow-wrap:anywhere;
+  }
+  #ordinary-actions-panel .at-cap :is(#running-cost,#rock-cost), #martial-ability-acupoints.at-cap .martial-ability-price { display:none; }
+  .training-row .action-control:has([data-fold-source] details:not([open])):has(#training-availability:empty) #next-power-j { display:none; }
+  #ordinary-upgrades-panel .item-row:has(.purchase-control > .primary-button:only-of-type) {
+    display:grid; grid-template-columns:minmax(0,1fr) minmax(6rem,32%); gap:10px; align-items:start;
+  }
+  #ordinary-upgrades-panel .purchase-control { min-width:0; overflow-wrap:anywhere; }
+  #ordinary-upgrades-panel .purchase-control .primary-button { min-width:0; min-height:44px; padding-inline:6px; }
+
+  #ordinary-actions-panel :is(.training-row,#running-action,#rock-action) .flavor-text { display:none; }
+  #ordinary-actions-panel #training-goal { margin-top:4px; }
+  #ordinary-actions-panel .at-cap .primary-button, #martial-ability-acupoints.at-cap .primary-button {
+    min-height:0; padding:4px 0; white-space:nowrap; background:transparent; border:0; color:var(--muted); font-size:var(--fs-sm);
+  }
+  #martial-actions .martial-action-preview { margin:4px 0 0; font-weight:600; }
 }

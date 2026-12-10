@@ -333,6 +333,7 @@
     const PAGE_NAMES = ["actions", "upgrades", "cultivation", "treasures", "challenges", "achievements", "statistics"];
     let activePage = "actions";
     const portraitScroll = new Map();
+    const wideResources=window.matchMedia?.("(min-width: 901px)");
     const portraitResources=window.matchMedia?.("(max-width: 600px) and (orientation: portrait)");
     let phoneExpanded=false, desktopExpanded=true, focusedRows=[];
     let explorationHoldActive = false;
@@ -1620,25 +1621,20 @@
     toggleClassIfChanged(byId("immortal-abilities-panel"), "active", activeCultivationPage === "abilities");
   }
 
-  function setPortraitNavigationOpen(open) {
-    const picker = rawById("portrait-page-picker");
-    const host = rawById("portrait-navigation-host");
-    if (!open && host.contains(document.activeElement)) picker.focus({preventScroll:true});
-    if (host.hidden === !open) return;
-    const scrollY = window.scrollY;
-    host.hidden = !open;
-    picker.setAttribute("aria-expanded", String(open));
-    // Expanding a sticky header can make browser scroll anchoring move the page below it.
-    if (window.scrollY !== scrollY) window.scrollTo(0, scrollY);
-  }
-
   function syncNavigationLayout() {
-    const nav = rawById("page-navigation");
-    const host = rawById("portrait-navigation-host");
     const portrait = portraitResources?.matches;
-    const parent = portrait ? host : document.querySelector(".sidebar");
-    if (nav.parentElement !== parent) parent.appendChild(nav);
-    host.hidden = !portrait || rawById("portrait-page-picker").getAttribute("aria-expanded") !== "true";
+    const sidebar = document.querySelector(".sidebar");
+    const panel = document.querySelector(".resource-panel");
+    const body = sidebar.parentElement;
+    if (wideResources?.matches) {
+      if (panel.parentElement !== sidebar) sidebar.appendChild(panel);
+    } else if (panel.parentElement !== body) body.prepend(panel);
+    const info = rawById("portrait-settings-info");
+    const version = rawById("game-version"), progress = rawById("next-scale-progress");
+    const versionHome = portrait ? info : document.querySelector(".version-actions");
+    const progressHome = portrait ? info : document.querySelector(".scale-progress");
+    if (version.parentElement !== versionHome) versionHome.prepend(version);
+    if (progress.parentElement !== progressHome) progressHome.appendChild(progress);
   }
 
   function switchPage(pageName, { deferRender = false } = {}) {
@@ -1689,7 +1685,8 @@
     document.querySelectorAll(".nav-item").forEach((button) => {
       const current = button.dataset.page === pageName;
       button.classList.toggle("active", current);
-      if (current) setTextIfChanged(rawById("portrait-page-picker"), button.textContent.trim());
+      if (current) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
     });
     document.querySelectorAll(".page").forEach((page) => {
       page.classList.toggle("active", page.id === `${pageName}-page`);
@@ -2195,7 +2192,7 @@
     const unavailable=rate==null || status?.phase==="paused" || status?.rateStopped || (status?.clockSuspended && !status.rateSource);
     let rateText = unavailable ? "" : format(rate);
     if(!unavailable&&gtBN(rate,ZERO)&&rateText==="0")rateText=WIS.UI.Format.scientificMultiplier(rate);
-    const hint = unavailable ? "" : relativeGrowthHint(key, current, rate, byId(key).textContent, rateText);
+    const hint = unavailable || (portraitResources?.matches && !phoneExpanded) ? "" : relativeGrowthHint(key, current, rate, byId(key).textContent, rateText);
     const source = status?.rateSource === "offline" ? "离线" : "在线";
     const title = unavailable ? "" : `最近一次已确认的${source}自动产出，按实际结算的游戏秒数计算。`
       + (status?.rateStale ? "当前尚无更新结果，显示上次速率。" : "")
@@ -2716,7 +2713,7 @@
   }
   function renderBreathingPreviewResult(snapshot,breathingElement) {
       breathingElement.classList.add("source-gain-preview");
-      if(snapshot?.records){setTextIfChanged(breathingElement,WIS.UI.SourcePreview.text(snapshot.records,format));const details=breathingElement.parentElement?.querySelector(".calculation-details");if(details)details.hidden=true;}
+      if(snapshot?.records){WIS.UI.SourcePreview.writeRecords(breathingElement,snapshot.records,format);const details=breathingElement.parentElement?.querySelector(".calculation-details");if(details)details.hidden=true;}
       else if (snapshot?.error) showSourcePreviewFailure(breathingElement, { message: snapshot.error });
       else setTextIfChanged(breathingElement, "正在计算收益…");
       const nextManaJ = WIS.Core.Amount?.enabled()?snapshot?.value?.nextManaJ:joulesForNextBaseMana();
@@ -2833,6 +2830,7 @@
     setTextIfChanged(byId("running-level"), levelView.fitnessText);
     writeSourcePreview("running-rate", "fitness", false);
     setTextIfChanged(byId("running-cost"), levelView.runningCostText);
+    toggleClassIfChanged(byId("running-action"), "at-cap", state.runningLevel >= fitnessCap);
     setTextIfChanged(byId("buy-running"), state.runningLevel >= fitnessCap ? "已达上限" : "升级");
     setDisabledIfChanged(byId("buy-running"), state.runningLevel >= fitnessCap || !canAffordPower(nextRunningCost));
     setHiddenIfChanged(byId("running-action"), ltBN(state.totalPower, 1));
@@ -2867,6 +2865,7 @@
     setTextIfChanged(byId("rock-level"), levelView.rockText);
     writeSourcePreview("rock-rate", "rock", false);
     setTextIfChanged(byId("rock-cost"), levelView.rockCostText);
+    toggleClassIfChanged(byId("rock-action"), "at-cap", state.rockLevel >= rockCap);
     setTextIfChanged(byId("buy-rock"), state.rockLevel >= rockCap ? "已达上限" : "升级");
     setDisabledIfChanged(byId("buy-rock"), state.rockLevel >= rockCap || !canAffordPower(nextRockCost));
     }
@@ -4185,7 +4184,7 @@
       const importing = importTransaction !== null;
       const sessionReplacementControl = event.target?.closest?.("#import-save, #import-file, #restore-save-backup, #reset-game");
       // A rejected control must not settle pending time inside an import hold.
-      if (!awaitingConfirmation && !importing && !sessionReplacementControl && !event.target?.closest?.("[data-page], #portrait-page-picker, [data-cultivation-page], summary") && ["pointerdown", "click", "keydown"].includes(event.type) && event.target?.closest?.("button, input, select, [role='button']") && !beforePlayerAction(!!event.target?.closest?.("#breathing-button, #exploration-button") || WIS.Core.Amount?.enabled()===true && !!event.target?.closest?.("#train-button"))) {
+      if (!awaitingConfirmation && !importing && !sessionReplacementControl && !event.target?.closest?.("[data-page], [data-cultivation-page], summary") && ["pointerdown", "click", "keydown"].includes(event.type) && event.target?.closest?.("button, input, select, [role='button']") && !beforePlayerAction(!!event.target?.closest?.("#breathing-button, #exploration-button") || WIS.Core.Amount?.enabled()===true && !!event.target?.closest?.("#train-button"))) {
         event.preventDefault(); event.stopImmediatePropagation(); return;
       }
       if(context.canPerformSavedAction?.()===false){
@@ -4199,7 +4198,7 @@
       }
       if (event.target?.closest?.("#save-export-dialog, #export-save, #export-unsaved-progress, #export-protected-save, #app-download-export, #open-settings, #close-settings")) return;
       const deferred=context.isDeferredActionPending?context.isDeferredActionPending():runtime.call('isDeferredActionPending')===true;
-      if(deferred&&event.target?.closest?.('[data-page], #portrait-page-picker, [data-cultivation-page], #reset-game')){
+      if(deferred&&event.target?.closest?.('[data-page], [data-cultivation-page], #reset-game')){
         runtime.call('cancelDeferredAction','navigation');cancelExplorationPreviewWorks();return;
       }
       if(deferred&&event.target?.closest?.('#open-settings, #close-settings, #close-automation-manager, #export-save, #export-unsaved-progress, #export-protected-save, #retry-failed-save, #android-app-open, #app-download-close, #app-update-later, #app-download-export'))return;
@@ -4644,14 +4643,7 @@
     };
     syncResourceMode();
     syncNavigationLayout();
-    const picker = rawById("portrait-page-picker");
-    picker.addEventListener("click", () => setPortraitNavigationOpen(picker.getAttribute("aria-expanded") !== "true"));
-    picker.closest(".resource-panel").addEventListener("keydown", event => {
-      if (event.key === "Escape" && portraitResources?.matches && picker.getAttribute("aria-expanded") === "true") {
-        setPortraitNavigationOpen(false);
-        event.preventDefault();
-      }
-    });
+    wideResources?.addEventListener("change", syncNavigationLayout);
     portraitResources?.addEventListener("change", () => {
       syncNavigationLayout();
       syncResourceMode();

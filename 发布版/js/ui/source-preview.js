@@ -248,7 +248,17 @@
     if (!element) return;
     if (!element.classList.contains("source-gain-preview")) element.classList.add("source-gain-preview");
     const value = text(records, format);
-    if (element.textContent !== value) element.textContent = value;
+    if (element.hasAttribute?.("data-fold-source")) {
+      let details = element.firstElementChild;
+      if (!details || details.tagName !== "DETAILS") {
+        details = document.createElement("details");
+        details.append(document.createElement("summary"), document.createElement("small"));
+        element.replaceChildren(details);
+      }
+      const [raw, final] = value.split("\n");
+      if (details.firstElementChild.textContent !== final) details.firstElementChild.textContent = final;
+      if (details.lastElementChild.textContent !== raw) details.lastElementChild.textContent = raw;
+    } else if (element.textContent !== value) element.textContent = value;
     const title = options?.assumeUnlocked ? "未解锁的来源按解锁后预览；最终获取按该来源单独结算。" : "按当前状态单独结算该来源。";
     if (element.title !== title) element.title = title;
     return records;
