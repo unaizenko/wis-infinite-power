@@ -91,6 +91,7 @@
   const it=solveSteps(r,model,{previous,limit});let n=it.next();while(!n.done)n=it.next(typeof n.value==='function'?n.value():undefined);return n.value;
  }
  function* solveSteps(r,model,{previous,limit}){
+  const comparePrice=model.compareFunds??compareFunds;
   const a=positive(r.context.award??1,'award'),prev=positive(previous,'previous count');if(!a.gt(0))error('Zero award');
   const origin=r.n0,old=B.max(0,prev.sub(origin).div(a).ceil());if(prev.lt(origin))error('External count change requires reanchor');
   const cap=limit==null?null:old.add(positive(limit,'limit').floor()),funds=r.funding,memo=new Map();let calls=0,newton=0,binary=0,correction=0,fallback=false;
@@ -105,7 +106,7 @@
   const original={count:prev,m:old};if(cap!==null&&cap.lte(old))return output(original,paid);
   const first=yield* cost(old.add(1));
   if(first.eq(0))return output(original,paid);
-  if(compareFunds(r,first)<0){
+  if(comparePrice(r,first)<0){
    // These are the two prices just verified for this published count. A
    // caller retaining the same curve may check new funds against them.
    const result=output(original,paid);result.nextCost=first;return result;
@@ -115,7 +116,7 @@
   // The Newton evaluations and the final payment check call the SAME Decimal
   // function, bound to the SAME scale and origin. No second fee convention.
   for(let j=0;j<(model.maximumNewtonIterations??16);j++){
-   newton++;const c=yield* cost(m),cmp=compareFunds(r,c);if(cmp>=0)lo=B.max(lo,m);else hi=hi===null?m:B.min(hi,m);
+   newton++;const c=yield* cost(m),cmp=comparePrice(r,c);if(cmp>=0)lo=B.max(lo,m);else hi=hi===null?m:B.min(hi,m);
    if(cmp===0){converged=true;break;}
    const slope=model.fee?yield ()=>positive(model.fee(m),'slope'):null;if(!slope?.gt(0))break;
    let step;const cn=c.div(scale).toNumber(),fn=funds.div(scale).toNumber(),sn=slope.div(scale).toNumber();
@@ -134,14 +135,14 @@
   fallback=!converged;
   const remaining=()=>fallback||calls<(model.maximumNormalCosts??Infinity);
   let candidate=representation(m),spent=yield* cost(candidate.m);
-  for(let j=0;j<2&&remaining()&&(compareFunds(r,spent)<0||cap!==null&&candidate.m.gt(cap));j++){
+  for(let j=0;j<2&&remaining()&&(comparePrice(r,spent)<0||cap!==null&&candidate.m.gt(cap));j++){
    correction++;candidate=representation(B.max(old,adjacent(candidate.count,false).sub(origin).div(a).floor()));spent=yield* cost(candidate.m);
   }
-  if(compareFunds(r,spent)>=0&&(cap===null||candidate.m.lte(cap))){
+  if(comparePrice(r,spent)>=0&&(cap===null||candidate.m.lte(cap))){
    for(let j=0;j<2&&remaining();j++){
     const next=candidate.m.add(1);if(next.eq(candidate.m)||cap!==null&&next.gt(cap))break;
     const proposed=representation(next);if(proposed.count.eq(candidate.count)||cap!==null&&proposed.m.gt(cap))break;
-    const nc=yield* cost(proposed.m);if(nc.eq(spent)||compareFunds(r,nc)<0)break;
+    const nc=yield* cost(proposed.m);if(nc.eq(spent)||comparePrice(r,nc)<0)break;
     correction++;candidate=proposed;spent=nc;
    }
    if(converged)return output(candidate,spent);
@@ -150,8 +151,8 @@
   fallback=true;
   // Newton nonconvergence only. Never expand an upper bound; use its observed
   // bracket or an explicit cap. A fallback is always counted and reported.
-  if(hi===null&&model.upperBound){const upper=B.max(lo,positive(model.upperBound(funds),'upper bound'));if(upper.gt(lo)){const c=yield* cost(upper);if(compareFunds(r,c)<0)hi=upper;}}
-  if(hi===null&&cap!==null&&cap.gt(lo)){const c=yield* cost(cap);if(compareFunds(r,c)>=0){candidate=representation(cap);spent=yield* cost(candidate.m);if(compareFunds(r,spent)>=0&&candidate.m.lte(cap))return output(candidate,spent);}hi=cap;}
+  if(hi===null&&model.upperBound){const upper=B.max(lo,positive(model.upperBound(funds),'upper bound'));if(upper.gt(lo)){const c=yield* cost(upper);if(comparePrice(r,c)<0)hi=upper;}}
+  if(hi===null&&cap!==null&&cap.gt(lo)){const c=yield* cost(cap);if(comparePrice(r,c)>=0){candidate=representation(cap);spent=yield* cost(candidate.m);if(comparePrice(r,spent)>=0&&candidate.m.lte(cap))return output(candidate,spent);}hi=cap;}
   if(hi!==null)for(let j=0;j<64;j++){
    let mid=lo.add(hi).div(2).floor();
    // At high layers, dividing by two can leave the upper bound unchanged.
@@ -162,11 +163,11 @@
     if(mid.lte(lo)||mid.gte(hi))mid=adjacent(hi,false);
    }
    if(mid.lte(lo)||mid.gte(hi))break;
-   binary++;if(compareFunds(r,yield* cost(mid))>=0)lo=mid;else hi=mid;
+   binary++;if(comparePrice(r,yield* cost(mid))>=0)lo=mid;else hi=mid;
   }
   candidate=representation(lo);spent=yield* cost(candidate.m);
-  for(let j=0;j<2&&(compareFunds(r,spent)<0||cap!==null&&candidate.m.gt(cap));j++){candidate=representation(B.max(old,adjacent(candidate.count,false).sub(origin).div(a).floor()));spent=yield* cost(candidate.m);}
-  return compareFunds(r,spent)>=0&&(cap===null||candidate.m.lte(cap))?output(candidate,spent):output(original,paid);
+  for(let j=0;j<2&&(comparePrice(r,spent)<0||cap!==null&&candidate.m.gt(cap));j++){candidate=representation(B.max(old,adjacent(candidate.count,false).sub(origin).div(a).floor()));spent=yield* cost(candidate.m);}
+  return comparePrice(r,spent)>=0&&(cap===null||candidate.m.lte(cap))?output(candidate,spent):output(original,paid);
  }
  function reanchor(record,result,context=record.context){const r=read(record);if(result.batches.eq(0))return r;if(!result.gained.gte(0)||(result.gained.eq(0)?!coversPublished(r,result.spent):compareFunds(r,result.spent)<0))error('Invalid reanchor');return create({n0:result.count,context,funding:B.max(0,r.funding.sub(result.spent)),acc:r.acc});}
  W.Core.ClosedFormBatch=Object.freeze({diagnostics:()=>({...creditDiagnostics,discardedCoordinate:String(creditDiagnostics.discardedCoordinate),solve:{...solveDiagnostics}}),create,read,credit,solve,reanchor,coversPublished,compareFunds,belowThreshold,coordinateSignificance,twoSum,log1p,expm1,geometric});

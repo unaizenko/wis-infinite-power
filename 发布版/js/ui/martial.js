@@ -23,7 +23,7 @@
     }
     function invalidateActionQuotes() { cancelPendingQuotes(); lastQuoteBatch = null; }
     function leaveActions() {
-      for (const row of rows) row.cancelHold();
+      for (const row of rows) { row.cancelHold(); row.freeScope=null; }
       invalidateActionQuotes();
     }
     let mounted = false, pending = false, activeFamily = "golden";
@@ -77,16 +77,28 @@
     function mount() {
       if (mounted) return; mounted = true;
       const actions = el("div", "", "upgrade-groups martial-section"); actions.id = "martial-actions"; actions.hidden = true;
-      const actionGroup = group(actions, "武道行动", "自动转换可在设置中开启。气、体、心、神魂入账达到 100 万时向下取整，兑换到账为零时不扣费。", true);
+      const actionGroup = group(actions, "武道行动", "自动兑换可在设置中开启。", true);
+      const rules=el("button","规则说明","action-info");
+      rules.id="martial-action-rules";
+      rules.type="button";
+      rules.setAttribute("aria-haspopup","dialog");
+      actionGroup.subtitle.previousElementSibling.append(rules);
       actionGroup.details.addEventListener("toggle", () => { if (!actionGroup.details.open) leaveActions(); });
       const descriptions = { qi: "将J凝练为气。", body: "将战力转为体。", heart: "以气、体炼心。", soul: "以气、体、心凝练神魂。" };
       for (const key of M.resourceKeys) {
         const row = item(actionGroup.list, actionNames[key], descriptions[key]); row.article.id = "martial-action-" + key;
         row.control.className = "action-control";
-        const amount = el("span"), costs = el("small"), gain = el("p", "", "martial-action-preview");
+        row.article.classList.add("action-card");
+        const costs=el("small");
+        const previewLine=el("p","","martial-action-preview"), gainLabel=el("em"), gain=el("b");
+        previewLine.append(gainLabel,gain);
         const convert = button(actionNames[key], "martial-convert-" + key);
-        Object.assign(row, {key, amount, costs, gain, convert, awaitingQuote:false, resumeHold:null});
-        const convertOnce = () => perform(s => M.convert(s, key), renderActions);
+        Object.assign(row, {key, costs, gainLabel, gain, convert, awaitingQuote:false, resumeHold:null});
+        const convertOnce = () => {
+          // A held action must wait for a new confirmed quote after each commit.
+          row.freeScope=null;
+          return perform(s => M.convert(s, key), renderActions);
+        };
         let holdOwner;
         row.cancelHold = context.bindHoldButton(convert, () => {
           holdOwner = displayOwner(R.getState());
@@ -100,7 +112,7 @@
             return () => { if (row.resumeHold === resume) row.resumeHold = null; };
           }
         });
-        row.content.append(gain); row.control.append(amount, costs, convert);
+        row.control.append(previewLine,costs,convert);
         rows.push(row);
       }
       $("ordinary-actions-panel").append(actions);
@@ -243,32 +255,68 @@
         queueMicrotask(resume);
       }
     }
-    function disableQuote(row,message,awaiting = false) {
+    function disableQuote(row,message,awaiting = false,reason = "") {
+      context.setActionFailure(row.article,reason);
+      row.convert.classList.remove("auto-free");
       row.quoteOwner=null;
       if(!row.costs.hidden)row.costs.hidden=true;
       setText(row.costs,"");
+      row.costs.classList.remove("free-conversion");
+      setText(row.gainLabel,"");
       setText(row.gain,message);
       setQuoteAvailability(row,true,awaiting);
     }
-    function waitForQuotes(owner) {
+    // Ability levels affect the estimate. Only retain an already enabled free
+    // action in the same run, with its sources present. convert() rechecks it.
+    function freeQuoteScope(s) {
+      return JSON.stringify([s.cultivation.active,s.cultivation.additional,s.activeChallenge,s.meta.infinity?.rebirthCount]);
+    }
+    function hasFreeSource(s,key,[qi,body,heart]) {
+      if(key==="qi")return B.gt(s.joules,0);
+      if(key==="body")return B.gt(s.power,0);
+      return B.gt(qi,0) && B.gt(body,0) && (key!=="soul" || B.gt(heart,0));
+    }
+    function waitForQuotes(owner,s,stocks) {
+      const scope=s && freeQuoteScope(s);
       for(const row of rows){
-        if(row.quoteOwner===owner)setQuoteAvailability(row,true,true);
-        else disableQuote(row,"正在计算收益…",true);
+        if(row.quoteOwner!==owner){
+          disableQuote(row,"正在计算收益…",true);
+          continue;
+        }
+        const keep=s && !row.convert.disabled && row.freeScope===scope &&
+          M.freeConversion(s,row.key) && hasFreeSource(s,row.key,stocks);
+        setQuoteAvailability(row,!keep,true);
+      }
+    }
+    // Automatic top-ups alternate between a positive gap and the cap. Keep
+    // their appearance tied to the mode, never to the transient gain.
+    function syncAutoMode(row,s) {
+      const auto=M.get(s).automation[row.key]!==false && M.automaticUnlocked(s,row.key) &&
+        M.freeConversion(s,row.key) && !(row.key==="soul" && M.soulBlocked(s));
+      if(row.convert.classList.contains("auto-free")!==auto){
+        row.convert.classList.toggle("auto-free",auto);
+        if(row.costs.classList.contains("free-conversion"))setText(row.costs,auto?"免消耗 · 自动兑换":"免消耗");
       }
     }
     function publishQuote(row,s,p,owner) {
       if(p.precisionLimited) {
-        disableQuote(row,p.reason);
+        disableQuote(row,p.reason,false,"当前精度下无法确认可兑换的数量，本次未扣除资源。");
         return;
       }
+      context.setActionFailure(row.article,"");
+      syncAutoMode(row,R.getState());
       const costs=positiveEntries(p.costs || p.consumed).map(([key,value])=>f(value)+" "+(labels[key] || key));
-      const costText=M.freeConversion(s,row.key) ? "本次免消耗，按来源资源直接折算" : costs.length ? "本次消耗："+costs.join("、") : "";
+      const free=M.freeConversion(s,row.key);
+      const costText=free ? (row.convert.classList.contains("auto-free")?"免消耗 · 自动兑换":"免消耗") : costs.length ? "本次消耗："+costs.join("、") : "";
       const rewards=positiveEntries(p.heartRewards);
       const bonus=rewards.length ? "；消耗心额外获得："+rewards.map(([key,value])=>"+"+f(value)+" "+labels[key]).join("、") : "";
       setText(row.costs,costText);
+      row.costs.classList.toggle("free-conversion",free);
       if(row.costs.hidden!==!costText)row.costs.hidden=!costText;
-      setText(row.gain,"预计 +"+f(p.gain)+" "+labels[row.key]+(p.reason ? " · "+p.reason : "")+bonus);
+      setText(row.gainLabel,"预计 ");
+      setText(row.gain,"+"+f(p.gain)+" "+labels[row.key]+(p.reason ? " · "+p.reason : "")+bonus);
       row.quoteOwner=owner;
+      row.freeScope=free ? freeQuoteScope(s) : null;
       setQuoteAvailability(row,!p.allowed || !B.gt(p.gain,B.ZERO));
     }
     function startQuotes(s,owner,rules,failed) {
@@ -299,7 +347,7 @@
             next.work?.cancel();
             WIS.Core.Save.diagnose("martial-preview-"+row.key,error);
             failed.add(row.key);
-            disableQuote(row,"本项收益暂时无法计算，收起并重新展开可重试。");
+            disableQuote(row,"本项收益暂时无法计算，收起并重新展开可重试。",false,WIS.UI.ActionView.previewFailure(error).details);
           }
           if(batch.queue.length)schedule();
           else lastQuoteBatch={owner,rules,failed,at:Date.now()};
@@ -321,11 +369,6 @@
         if(!enabled)for(const row of rows){row.quoteOwner=null;if(!row.convert.disabled)row.convert.disabled=true;}
         return;
       }
-      const stocks=rows.map(row=>M.amount(s,row.key));
-      for(const [i,row] of rows.entries()){
-        const inventory="当前"+labels[row.key]+"："+f(stocks[i]);
-        if(row.amount.textContent!==inventory)row.amount.textContent=inventory;
-      }
       if(locked()){
         if(context.getCatchUpStatus?.().locked){
           leaveActions();
@@ -336,12 +379,14 @@
         }
         return;
       }
+      const stocks=rows.map(row=>M.amount(s,row.key));
       const owner=displayOwner(s), rules=actionRules(s,stocks), now=Date.now();
+      for(const row of rows)if(row.quoteOwner===owner)syncAutoMode(row,s);
       if(pendingQuotes?.owner===owner && pendingQuotes.rules===rules)return;
       cancelPendingQuotes();
       const reusable=lastQuoteBatch?.owner===owner && lastQuoteBatch.rules===rules;
       if(reusable && (lastQuoteBatch.failed.size===rows.length || now>=lastQuoteBatch.at && now-lastQuoteBatch.at<1000))return;
-      if(!reusable)waitForQuotes(owner);
+      if(!reusable)waitForQuotes(owner,s,stocks);
       startQuotes(s,owner,rules,reusable?lastQuoteBatch.failed:new Set());
     }
     // Values come from the same read-only helpers used by production effects.

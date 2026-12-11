@@ -4,7 +4,55 @@
  const enabled=state=>state?.meta?.closedBatchModel===2;
  const finite=(v,label)=>{const n=B.parseFinite(v);if(!n||n.lt(0))throw Object.assign(Error('Invalid closed treasure '+label),{code:'closed-treasure-input'});return B.BN(n);};
  function rule(state,key){const r=W.Meta.TreasureRules[key];if(!r)throw Error('Unknown treasure');return r.immortal&&W.Cultivation.Xiuzhen.has(state,'kongJieMie')?{...r,base:B.BN(r.base).sqrt(),...(r.type==='exponential'?{q:B.BN(r.q).sqrt()}:{exponent:r.exponent/2})}:r;}
- function model(state,key,n0,award,anchor=null){const r=anchor||rule(state,key),requirement=n=>r.type==='exponential'?B.BN(r.base).mul(B.ONE.div(r.q).pow(n)):B.BN(r.base).mul(n.div(r.scale).add(1).pow(r.exponent)),first=requirement(n0);if(r.type==='exponential')return C.geometric(first,B.ONE.div(r.q).ln().mul(award));
+ // For exact decade rules the last fee is 10^E, E = base + step*n.
+ // A sum with stride d differs in log10 by less than -log10(1-10^-d).
+ // From the thresholds below that bound is below half a coordinate ULP
+ // (d=1,2,3,>=6 respectively). No ln/exp round-trip on the batch count.
+ function decadeSum(start,end,stride){
+  const A=W.Core.Amount;
+  return A.divide(A.fromParts(0,['1e'+end,'-1e'+start]),10**stride-1);
+ }
+ function imprintCurve(rule,n0,award,first){
+  const curve=C.geometric(first,B.ONE.div(rule.q).ln().mul(award));
+  const anchor=P.decadePrice(rule,n0);
+  if(!anchor||!(award.eq(1)||award.eq(2)))return curve;
+  const start=anchor.exponent,stride=anchor.step*award.toNumber();
+  const minExponent=({1:2**49,2:2**46,3:2**42,6:2**32})[stride];
+  const cost=curve.cost;
+  function price(m){
+   if(m.layer!==0||!Number.isSafeInteger(m.mag)||!m.gt(0))return cost(m);
+   const e=start+stride*(m.mag-1);
+   if(e<(m.eq(1)?2**32:minExponent+stride)||e>=9e15)return cost(m);
+   return B.Decimal.fromComponents(1,1,e);
+  }
+  // A nonempty residual can carry almost the entire fee. Compare the
+  // original purse before its two Decimal components round onto that fee.
+  curve.withFunding=(funds,words)=>{
+   const peak=B.max(funds.funding,funds.acc),e=peak.mag;
+   if(peak.layer!==1||!Number.isSafeInteger(e)||e<start||(e-start)%stride!==0||
+      e<(e===start?2**32:minExponent+stride))return curve;
+   const A=W.Core.Amount;
+   const price=e===start?A.from(peak):decadeSum(start,e+stride,stride);
+   const side=A.compare(A.fromParts(0,words()),price);
+   return {...curve,key:curve.key+'|'+e+'|'+side,
+    compareFunds:(r,c)=>c.eq(peak)?side:curve.compareFunds(r,c)};
+  };
+  curve.key=JSON.stringify(['decade',start,stride]);
+  curve.scale=price(B.ONE);
+  curve.cost=price;
+  // A rounded head equal to the last fee cannot by itself pay all earlier
+  // fees. Their sum starts at 10^(E-d) and lies below its next coordinate.
+  // Preserve the legacy published-count contract; only new awards use this.
+  curve.compareFunds=(record,amount)=>{
+   const e=amount.mag;
+   if(amount.layer!==1||e<minExponent+stride||e<=start||!Number.isSafeInteger(e)||
+      (e-start)%stride!==0||!record.funding.eq(amount))return C.compareFunds(record,amount);
+   const cmp=record.acc.cmp(B.Decimal.fromComponents(1,1,e-stride));
+   return cmp===0&&e>start+stride?-1:cmp;
+  };
+  return curve;
+ }
+ function model(state,key,n0,award,anchor=null){const r=anchor||rule(state,key),requirement=n=>r.type==='exponential'?B.BN(r.base).mul(B.ONE.div(r.q).pow(n)):B.BN(r.base).mul(n.div(r.scale).add(1).pow(r.exponent)),first=requirement(n0);if(r.type==='exponential')return imprintCurve(r,n0,award,first);
   const scale=B.BN(r.scale),x=n0.add(scale).div(award),factor=B.BN(r.base).mul(award.div(scale).pow(r.exponent));
   const xn=x.toNumber(),native=Number.isFinite(xn)&&xn>=64;
   return {key:JSON.stringify(['treasure-power',r,String(n0),String(award)]),scale:first,normalized:native?{scale:first,cost:n=>W.Meta.RankSettlement.powerSumRatio(xn,n,r.exponent)}:null,cost:m=>m.eq(0)?B.ZERO:m.eq(1)?first:factor.mul(W.Meta.ClosedRankCost.powerSum(x,m,r.exponent)),seed:f=>P.affordableEstimateForRule(r,key,n0,f,award),fee:m=>requirement(n0.add(award.mul(m)))};
@@ -212,6 +260,10 @@
   return missing.size===0;
  }
  function cappedBatches(r,n,gain,award){
+  const price=P.decadePrice(r,n);
+  if(price&&price.exponent>=2**32&&gain.layer===1&&(award.eq(1)||award.eq(2))){
+   return B.BN(Math.max(0,Math.floor((Math.floor(gain.mag)-price.exponent)/(price.step*award.mag))+1));
+  }
   const last=r.type==='exponential'?gain.div(r.base).ln().div(B.ONE.div(r.q).ln()):gain.div(r.base).pow(1/r.exponent).sub(1).mul(r.scale);
   return B.max(0,last.sub(n).div(award).floor().add(1));
  }
@@ -219,15 +271,32 @@
   const A=W.Core.Amount,linear=rate=>({income:A.multiply(row.full,rate)});
   if(row.gain.lt(demand))return linear(row.gain);
   // The first interval may hold unpaid debt carried from a previous anchor.
-  const progress=L.add([String(balance),String(r.acc)],tail);
+  let progress=L.add([String(balance),String(r.acc)],tail);
+  const decimal=demand.layer===1&&demand.mag>=2**32?P.decadePrice(r.context,r.n0):null;
+  if(decimal&&n.gt(r.n0)&&balance.gt(0)&&(row.award.eq(1)||row.award.eq(2))){
+   // The Decimal subtraction can lose the entire previously paid prefix.
+   // Compute (10^(start+d*m)-10^start)/(10^d-1) with two sparse terms.
+   const d=decimal.step*row.award.mag,m=n.sub(r.n0).div(row.award).ceil();
+   if(m.layer===0&&decimal.exponent+d*m.mag<9e15){
+    const paid=decadeSum(decimal.exponent,decimal.exponent+d*m.mag,d);
+    progress=L.subtract(fundingWords(r,tail),A.words(paid));
+   }
+  }
   const funded=L.add(progress,A.words(A.multiply(row.full,demand)));
   if(L.compare(funded,[String(demand)])<0)return linear(demand);
   const credits=A.divide(A.fromParts(0,funded),demand),cap=cappedBatches(rule(state,key),n,row.gain,row.award);
   const batches=A.compare(credits,cap)>=0?cap:down(A.words(A.integerPart(credits)));
   const next=n.add(row.award.mul(batches));
   if(batches.gt(0)&&next.eq(n))return linear(demand);
-  const curve=curveFor(row.award),paid=curve.cost(next.sub(r.n0).div(row.award).ceil());
+  const curve=curveFor(row.award);
   const rest=A.multiply(A.subtract(credits,batches),B.min(row.gain,P.requirement(key,next,state)));
+  // Capped units have already paid each fee. Keep the proven count and
+  // exact remainder instead of folding prior fees into a rounded final term.
+  if(batches.gt(0)&&decimal&&curve.compareFunds&&P.decadePrice(r.context,next)){
+   const head=down(A.words(rest));
+   return {anchor:C.create({n0:next,context:r.context,funding:head}),tail:A.words(A.subtract(rest,head))};
+  }
+  const paid=curve.cost(next.sub(r.n0).div(row.award).ceil());
   return {target:A.words(A.add(paid,rest))};
  }
  function storedFundingWords(record,tail){
@@ -449,10 +518,12 @@
       idle=true;return;
      }
     }
-    const curve=curveFor(B.BN(r.context.award));
+    const baseCurve=curveFor(B.BN(r.context.award));
+    const curve=fundingTail.length&&baseCurve.withFunding?
+      yield ()=>baseCurve.withFunding(funds,currentFundingWords):baseCurve;
     // A nextCost is available only when solve kept this published count.
     // Recheck BOTH prices after a credit, including signed or legacy funding.
-    if(!lastSettlement?.nextCost || C.compareFunds(funds,lastSettlement.nextCost)>=0 ||
+    if(!lastSettlement?.nextCost || (curve.compareFunds??C.compareFunds)(funds,lastSettlement.nextCost)>=0 ||
        !C.coversPublished(funds,lastSettlement.spent)){
      lastSettlement=yield ()=>C.solve(funds,curve,{previous:n});n=lastSettlement.count;
     }
@@ -483,8 +554,10 @@
     }
    }
    function* postExact(row,demand,compactAfter=true){
-    const {income,target}=yield ()=>exactCredit(state,key,row,r,n,balance,fundingTail,demand,curveFor);
-    if(income){
+    const {income,target,anchor,tail}=yield ()=>exactCredit(state,key,row,r,n,balance,fundingTail,demand,curveFor);
+    if(anchor){
+     r=anchor;n=r.n0;fundingTail=tail;cachedCurve=null;lastSettlement=null;
+    }else if(income){
      if(A.compare(income,0)>0){
       const next=C.credit(r,A.project(income)).record;
       // Preserve the persisted ordering when extended terms cancel into plain signed words.
@@ -581,7 +654,8 @@
     const spec=context(state,key,row.award);
     if(Object.keys(spec).some(k=>String(spec[k])!==String(r.context[k]))){r=C.create({n0:n,context:spec,funding:balance,acc:r.acc});cachedCurve=null;}
     const demand=P.requirement(key,n,state);let income;
-    if(row.full.tail.length||fundingTail.length){
+    const cappedDecade=demand.layer===1&&demand.mag>=2**32&&row.gain.gte(demand)&&P.decadePrice(r.context,n);
+    if(row.full.tail.length||fundingTail.length||cappedDecade){
      // Preserve input words through cost comparison, persisting only the net
      // unfused residual of the two closed-batch funding coordinates.
      const previousRecord=r,previousTail=fundingTail;

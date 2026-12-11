@@ -8,6 +8,8 @@
   --accent: #426b4d;
   --accent-hover: #34583e;
   --accent-soft: #edf4ef;
+  --upgrade-ready: #d1eed8;
+  --upgrade-text: #204b2c;
   --disabled: #aeb5b0;
   --subtle: #fafbfa;
   --quiet: #f1f3f1;
@@ -39,6 +41,8 @@ html[data-theme="dark"] {
   --accent-hover: #7fab89;
   --primary-text: #111412;
   --accent-soft: #202c23;
+  --upgrade-ready: #365e41;
+  --upgrade-text: #e3ffea;
   --disabled: #505852;
   --subtle: #1d211e;
   --quiet: #272c28;
@@ -118,6 +122,8 @@ button, input, select { font: inherit; }
   border-bottom: 1px solid var(--border);
 }
 
+/* TapPlay draws its own floating menu over the upper right of the WebView. */
+.tap-overlay .app-header { padding-inline-end:calc(100px + env(safe-area-inset-right, 0px)); }
 .brand-title { display: flex; align-items: baseline; gap: 10px; }
 .app-header strong { font-size: 20px; letter-spacing: .04em; }
 .app-header span { color: var(--muted); font-size: 14px; }
@@ -371,6 +377,12 @@ button, input, select { font: inherit; }
 }
 
 .item-row.purchased { background: var(--subtle); }
+.item-row.purchased [id^="martial-buy-"].primary-button:enabled {
+  color:var(--upgrade-text); background:var(--upgrade-ready); border-color:var(--accent);
+}
+.item-row.purchased [id^="martial-buy-"].primary-button:enabled:hover {
+  border-color:var(--accent-hover); box-shadow:inset 0 0 0 1px var(--accent-hover);
+}
 .item-row.purchased .primary-button { background: transparent; color: var(--accent); border-color: var(--border); }
 
 .achievement { min-height: 118px; }
@@ -1244,43 +1256,110 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
 
   .header-status, .header-status .scale-progress { display:contents; }
   .header-status .scale-progress p { order:0; margin:0 auto 0 0; }
-  .header-status #online-compensation-balance { order:1; flex-basis:100%; }
+  .header-status #next-scale-progress { order:1; }
+  .header-status #online-compensation-balance { order:2; flex-basis:100%; }
   .action-heading:has(#big-number-tabs:not([hidden])) .action-banner { 
     position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
   }
-  #ordinary-actions-panel :is(.training-row,#breathing-action,#exploration-action,#running-action,#rock-action,#martial-actions .item-row),
   #martial-ability-acupoints {
-    display:grid; grid-template-columns:minmax(0,1fr) 5.4rem;
-    align-items:start; gap:3px 10px; padding:12px;
+    display:grid; grid-template-columns:minmax(0,1fr) 5.4rem; align-items:start; gap:3px 10px; padding:12px;
   }
-  #ordinary-actions-panel :is(.training-row,#breathing-action,#exploration-action,#running-action,#rock-action,#martial-actions .item-row) > :is(.action-control,.purchase-control),
   #martial-ability-acupoints .purchase-control { display:contents; }
-  #ordinary-actions-panel :is(.training-row,#breathing-action,#exploration-action,#running-action,#rock-action,#martial-actions .item-row) > .item-content,
   #martial-ability-acupoints .item-content { min-width:0; grid-column:1; grid-row:1; }
-  #ordinary-actions-panel :is(.action-control,.purchase-control) > :not(button),
   #martial-ability-acupoints .purchase-control > :not(button) { grid-column:1; min-width:0; text-align:start; }
-  #ordinary-actions-panel :is(.training-row,#breathing-action,#exploration-action,#running-action,#rock-action,#martial-actions .item-row) .primary-button,
-  #martial-ability-acupoints .primary-button,
-  #ordinary-actions-panel #training-tap-surface {
+  #martial-ability-acupoints .primary-button {
     grid-row:1; grid-column:2; align-self:start; min-width:0; width:100%; min-height:44px;
   }
-  #training-tap-surface > #train-button { grid-area:auto; }
-  #ordinary-actions-panel #training-combo-practice { grid-column:1 / -1; }
-  #ordinary-actions-panel :is(#running-cost,#rock-cost), #martial-ability-acupoints .martial-ability-price {
+  #martial-ability-acupoints .purchase-control .martial-ability-price {
     grid-column:2; grid-row:2 / span 2; text-align:end; overflow-wrap:anywhere;
   }
-  #ordinary-actions-panel .at-cap :is(#running-cost,#rock-cost), #martial-ability-acupoints.at-cap .martial-ability-price { display:none; }
-  .training-row .action-control:has([data-fold-source] details:not([open])):has(#training-availability:empty) #next-power-j { display:none; }
+  #martial-ability-acupoints.at-cap .martial-ability-price { display:none; }
   #ordinary-upgrades-panel .item-row:has(.purchase-control > .primary-button:only-of-type) {
     display:grid; grid-template-columns:minmax(0,1fr) minmax(6rem,32%); gap:10px; align-items:start;
   }
   #ordinary-upgrades-panel .purchase-control { min-width:0; overflow-wrap:anywhere; }
   #ordinary-upgrades-panel .purchase-control .primary-button { min-width:0; min-height:44px; padding-inline:6px; }
 
-  #ordinary-actions-panel :is(.training-row,#running-action,#rock-action) .flavor-text { display:none; }
-  #ordinary-actions-panel #training-goal { margin-top:4px; }
-  #ordinary-actions-panel .at-cap .primary-button, #martial-ability-acupoints.at-cap .primary-button {
+  #martial-ability-acupoints.at-cap .primary-button {
     min-height:0; padding:4px 0; white-space:nowrap; background:transparent; border:0; color:var(--muted); font-size:var(--fs-sm);
   }
-  #martial-actions .martial-action-preview { margin:4px 0 0; font-weight:600; }
+}
+
+/* Action cards keep their controls in place as quotes change. The details
+   dialog reads the original, unabridged lines, including any failed preview. */
+#action-info-dialog { max-width:26rem; padding:20px; gap:16px; }
+#action-info-title { margin:0; font-size:var(--fs-lg); }
+#action-info-text { overflow:auto; overflow-wrap:anywhere; white-space:pre-line; line-height:1.8; font-variant-numeric:tabular-nums; }
+#action-info-close { align-self:end; min-height:44px; padding-inline:18px; }
+#ordinary-actions-panel .action-card {
+  --line:1.375rem;
+  --tracks:repeat(3,var(--line));
+  display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) 8rem;
+  grid-template-rows:var(--tracks); gap:2px 16px; align-content:center; align-items:center;
+  border-top:1px solid var(--border);
+}
+#ordinary-actions-panel .action-card:first-child { border-top-color:transparent; }
+#ordinary-actions-panel .action-card > .item-content { grid-column:1; grid-row:1 / -1; min-width:0; }
+#ordinary-actions-panel .action-card h2 { min-height:32px; display:flex; align-items:center; gap:6px; margin:0; }
+#ordinary-actions-panel .action-info {
+  min-width:44px; min-height:32px; border:0; background:none; color:var(--accent-hover);
+  padding:0 6px; font-size:var(--fs-xs); font-weight:500; cursor:pointer;
+  text-decoration:underline; text-underline-offset:3px;
+}
+#ordinary-actions-panel .action-card > :is(.action-control,.purchase-control) { display:contents; }
+#ordinary-actions-panel .action-card :is(.action-control,.purchase-control) > :not(button,:where(#training-tap-surface)) {
+  grid-column:2; min-width:0; margin:0; max-height:100%; text-align:end;
+  overflow:hidden; white-space:nowrap; text-overflow:ellipsis; line-height:var(--line);
+}
+#ordinary-actions-panel .action-card :is(.primary-button,#training-tap-surface) {
+  grid-column:3; grid-row:1 / -1; min-width:0; width:100%; height:44px;
+  padding-inline:4px; align-self:center;
+}
+#ordinary-actions-panel #training-tap-surface { padding:0; }
+#ordinary-actions-panel .action-card #train-button { grid-area:auto; }
+#ordinary-actions-panel .action-card [aria-busy="true"] { font-size:var(--fs-sm); }
+#ordinary-actions-panel #martial-actions .action-card { --tracks:repeat(2,var(--line)); min-height:0; }
+#ordinary-actions-panel .action-card .action-control > .martial-action-preview {
+  display:flex; justify-content:space-between; gap:8px; font-variant-numeric:tabular-nums;
+}
+#martial-actions .martial-action-preview { font-size:var(--fs-sm); color:var(--text); }
+#martial-actions .action-control em { flex:none; font-style:normal; color:var(--muted); }
+#martial-actions .action-control b { overflow:hidden; text-overflow:ellipsis; }
+#martial-actions .free-conversion { color:var(--accent-hover); font-weight:600; }
+#ordinary-actions-panel :is(#running-action,#rock-action) { --tracks:var(--line) calc(2 * var(--line)) var(--line); }
+#ordinary-actions-panel #breathing-action { --tracks:calc(2 * var(--line)) var(--line); }
+#ordinary-actions-panel .training-row { --tracks:calc(2 * var(--line)) var(--line) calc(2 * var(--line)); }
+#ordinary-actions-panel .action-card :is(#running-rate,#rock-rate) { white-space:pre; }
+#ordinary-actions-panel .action-card :is([data-fold-source],#running-rate,#rock-rate,#training-availability) { align-self:start; }
+#ordinary-actions-panel .action-card [data-fold-source] :is(summary,small) {
+  display:block; line-height:var(--line); overflow:hidden; text-overflow:ellipsis;
+}
+#ordinary-actions-panel .action-card [data-fold-source] summary::before { content:"▸ "; }
+#ordinary-actions-panel .action-card [data-fold-source] [open] summary::before { content:"▾ "; }
+#ordinary-actions-panel .action-card #training-availability { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; white-space:normal; }
+#martial-action-rules { margin-inline-start:8px; }
+#martial-actions .primary-button.auto-free {
+  color:var(--text); background:var(--accent-soft); border-color:var(--accent);
+}
+#martial-actions .primary-button.auto-free:focus-visible { outline-offset:2px; }
+#ordinary-actions-panel .at-cap :is(#running-cost,#rock-cost) { visibility:hidden; }
+#ordinary-actions-panel #training-combo-practice { grid-column:1 / -1; min-height:44px; }
+#ordinary-actions-panel :is(#exploration-action,#ghost-back-action) { --tracks:repeat(2,var(--line)); }
+#ordinary-actions-panel #exploration-action { min-height:11rem; }
+#ordinary-actions-panel #exploration-cost { grid-row:1 / -1; }
+@media (max-width:740px) {
+  #ordinary-actions-panel .action-card {
+    display:grid; grid-template-columns:minmax(0,1fr) 5.4rem;
+    grid-template-rows:auto var(--tracks); padding:10px 12px; gap:2px 10px;
+  }
+  #ordinary-actions-panel .action-card > .item-content { grid-row:1; }
+  #ordinary-actions-panel .action-card :is(.primary-button,#training-tap-surface) { grid-column:2; grid-row:1; align-self:start; }
+  #ordinary-actions-panel .action-card :is(.action-control,.purchase-control) > :not(button,:where(#training-tap-surface)) {
+    grid-column:1 / -1; text-align:start;
+  }
+  #ordinary-actions-panel #exploration-action { --tracks:var(--line); min-height:0; }
+  #ordinary-actions-panel #exploration-cost { grid-row:2; }
+  #ordinary-actions-panel #training-goal { margin-top:4px; }
+  #ordinary-actions-panel .action-card .flavor-text { display:none; }
+  #ordinary-actions-panel .at-cap .primary-button { background:transparent; border:0; color:var(--muted); }
 }

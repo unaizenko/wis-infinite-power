@@ -376,14 +376,30 @@
    const signature=stateIds.get(s)+'|'+snapshot;
    return C.task((automatic?'martial-auto-quote|':'martial-preview|')+key+'|'+signature,()=>previewSteps(s,key,automatic));
  });}
+ // H = m + m*S/(n-S), S = sum((x-m)/x). Keep the premium separate
+ // so even a small difference in signed tails can raise the threshold.
+ function harmonicInput(values,halfPremium=false){
+  const m=values.reduce(min);
+  if(!positive(m))return zero();
+  // Only compact, single-word divisors can safely stay rational through
+  // the sum. Two long exact denominators can exceed the ledger digit limit.
+  const ratio=(a,b)=>!b.tail.length&&W.Core.AmountProducts.termCount(A.wordView(b))===1?A.divide(a,b):product([a],[b]);
+  let sum=zero();
+  for(const x of values){
+   if(A.compare(x,m)>0)sum=A.add(sum,ratio(A.subtract(x,m),x));
+  }
+  if(!positive(sum))return m;
+  const premium=A.multiply(m,ratio(sum,A.subtract(values.length,sum)));
+  return A.add(m,halfPremium?A.divide(premium,2):premium);
+ }
  function* previewSteps(s,key,automatic){
   const m=M(),initial=()=>{const result=emptyPreview(key);
    if(!m.active(s)||!m.resourceKeys.includes(key))return {result};
    const free=m.freeConversion(s,key), inputs=free ? {} : result.costQuantities;
    let input=zero();
    if(['qi','body'].includes(key)){const k=key==='qi'?'joules':'power';inputs[k]=core(s,k);input=A.divide(inputs[k],key==='qi'?10000:1000);}
-   else if(key==='heart'){for(const k of ['qi','body']){const value=stock(s,k);inputs[k]= !free && m.harmony(s)?A.subtract(value,min(value,supportStock(s,'heart'))):value;}input=A.divide(min(inputs.qi,inputs.body),5);}
-   else {for(const k of ['qi','body','heart'])inputs[k]=stock(s,k);input=min(A.divide(inputs.qi,10),min(A.divide(inputs.body,10),inputs.heart));}
+   else if(key==='heart'){for(const k of ['qi','body']){const value=stock(s,k);inputs[k]= !free && m.harmony(s)?A.subtract(value,min(value,supportStock(s,'heart'))):value;}input=A.divide(harmonicInput([inputs.qi,inputs.body]),5);}
+   else {for(const k of ['qi','body','heart'])inputs[k]=stock(s,k);input=harmonicInput([A.divide(inputs.qi,10),A.divide(inputs.body,10),inputs.heart],true);}
    const exponent=['qi','body'].includes(key)?m.conversionExponent(s):key==='soul'?m.soulExponent(s):B.ONE,efficiency=m.efficiency(s,key),investment=A.multiply(input,efficiency),current=stock(s,key);
    return {result,input,exponent,efficiency,investment,current,free};
   };
@@ -396,14 +412,32 @@
    result.potentialQuantity=yield ()=>A.add(potential(inverseStock(current,exponent)),investment);
    result.potential=yield ()=>A.project(result.potentialQuantity);
   }
-  result.gainQuantity=(yield ()=>positive(input))?yield ()=>{
-   if(free)return power(investment,exponent);
-   const reference=B.gte(A.project(current),A.project(investment))?current:investment;
+  // Paid inputs buy an increment from current stock. A free input prices a
+  // target from zero, with the same live support, effects and cost segments.
+  const start=free?zero():current;
+  const base=(yield ()=>positive(input))?yield ()=>{
+   const reference=B.gte(A.project(start),A.project(investment))?start:investment;
    const proof=A.project(reference).layer>=3?integralInputs(s,key,investment,1,1):null;
-   return coarseGainCell(current,exponent,proof,1,false,false,reference)??balanced(s,key,current,investment,exponent);
-  }:zero();return yield ()=>{result.gainQuantity=m.applyDragonlessReward(s,key,m.humanGain(m.powerGain(result.gainQuantity,m.gainExponent(s,key)),m.humanGainRule(s,key)));result.gainQuantity=W.Core.Penalties.cultivationGain(s,result.gainQuantity);result.gainQuantity=W.Core.Penalties.settleGoogolGain(key,current,result.gainQuantity,s);const rawGain=result.gainQuantity;
-  result.gainQuantity=m.creditableGain(current,rawGain);result.gain=A.project(result.gainQuantity);result.costs=Object.fromEntries(Object.entries(result.costQuantities).map(([k,v])=>[k,A.project(v)]));result.consumed=result.costs;
-  result.allowed=positive(input)&&positive(result.gainQuantity);result.reason=result.allowed?'':positive(rawGain)?'百万库存取整后，本次到账为零':'投入不足或没有可表示的收益';result.heartRewards={qi:B.ZERO,body:B.ZERO};return result;};
+   return coarseGainCell(start,exponent,proof,1,false,false,reference)??balanced(s,key,start,investment,exponent);
+  }:zero();
+  return yield ()=>{
+   const boosted=m.applyDragonlessReward(s,key,m.humanGain(m.powerGain(base,m.gainExponent(s,key)),m.humanGainRule(s,key)));
+   const adjusted=W.Core.Penalties.cultivationGain(s,boosted);
+   const priced=W.Core.Penalties.settleGoogolGain(key,start,adjusted,s);
+   // Subtract only after all modifiers. Boosting a gap can overshoot the
+   // target or leave another payable gap after every click.
+   const reached=free && A.compare(priced,current)<=0;
+   const rawGain=free?(reached?zero():A.subtract(priced,current)):priced;
+   result.gainQuantity=m.creditableGain(current,rawGain);
+   result.gain=A.project(result.gainQuantity);
+   result.costs=Object.fromEntries(Object.entries(result.costQuantities).map(([k,v])=>[k,A.project(v)]));
+   result.consumed=result.costs;
+   result.allowed=positive(input)&&positive(result.gainQuantity);
+   result.reason=result.allowed?'':reached&&positive(input)?'已达到当前兑换上限':
+    positive(rawGain)?'百万库存取整后，本次到账为零':'投入不足或没有可表示的收益';
+   result.heartRewards={qi:B.ZERO,body:B.ZERO};
+   return result;
+  };
  }
  function naturalGain(profile,seconds,{frozen=false}={}){
   if(!profile||!profile.kinds||!positive(seconds))return zero();const full=profile.quantities||profile;

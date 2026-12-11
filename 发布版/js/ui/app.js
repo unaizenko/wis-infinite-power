@@ -1630,11 +1630,9 @@
       if (panel.parentElement !== sidebar) sidebar.appendChild(panel);
     } else if (panel.parentElement !== body) body.prepend(panel);
     const info = rawById("portrait-settings-info");
-    const version = rawById("game-version"), progress = rawById("next-scale-progress");
+    const version = rawById("game-version");
     const versionHome = portrait ? info : document.querySelector(".version-actions");
-    const progressHome = portrait ? info : document.querySelector(".scale-progress");
     if (version.parentElement !== versionHome) versionHome.prepend(version);
-    if (progress.parentElement !== progressHome) progressHome.appendChild(progress);
   }
 
   function switchPage(pageName, { deferRender = false } = {}) {
@@ -2530,12 +2528,45 @@
     if (value.status === "unavailable") return "暂时无法计算下一档需求。";
     return `下一档基础法力所需：${format(value.amount, 0)} J`;
   }
+  // A pending quote must not replace a player-controlled disclosure or show the old quote.
+  function setSourcePreviewStatus(element, message) {
+    const details = element.hasAttribute?.("data-fold-source") && element.firstElementChild;
+    if (details?.tagName !== "DETAILS") return setTextIfChanged(element, message);
+    setTextIfChanged(details.firstElementChild, message);
+    setTextIfChanged(details.lastElementChild, "原始获取：—");
+  }
+  function setActionFailure(card,reason) {
+    let button=card.querySelector(".action-error");
+    if(!reason){
+      button?.remove();
+      return;
+    }
+    if(!button){
+      button=document.createElement("button");
+      button.type="button";
+      button.className="action-info action-error";
+      button.textContent="查看原因";
+      button.setAttribute("aria-haspopup","dialog");
+      card.querySelector("h2").append(button);
+    }
+    button.dataset.reason=reason;
+  }
+  function clearPreviewFailure(element) {
+    const card=element.closest?.(".action-card");
+    if(card)setActionFailure(card,"");
+    else {
+      const details=element.parentElement?.querySelector?.(".calculation-details");
+      if(details)details.hidden=true;
+    }
+  }
   function showSourcePreviewFailure(element, error) {
     const failure = WIS.UI.ActionView?.previewFailure(error) || {
       code: error.code || "preview-unavailable", message: "暂时无法计算收益。", details: String(error.message || error)
     };
-    setTextIfChanged(element, failure.message);
-    if (element.ownerDocument?.createElement) {
+    setSourcePreviewStatus(element, failure.message);
+    const card=element.closest?.(".action-card");
+    if(card)setActionFailure(card,failure.details);
+    else if (element.ownerDocument?.createElement) {
       let details = element.parentElement?.querySelector(".calculation-details");
       if (!details) {
         details = element.ownerDocument.createElement("details"); details.className = "calculation-details";
@@ -2608,7 +2639,7 @@
         sourcePreviewAttempts.delete(element);
     }
     const first = !heavyPreviewCache.has(element), explicit = request.ids.some(id => explicitPreviewRequests.has(id));
-    if (first) setTextIfChanged(element, '正在计算收益…');
+    if (first) setSourcePreviewStatus(element, '正在计算收益…');
     if (document.hidden || importTransaction || !previewVisible(element) || explorationHoldActive || context.isDeferredActionPending?.()) return;
     const last = sourcePreviewAttempts.get(element), elapsed = performance.now() - last?.at;
     if (last !== undefined && sameSourcePreviewRequest(last.request, request) && elapsed >= 0 && elapsed < previewRefreshDelay(last.urgent)) {
@@ -2655,8 +2686,7 @@
         if (!next.done) { if(!entry.work.waiting?.())window.setTimeout(run, previewContinuationDelay(entry.urgent)); return; }
         const { records, nextPowerJ } = entry.work.result();
         if (!current()) { cancel(); return; }
-        const details = element.parentElement?.querySelector?.(".calculation-details");
-        if (details) details.hidden = true;
+        clearPreviewFailure(element);
         publishRecords(element, records, format, request.options);
         rememberPreview(element, records);
         Object.assign(heavyPreviewCache.get(element), { nextPowerJ, request, generation, ...(entry.refreshAfterCompletion ? { at: -Infinity } : {}) });
@@ -2713,9 +2743,9 @@
   }
   function renderBreathingPreviewResult(snapshot,breathingElement) {
       breathingElement.classList.add("source-gain-preview");
-      if(snapshot?.records){WIS.UI.SourcePreview.writeRecords(breathingElement,snapshot.records,format);const details=breathingElement.parentElement?.querySelector(".calculation-details");if(details)details.hidden=true;}
+      if(snapshot?.records){WIS.UI.SourcePreview.writeRecords(breathingElement,snapshot.records,format);clearPreviewFailure(breathingElement);}
       else if (snapshot?.error) showSourcePreviewFailure(breathingElement, { message: snapshot.error });
-      else setTextIfChanged(breathingElement, "正在计算收益…");
+      else setSourcePreviewStatus(breathingElement, "正在计算收益…");
       const nextManaJ = WIS.Core.Amount?.enabled()?snapshot?.value?.nextManaJ:joulesForNextBaseMana();
       setTextIfChanged(byId("next-mana-j"), snapshot?.error ? "暂时无法计算下一档需求。" : breathingNextBaseManaRequirementText(nextManaJ,state.joules));
       // Only the completed formal action decides gain eligibility.
@@ -3600,7 +3630,7 @@
   const infinityPage = WIS.UI.Infinity.create({ ...context, performSavedAction });
   const bigNumberPage = WIS.UI.BigNumbers.create({ ...context, performSavedAction, bindHoldButton, isControlVisible: previewVisible, onReturnToActions: () => martialPage.renderActions() });
   const xiuzhenPage = WIS.UI.Xiuzhen.create({ ...context, setTextIfChanged, performSavedAction });
-  const martialPage = WIS.UI.Martial.create({ ...context, setTextIfChanged, performSavedAction, bindHoldButton, isControlVisible: previewVisible, writeSourcePreview });
+  const martialPage = WIS.UI.Martial.create({ ...context, setTextIfChanged, setActionFailure, performSavedAction, bindHoldButton, isControlVisible: previewVisible, writeSourcePreview });
   function renderActionsPage() {
     bigNumberPage.render();
     if (!infinityPage.renderActions() && !bigNumberPage.isSelected()) renderPageContent("actions");
@@ -4129,7 +4159,47 @@
 
   // 高级境界能力首次达到对应境界时创建，事件绑定在节点创建后补齐。
 
+    function showActionText(origin,title,message) {
+      rawById("action-info-title").textContent=title;
+      rawById("action-info-text").textContent=message;
+      WIS.UI.Dialog.open(rawById("action-info-dialog"),origin);
+    }
+    function readActionText(event) {
+      const target=event.target;
+      const rules=target.closest("#martial-action-rules");
+      if(rules){
+        event.preventDefault(); // Leave the parent action group open or closed.
+        showActionText(rules,"武道行动规则",[
+          "凝气用 J ÷ 10,000，锻体用战力 ÷ 1,000，作为基础投入。",
+          "炼心取可用气、体的调和平均值，再除以 5。",
+          "神魂先取气 ÷ 10、体 ÷ 10 和心。三项的最小值与调和平均值各占一半。",
+          "调和平均更看重较少的资源。任一必需资源为零时无法兑换。",
+          "库存越高，继续提升所需的投入越多。达到衰减门槛或资源失衡时，获取会进一步放缓。",
+          "免消耗时保留来源资源，仍按原成本和衰减计算可达上限。只补当前余额与上限的差额，花掉后可以再补。",
+          "自动兑换按顺序轮流尝试，每次最多完成一项。达到上限时暂停该项，有差额后再补。",
+          "入账后余额达到 100 万时向下取整。到账为零时不扣费。"
+        ].join("\n\n"));
+        return;
+      }
+      const card=target.closest(".action-card");
+      if(!card)return;
+      const issue=target.closest(".action-error");
+      if(issue){
+        showActionText(issue,"计算异常",issue.dataset.reason);
+        return;
+      }
+      // Read layout only on demand, never on a quote refresh.
+      const field=target.closest(".martial-action-preview b, [data-fold-source] summary, [data-fold-source] small, .action-control > small, .purchase-control > small, .purchase-control > span, [data-fold-source]");
+      if(!field || (field.scrollWidth<=field.clientWidth && field.scrollHeight<=field.clientHeight))return;
+      const title=card.querySelector("h2").firstChild.textContent.trim();
+      if(field.tagName==="SUMMARY"){
+        event.preventDefault();
+        showActionText(field,title,[...field.parentElement.children].map(n=>n.textContent).join("\n"));
+      }else showActionText(field,title,field.textContent.trim());
+    }
     function bindEvents() {
+      rawById("ordinary-actions-panel").addEventListener("click",readActionText);
+      rawById("action-info-close").addEventListener("click",()=>WIS.UI.Dialog.close(rawById("action-info-dialog")));
       rawById("treasure-list").addEventListener("focusin", event => {
         const card = event.target.closest("article");
         if (card) queueTreasureProgress(card);
@@ -4173,7 +4243,7 @@
         if (canChangeRecovery()) return;
         event.preventDefault(); event.stopImmediatePropagation(); return;
       }
-      const readOnlyControl = event.target?.closest?.("#button-confirmation-dialog, #boot-status-panel, #save-export-dialog, #app-download-dialog, #dismiss-paused-catch-up, #show-paused-catch-up, #export-save, #export-unsaved-progress, #export-protected-save, #app-download-export, #open-settings, #close-settings, #offline-open-settings");
+      const readOnlyControl = event.target?.closest?.(".action-info, #action-info-dialog, #button-confirmation-dialog, #boot-status-panel, #save-export-dialog, #app-download-dialog, #dismiss-paused-catch-up, #show-paused-catch-up, #export-save, #export-unsaved-progress, #export-protected-save, #app-download-export, #open-settings, #close-settings, #offline-open-settings");
       if (readOnlyControl) return;
       // Only these presentation settings may drift while settlement owns a
       // candidate. Import owns the entire session, including its preferences.
@@ -4224,7 +4294,7 @@
       needsConfirmation(button) {
         if (button.id === "training-combo-practice") return !trainingCombo.isArmed();
         // Page tabs, filters and detail selectors only change what is displayed.
-        if (button.matches('[role="tab"], [data-page], [data-system-panel], [data-node], [aria-expanded], [id$="-filter"], #ordinary-upgrades-tab, #infinity-upgrades-tab')) return false;
+        if (button.matches('.action-info, [role="tab"], [data-page], [data-system-panel], [data-node], [aria-expanded], [id$="-filter"], #ordinary-upgrades-tab, #infinity-upgrades-tab')) return false;
         const challenge = button.closest("[data-challenge-key]")?.dataset.challengeKey;
         if (challenge) return WIS.Meta.Infinity.isChallengeActive(state, challenge);
         // These operations already explain their consequences and ask for consent.
@@ -4641,6 +4711,7 @@
       renderAutoCloseSetting();
       WIS.UI.Dialog.open(settingsDialog);
     };
+    document.documentElement.classList.toggle("tap-overlay", /-tap(?:-|$)/i.test(window.WIS_BUILD?.id || ""));
     syncResourceMode();
     syncNavigationLayout();
     wideResources?.addEventListener("change", syncNavigationLayout);

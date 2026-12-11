@@ -635,6 +635,13 @@
     return e;
   }
   function preview(s,key) { return conversionQuote(s,key,'preview'); }
+  function harmonicInput(values,halfPremium=false) {
+    const m=values.reduce((a,b)=>B.min(a,b));
+    if (!B.gt(m,0)) return B.ZERO;
+    const sum=values.reduce((s,x)=>B.add(s,B.div(m,x)),B.ZERO);
+    const mean=B.mul(m,B.div(values.length,sum));
+    return halfPremium ? B.div(B.add(m,mean),2) : mean;
+  }
   function conversionQuote(s,key,purpose) {
     if(key==='soul' && soulBlocked(s))return WIS.Cultivation.MartialAmount.emptyPreview(key,'挑战中无法获得神魂');
     if(WIS.Core.Amount?.enabled()||key==='soul'&&lv(s,'immortalPlatform')){
@@ -667,35 +674,34 @@
       inputs[coreKey] = coreAmount(s,coreKey); input = B.div(inputs[coreKey],key === "qi" ? 10000 : 1000);
     } else if (key === "heart") {
       for (const k of ["qi","body"]) inputs[k] = !free && harmony(s) ? B.sub(amount(s,k),B.min(amount(s,k),effectiveStock(s,"heart"))) : amount(s,k);
-      input = B.div(B.min(inputs.qi,inputs.body),5);
+      input = B.div(harmonicInput([inputs.qi,inputs.body]),5);
     } else {
       for (const k of ["qi","body","heart"]) inputs[k] = amount(s,k);
-      input = B.min(B.div(inputs.qi,10),B.min(B.div(inputs.body,10),inputs.heart));
+      input = harmonicInput([B.div(inputs.qi,10),B.div(inputs.body,10),inputs.heart],true);
     }
     result.efficiency = efficiency(s,key);
     const exponent = ["qi","body"].includes(key) ? conversionExponent(s) : key==='soul'?soulExponent(s):B.ONE;
     result.heartExponent = exponent;
     const current = n.resources[key].amount;
     result.investment = B.mul(input,result.efficiency);
-    if (free) {
-      result.gain = B.eq(exponent,1) ? result.investment : B.pow(result.investment,exponent);
-    } else {
-      const unpowered = B.pow(current,B.div(1,exponent)), base = F(unpowered);
-      result.potential = B.add(base,result.investment);
-      // Use the increment form when subtracting two large roots would erase the gain.
-      result.gain = B.eq(input,0) ? B.ZERO : current.layer > 0 && B.gt(current,1) && B.lte(result.investment,base)
-        ? incrementalGain(current,unpowered,result.investment,exponent)
-        : null;
-      if (result.gain === null) result.gain = B.max(0,B.sub(B.pow(inverseF(result.potential),exponent),current));
-      result.gain = balancedGain(s,key,current,result.investment,exponent,result.gain);
-    }
+    const start=free?B.ZERO:current;
+    const unpowered=B.pow(start,B.div(1,exponent)),base=F(unpowered);
+    const potential=B.add(base,result.investment);
+    if(!free)result.potential=potential;
+    // Use the increment form when subtracting two large roots would erase the gain.
+    result.gain=B.eq(input,0)?B.ZERO:start.layer>0 && B.gt(start,1) && B.lte(result.investment,base)
+      ? incrementalGain(start,unpowered,result.investment,exponent)
+      : B.max(0,B.sub(B.pow(inverseF(potential),exponent),start));
+    result.gain=balancedGain(s,key,start,result.investment,exponent,result.gain);
     result.gain=applyDragonlessReward(s,key,humanGain(powerGain(result.gain,gainExponent(s,key)),humanGainRule(s,key)));
     result.gain=WIS.Core.Penalties.cultivationGain(s,result.gain);
-    result.gain=WIS.Core.Penalties.settleGoogolGain(key,current,result.gain,s);
+    result.gain=WIS.Core.Penalties.settleGoogolGain(key,start,result.gain,s);
+    const reached=free && B.lte(result.gain,current);
+    if(free)result.gain=reached?B.ZERO:B.sub(result.gain,current);
     result.gain=creditableGain(current,result.gain);
     if (!B.gt(B.add(current,result.gain),current)) result.gain = B.ZERO;
     result.allowed = B.gt(input,0) && B.gt(result.gain,0);
-    result.reason = result.allowed ? "" : "投入不足或没有可表示的收益";
+    result.reason = result.allowed ? "" : reached && B.gt(input,0) ? "已达到当前兑换上限" : "投入不足或没有可表示的收益";
     result.heartRewards={qi:B.ZERO,body:B.ZERO};
     if (result.allowed && B.gt(costs.heart || 0,0) && (lv(s,"tianMo") || lv(s,"ciHang"))) {
       const candidate=normalize(n);

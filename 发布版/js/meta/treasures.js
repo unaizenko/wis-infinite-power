@@ -132,6 +132,16 @@
   function cumulativeQuantity(key,n,batches,award=1,state=null){return cumulativeQuantityForRule(ruleFor(state,key),key,n,batches,award);}
   function cumulative(key,n,batches,award=1,state=null){return cumulativeForRule(ruleFor(state,key),key,n,batches,award);}
   function affordableEstimate(key,n,progress,award,state=null){return affordableEstimateForRule(ruleFor(state,key),key,n,progress,award);}
+  // Exact integer log10 of a fee when the rule is a power of ten. Never
+  // convert a layered count, decimal discount or noninteger count to Number.
+  function decadePrice(rule,count){
+    const step=rule.q===.001||rule.q==='0.001'?3:rule.q===.1||rule.q==='0.1'?1:0;
+    if(!step||rule.type!=='exponential'||count.layer!==0||!Number.isSafeInteger(count.mag))return null;
+    const base=String(rule.base);
+    if(!/^10+$/.test(base))return null;
+    const exponent=base.length-1+step*count.mag;
+    return exponent<9e15?{exponent,step}:null;
+  }
   function requirementForRule(r,key, count) {
     const A=WIS.Core.Amount;
     if(A?.isAmount(count)){
@@ -142,6 +152,8 @@
     }
     const n=nonnegative(count);
     if (!r) throw new Error(`未知宝物进度：${key}`);
+    const price=decadePrice(r,n);
+    if(price&&price.exponent>=2**32)return B.Decimal.fromComponents(1,1,price.exponent);
     return r.type === "exponential" ? BN(r.base).mul(ONE.div(r.q).pow(n))
       : BN(r.base).mul(n.div(r.scale).add(1).pow(r.exponent));
   }
@@ -871,7 +883,7 @@
       }};
   }
   const Recovery=Object.freeze({needed:needsRecovery,create:createRecovery});
-  WIS.Meta.TreasureProgress = Object.freeze({ cumulativeQuantity,affordableEstimateForRule,rules, ruleFor, reconcileRequirements, explorationKeys, requirement, effectiveRequirement, requirementDivisor, cumulative, affordable, affordableEstimate, unitGain, cappedUnitGain,
+  WIS.Meta.TreasureProgress = Object.freeze({ decadePrice,cumulativeQuantity,affordableEstimateForRule,rules, ruleFor, reconcileRequirements, explorationKeys, requirement, effectiveRequirement, requirementDivisor, cumulative, affordable, affordableEstimate, unitGain, cappedUnitGain,
     Recovery, Pending, receipt, ledgerSummary, ensure, advance, advanceFixed, hasUnsettled, settle, qualification, rememberQualifications, importLegacyTransient, view, boundarySnapshot,
     diagnostics:state=>({evaluations:{...evaluatedEvents},committed:state.meta.treasureDiagnostics||null}) });
 }(window.WIS));

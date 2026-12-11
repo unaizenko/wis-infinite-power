@@ -279,6 +279,16 @@
   const t=logT.hi < -BigInt(c.places+2)*c.scale?{lo:0n,hi:1n}:yield ()=>c.pow10(logT);
   return {value:yield* fromLog(c.add(logT,{lo:0n,hi:t.hi}),c)};
  }
+ // For p>1 and s,d>0 the increment lies strictly between d^p and
+ // (s+d)^p. Compare the full ledgers with the decade when a remote
+ // signed tail leaves an interval straddling a rounding midpoint.
+ function* refineIncrement(bound,start,delta,q,c,deltaLog,endLog){
+  const lower=yield* powerBaseLog(delta,c,deltaLog);
+  const endpoint=yield ()=>A.add(start,delta);
+  const upper=yield* powerBaseLog(endpoint,c,endLog);
+  const lo=c.times(lower,q.n,q.d).lo,hi=c.times(upper,q.n,q.d).hi;
+  return yield* fromLog({lo:lo>bound.lo?lo:bound.lo,hi:hi<bound.hi?hi:bound.hi,openLo:true,openHi:true},c);
+ }
  // Evaluate huge (1+x)^p-1 in log coordinates BEFORE adding 1 to x.
  // Otherwise the exact ledger may carry that 1 into a thousands-digit
  // coefficient on every inverse probe. These are directed enclosures of the
@@ -292,7 +302,13 @@
   // For x>0 and p>1, x^p < (1+x)^p-1 < (1+x)^p.
   // The lower endpoint of base already bounds log10(x). Preserve the
   // strict upper-side rounding when p*log10(x) is an exact midpoint.
-  if(input.q.n>input.q.d)return yield* fromLog({...powered,openLo:true,openHi:true},c);
+  if(input.q.n>input.q.d){
+   try{return yield* fromLog({...powered,openLo:true,openHi:true},c);}
+   catch(error){
+    if(error.code!=='rank-cost-unresolved'||!error.rounded)throw error;
+    return yield* refineIncrement(powered,A.from(1),input.value,input.q,c);
+   }
+  }
   // Here 0 < 10^-powered < 10^-(places+2), and
   // -2*10^-powered < log10(1-10^-powered) < 0.
   // Keep the enclosing two fixed-point units until final Decimal rounding.
@@ -405,16 +421,7 @@
         catch(error){
           if(input.q.n<=input.q.d||error.code!=='rank-cost-unresolved'||!error.rounded)throw error;
         }
-        // A remote signed tail can straddle an exact decade in the log enclosure.
-        // Compare the full amounts with that decade before scaling either bound.
-        // For p>1 and positive start, both power bounds are strict even at equality.
-        const lower=yield* powerBaseLog(input.delta,c,deltaLog);
-        const endpoint=yield ()=>A.add(input.value,input.delta);
-        const upper=yield* powerBaseLog(endpoint,c,endLog);
-        const lo=c.times(lower,input.q.n,input.q.d).lo,hi=c.times(upper,input.q.n,input.q.d).hi;
-        if(lo>=bound.lo){bound.lo=lo;bound.openLo=true;}
-        if(hi<bound.hi)bound.hi=hi;
-        return yield* fromLog(bound,c,sign);
+        return yield* refineIncrement(bound,input.value,input.delta,input.q,c,deltaLog,endLog);
       }
       const v=yield ()=>c.pow10(difference),incrementLog=yield ()=>c.log10(c.sub(v,c.fraction(1n)));return yield* fromLog(c.add(c.mul(p,sign>0?startLog:endLog),incrementLog),c,sign);
     }
