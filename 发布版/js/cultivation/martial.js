@@ -271,7 +271,7 @@
     const progress=options.changShengProgress;
     if(progress?.price)return progress.price();
     let gain=progress?.ordinaryGain??ordinaryChangShengGain(profile,seconds,options);
-    if(!profile?.kinds||!B.gt(seconds,0))return gain;
+    if(gain==null||!profile?.kinds||!B.gt(seconds,0))return gain;
     if(progress)progress.ordinaryGain=gain;
     if(profile.emperor)gain=A?.isAmount(gain)?A.multiply(emperorGain(A.divide(gain,seconds)),seconds):B.mul(emperorGain(B.div(gain,seconds)),seconds);
     const owner=options.state??incomeOwners.get(profile)??WIS.Core.Runtime.getState();
@@ -283,8 +283,8 @@
     }
     return WIS.Core.Penalties.settleGoogolGain(resource,current,gain,owner,options);
   }
-  function ordinaryChangShengGain(profile,seconds,{frozen=false}={}) {
-    if(WIS.Core.Amount?.enabled())return WIS.Cultivation.MartialAmount.naturalGain(profile,seconds,{frozen});
+  function ordinaryChangShengGain(profile,seconds,{frozen=false,conservative=false}={}) {
+    if(WIS.Core.Amount?.enabled())return WIS.Cultivation.MartialAmount.naturalGain(profile,seconds,{frozen,conservative});
     const dt = nonnegative(seconds);
     if (!profile || !profile.kinds || !B.gt(dt,0)) return B.ZERO;
     if (frozen) return B.mul(profile.rate??naturalRate(profile.base,profile.current,profile.thresholds),dt);
@@ -303,13 +303,13 @@
     }
     return B.add(gained,solveSegment(naturalSegment(stock,power,coefficient),stock,budget));
   }
-  function awardChangSheng(s,gain,frozenStart=null) {
+  function awardChangSheng(s,gain,frozenStart=null,income=null) {
     WIS.Core.Runtime?.assertMutable?.();
     if(WIS.Core.Amount?.enabled()){gain=WIS.Core.Amount.from(gain);if(WIS.Core.Amount.compare(gain,0)<=0)return false;}
     else {gain = nonnegative(gain);if (!B.gt(gain,0)) return false;}
     const n = normalize(get(s)),credited=grant(n,"qi",gain);
     if(WIS.Core.Amount?.enabled()?WIS.Core.Amount.compare(credited,0)===0:B.eq(credited,0))return false;
-    commit(s,n,null,null,frozenStart,WIS.Core.Amount?.enabled()); return true;
+    commit(s,n,null,null,frozenStart,WIS.Core.Amount?.enabled(),income); return true;
   }
   function attenuationFactor(s) { return lv(s,'warGod') ? .5 : 1; }
   // Receipts belong to a private action candidate, never to historical totals.
@@ -350,7 +350,7 @@
     return typeof value === 'number' ? base + (value - base) * factor : B.add(base,B.mul(B.sub(value,base),factor));
   }
   const windCloudRatio = s => B.mul(.1,imprintMultiplier(s,'moheImprint',.5));
-  function prepareGainRewards(s,n,credit=null,frozenStart=null) {
+  function prepareGainRewards(s,n,credit=null,frozenStart=null,income=null) {
     const A=WIS.Core.Amount,plus=(a,b)=>A?.enabled()?A.add(a,b):B.add(a,b),rows={...gainReceipts.get(n)};
     if(credit&&['qi','body','heart','heartSpent'].includes(credit.key))rows[credit.key]=plus(rows[credit.key]||0,credit.value);
     // Quote both directions from the original credits before granting either bonus.
@@ -359,16 +359,18 @@
     if ((rows.body && lv(basis,'wind')) || (rows.qi && lv(basis,'cloud'))) {
       const ratio = windCloudRatio(basis);
       const stocks = frozenStart ?? {...s,cultivation:{...s.cultivation,systems:{...s.cultivation.systems,martial:n}}};
-      const extra = (target,source) => {
+      const extra = (target,source,conservative=false) => {
         const base = A?.enabled() ? A.multiply(source,ratio) : B.mul(source,ratio);
         const current = complete(stocks,target);
         const options = {frozen:!!frozenStart};
-        const gain = A?.enabled() ? WIS.Cultivation.MartialAmount.naturalAward(stocks,target,base,options.frozen)
+        const gain = A?.enabled() ? WIS.Cultivation.MartialAmount.naturalAward(stocks,target,base,options.frozen,conservative)
           : ordinaryChangShengGain({kinds:1,base,current,thresholds:conversionThresholds(stocks,target)},1,options);
+        if(gain==null)return null;
         return WIS.Core.Penalties.settleGoogolGain(target,current,humanGain(gain,humanGainRule(stocks,target)),basis,options);
       };
-      let qi = rows.body && lv(basis,'wind') ? extra('qi',rows.body) : null;
-      let body = rows.qi && lv(basis,'cloud') ? extra('body',rows.qi) : null;
+      const linked=(key,source)=>income?income('link'+key,()=>extra(key,source),undefined,undefined,()=>extra(key,source,true)):extra(key,source);
+      let qi = rows.body && lv(basis,'wind') ? linked('qi',rows.body) : null;
+      let body = rows.qi && lv(basis,'cloud') ? linked('body',rows.qi) : null;
       if (qi) { qi=grant(n,'qi',qi); rows.qi=plus(rows.qi||0,qi); }
       if (body) { body=grant(n,'body',body); rows.body=plus(rows.body||0,body); }
       rewards.moheImprint=plus(qi||0,body||0);
@@ -406,19 +408,19 @@
   function limitPositiveRate(s,value){if(!active(s)||challenge(s)!=='martialSeverDao')return value;const A=WIS.Core.Amount;if(A?.isAmount(value))return A.from(WIS.Core.AmountFormulas.powerOnePlusMinusOne(value,.5));const v=B.BN(value),root=B.sqrt(B.add(1,v));return B.gt(v,1)&&B.eq(root,v)?B.sub(root,1):B.div(v,B.add(1,root));}
   const capturePassive=(s,options)=>rememberIncome(WIS.Cultivation.MartialAmount.capturePassive(s,options),s);
   const passiveGains=(profile,seconds,options)=>WIS.Cultivation.MartialAmount.passiveGains(profile,seconds,{state:incomeOwners.get(profile)??WIS.Core.Runtime.getState(),...options});
-  function awardPassive(s,gains,frozenStart=null) {
+  function awardPassive(s,gains,frozenStart=null,income=null) {
     WIS.Core.Runtime.assertMutable();if(!gains)return false;const n=normalize(get(s));let changed=false;
     for(const key of resourceKeys){if(key==='soul' && soulBlocked(s))continue;const value=gains[key];if(value!=null&&(WIS.Core.Amount?.enabled()?WIS.Core.Amount.compare(value,0)>0:B.gt(value,0))){const credited=grant(n,key,value);if(WIS.Core.Amount?.enabled()?WIS.Core.Amount.compare(credited,0)>0:B.gt(credited,0))changed=true;}}
-    if(changed)commit(s,n,null,null,frozenStart,WIS.Core.Amount?.enabled());return changed;
+    if(changed)commit(s,n,null,null,frozenStart,WIS.Core.Amount?.enabled(),income);return changed;
   }
-  function commit(s,n,core=null,conversionKey=null,frozenStart=null,validatedIncome=false) {
+  function commit(s,n,core=null,conversionKey=null,frozenStart=null,validatedIncome=false,income=null) {
     const milestone = conversionKey === 'heart' ? 'martialHeart' : conversionKey === 'soul' ? 'martialSoul' : null;
     let rewardState = s;
     if (milestone && !achievement(s,milestone)) {
       rewardState = Object.assign(Object.create(s),s);
       rewardState.meta = {...s.meta,achievements:{...s.meta.achievements,[milestone]:true}};
     }
-    const meta = prepareGainRewards(rewardState,n,null,frozenStart) || rewardState.meta;
+    const meta = prepareGainRewards(rewardState,n,null,frozenStart,income) || rewardState.meta;
     // An income candidate starts normalized. Each grant, including wind and
     // cloud, writes canonical bounded fields before this private branch installs.
     const validated = validatedIncome ? n : normalize(n);

@@ -23,8 +23,8 @@
   function readExact(state,key){const A=WIS.Core.Amount,id=quantityIds[key]||owners.get(key)?.resourceIds?.[key];if(id)return WIS.Core.Resources.readExact(id,state);const group=owners.get(key);if(typeof group?.readExact==='function')return A.from(group.readExact(state,key));throw Object.assign(Error('Simulation quantity has no owner: '+key),{code:'amount-adapter-required'});}
   function read(state,key) {const group=owners.get(key);if(!group)throw Error('未注册资源 '+key);return B.BN(group.read?group.read(state,key):state[key]??state.core.resources[key]??0);}
   function write(state,key,value) {const group=owners.get(key);if(!group)throw Error('未注册资源 '+key);if(group.write)group.write(state,key,value);else if(group.legacyCommit)state[key]=value;else state.core.resources[key]=value;}
-  function evaluate(snapshot,{factor=WIS.Simulation.Compensation.factor(),groupIds=null,fastProfile=null,scaleSample=null}={},compiledGroups=groups) {
-    const cache=E.scopeMemo(snapshot)||B.microStepMemo.create(),memoKey=key=>'group:'+factor+':'+key,context=Object.freeze({factor,fastProfile,scaleSample,memo(key,fn){key=memoKey(key);if(!cache.has(key))cache.set(key,WIS.Simulation.Profiler.measure('commonMemo',fn));else WIS.Simulation.Profiler.record('commonMemoHit');return cache.get(key);}});
+  function evaluate(snapshot,{factor=WIS.Simulation.Compensation.factor(),groupIds=null,fastProfile=null,scaleSample=null,income=null}={},compiledGroups=groups) {
+    const cache=E.scopeMemo(snapshot)||B.microStepMemo.create(),memoKey=key=>'group:'+factor+':'+key,context=Object.freeze({factor,fastProfile,scaleSample,income,memo(key,fn){key=memoKey(key);if(!cache.has(key))cache.set(key,WIS.Simulation.Profiler.measure('commonMemo',fn));else WIS.Simulation.Profiler.record('commonMemoHit');return cache.get(key);}});
     const rates={},quantities=WIS.Core.Amount?.enabled()?{}:null;
     const evaluateRates=()=>{
       const continuation=quantities&&!fastProfile?E.continuationMemo?.(snapshot):null,outputKey='quantity-group-outputs|'+factor;
@@ -74,7 +74,7 @@
     const S=WIS.Power.ScaleLogic,active=s.powerSystem.active==='scale';
     if(!active)return {joules:B.ZERO,power:B.ZERO};
     const sample=c.scaleSample;
-    if(!sample||c.fastProfile)return S.evaluateScaleRates(c.factor,c.fastProfile?.groups.scale);
+    if(!sample||c.fastProfile)return S.evaluateScaleRates(c.factor,c.fastProfile?.groups.scale,c.income);
     // Purchases outside the fixed automation groups (martial talents), first unlocks,
     // compensation and a change of softcap must refresh the sample within the batch.
     const owned=WIS.Meta.Treasures.keys.filter(key=>B.gt(s.meta.treasures[key]||0,0));
@@ -84,7 +84,7 @@
       WIS.Meta.HighMultiverse.get(s).order,softcapSignature(s,['joules','power'])]);
     const A=WIS.Core.Amount;
     if(sample.rules===rules)return {joules:A.from(sample.output.joules),power:A.from(sample.output.power)};
-    const output=S.evaluateScaleRates(c.factor);
+    const output=S.evaluateScaleRates(c.factor,null,c.income);
     const detached={joules:A.serialize(output.joules),power:A.serialize(output.power)};
     sample.output=detached;
     sample.rules=rules;
@@ -92,12 +92,12 @@
   }});
   register({id:'immortal',outputs:['mana','immortalPower'],dynamicResources:['joules','power','mana','immortalPower','yuanForce','multiverseCoefficient'],outputDependencies:{mana:['joules','power','mana','immortalPower','multiverseCoefficient'],immortalPower:['joules','mana','immortalPower','yuanForce','multiverseCoefficient']},mapSignature:s=>softcapSignature(s,['mana','immortalPower']),legacyCommit:true,rate(s,c){
     if(s.cultivation.active&&!['immortal','martial'].includes(s.cultivation.active))throw Error('未支持的修行 ResourceGroup');
-    const values=c.memo('immortal-sources',()=>WIS.Core.Registries.isCultivationActive(s,"immortal")?WIS.Cultivation.ImmortalLogic.fixedAutomaticSources(c.factor):{mana:B.ZERO,passiveMana:B.ZERO,explorationMana:B.ZERO,immortalPower:B.ZERO,explorationAmount:B.ZERO,circulation:false});
+    const values=c.memo('immortal-sources',()=>WIS.Core.Registries.isCultivationActive(s,"immortal")?WIS.Cultivation.ImmortalLogic.fixedAutomaticSources(c.factor,c.income):{mana:B.ZERO,passiveMana:B.ZERO,explorationMana:B.ZERO,immortalPower:B.ZERO,explorationAmount:B.ZERO,circulation:false});
     return WIS.Core.Amount?.enabled()?{mana:values.quantities?.mana??WIS.Core.Amount.from(values.mana),immortalPower:values.quantities?.immortalPower??WIS.Core.Amount.from(values.immortalPower)}:{mana:values.mana,immortalPower:values.immortalPower};
   }});
   register({id:'xiuzhen',kernelWritePaths:WIS.Cultivation.Xiuzhen.resourceKeys.map(k=>WIS.Meta.UniverseCoefficients.shared(k)?'meta.universeCoefficients.'+k:'cultivation.systems.immortal.xiuzhen.resources.'+k),outputs:WIS.Cultivation.Xiuzhen.resourceKeys,mapSignature:s=>[WIS.Meta.HighMultiverse.get(s).order,WIS.Meta.HighMultiverse.highest(s)],dynamicResources:['immortalPower','xianForce','yuanForce','nieForce','universeCoefficient','multiverseCoefficient','highMultiverseCoefficient','infiniteBoxCoefficient','martialQi','martialBody','martialHeart','martialSoul'],outputDependencies:{xianForce:['immortalPower','xianForce','yuanForce','multiverseCoefficient'],yuanForce:['xianForce','yuanForce','multiverseCoefficient'],nieForce:['yuanForce','universeCoefficient','multiverseCoefficient','highMultiverseCoefficient','infiniteBoxCoefficient'],universeCoefficient:['nieForce','universeCoefficient','infiniteBoxCoefficient','martialQi','martialBody','martialHeart','martialSoul'],multiverseCoefficient:['universeCoefficient','multiverseCoefficient','infiniteBoxCoefficient'],infiniteBoxCoefficient:['nieForce','universeCoefficient']},legacyCommit:true,
     read:(s,k)=>WIS.Cultivation.Xiuzhen.amount(s,k),write:(s,k,v)=>{WIS.Cultivation.Xiuzhen.resourceEntry(s,k).amount=v;},
-    rate(s,c){const v=WIS.Meta.UniverseCoefficients.rates(s);return Object.fromEntries(WIS.Cultivation.Xiuzhen.resourceKeys.map(k=>[k,WIS.Core.Amount?.enabled()?WIS.Core.Amount.scale(v[k],c.factor):B.mul(v[k],c.factor)]));}
+    rate(s,c){const v=WIS.Meta.UniverseCoefficients.rates(s,c.income);return Object.fromEntries(WIS.Cultivation.Xiuzhen.resourceKeys.map(k=>[k,WIS.Core.Amount?.enabled()?WIS.Core.Amount.scale(v[k],c.factor):B.mul(v[k],c.factor)]));}
   });
   // Stocks participate in dependency analysis; their gains and conversions
   // are committed exactly once by the discrete martial end-unit event.
@@ -112,6 +112,9 @@
   register({id:'highMultiverse',outputs:[H.key],dynamicResources:[...resourceKeys,H.key],
     kernelWritePaths:['meta.highMultiverse'],mapSignature:s=>[s.cultivation.active,H.get(s).order,H.active(s)],
     read:H.amount,write:(s,_key,value)=>{s.meta={...s.meta,highMultiverse:{...H.get(s),amount:B.BN(value)}};},
-    rate:(s,c)=>({[H.key]:WIS.Core.Amount?.enabled()?WIS.Core.Amount.scale(H.rate(s),c.factor):B.mul(H.rate(s),c.factor)}),commit:(s,gains,quantities)=>WIS.Core.Amount?.enabled()&&quantities?WIS.Core.Resources.creditExact(quantityIds[H.key],quantities[H.key]||0,s):H.credit(s,gains[H.key]??B.ZERO)});
+    rate(s,c){
+      const calculate=()=>WIS.Core.Amount?.enabled()?WIS.Core.Amount.scale(H.rate(s),c.factor):B.mul(H.rate(s),c.factor);
+      return {[H.key]:c.income?c.income(H.key,calculate):calculate()};
+    },commit:(s,gains,quantities)=>WIS.Core.Amount?.enabled()&&quantities?WIS.Core.Resources.creditExact(quantityIds[H.key],quantities[H.key]||0,s):H.credit(s,gains[H.key]??B.ZERO)});
   WIS.Simulation.ResourceGroups=Object.freeze({register,compile,evaluate,read,readExact,resourceIdFor,write,commitAdditional,get groups(){return Object.freeze([...groups]);},get keys(){return resourceKeys;}});
 }(window.WIS));

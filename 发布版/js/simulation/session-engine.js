@@ -5,12 +5,12 @@
   'amount-unresolved','amount-formula-unresolved','amount-boundary-unresolved','amount-budget-unresolved',
   'amount-integer-unresolved','amount-compaction-unresolved','rank-unresolved','rank-cost-unresolved',
   'economic-policy-unresolved','signed-interval','precision-stalled','finite-time-singularity',
-  'online-no-progress','online-candidate-timeout'
+  'rank-unsafe-suspension','incomplete-settlement','online-no-progress','online-candidate-timeout'
  ]);
  function create(initial,host){
   const P=W.Simulation.WorkerProtocol,S=W.Core.State,R=W.Core.Runtime,A=W.Simulation.SessionActions,copy=x=>P.decode(P.encode(x));
   let loop,reservation=null,activeAction=null,frozen=initial.frozen===true,saveText=initial.saveText||null;
-  let importHold=null,onlineSettled=false;
+  let importHold=null,onlineSettled=false,incomeAlert=null;
   let pendingTrainingCombo=initial.pendingTrainingCombo===true,trainingPredecessor=null;
   let devSpeed=W.Core.Build.enableSpeedControls && [5,20,100].includes(initial.devSpeed) ? initial.devSpeed : 1;
   // Clock-only clones and ordinary action drafts stay in the same run.
@@ -60,7 +60,10 @@
    onFirstOnlineSettlement(){onlineSettled=true;host.changed();},
    effectiveDevSpeed:()=>devSpeed,isInitialLoadComplete:()=>true,isStateReady:()=>true,
    requestRender(){host.changed();},flushRender(){},scheduleRender(){},saveState(){host.changed();},
-   prepareOnlineWork:prepare,advanceGameStep(...args){const result=h.step.advanceGameStep(...args);reservation=null;publish();return result;},
+   prepareOnlineWork:prepare,advanceGameStep(...args){const result=h.step.advanceGameStep(...args);
+    // Surface only issues from an installed candidate, never from preview/cancel.
+    if(result?.incomeIssues)incomeAlert={at:h.getState().totalElapsedSeconds,issues:result.incomeIssues};
+    reservation=null;publish();return result;},
    onlineStateKey:h.step.onlineStateKey,onlineFailureKey:W.Simulation.Loop.onlineFailureKey,
    commitDiscard(parts,reason){const before=h.getState(),state=S.cloneForSimulation(before),result=W.Simulation.DiscardEffects.apply(state,parts,reason);if(result.events.length===0)rateOwners.set(state,rateOwner(before));R.setState(state);host.changed();return true;},
    onOnlineSettlementError(error,source){
@@ -302,7 +305,7 @@
     snapshot.domain.core.runtime.timeLedger.pendingContinuousTime=copy(timing.onlineIntervals);
     return {presentationVersion:rateOwner(h.getState()).id+':'+previewActionRevision,snapshot,tick:committed.tick,rates:copy(committed.rates),publishedRates:copy(loop.getCommittedRates()),loop:timing,reservation:copy(reservation),
      recovery:h.offline.getPersistenceSnapshot(),status:h.offline.getCatchUpStatus(),settlement:loop.settlementStatus(),
-     now:host.now(),onlineSettled,devSpeed,saveText,frozen,importHeld:!!importHold,pendingAction:activeAction,...(pendingTrainingCombo?{pendingTrainingCombo:true,trainingComboPrefix:loop.trainingPrefix()}:{})};
+     now:host.now(),onlineSettled,...(incomeAlert?{incomeAlert}:{}),devSpeed,saveText,frozen,importHeld:!!importHold,pendingAction:activeAction,...(pendingTrainingCombo?{pendingTrainingCombo:true,trainingComboPrefix:loop.trainingPrefix()}:{})};
    },
    getState:h.getState,loop
   });

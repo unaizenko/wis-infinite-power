@@ -216,6 +216,54 @@
    throw error;
   }
  }
+ // Estimate work from the existing ASCII words. No expansion or serialization on a tick.
+ function archiveDue(tail,previous){
+  const n=tail?.length||0;
+  if(n<8)return false;
+  const stride=n>=2048?16:n>=1024?32:n>=256?64:16;
+  if(previous!=null&&Math.floor(n/stride)<=Math.floor(previous/stride)&&!(n>=4032&&n>previous))return false;
+  if(n>=256)return true;
+  let length=0;
+  for(const word of tail){length+=word.length;if(length>=65536||n>=64&&length>=16384)return true;}
+  return false;
+ }
+ // This is optional maintenance of a validated purse, never an award or a reprice.
+ // Preserve the historical price curve and the exact side of its next boundary.
+ function* archiveSteps(state,key,stored){
+  const r=C.read(stored),n=B.BN(state.meta.treasures[key]),award=B.BN(r.context.award);
+  const tail=yield ()=>readFundingTail(stored);
+  const funds=yield ()=>effective(r,tail);
+  const curve=yield ()=>model(state,key,r.n0,award,r.context);
+  const priced=words=>curve.withFunding?curve.withFunding(funds,()=>fundingWords(r,words)):curve;
+  const before=yield ()=>C.solve(funds,priced(tail),{previous:n});
+  if(!before.count.eq(n))return null;
+  const packed=yield* compactFundingTail(r,tail,funds,before.spent,null,null,1);
+  if(packed===tail||packed.length>=stored.fundingTail.length)return null;
+  const after=yield ()=>C.solve(funds,priced(packed),{previous:n});
+  if(!after.count.eq(n)||!before.spent.eq(after.spent))return null;
+  const bytes=words=>words.reduce((sum,w)=>sum+w.length+3,0);
+  if(bytes(packed)>=bytes(stored.fundingTail))return null;
+  return {...stored,fundingTail:storedFundingWords(stored,packed)};
+ }
+ function* organizeArchives(state){
+  if(!enabled(state)||!W.Core.Amount?.enabled())return;
+  const m=state.meta,math=W.Core.CertifiedRankMath;
+  for(const key of T.keys){
+   const stored=m.treasureBatch?.[key];
+   if(!stored||stored.sourcePrefix||m.treasureProgressPending?.[key]?.length||
+     m.treasureProgressStatus?.[key]?.code==='closed-funding-capacity'||!archiveDue(stored.fundingTail))continue;
+   const packed=yield ()=>{
+    try{return math.task('load-funding-archive|'+key,()=>archiveSteps(state,key,stored));}
+    catch(error){
+     if(math.isSuspension(error)||error?.code==='rank-work-stale'||error?.code==='rank-work-cancelled'||error?.code==='rank-unsafe-suspension')throw error;
+     // The original record has already passed load validation. A refused proof
+     // cannot make it unreadable or install a partial replacement.
+     return null;
+    }
+   };
+   if(packed&&m.treasureBatch[key]===stored)m.treasureBatch[key]=packed;
+  }
+ }
  function fundingWords(record,tail,add=L.add){return add([String(record.funding),String(record.acc)],tail);}
  // The synchronous posting only reads these sums. The extended ledger normally
  // returns a writable copy of this very view for callers which edit its words.
@@ -539,9 +587,10 @@
     // Inherited ordinary funding can contain thousands of leaves inside a
     // few dozen pages. Run the same affordability and unspent-error checks
     // once per posting before carrying that archive through the next tick.
+    const periodic=!checkedArchive&&!previousPrefix&&!recovering&&archiveDue(fundingTail,stored.fundingTail?.length||0);
     const inheritedArchive=!checkedArchive&&baseRule.immortal&&fundingTail.length>=64&&
       stored.fundingTail?.some(word=>word.startsWith('@sum:')||word.startsWith('-@sum:'));
-    if(allowCompaction&&A.enabled()&&fundingTail.length>=64){
+    if(allowCompaction&&A.enabled()&&(fundingTail.length>=64||periodic)){
      // Fresh martial credits can rebuild a flat decimal tail before it pages.
      // Keep prepared products on their own arithmetic path and try each purse once.
      const martialArchive=!checkedArchive&&martialFundingArchives.has(key)&&ordinaryWords(fundingTail);
@@ -549,7 +598,7 @@
      const generalArchive=!checkedArchive&&!covered&&ordinaryWords(fundingTail);
      const quick=(martialArchive||inheritedArchive||generalArchive)&&(yield ()=>W.Core.AmountProducts.boundFundingArchive(fundingTail));
      checkedArchive=true;
-     if(key==='originImprint'||compactCore||inheritedArchive||quick)
+     if(key==='originImprint'||compactCore||inheritedArchive||quick||periodic)
       fundingTail=yield* compactFundingTail(r,fundingTail,funds,lastSettlement.spent,recovering,quick,generalArchive?8:1);
     }
    }
@@ -771,5 +820,5 @@
   if(!C.coversPublished(effective(anchor,readFundingTail(prefix.record)),cost))throw Error('Unpaid closed treasure source prefix');
  }
  function validate(state){for(const key of T.keys){const stored=state.meta.treasureBatch?.[key];if(!stored)continue;const r=C.read(stored);const n=B.BN(state.meta.treasures[key]),award=B.BN(r.context.award);if(n.lt(r.n0)||!n.floor().eq(n)||!award.gt(0)||state.meta.treasureProgressFinite?.[key])throw Error('Invalid closed treasure ownership');if(state.meta.treasureStockResidual?.[key]?.length)T.quantity(state,key);validatePrefix(state,key,stored,n);const cost=model(state,key,r.n0,award,r.context).cost(n.sub(r.n0).div(award).ceil());if(!C.coversPublished(effective(r,readFundingTail(stored)),cost))throw Error('Closed treasure unpaid inventory');}}
- W.Meta.ClosedTreasures=Object.freeze({enabled,model,advance,ensure,adopt,down,external,write,validate,checkedBlockedQueue,ownsRecovery:key=>coreImprints.has(key),recoveryNeeded,recoverySteps});
+ W.Meta.ClosedTreasures=Object.freeze({enabled,model,advance,organizeArchives,ensure,adopt,down,external,write,validate,checkedBlockedQueue,ownsRecovery:key=>coreImprints.has(key),recoveryNeeded,recoverySteps});
 }(window.WIS));

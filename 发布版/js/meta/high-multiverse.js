@@ -234,11 +234,11 @@
   const amount=(s,key)=>key===WIS.Meta.HighMultiverse.key?WIS.Meta.HighMultiverse.amount(s):WIS.Core.BigNum.BN(entry(s,key).amount);
   const martialSingleUniverse = s => (WIS.Cultivation.Martial?.level(s,'fiveRealms') ?? 0) > 0;
   const singleUniverseActive = s => WIS.Cultivation.Xiuzhen.thirdStepActive(s) || martialSingleUniverse(s);
-  function rates(s) {
+  function rates(s,income=null) {
     const X=WIS.Cultivation.Xiuzhen;
     const immortal=WIS.Core.Registries.isCultivationActive(s,"immortal");
-    const result=immortal?X.rates(s):Object.fromEntries(X.resourceKeys.map(k=>[k,WIS.Core.BigNum.ZERO]));
-    if (WIS.Cultivation.Martial.active(s)) result.universeCoefficient=WIS.Core.BigNum.add(result.universeCoefficient,WIS.Cultivation.Martial.fiveRealmsRate(s));
+    const result=immortal?X.rates(s,income):Object.fromEntries(X.resourceKeys.map(k=>[k,WIS.Core.BigNum.ZERO]));
+    if (WIS.Cultivation.Martial.active(s)) result.universeCoefficient=WIS.Core.BigNum.add(result.universeCoefficient,income?income('fiveRealms',()=>WIS.Cultivation.Martial.fiveRealmsRate(s),()=>WIS.Core.BigNum.ZERO):WIS.Cultivation.Martial.fiveRealmsRate(s));
     return result;
   }
   WIS.Meta.UniverseCoefficients=Object.freeze({keys,shared,entry,quantity,amount,install,bindLegacyView,rates,martialSingleUniverse,singleUniverseActive});

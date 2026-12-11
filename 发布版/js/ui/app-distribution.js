@@ -38,7 +38,12 @@
     async function check() {
       try {
         const code = Number(await getVersionCode()); if (!Number.isSafeInteger(code) || code < 1) return;
-        const latest = validate(await fetchManifest(url)); if (!latest || latest.versionCode <= code) return;
+        let latest = validate(await fetchManifest(url));
+        // Some Android WebViews cannot read the primary site's CORS response.
+        if (!latest && url === 'https://wispower-3td729n.maozi.io/latest.json') {
+          latest = validate(await fetchManifest('https://unaizenko.github.io/wis-infinite-power/latest.json'));
+        }
+        if (!latest || latest.versionCode <= code) return;
         let saved = null; try { saved = JSON.parse(store().getItem(DISMISS_KEY)); } catch (_) {}
         if (saved?.versionCode === latest.versionCode && Number.isFinite(saved.at) && Math.abs(now()-saved.at) < DAY) return;
         onUpdate(latest);

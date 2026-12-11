@@ -3050,11 +3050,12 @@
   function buyUpgrade(id, ...args) { runtime.assertMutable(); const name = upgrades[id]; return name ? api[name](...args) : false; }
   function getActionIds() { return Object.keys(actions); }
   function getUpgradeIds() { return Object.keys(upgrades); }
-  function evaluateScaleRates(factor=ONE,profiles=null){
+  function evaluateScaleRates(factor=ONE,profiles=null,income=null){
     if(WIS.Core.Amount?.enabled()){
       const A=WIS.Core.Amount,Q=WIS.Core.Resources,continuation=!profiles?WIS.Core.Effects.continuationMemo?.(state):null;
       const rate=key=>{const cacheKey='quantity-scale-rate|'+String(factor)+'|'+key;if(continuation?.has(cacheKey))return continuation.get(cacheKey);const amount=Q.readExact('core.'+key,state),value=A.scale(key==='joules'?automaticJSettledQuantityAt(amount,profiles?.joules):automaticPowerSettledQuantityAt(amount,profiles?.power),factor);continuation?.set(cacheKey,value);return value;};
-      return {joules:rate('joules'),power:rate('power')};
+      const quote=key=>income?income(key,()=>rate(key)):rate(key);
+      return {joules:quote('joules'),power:quote('power')};
     }
     return {joules:mul(automaticJSettledPerSecondAt(state.joules,profiles?.joules),factor),
       power:mul(automaticPowerSettledPerSecondAt(state.power,profiles?.power),factor)};

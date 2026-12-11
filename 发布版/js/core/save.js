@@ -296,6 +296,7 @@
           throw Error("宝物库存账本无效");
       }
     }));
+    if(WIS.Meta.ClosedTreasures?.organizeArchives)yield* WIS.Meta.ClosedTreasures.organizeArchives(candidate);
     let legacyBacklogDiscarded=null;
     if(discardLegacyBacklog){
       const rt=candidate.core.runtime,ledger=rt.timeLedger;

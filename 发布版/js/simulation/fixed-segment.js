@@ -33,6 +33,95 @@
       candidates:candidates.filter(c => c.available())});
     return true;
   }
+  // Only deterministic, read-only income quotes enter here. A settlement, a
+  // payment or an RNG draw is never replayed by the arithmetic fallback.
+  const quoteFailures=new Set(['rank-unsafe-suspension','amount-formula-unresolved',
+    'rank-cost-unresolved','amount-unresolved','amount-integer-unresolved',
+    'amount-boundary-unresolved','amount-compaction-unresolved','amount-budget-unresolved',
+    'rank-unresolved','signed-interval','precision-stalled','economic-policy-unresolved']);
+  function incomplete(stage){
+    throw Object.assign(Error('Incomplete settlement: '+stage),{code:'incomplete-settlement'});
+  }
+  function incomeRecovery(){
+    const C=WIS.Core.CertifiedRankMath,issues=[];
+    let recovery=null,sequence=0;
+    function check(error){
+      if(!quoteFailures.has(error?.code))throw error;
+    }
+    function* attempts(key,calculate,lost,first,conservative){
+      let error=first;
+      for(const limit of [256,65536]){
+        // Fresh task tables, independent memo, same immutable inputs. The
+        // final attempt grants a single large slice in this simulation worker.
+        const work=C.createWork(calculate,{isolated:true});
+        let operations=0;
+        try{
+          for(;;){
+            const step=yield ()=>work.advance({maximumOperations:limit});
+            operations+=step.operations;
+            if(step.done){
+              const value=work.result();
+              if(value==null)incomplete(key);
+              return value;
+            }
+            // A slow, still valid quote is NOT permission to discard income.
+            if(operations>=65536)throw Object.assign(Error('Income proof still pending: '+key),{code:'online-no-progress'});
+          }
+        }catch(e){check(e);error=e;}
+        finally{work.cancel();}
+      }
+      if(conservative){
+        const proof=C.createWork(conservative,{isolated:true});
+        try{
+          const result=yield ()=>proof.advance({maximumOperations:65536});
+          // An unfinished proof keeps the candidate pending for safe recovery.
+          if(!result.done)throw Object.assign(Error('Conservative proof still pending: '+key),{code:'online-no-progress'});
+          if(proof.result()!=null){
+            issues.push({key,code:error.code,conservative:true});
+            return proof.result();
+          }
+        }catch(e){check(e);}
+        finally{proof.cancel();}
+      }
+      const value=lost();
+      issues.push({key,code:error.code,...(first.parent?{parent:first.parent,child:first.child}:{})});
+      return value;
+    }
+    function recover(key,error,calculate,lost,conservative){
+      check(error);
+      // A later rate may suspend and re-enter the same immutable quote.
+      // Retain the recovery task ID through that entire source work. Commit
+      // callbacks (wind/cloud) can have different inputs and never share it.
+      const retained=C.isWorkActive();
+      if(retained)recovery??=new Map();
+      let task=retained&&recovery.get(key);
+      if(!task){
+        const id='income-retry|'+key+'|'+(++sequence);
+        task=()=>C.task(id,()=>attempts(key,calculate,lost,error,conservative));
+        if(retained)recovery.set(key,task);
+      }
+      return task();
+    }
+    function income(key,calculate,lost=()=>WIS.Core.Amount.from(0),retry=calculate,conservative=null){
+      if(recovery?.has(key)&&C.isWorkActive())return recovery.get(key)();
+      try{return calculate();}
+      catch(error){return recover(key,error,retry,lost,conservative);}
+    }
+    income.recover=recover;
+    income.issues=issues;
+    return income;
+  }
+  function checkUnit(unit){
+    if(!unit||!Array.isArray(unit.groups)||!unit.sources||!unit.plan?.gains||!unit.cultivation?.completed)incomplete('fixed');
+    if(!WIS.Core.Amount?.enabled())return;
+    if(!unit.plan.quantities||!unit.sources.quantities||!Array.isArray(unit.sources.rewards))incomplete('profile');
+    if(unit.sources.rewards.length!==WIS.Meta.Treasures.keys.length)incomplete('treasures');
+    for(const key of WIS.Simulation.FixedSources.keys)
+      if(unit.sources.quantities[key]==null||unit.plan.quantities[key]==null||unit.plan.gains[key]==null)incomplete(key);
+    if(unit.changShengGain==null)incomplete('changSheng');
+    for(const key of WIS.Cultivation.Martial.resourceKeys)
+      if(unit.martialPassiveGains?.[key]==null)incomplete(key);
+  }
   function prepare(state, seconds, options = {}) {
     return R.withState(state,()=>E.withFrozenState(state,()=>prepareProfile(state,seconds,options)));
   }
@@ -59,14 +148,15 @@
   function* prepareProfileStages(state,seconds,options,scopes=null) {
     if(options.evolutionPlan||options.mapPlan||options.compiledResources)return WIS.Simulation.LegacySettlementCheckpoints.retired();
     const started=clock();
+    const income=options.onlineIncome&&scopes&&WIS.Core.Amount?.enabled()&&!options.offline&&!options.frozenOffline?incomeRecovery():null;
     const retained=()=>{options.onPhase?.('retained-progress');WIS.Meta.TreasureProgress.ensure(state);if(!options.frozenOffline)WIS.Cultivation.ExplorationProgress.settleRetained(state);};
     yield ()=>scopes?R.withState(state,()=>E.withFrozenState(state,retained)):retained();
     const snapshot=yield ()=>{options.onPhase?.('snapshot');return options.borrowSources?state:S.cloneForSimulation(state);};
     const scope=scopes?E.createFrozenScope(snapshot):null;if(scope)scopes.push(scope);
     const read=scope?callback=>R.withState(snapshot,()=>scope.run(callback)):callback=>callback();
     const snapshotRead=scope?read:callback=>R.withState(snapshot,()=>E.withFrozenState(snapshot,callback));
-    const sources=yield ()=>read(()=>{options.onPhase?.('rates');return options.sourceProfile||WIS.Simulation.FixedSources.query(snapshot,{includeFrozenMartialRates:options.frozenOffline===true,scaleSample:options.scaleSample});}),groups=[];
-    const plan=yield ()=>read(()=>{options.onPhase?.('gains');return WIS.Simulation.FixedSources.calculate(snapshot,sources.rates,seconds,sources.processes,sources.caps,sources.quantities);});
+    const sources=yield ()=>read(()=>{options.onPhase?.('rates');return options.sourceProfile||WIS.Simulation.FixedSources.query(snapshot,{includeFrozenMartialRates:options.frozenOffline===true,scaleSample:options.scaleSample,income});}),groups=[];
+    const plan=yield ()=>read(()=>{options.onPhase?.('gains');return WIS.Simulation.FixedSources.calculate(snapshot,sources.rates,seconds,sources.processes,sources.caps,sources.quantities,income);});
     yield ()=>snapshotRead(()=>{const previous=collecting;collecting=groups;try{if(!options.offline)options.runAchievementAutomations?.();}finally{collecting=previous;}});
     const cultivation=yield ()=>read(()=>{
       const cultivation = {...sources.cultivation};
@@ -91,18 +181,23 @@
     // it so intervening tree reads cannot hide those writes behind a COW child.
     const bigNumbersState=bigNumbersUnlocked&&options.foregroundSource?options.foregroundSource():snapshot;
     const bigOptions=yield ()=>bigNumberOptions(bigNumbersState,sources,options);
+    if(income)bigOptions.income=income;
     const createMathWork=()=>options.frozenOffline?WIS.Meta.BigNumbers.prepareFrozenWork(snapshot,seconds,WIS.Meta.BigNumbers.captureFrozen(snapshot),{isCurrent:()=>true}):bigNumbersUnlocked?WIS.Meta.BigNumbers.prepareWork(bigNumbersState,seconds,bigOptions,{isCurrent:()=>true}):null;
     function* finishStages(bigNumbers){
-    const gainOptions={state:snapshot,frozen:options.frozenOffline===true};
+    if(bigNumbersUnlocked&&(!bigNumbers||bigNumbers.resources?.length!==5||bigNumbers.resources.some(row=>row?.amount==null)))incomplete('bigNumbers');
+    const gainOptions={state:snapshot,frozen:options.frozenOffline===true,income};
     // This candidate owns one Chang Sheng award until its price completes or it is cancelled.
     if(scopes && !gainOptions.frozen){
       gainOptions.penaltyStrengthGroup={};
       if(sources.changSheng?.kinds)gainOptions.changShengProgress={};
     }
-    const changShengGain=yield ()=>WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,gainOptions);
+    const quote=()=>WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,gainOptions);
+    const changShengGain=yield ()=>income?income('changSheng',quote,undefined,
+      ()=>WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,{state:snapshot}),
+      ()=>WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,{state:snapshot,conservative:true})):quote();
     const martialPassiveGains=yield* WIS.Cultivation.MartialAmount.passiveGainStages(sources.martialPassive,seconds,gainOptions);
     const sourceMs=clock()-started;statistics.sourceMs+=sourceMs;recordCost("sourcePreparation",sourceMs);
-    return { snapshot, seconds, sources, groups, plan, cultivation, bigNumbers, changShengGain, martialPassiveGains, options, started,
+    return { ...(income?{income}:{}), snapshot, seconds, sources, groups, plan, cultivation, bigNumbers, changShengGain, martialPassiveGains, options, started,
       frozenStart:options.frozenOffline ? {activeChallenge:snapshot.activeChallenge,
         activeChallengeElapsedSeconds:snapshot.activeChallengeElapsedSeconds,discardedElapsedSeconds:snapshot.meta.challenges.discardedElapsedSeconds||0,power:snapshot.activeChallenge==='infinityFast'&&WIS.Core.Amount?.enabled()
           ? WIS.Core.Resources.readExact('core.power',snapshot) : B.BN(snapshot.power)} : null };
@@ -126,7 +221,7 @@
     const cancel=()=>{closed=true;work?.cancel();sourceWork?.cancel();finishWork?.cancel();release();preparation=null;value=null;};
     return {advance(deadline=Infinity){if(closed)throw Error('preparation work closed');try{
       if(!preparation){
-        if(whole){if (!sourceWork) sourceWork = math.createWork(()=>math.task('quantity-source-preparation',()=>prepareProfileStages(state,seconds,options,scopes)));const next=sourceWork.advance({deadline,minimumOperations:1,maximumOperations:65536});if(!next.done)return next;preparation=sourceWork.result();release();}
+        if(whole){if (!sourceWork) sourceWork = math.createWork(()=>math.task('quantity-source-preparation',()=>prepareProfileStages(state,seconds,options,scopes)));const next=sourceWork.advance({deadline,minimumOperations:1,maximumOperations:65536});if(!next.done)return next;preparation=sourceWork.result();if(!preparation?.finish||!preparation.createMathWork)incomplete("sources");release();}
         else preparation=WIS.Simulation.FixedSegment.prepare(state,seconds,{...options,deferRankMath:true});
         return {done:false};
       }
@@ -409,8 +504,8 @@
     if(!unit.options.offline && typeof unit.options.runAchievementAutomations==='function')
       operations+=R.withState(state,()=>WIS.Meta.BigNumbers.automate(state));
     // Natural qi is awarded after all same-frame conversions and purchases.
-    WIS.Cultivation.Martial.awardChangSheng(state,unit.changShengGain,unit.options.frozenOffline ? unit.snapshot : null);
-    WIS.Cultivation.Martial.awardPassive(state,unit.martialPassiveGains,unit.options.frozenOffline ? unit.snapshot : null);
+    WIS.Cultivation.Martial.awardChangSheng(state,unit.changShengGain,unit.options.frozenOffline ? unit.snapshot : null,unit.income);
+    WIS.Cultivation.Martial.awardPassive(state,unit.martialPassiveGains,unit.options.frozenOffline ? unit.snapshot : null,unit.income);
     E.invalidate();
     for(const key of WIS.Simulation.FixedSources.keys) WIS.tmp.rates[key+"PerSecond"]=sources.rates[key];
     unit.options.onPhase?.("next-state");
@@ -528,7 +623,7 @@
   function planOffline(state,remaining,options) {return WIS.Simulation.CheckpointStrategy.plan(state,remaining,options);}
   function validateBudget(value) {return WIS.Simulation.CheckpointStrategy.validateBudget(value);}
 
-  WIS.Simulation.FixedSegment=Object.freeze({settlementOrder:Object.freeze(["retained-progress","snapshot","rates","gains","continuous-commit","progress-settlement","end-events","next-state"]),resourceCoordinate,compareResourceCoordinates,planOffline,validateBudget,diagnostics,collectCandidates,prepare,prepareWork,commit,commitParts,confirm,createWork,
+  WIS.Simulation.FixedSegment=Object.freeze({checkUnit,settlementOrder:Object.freeze(["retained-progress","snapshot","rates","gains","continuous-commit","progress-settlement","end-events","next-state"]),resourceCoordinate,compareResourceCoordinates,planOffline,validateBudget,diagnostics,collectCandidates,prepare,prepareWork,commit,commitParts,confirm,createWork,
     confirmOnlineSegment(seconds,result,workMs){statistics.onlineTicks+=result.compatibilitySubsteps||Math.ceil(seconds/WIS.Core.Config.fixedSettlement.discreteCadenceSeconds-1e-9);
       statistics.onlineGameSeconds+=seconds;statistics.operations+=result.operations;statistics.maxUnitMs=Math.max(statistics.maxUnitMs,workMs);},takePrepared,installPrepared,
     confirmed:()=>({segments:statistics.segments,onlineTicks:statistics.onlineTicks,offlineGameSeconds:statistics.offlineGameSeconds,onlineGameSeconds:statistics.onlineGameSeconds,operations:statistics.operations}),

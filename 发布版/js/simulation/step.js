@@ -701,7 +701,7 @@
               scaleSample={start:result.processedSeconds,rules:null,output:null};
           }
           return C.withFactor(covered?2:1,()=>F.prepareWork(candidate,dt,{
-            borrowSources:true,scaleSample,runAchievementAutomations:defer?undefined:runAchievementAutomations,
+            borrowSources:true,onlineIncome:timeSegment.source==="online",scaleSample,runAchievementAutomations:defer?undefined:runAchievementAutomations,
             automationOpportunities:boundary.continuous?Math.max(1,Math.ceil(dt/simulationStepSeconds-1e-9)):1,
             offline:false
           }));
@@ -732,7 +732,7 @@
             const amounts=Object.fromEntries(fixedKeys().map(k=>[k,WIS.Simulation.ResourceGroups.read(candidate,k)]));
             const preparation=prepareCadence(dt,defer,boundary,covered);activePreparation=preparation;
             while(!C.withFactor(covered?2:1,()=>preparation.advance(sliceDeadline)).done)yield;
-            const unit=preparation.result();activePreparation=null;progress++;yield;
+            const unit=preparation.result();F.checkUnit(unit);activePreparation=null;progress++;yield;
             // Only automation needs to retain the pre-income domain. With no
             // eligible candidates, all remaining inputs are already captured
             // values, so mutate the private outer branch without proxy overhead.
@@ -743,6 +743,12 @@
             const iterator=F.commitParts(candidate,unit,{projection:true,powerPeak,onCommitProgress:()=>{progress++;},rewardDeadline:()=>sliceDeadline,...(WIS.Core.Amount?.enabled()?{privateResources:callback=>WIS.Core.Resources.withPrivateCandidate(candidate,callback)}:{})});activeCommit=iterator;let part;
             do {part=C.withFactor(covered?2:1,()=>iterator.next());if(!part.done)yield;}while(!part.done);
             activeCommit=null;progress++;const value=part.value;
+            if(unit.income?.issues.length){
+              // Keep only one bounded diagnostic per resource for this candidate.
+              result.incomeIssues??={};
+              for(const issue of unit.income.issues)result.incomeIssues[issue.key]=issue;
+              scaleSample=null;
+            }
             if(value.operations>0)scaleSample=null;
             projectStepTimes(candidate,dt);
             WIS.Core.Registries.getActivePower(candidate)?.afterStep?.(candidate,dt,powerPeak);

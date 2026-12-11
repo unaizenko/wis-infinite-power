@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.3.5",
-  "versionCode": 30305,
+  "version": "0.3.3.7",
+  "versionCode": 30307,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.3.5/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.3.7/wis.apk",
     "mirror": null,
-    "sha256": "7cb2666ae6193597802a3542e6de7777bb0b6c4e89067606bdb410b620f250c7",
-    "sizeBytes": 6770957
+    "sha256": "fc790891f2dbbe3f82dbb54cca7e8538f101b138ad77b125d8c6c14727623643",
+    "sizeBytes": 6780793
   },
-  "notes": "修复部分高数值存档自动结算暂停和帝经烙印历史成本校验异常。调整武道免消耗兑换和炼心、神魂的投入计算。优化行动卡片、自动兑换按钮和竖屏量级提示。",
-  "publishedAt": "2026-12-11T11:55:06Z"
+  "notes": "修复部分武道存档自动结算暂停的问题，改善识海星球、体内世界和分形等收益的分片计算。单项自动收益计算异常时先重试并尝试后备计算。仍无法结算时会提示并跳过该项当次收益，其他独立收益继续结算。整理部分旧存档中积累的宝物资金记录，减小存档体积。标准安卓版增加备用更新地址。",
+  "publishedAt": "2026-12-11T16:33:11Z"
 }

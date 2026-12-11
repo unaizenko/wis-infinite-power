@@ -37,7 +37,7 @@
   // The supplied domain is a single start snapshot. This entry never advances
   // clocks, buys anything, reads tmp.rates, or integrates through new balances.
   let quantityProfileTaskId=0n;
-  function query(snapshot, {resourcesOnly=false,resourceProfile=null,includeFrozenMartialRates=true,scaleSample=null}={}) {
+  function query(snapshot, {resourcesOnly=false,resourceProfile=null,includeFrozenMartialRates=true,scaleSample=null,income=null}={}) {
     evaluations++;
     return R.withState(snapshot, () => E.withFrozenState(snapshot, () => {
       const S = WIS.Power.ScaleLogic, I = WIS.Cultivation.ImmortalLogic;
@@ -52,7 +52,7 @@
         throw Error("当前体系尚无固定来源适配；资产和剩余时间保留");
       // Resource-only offline evolution already validated these rates at this
       // exact snapshot. Reuse that profile while sampling progress sources.
-      const evaluated=yield ()=>once('resources',()=>resourceProfile||WIS.Simulation.ResourceGroups.evaluate(snapshot,{factor,scaleSample}));
+      const evaluated=yield ()=>once('resources',()=>resourceProfile||WIS.Simulation.ResourceGroups.evaluate(snapshot,{factor,scaleSample,income}));
       const {rates,cultivation}=evaluated;
       const profile={kind:"ContinuousRateProfile",...(WIS.Core.Amount?.enabled()?{numericModelVersion:1}:{}),rates,...(evaluated.quantities?{quantities:evaluated.quantities}:{}),cultivation,groups:evaluated.groups.map(g=>g.keys)};
       if(resourcesOnly)return profile;
@@ -81,10 +81,13 @@
           award: finite(T.getTreasureAwardMultiplier(snapshot,key),key) };
       }));
       const XP=WIS.Cultivation.ExplorationProgress, cap=yield ()=>once('natural-cap',()=>XP.capWords(snapshot));
-      const silverSeaQuantityRate=whole?yield ()=>once('silver-sea-quantity',()=>WIS.Meta.Infinity.silverSeaQuantityRate(snapshot)):null;
+      const silverSeaQuantityRate=whole?yield ()=>once('silver-sea-quantity',()=>{
+        const quote=()=>WIS.Meta.Infinity.silverSeaQuantityRate(snapshot);
+        return income?income('silverSea',quote):quote();
+      }):null;
       const silverSeaRate=yield ()=>once('silver-sea-rate',()=>whole?A.project(silverSeaQuantityRate):WIS.Meta.Infinity.silverSeaRate(snapshot));
-      const sheng=yield ()=>once('sheng',()=>X.captureSheng(snapshot)),changSheng=yield ()=>once('chang-sheng',()=>WIS.Cultivation.Martial.captureChangSheng(snapshot,{includeFrozenRates:includeFrozenMartialRates}));
-      const martialPassive=yield ()=>once('martial-passive',()=>WIS.Cultivation.Martial.capturePassive(snapshot,{includeFrozenRates:includeFrozenMartialRates}));
+      const sheng=yield ()=>once('sheng',()=>X.captureSheng(snapshot)),changSheng=yield ()=>once('chang-sheng',()=>income?income('changShengSource',()=>WIS.Cultivation.Martial.captureChangSheng(snapshot,{includeFrozenRates:false}),()=>({kinds:0})):WIS.Cultivation.Martial.captureChangSheng(snapshot,{includeFrozenRates:includeFrozenMartialRates}));
+      const martialPassive=yield ()=>once('martial-passive',()=>WIS.Cultivation.Martial.capturePassive(snapshot,{includeFrozenRates:includeFrozenMartialRates,income}));
       return { ...profile, martialPassive, rewards, silverSeaRate,...(whole?{silverSeaQuantityRate}:{}), sheng,changSheng,
         natural: { eligible: immortal && snapshot.goldenCoreUnlocked, cap },
         seizeEligible: immortal && !snapshot.unlockedAchievements?.seizeFoundation,
@@ -102,7 +105,7 @@
   // General fixed-process contract: a resource-limited process cannot run on
   // missing input, even if its nominal output is positive. Duration remains a
   // Decimal until consumption is computed; no positive-underflow -> full-span.
-  function calculateExact(balances,rates,seconds,processes,caps,rateQuantities){
+  function calculateExact(balances,rates,seconds,processes,caps,rateQuantities,income){
     const A=WIS.Core.Amount;finite(seconds,'seconds');const duration=A.from(seconds),quantities={},debitQuantities={},activeQuantities=[];
     const read=k=>balances.core&&balances.cultivation?WIS.Simulation.ResourceGroups.readExact(balances,k):A.from(balances[k] === undefined ? 0 : balances[k]);
     const minimum=(a,b)=>A.compare(a,b)<=0?a:b,available=(a,b)=>A.compare(a,b)<=0?A.from(0):A.subtract(a,b);
@@ -110,7 +113,7 @@
       const projectedRate = finiteOrZero(rates[key], key), fullRate = rateQuantities?.[key];
       const rate = A.from(fullRate === undefined ? projectedRate : fullRate);
       if(fullRate!==undefined&&!B.eq(A.project(rate),projectedRate))throw Object.assign(Error('Full and projected source rate disagree: '+key),{code:'formula-representation'});
-      quantities[key]=A.multiply(rate,duration);debitQuantities[key]=A.from(0);
+      quantities[key]=income&&!processes.length&&key!=="mana"?income(key+"Duration",()=>A.multiply(rate,duration)):A.multiply(rate,duration);debitQuantities[key]=A.from(0);
     }
     for(const process of processes){let active=duration;
       for(const [key,rate] of Object.entries(process.consume||{})){finite(rate,key);if(B.gt(rate,0))active=minimum(active,A.divide(available(read(key),debitQuantities[key]||0),rate));}
@@ -122,8 +125,8 @@
     const projected=map=>Object.fromEntries(Object.entries(map).map(([key,value])=>[key,A.project(value)]));
     return {gains:projected(quantities),debits:projected(debitQuantities),active:activeQuantities.map(A.project),quantities,debitQuantities,activeQuantities};
   }
-  function calculate(balances, rates, seconds, processes = [], caps = {}, rateQuantities=null) {
-    if(WIS.Core.Amount?.enabled())return calculateExact(balances,rates,seconds,processes,caps,rateQuantities);
+  function calculate(balances, rates, seconds, processes = [], caps = {}, rateQuantities=null,income=null) {
+    if(WIS.Core.Amount?.enabled())return calculateExact(balances,rates,seconds,processes,caps,rateQuantities,income);
     finite(seconds,"seconds");
     const gains = Object.fromEntries(keys().map(k => [k, finite(B.mul(finiteOrZero(rates[k],k),seconds),k)]));
     const debits = Object.fromEntries(keys().map(k => [k,B.ZERO]));

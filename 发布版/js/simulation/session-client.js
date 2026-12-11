@@ -6,7 +6,21 @@
   let manual=null,releaseLock=null,watchdog=null,inflight=0,resumeAfterFailedClose=false;
   let importRestoreSlot=null;
   const failures=new Set(),subscribers=new Set(),slotPrefix='main-';
-  let firstOnlineNotified=false,pulseMs=0;
+  let firstOnlineNotified=false,pulseMs=0,lastAlert=-1,noticeAt=-Infinity;
+  const incomeLabels={highMultiverseCoefficient:'高阶多元',construction:'树构造点',silverSea:'银海',joules:'J',power:'战力',passiveMana:'被动法力',explorationMana:'探寻法力',immortalPower:'仙力',
+   qi:'气',body:'体',heart:'心',soul:'魂',linkqi:'风联动',linkbody:'云联动',changSheng:'长生诀',fiveRealms:'五大秘境',
+   xianForce:'仙灵力',yuanForce:'元力',nieForce:'涅力',universeCoefficient:'单体宇宙',multiverseCoefficient:'多元宇宙',infiniteBoxCoefficient:'无限盒子'};
+  function showIncomeAlert(alert){
+   if(!alert||alert.at===lastAlert)return;
+   lastAlert=alert.at;
+   const now=performance.now();if(now-noticeAt<30000)return;
+   const names=Object.keys(alert.issues).map(key=>key.startsWith('fractal')?'分形'+key[7]:incomeLabels[key.replace(/(Source|Exponent|Duration|Base|Dao)$/,'')]||'自动收益');
+   noticeAt=now;
+   const keys=Object.keys(alert.issues);
+   const list=mode=>[...new Set(names.filter((_,i)=>!!alert.issues[keys[i]].conservative===mode))].join('、');
+   const reduced=list(true),skipped=list(false);
+   notice?.([reduced&&('本次按保守值结算'+reduced),skipped&&('本次跳过'+skipped+'收益'),'其他收益正常结算'].filter(Boolean).join('，')+'。');
+  }
   let previewKey=null,previewOwner=null;
   let displayKey=null,displayOwner=null,decodeConfirmed=null;
   let boundaryTimer=null,boundaryGeneration=0,wakePaused=false,nativeInactive=false,lifecycleGeneration=0;
@@ -56,6 +70,8 @@
    if(!mirrorError)W.Core.Save.confirmExternal();
    for(const listener of subscribers)try{listener(engine.status);}catch(e){W.Core.Save.diagnose('session-status',e);}
    render();active=true;if(!starting&&!closed)schedulePulse();scheduleBoundary();
+   if(changedOwner){lastAlert=-1;noticeAt=-Infinity;}
+   showIncomeAlert(engine.incomeAlert);
    if(engine.onlineSettled&&!firstOnlineNotified){firstOnlineNotified=true;onFirstOnlineSettlement?.();}
   }
   async function command(body){

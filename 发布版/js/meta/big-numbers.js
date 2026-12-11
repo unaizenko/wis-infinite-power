@@ -273,7 +273,14 @@
     const A = WIS.Core.Amount, multiplier = I.fractalGainMultiplier(state, order);
     return cultivationGain(state, A?.isAmount(rate) ? A.multiply(rate, multiplier) : B.mul(rate, multiplier));
   }
-  function quantityRates(state){const A=WIS.Core.Amount,n=get(state);return SYMBOLS.map((_,i)=>baseQuantityRate(state,n,i)).map((rate,i)=>fractalRate(state,rate,i));}
+  function quantityRates(state,income=null){
+    const n=get(state);
+    // Live Y is priced by settledYGain below. Never let an unused rate
+    // issue a second failure or replace a held sample.
+    const quote=(i,stage,fn)=>income?(i===0?null:income('fractal'+(i+1)+stage,fn)):fn();
+    return SYMBOLS.map((_,i)=>quote(i,'Base',()=>baseQuantityRate(state,n,i)))
+      .map((rate,i)=>quote(i,'Rate',()=>fractalRate(state,rate,i)));
+  }
   function sampledYQuantityGain(n,state,seconds,options={}){
     const A=WIS.Core.Amount;let remaining=seconds,offset=0,gain=A.from(0),sample=n.ySample?{...n.ySample}:null;
     const makeSample=(duration,power)=>{const base=baseYQuantityRate(power);return {remaining:duration,...A.fieldParts(base,'baseRate'),...A.fieldParts(A.add(base,n.fractalLevel>=1?1:0),'rate')};};
@@ -814,7 +821,7 @@
   function gModifiersActive(state) { return WIS.Core.Penalties.cultivationGainExponent(state)!==1 || I.has(state,'D1-1') || I.has(state,'D2-1') || I.has(state,'D4') || I.has(state,'D6') || I.rewardUnlocked(state,'trueG1') || I.rewardUnlocked(state,'trueGraham') || ['trueG1','trueGraham'].includes(state.activeChallenge); }
   function drainStages(iterator){let step=iterator.next();while(!step.done)step=iterator.next(typeof step.value==='function'?step.value():undefined);return step.value;}
   function* advanceStages(state,seconds,options,n,atomic=fn=>fn()) {
-      const q = WIS.Core.Amount?.enabled()?quantity(state,4):amount(state,4);
+      const q = yield ()=>WIS.Core.Amount?.enabled()?quantity(state,4):amount(state,4);
       const oldIndex = n.gIndex;
       const startingRates = options.fixedSources && !WIS.Core.Amount?.enabled() ? rates(state) : null;
       // Tempo changes the time of a G64 crossing, independently of the price schedule.
@@ -854,7 +861,8 @@
       if(WIS.Core.Amount?.enabled()&&treeActive(state)&&treeState(state).phase==='explicit'){
         // This work already owns a detached TREE. Retain each completed pure
         // field preparation instead of replaying the whole meta transaction.
-        const gain=yield ()=>treeConstructionQuantityGain(state,treeSeconds);
+        const construction=()=>treeConstructionQuantityGain(state,treeSeconds);
+        const gain=yield ()=>options.income?options.income('construction',construction):construction();
         for(const key of ['construction','totalConstruction','sequenceWork']){
           const income=key==='sequenceWork'?yield ()=>treeSequenceQuantityGain(state,gain):gain;
           const next=yield ()=>{const copy={...treeState(state)};addTreeQuantity(copy,key,income);return copy;};
@@ -866,15 +874,23 @@
       if(A?.enabled()){
         // Retain completed pure stages across a later proof suspension. The
         // sample and credits are prepared on detached records; install once.
-        const fullRates=yield ()=>quantityRates(state);
-        const sampled=yield ()=>{
+        const fullRates=yield ()=>quantityRates(state,options.income);
+        const sample=()=>{
           const current=get(state),sampleOwner={...current,ySample:current.ySample?{...current.ySample}:null};
           const gain=options.offlineSnapshot?A.scale(fullRates[0],seconds):settledYGain(sampleOwner,state,seconds,options);
           return {gain,ySample:options.offlineSnapshot?null:sampleOwner.ySample};
         };
+        const sampled=yield ()=>options.income?options.income('fractal1Sample',sample,
+          ()=>{ // Time still passes if this one Y payment is lost.
+            const held=get(state).ySample,remaining=(held?.remaining||0)-seconds;
+            return {gain:A.from(0),ySample:remaining>1e-10?{...held,remaining:Number(remaining.toPrecision(14))}:null};
+          }):sample();
         const resources=[];
         for(let i=0;i<5;i++)resources.push(yield ()=>{
-          const entry={...get(state).resources[i]};credit(entry,i===0?sampled.gain:A.scale(fullRates[i],seconds));return entry;
+          const entry={...get(state).resources[i]};
+          const scale=()=>A.scale(fullRates[i],seconds);
+          credit(entry,i===0?sampled.gain:options.income?options.income('fractal'+(i+1)+'Duration',scale):scale());
+          return entry;
         });
         return yield ()=>{n=get(state);n.ySample=sampled.ySample;n.resources=resources;n.elapsedSeconds+=seconds;return {milestoneCrossings};};
       }

@@ -78,7 +78,7 @@
     // against decimal factors of that anchor to retain both sides of a boundary.
     const symbolic = projected.layer > 2 || projected.mag >= 4096;
     if (symbolic && !Number.isInteger(projected.mag)) return null;
-    const relativeLog = log10(A.project(relative)).toNumber();
+    const relativeLog = yield ()=>log10(A.project(relative)).toNumber();
     if (!Number.isSafeInteger(Math.floor(relativeLog))) return null;
     for (const places of [32,80,160,320,512]) {
       const c = C.context(places);

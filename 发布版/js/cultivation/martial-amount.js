@@ -439,8 +439,34 @@
    return result;
   };
  }
- function naturalGain(profile,seconds,{frozen=false}={}){
+ // Emergency quote for a failed inverse only. A starting slope is a hint.
+ // Never cross a breakpoint or pay out a hint without the full segment price.
+ function conservativeGain(profile,seconds,natural=false){
+  const p=profile.quantities||profile,current=p.current,budget=A.multiply(p.base,seconds);
+  let attenuation=0,coefficient=q(1),room=null;
+  for(const t of p.thresholds){
+   if(A.compare(current,t.value)<0){room=A.subtract(t.value,current);break;}
+   attenuation+=t.power;
+   coefficient=product([coefficient],[power(t.value,t.power)]);
+  }
+  // The legacy unattenuated conversion has a different inverse.
+  if(!natural&&!attenuation)return null;
+  if(!positive(current)||!positive(budget))return null;
+  const part=segment(current,natural?1:p.exponent,attenuation,coefficient,natural);
+  const slope=part.slope(current);
+  if(!positive(slope))return null;
+  let candidate=product([budget],[slope]);
+  if(room)candidate=min(candidate,room);
+  for(let i=0;i<5&&positive(candidate);i++){
+   const trial=publish(candidate);
+   if((!room||A.compare(trial,room)<=0)&&A.compare(part.cost(trial),budget)<=0)return trial;
+   candidate=A.scale(trial,.5);
+  }
+  return null;
+ }
+ function naturalGain(profile,seconds,{frozen=false,conservative=false}={}){
   if(!profile||!profile.kinds||!positive(seconds))return zero();const full=profile.quantities||profile;
+  if(conservative)return conservativeGain(profile,seconds,true);
   if(frozen)return A.multiply(full.rate??A.divide(full.base,naturalAttenuation(full.current,full.thresholds)),seconds);
   let budget=A.multiply(full.base,seconds),value=q(full.current),gained=zero(),attenuation=0,coefficient=q(1);
   for(const t of full.thresholds){if(A.compare(value,t.value)<0){const delta=A.subtract(t.value,value),part=segment(value,1,attenuation,coefficient,true),cost=part.cost(delta);
@@ -591,8 +617,9 @@
  }
  // Natural awards have unit marginal cost before the same stock penalties.
  // At tower coordinates certify the funded cell before projecting any stock powers.
- function naturalAward(s,key,base,frozen){
+ function naturalAward(s,key,base,frozen,conservative=false){
   const current=stock(s,key);
+  if(conservative)return conservativeGain({base,current,thresholds:thresholds(s,key)},1,true);
   if(A.project(current).layer>=3){
    const inputs=integralInputs(s,key,base,1,q(1));
    const cell=coarseGainCell(current,B.ONE,inputs,1,frozen,true);
@@ -610,11 +637,22 @@
   }
   return W.Core.Penalties.settleGoogolGain(key,current,M().applyDragonlessReward(s,key,M().humanGain(M().powerGain(rate,p.gainExponent),p.humanGainRule)),s,{frozen:true});
  }
- function capturePassive(s,{includeFrozenRates=true}={}){
+ function capturePassive(s,{includeFrozenRates=true,income=null}={}){
   const m=M(),owned={mindPlanet:m.level(s,'mindPlanet'),innerWorld:m.level(s,'innerWorld')};if(!m.active(s)||(!owned.mindPlanet&&!owned.innerWorld))return {};
-  const inputs={};if(owned.mindPlanet){const base=A.scale(power(A.add(1,supportStock(s,'heart')),.5),2*owned.mindPlanet);inputs.qi=base;inputs.body=base;}
-  if(owned.innerWorld){const least=min(stock(s,'qi'),stock(s,'body'));inputs.heart=A.scale(least,.5);if(!m.soulBlocked(s))inputs.soul=A.scale(least,.05);}
-  const result={};for(const [key,input]of Object.entries(inputs)){
+  const keys=[];
+  if(owned.mindPlanet)keys.push('qi','body');
+  if(owned.innerWorld){keys.push('heart');if(!m.soulBlocked(s))keys.push('soul');}
+  let mindInput,innerInput;
+  const result={};for(const key of keys){
+   const prepare=()=>{
+   let input;
+   if(key==='qi'||key==='body'){
+    mindInput??=A.scale(power(A.add(1,supportStock(s,'heart')),.5),2*owned.mindPlanet);
+    input=mindInput;
+   }else{
+    innerInput??=min(stock(s,'qi'),stock(s,'body'));
+    input=A.scale(innerInput,key==='heart'?.5:.05);
+   }
    const acquisition=m.acquisitionMultiplier(s,key),rawBase=A.multiply(input,acquisition),base=W.Core.Penalties.cultivationGain(s,rawBase),current=stock(s,key),exponent=['qi','body'].includes(key)?m.conversionExponent(s):key==='soul'?m.soulExponent(s):B.ONE,rows=incomeThresholds(s,key);
    let integralInput;
    // For x >= 1e1000 and e >= .01, (1+x)^e-1 lies between x^e/2 and
@@ -629,10 +667,13 @@
    const item={gainExponent:m.gainExponent(s,key),base,current,exponent,thresholds:rows,integralInput};
    const rule=m.humanGainRule(s,key);if(rule)item.humanGainRule=rule;
    if(includeFrozenRates)item.rate=frozenPassiveRate(s,key,item);
-   result[key]=item;
+   return item;
+   };
+   const prepared=income?income(key+'Source',prepare,()=>({skipped:true})):prepare();
+   if(!prepared.skipped)result[key]=prepared;
   }return result;
  }
- function* passiveGainStages(profile,seconds,{frozen=false,state=W.Core.Runtime.getState(),penaltyStrengthGroup}={}){
+ function* passiveGainStages(profile,seconds,{frozen=false,state=W.Core.Runtime.getState(),penaltyStrengthGroup,income=null}={}){
   const result={};
   for(const key of M().resourceKeys){
    if(key==='soul' && M().soulBlocked(state)){result[key]=zero();continue;}
@@ -643,10 +684,14 @@
     result[key]=yield ()=>A.multiply(rate,seconds);
     continue;
    }
-   let gain=yield ()=>coarseGainCell(p.current,p.exponent,p.integralInput,seconds);
+   let gain,pricing=false;
+   try{
+   gain=yield ()=>coarseGainCell(p.current,p.exponent,p.integralInput,seconds);
    if(gain==null){
     const investment=yield ()=>A.multiply(p.base,seconds);
+    pricing=true;
     gain=yield ()=>balanced(null,key,p.current,investment,p.exponent,p.thresholds);
+    pricing=false;
    }
    if(B.gt(seconds,0)){
     if(p.gainExponent && p.gainExponent!==1){
@@ -654,8 +699,23 @@
      const powered=yield ()=>M().powerGain(rate,p.gainExponent);
      gain=yield ()=>A.multiply(powered,seconds);
     }
-    gain=M().applyDragonlessReward(state,key,M().humanGain(gain,p.humanGainRule,seconds));
+    // The reward exponent can suspend. Run it outside the parent generator
+    // so a slice boundary cannot close the whole segment's finish iterator.
+    gain=yield ()=>M().applyDragonlessReward(state,key,M().humanGain(gain,p.humanGainRule,seconds));
     gain=yield W.Core.Penalties.prepareGoogolGain(key,p.current,gain,state,penaltyStrengthGroup);
+   }
+   }catch(error){
+    if(!income)throw error;
+    // Re-price only this resource with fresh solver state. No grant happens here.
+    gain=yield ()=>income.recover(key,error,
+      ()=>C.task('passive-replay|'+key,()=>passiveGainStages({[key]:p},seconds,{state}))[key],zero,
+      pricing?()=>{
+       let raw=conservativeGain(p,seconds);
+       if(raw==null)return null;
+       if(p.gainExponent&&p.gainExponent!==1)raw=A.multiply(M().powerGain(A.divide(raw,seconds),p.gainExponent),seconds);
+       raw=M().applyDragonlessReward(state,key,M().humanGain(raw,p.humanGainRule,seconds));
+       return W.Core.Penalties.prepareGoogolGain(key,p.current,raw,state)();
+      }:null);
    }
    result[key]=gain;
   }

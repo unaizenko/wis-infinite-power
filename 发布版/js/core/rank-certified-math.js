@@ -40,18 +40,29 @@
  // Tasks contain only private arithmetic. A yielded thunk executes outside its
  // parent generator so a suspended child never closes the parent's iterator.
  const suspended=Object.freeze({code:'rank-work-suspended'});let activeWork=null;
- let progressVersion=0;
+ let progressVersion=0,childKey=null,inside=0;
+ // Never resume an iterator that has unwound through .next() or .throw().
+ // A normal pause from a yielded callback is handled outside this boundary.
+ const label=key=>String(key).slice(0,64).split('|')[0];
+ function resume(job,key,value,throwing){
+  inside++;try{return throwing?job.iterator.throw(value):job.iterator.next(value);}
+  catch(error){
+   if(error!==suspended)throw error;
+   const parent=label(key),child=label(childKey);
+   throw Object.assign(Error('Unsafe proof suspension: '+parent+' -> '+child),{code:'rank-unsafe-suspension',parent,child});
+  }finally{if(--inside===0)childKey=null;}
+ }
  function task(key,factory){
   if(!activeWork)return cached('task|'+key,()=>{const iterator=factory();let next=iterator.next();while(!next.done){let input;try{input=typeof next.value==='function'?next.value():undefined;}catch(error){next=iterator.throw(error);continue;}next=iterator.next(input);}return next.value;});
   let job=activeWork.tasks.get(key);if(!job){if(activeWork.tasks.size>=131072)fail('private proof task capacity');job={iterator:factory(),next:null,done:false,value:undefined};activeWork.tasks.set(key,job);}
   if(job.error)throw job.error;if(job.done)return job.value;
   try{for(;;){
-   if(activeWork.operations>=activeWork.maximumOperations||activeWork.operations>=activeWork.minimumOperations&&performance.now()>=activeWork.deadline)throw suspended;
-   if(!job.next){activeWork.operations++;job.next=job.iterator.next();progressVersion++;}
+   if(activeWork.operations>=activeWork.maximumOperations||activeWork.operations>=activeWork.minimumOperations&&performance.now()>=activeWork.deadline){if(inside)childKey=key;throw suspended;}
+   if(!job.next){activeWork.operations++;job.next=resume(job,key);progressVersion++;}
    if(job.next.done){job.done=true;job.value=job.next.value;job.iterator=null;job.next=null;return job.value;}
-   let value;if(job.ready)value=job.input;else try{value=typeof job.next.value==='function'?job.next.value():undefined;}catch(error){if(error===suspended)throw error;value=error;job.throwing=true;}job.ready=false;job.input=undefined;
-   if(activeWork.operations>=activeWork.maximumOperations||activeWork.operations>=activeWork.minimumOperations&&performance.now()>=activeWork.deadline){job.input=value;job.ready=true;throw suspended;}
-   activeWork.operations++;const throwing=job.throwing;job.throwing=false;job.next=throwing?job.iterator.throw(value):job.iterator.next(value);progressVersion++;
+   let value;if(job.ready)value=job.input;else try{value=typeof job.next.value==='function'?job.next.value():undefined;}catch(error){if(error===suspended){if(inside)childKey=key;throw error;}value=error;job.throwing=true;}job.ready=false;job.input=undefined;
+   if(activeWork.operations>=activeWork.maximumOperations||activeWork.operations>=activeWork.minimumOperations&&performance.now()>=activeWork.deadline){job.input=value;job.ready=true;if(inside)childKey=key;throw suspended;}
+   activeWork.operations++;const throwing=job.throwing;job.throwing=false;job.next=resume(job,key,value,throwing);progressVersion++;
   }}catch(error){if(error!==suspended){job.error=error;job.iterator=null;}throw error;}
  }
  // Sibling pure calculations may share immutable preparation inside ONE
@@ -63,17 +74,17 @@
   const scope=Object.freeze({close(){if(data.closed)return;data.closed=true;data.isCurrent=null;const spaces=runtimeMemos.get(scope);if(spaces){for(const memo of spaces.values()){W.Core.AmountProducts?.releaseWorkMemo?.(memo);memo.clear();}spaces.clear();}runtimeMemos.delete(scope);}});
   numericScopes.set(scope,data);return scope;
  }
- function createWork(evaluate,{isCurrent=()=>true,numericScope=null}={}){
+ function createWork(evaluate,{isCurrent=()=>true,numericScope=null,isolated=false}={}){
   if(numericScope!==null&&!numericScopes.has(numericScope))fail('numeric owner invalid');
   const owner={numericScope,tasks:new Map(),memo:new Map(),operations:0,maximumOperations:0,minimumOperations:1,deadline:0};let status='pending',value=null,error=null,totalOperations=0,finished=null,released=false;
   function release(){if(released)return;released=true;owner.tasks.clear();owner.memo.clear();const spaces=runtimeMemos.get(owner);if(spaces){for(const memo of spaces.values()){W.Core.AmountProducts?.releaseWorkMemo?.(memo);memo.clear();}spaces.clear();}runtimeMemos.delete(owner);evaluate=null;}
   const check=()=>{if(status==='cancelled')throw Object.assign(Error('proof work cancelled'),{code:'rank-work-cancelled'});if(error)throw error;
    let current=false;try{current=isCurrent()&&(!numericScope||numericScopeCurrent(numericScope));}catch(e){current=false;}if(!current){status='failed';value=null;error=Object.assign(Error('proof work owner changed'),{code:'rank-work-stale'});release();throw error;}};
   const work={advance({maximumOperations=256,minimumOperations=1,deadline=Infinity}={}){check();if(!Number.isSafeInteger(minimumOperations)||minimumOperations<1||minimumOperations>maximumOperations||!Number.isSafeInteger(maximumOperations)||maximumOperations<1||maximumOperations>65536||typeof deadline!=='number'||Number.isNaN(deadline))fail('proof slice budget');if(status==='done')return {done:true,operations:0};
-   const previous=activeWork;owner.operations=0;owner.maximumOperations=maximumOperations;owner.minimumOperations=minimumOperations;owner.deadline=deadline;activeWork=owner;
+   const previous=activeWork,previousMemo=workMemo;if(isolated)workMemo=null;owner.operations=0;owner.maximumOperations=maximumOperations;owner.minimumOperations=minimumOperations;owner.deadline=deadline;activeWork=owner;
    try{value=withWork(evaluate,owner.memo);status='done';finished={tasks:owner.tasks.size,completed:[...owner.tasks.values()].filter(j=>j.done).length};release();return {done:true,operations:owner.operations};}
    catch(e){if(e===suspended)return {done:false,operations:owner.operations};status='failed';value=null;error=e;release();throw e;}
-   finally{totalOperations+=owner.operations;activeWork=previous;}},diagnostics(){return {status,totalOperations,tasks:finished?.tasks??owner.tasks.size,completed:finished?.completed??[...owner.tasks.values()].filter(j=>j.done).length,pending:[...owner.tasks.entries()].filter(([,j])=>!j.done).map(([key])=>key.slice(0,90)).slice(0,8)};},result(){check();return status==='done'?value:null;},cancel(){status='cancelled';value=null;finished=null;release();},runSync(){while(!work.advance({maximumOperations:65536}).done){}return work.result();}};return Object.freeze(work);
+   finally{totalOperations+=owner.operations;activeWork=previous;if(isolated)workMemo=previousMemo;}},diagnostics(){return {status,totalOperations,tasks:finished?.tasks??owner.tasks.size,completed:finished?.completed??[...owner.tasks.values()].filter(j=>j.done).length,pending:[...owner.tasks.entries()].filter(([,j])=>!j.done).map(([key])=>key.slice(0,90)).slice(0,8)};},result(){check();return status==='done'?value:null;},cancel(){status='cancelled';value=null;finished=null;release();},runSync(){while(!work.advance({maximumOperations:65536}).done){}return work.result();}};return Object.freeze(work);
  }
  let workMemo=null;
  const runtimeMemos=new WeakMap();

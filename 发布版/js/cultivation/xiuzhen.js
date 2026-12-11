@@ -362,20 +362,25 @@
   const infiniteBoxRate = state => tenthStepActive(state)
     ? B.mul(powerRatio(fullAmount(state, "nieForce"), "1e270", .25), logOnePlusRatio(fullAmount(state, "universeCoefficient"), 1000))
     : B.ZERO;
-  function thirdStepRates(state) {
+  function thirdStepRates(state,quote=(_key,fn)=>fn()) {
     let nieForce = B.ZERO, universeCoefficient = B.ZERO;
-    if (!thirdStepActive(state)) return { nieForce, universeCoefficient, multiverseCoefficient:multiverseRate(state) };
-    nieForce = B.mul(powerRatio(fullAmount(state,"yuanForce"),"1e16",.25),
-      B.mul(abilityMultiplier(state,"spiritualGod"),abilityMultiplier(state,"mergeHeaven")));
-    nieForce = B.mul(nieForce,B.mul(abilityMultiplier(state,"eternalMultiverse"),abilityMultiplier(state,"tierNie")));
-    if (has(state,"emptyGate")) {
-      const logStock = log1p10(fullAmount(state,"nieForce"));
+    const multi=()=>quote('multiverseCoefficientBase',()=>multiverseRate(state));
+    if (!thirdStepActive(state)) return { nieForce, universeCoefficient, multiverseCoefficient:multi() };
+    nieForce = quote('nieForceBase',()=>{
+      const rate=powerRatio(fullAmount(state,"yuanForce"),"1e16",.25);
+      const adjusted=B.mul(rate,B.mul(abilityMultiplier(state,"spiritualGod"),abilityMultiplier(state,"mergeHeaven")));
+      return B.mul(adjusted,B.mul(abilityMultiplier(state,"eternalMultiverse"),abilityMultiplier(state,"tierNie")));
+    });
+    if (has(state,"emptyGate")) universeCoefficient = quote('universeCoefficientBase',()=>{
       // Fitted before the existing ability multipliers and stock decay. Targets use N=1e6.
-      universeCoefficient = B.mul(.001922018,WIS.Core.Formulas.smoothPowerSoftcap(logStock,47.061424,3.926173,.932658619,8));
-    }
-    nieForce = applyDaoWuYa(state, B.mul(nieForce, immortalAchievementMultiplier(state)));
-    if (has(state, "huangTian") && B.gt(nieForce, 1)) nieForce = B.pow(nieForce, abilityMultiplier(state, "huangTian"));
-    return { nieForce, universeCoefficient, multiverseCoefficient:multiverseRate(state) };
+      const logStock = log1p10(fullAmount(state,"nieForce"));
+      return B.mul(.001922018,WIS.Core.Formulas.smoothPowerSoftcap(logStock,47.061424,3.926173,.932658619,8));
+    });
+    nieForce = quote('nieForce',()=>{
+      const rate=applyDaoWuYa(state, B.mul(nieForce, immortalAchievementMultiplier(state)));
+      return has(state,"huangTian") && B.gt(rate,1)?B.pow(rate,abilityMultiplier(state,"huangTian")):rate;
+    });
+    return { nieForce, universeCoefficient, multiverseCoefficient:multi() };
   }
   function originProgressGain(state) { return WIS.Core.Penalties.cultivationGain(state,B.mul(B.mul("1e-5",abilityMultiplier(state,"originBody")),abilityMultiplier(state,"kongNieZhang"))); }
   function awardOrigin(state, gains) {
@@ -444,31 +449,35 @@
       }
     }));
   }
-  function rawRates(state) {
+  function rawRates(state,quote=(_key,fn)=>fn()) {
     let xianForce = B.ZERO, yuanForce = B.ZERO;
-    const infiniteBoxCoefficient = infiniteBoxRate(state);
-    if (!has(state, "xianForce") && !has(state, "yuanForce")) return { xianForce, yuanForce, infiniteBoxCoefficient, ...thirdStepRates(state) };
-    const x = fullAmount(state, "xianForce");
-    if (has(state, "xianForce")) {
-      xianForce = B.mul("2e4", B.add(1, logOnePlusRatio(WIS.Core.Amount?.enabled()?WIS.Core.Resources.readExact('cultivation.immortal.immortalPower',state):state.immortalPower,"1e40")));
-      if (has(state, "materialSpirit")) xianForce = B.mul(xianForce, abilityMultiplier(state, "materialSpirit"));
-      if (has(state, "rules")) xianForce = B.mul(xianForce, abilityMultiplier(state, "rules"));
-    }
-    if (has(state, "yuanForce")) {
-      yuanForce = yuanFromXian(x);
-      if (has(state, "crystal")) yuanForce = B.mul(yuanForce, abilityMultiplier(state, "crystal"));
-      if (has(state, "worldAura")) yuanForce = B.mul(yuanForce, abilityMultiplier(state, "worldAura"));
-    }
+    const infiniteBoxCoefficient = quote('infiniteBoxCoefficient',()=>infiniteBoxRate(state));
+    if (!has(state, "xianForce") && !has(state, "yuanForce")) return { xianForce, yuanForce, infiniteBoxCoefficient, ...thirdStepRates(state,quote) };
+    if (has(state, "xianForce")) xianForce=quote('xianForceBase',()=>{
+      let value = B.mul("2e4", B.add(1, logOnePlusRatio(WIS.Core.Amount?.enabled()?WIS.Core.Resources.readExact('cultivation.immortal.immortalPower',state):state.immortalPower,"1e40")));
+      if (has(state, "materialSpirit")) value = B.mul(value, abilityMultiplier(state, "materialSpirit"));
+      if (has(state, "rules")) value = B.mul(value, abilityMultiplier(state, "rules"));
+      return value;
+    });
+    if (has(state, "yuanForce")) yuanForce=quote('yuanForceBase',()=>{
+      let value = yuanFromXian(fullAmount(state, "xianForce"));
+      if (has(state, "crystal")) value = B.mul(value, abilityMultiplier(state, "crystal"));
+      if (has(state, "worldAura")) value = B.mul(value, abilityMultiplier(state, "worldAura"));
+      return value;
+    });
     const achievement=immortalAchievementMultiplier(state);
-    return { xianForce:applyDaoWuYa(state,B.mul(xianForce,achievement)), yuanForce:applyDaoWuYa(state,B.mul(B.mul(yuanForce,achievement),yuanCrystalMultiplier(state))), infiniteBoxCoefficient, ...thirdStepRates(state) };
+    return { xianForce:quote('xianForceDao',()=>applyDaoWuYa(state,B.mul(xianForce,achievement))),
+      yuanForce:quote('yuanForceDao',()=>applyDaoWuYa(state,B.mul(B.mul(yuanForce,achievement),yuanCrystalMultiplier(state)))),
+      infiniteBoxCoefficient, ...thirdStepRates(state,quote) };
   }
-  function rates(state) {
-    const raw = rawRates(state),A=WIS.Core.Amount,penalized=key=>A?.enabled()?A.project(WIS.Core.Penalties.applyGoogolPenalty(key,fullAmount(state,key),A.from(raw[key]),state)):WIS.Core.Penalties.applyGoogolPenalty(key,amount(state,key),raw[key],state);
+  function rates(state,income=null) {
+    const quote=(key,fn)=>income?income(key,fn,()=>B.ZERO):fn();
+    const raw = rawRates(state,quote),A=WIS.Core.Amount,penalized=key=>A?.enabled()?A.project(WIS.Core.Penalties.applyGoogolPenalty(key,fullAmount(state,key),A.from(raw[key]),state)):WIS.Core.Penalties.applyGoogolPenalty(key,amount(state,key),raw[key],state);
     const achievements = WIS.Meta.Achievements, boxExponent = achievements.infiniteBoxExponent(state);
-    const universe = stockAdjustedRate(raw.universeCoefficient,fullAmount(state,"universeCoefficient"),universeGainMultiplier(state));
-    const multiverse = stockAdjustedRate(compressUniverseRate(raw.multiverseCoefficient),fullAmount(state,"multiverseCoefficient"));
+    const universe = quote('universeCoefficient',()=>stockAdjustedRate(raw.universeCoefficient,fullAmount(state,"universeCoefficient"),universeGainMultiplier(state)));
+    const multiverse = quote('multiverseCoefficient',()=>stockAdjustedRate(compressUniverseRate(raw.multiverseCoefficient),fullAmount(state,"multiverseCoefficient")));
     const result = {
-      xianForce:penalized('xianForce'),yuanForce:penalized('yuanForce'),
+      xianForce:quote('xianForce',()=>penalized('xianForce')),yuanForce:quote('yuanForce',()=>penalized('yuanForce')),
       nieForce:raw.nieForce,
       universeCoefficient:achievements.applyInfiniteBoxReward(universe, boxExponent),
       multiverseCoefficient:achievements.applyInfiniteBoxReward(multiverse, boxExponent),
@@ -476,7 +485,7 @@
     };
     const exponent = WIS.Core.Penalties.cultivationGainExponent(state);
     if (exponent === 1) return result;
-    for (const key of resourceKeys) result[key] = WIS.Core.Penalties.applyCultivationGain(result[key], exponent);
+    for (const key of resourceKeys) result[key] = quote(key+'Exponent',()=>WIS.Core.Penalties.applyCultivationGain(result[key], exponent));
     return result;
   }
   function intervalSupport(){return WIS.Simulation.LegacySettlementCheckpoints.retired();}
