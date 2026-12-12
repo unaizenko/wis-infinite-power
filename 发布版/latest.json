@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.3.7",
-  "versionCode": 30307,
+  "version": "0.3.3.8",
+  "versionCode": 30308,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.3.7/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.3.8/wis.apk",
     "mirror": null,
-    "sha256": "fc790891f2dbbe3f82dbb54cca7e8538f101b138ad77b125d8c6c14727623643",
-    "sizeBytes": 6780793
+    "sha256": "135cc912dcc7f3348af9a808b6451e7d257190b015d05768a0b50c0ad160b5e9",
+    "sizeBytes": 6794061
   },
-  "notes": "修复部分武道存档自动结算暂停的问题，改善识海星球、体内世界和分形等收益的分片计算。单项自动收益计算异常时先重试并尝试后备计算。仍无法结算时会提示并跳过该项当次收益，其他独立收益继续结算。整理部分旧存档中积累的宝物资金记录，减小存档体积。标准安卓版增加备用更新地址。",
-  "publishedAt": "2026-12-11T16:34:04Z"
+  "notes": "修复部分 Android 10 设备使用旧版 WebView 时无法进入游戏的问题。修复部分历史烙印存档无法导入、启动后保存失败及打岩等级异常的问题。优化大存档加载和高阶数值计算，减少重复运算，修正部分累计统计显示。修复部分滑动误购、切换页面后连购和取消导入后无法继续游戏的问题。",
+  "publishedAt": "2026-12-12T07:40:32Z"
 }

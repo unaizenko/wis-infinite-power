@@ -745,7 +745,7 @@
             activeCommit=null;progress++;const value=part.value;
             if(unit.income?.issues.length){
               // Keep only one bounded diagnostic per resource for this candidate.
-              result.incomeIssues??={};
+              if(result.incomeIssues==null)result.incomeIssues={};
               for(const issue of unit.income.issues)result.incomeIssues[issue.key]=issue;
               scaleSample=null;
             }

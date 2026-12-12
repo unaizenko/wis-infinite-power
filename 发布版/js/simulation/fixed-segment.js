@@ -93,7 +93,7 @@
       // Retain the recovery task ID through that entire source work. Commit
       // callbacks (wind/cloud) can have different inputs and never share it.
       const retained=C.isWorkActive();
-      if(retained)recovery??=new Map();
+      if(retained&&recovery==null)recovery=new Map();
       let task=retained&&recovery.get(key);
       if(!task){
         const id='income-retry|'+key+'|'+(++sequence);

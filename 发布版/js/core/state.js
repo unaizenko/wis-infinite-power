@@ -357,12 +357,13 @@
     const achievementScaleIndex = config.scales.reduce((maximum, _scale, index) => (
       index >= 2 && unlockedAchievements[`scale${index}`] ? index : maximum
     ), unlockedAchievements.brick ? 1 : 0);
-    const savedRockLevelCap = config.rockBaseLevelCap +
-      (unlockedAchievements.trueScale2 ? 20 : 0) +
-      (source.rockStrikePurchased === true ? 20 : 0) +
-      (source.mountainCollapsePurchased === true ? 20 : 0) +
-      (source.earthSplitPurchased === true ? 20 : 0) +
-      (source.destroyCountryPurchased === true ? 50 : 0);
+    // Do not clamp a purchase to today's cap. Qi and even the active system
+    // can change after buying it. Validate the historical ceiling in the domain.
+    const rockLevel = full ? (source.rockLevel === undefined ? 0 : Number(source.rockLevel))
+      : Math.max(0, Math.floor(Number(source.rockLevel) || 0));
+    if (!Number.isSafeInteger(rockLevel) || rockLevel < 0 ||
+        rockLevel > config.rockBaseLevelCap + 20 + (20 * 3 + 50) * 1.5)
+      throw Error("打岩等级无效");
     const activeChallenge = Object.prototype.hasOwnProperty.call(config.challenges, source.activeChallenge)
       ? source.activeChallenge
       : null;
@@ -503,7 +504,7 @@
       focusPurchased: source.focusPurchased === true,
       breathingMethodPurchased: source.breathingMethodPurchased === true,
       extremeExercisePurchased: source.extremeExercisePurchased === true,
-      rockLevel: Math.max(0, Math.min(savedRockLevelCap, Math.floor(Number(source.rockLevel) || 0))),
+      rockLevel,
       waterPurchased: source.waterPurchased === true,
       ghostBrainPurchased: source.ghostBrainPurchased === true,
       naturalStrengthPurchased: source.naturalStrengthPurchased === true,
@@ -902,7 +903,31 @@
         yield ()=>greater(total,entries.get(highest));
       }
     }
-    const normalized={};for(const [key,value]of entries){const serialized=yield ()=>A.serialize(A.compact(value).value);state[key]=BN(serialized.main);if(serialized.tail.length)normalized[key]=serialized.tail.slice();}
+    // Online statistics retain compacted peaks. A total can lose more
+    // low digits than its peak when packed separately, so reconcile the
+    // actual retained values before exporting either one.
+    let changed=false;
+    for(const [key,value]of entries){
+      // A peak is already a historical lower bound. Repacking it again on
+      // load can lose the stock floor or change a receipt after spending.
+      if(key==='highestPower'||key.includes('Highest'))continue;
+      const packed=yield ()=>A.compact(value);
+      if(packed.compacted){entries.set(key,packed.value);changed=true;}
+    }
+    if(changed){
+      for(const prefix of ['lifetime','currentRebirth']){
+        yield ()=>greater(prefix+'HighestPower',entries.get('highestPower'));
+        yield ()=>greater(prefix+'TotalPower',entries.get('totalPower'));
+        for(const suffix of ['J','Power','Mana','ImmortalPower'])
+          yield ()=>greater(prefix+'Total'+suffix,entries.get(prefix+'Highest'+suffix));
+      }
+    }
+    const normalized={};
+    for(const [key,value]of entries){
+      const serialized=yield ()=>A.serialize(value);
+      state[key]=BN(serialized.main);
+      if(serialized.tail.length)normalized[key]=serialized.tail.slice();
+    }
     state.meta.statistics.amountTails=normalized;
     const originalStats=raw?.core?raw.meta?.statistics:raw,sourceStats=originalStats&&(originalStats.explorationTotal!=null||originalStats.explorationTotalResidual!=null)?originalStats:state.meta.statistics;
     const exploration=yield ()=>A.compact(A.field(sourceStats,'explorationTotal')); Object.assign(state.meta.statistics,A.fieldParts(exploration.value,'explorationTotal'));
@@ -1225,6 +1250,36 @@
     drainNormalizationSteps(() => reconcileHistoricalAchievements(domain,version));
   }
 
+  function validateLoadedRockLevel(domain) {
+    if (domain.rockLevel <= config.rockBaseLevelCap) return;
+    const base = config.rockBaseLevelCap + (domain.unlockedAchievements.trueScale2 ? 20 : 0);
+    const upgrades = [domain.rockStrikePurchased,domain.mountainCollapsePurchased,
+      domain.earthSplitPurchased,domain.destroyCountryPurchased];
+    const bonus = upgrades.reduce((sum,paid,i)=>sum+(paid ? (i===3 ? 50 : 20) : 0),0);
+    if (domain.rockLevel <= base + bonus) return;
+    // The live purchase limit includes Huntian tiers 4–6 and tier 7 via
+    // destroyCountryCap. A past purchase can outlive the Qi used to unlock it.
+    const scale = WIS.Power?.ScaleLogic;
+    if (scale?.rockLevelCap && WIS.Core.Runtime.withEvaluationState(domain,()=>scale.rockLevelCap()) >= domain.rockLevel) return;
+    const forms = WIS.Cultivation.MartialConfig?.huntianForms;
+    const learned = domain.cultivation.systems.martial?.abilities;
+    const ceiling = upgrades.reduce((sum,paid,i)=>{
+      const form = forms?.[i+3]?.[0];
+      // Rebirth clears these upgrades with the forms. Lifetime resource
+      // statistics do not prove that a form was acquired in this run.
+      const factor = form && learned?.[form] ? 1.5 : 1;
+      return sum + (paid ? Math.floor((i===3 ? 50 : 20)*factor) : 0);
+    },base);
+    if (domain.rockLevel <= ceiling) return;
+    // Model 1 and earlier could omit achievement history. Only after checking
+    // the full candidate, retain their original fallback for pre-boost levels.
+    if (domain.meta.closedBatchModel !== 2 && domain.rockLevel <= config.rockBaseLevelCap + 20 + 3*20 + 50) {
+      domain.rockLevel = base + bonus;
+      return;
+    }
+    throw Error("打岩等级超过已购强化的历史上限");
+  }
+
   function* reconcileLoadedDomain(domain,source,conversionVersion=1) {
     // Legacy field normalization computes projected defaults. Only the original
     // saved statistics and the restored resource words can establish a peak.
@@ -1248,6 +1303,7 @@
       if(domain.cultivation.additional?.length || (lock!=="pending" && lock!==domain.cultivation.active))throw Error("大罗兼修体系不一致");
       domain.meta.infinity.daluoPath=domain.cultivation.active;
     }
+    yield ()=>validateLoadedRockLevel(domain);
     yield* reconcileHistoricalAchievements(domain,conversionVersion);
     yield ()=>WIS.Meta.BigNumbers?.reconcileGCapacity(domain);
     yield ()=>WIS.Meta.BigNumbers?.continueUnlockedTree(domain);
@@ -1681,8 +1737,9 @@
   function raiseStatistic(state,key,current,value){
     const A=WIS.Core.Amount,candidate=A.from(value);
     if(A.compare(candidate,current)<=0)return current;
-    // Reconcile later candidates against the amount actually stored after compaction.
-    const stored=A.compact(candidate).value;
+    // Total floors arrive from an already stored peak or totalPower.
+    // Repacking that floor can leave the total below the peak on every tick.
+    const stored=key.includes('Total')?candidate:A.compact(candidate).value;
     installStatisticParts(state,key,A.fieldParts(stored,key));
     return stored;
   }

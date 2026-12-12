@@ -79,13 +79,6 @@
     return { [key]: main, [`${key}GainResidual`]: ZERO, [`${key}GainResidualTail`]: [] };
   }
 
-  function accumulate(container, resourceKey, amount) {
-    if (!isFiniteBN(amount) || isNaNBN(amount)) throw Error("新增资源无效，未提交");
-    if (BN(amount).eq(0)) return container[resourceKey];
-    const next = prepare(container, resourceKey, amount);
-    Object.assign(container, next);
-    return next[resourceKey];
-  }
   function validateState(candidate) {
     for (const [container, keys] of [[candidate.core.resources, ["joules", "power"]],
       [candidate.cultivation.systems.immortal.resources, ["mana", "immortalPower"]]]) {

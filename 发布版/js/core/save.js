@@ -217,6 +217,7 @@
     const fileVersion = Number(parsed.schemaVersion ?? parsed.version ?? 36);
     // Protected envelopes still pass the full schema-76 domain validation.
     // A pending input must survive import without changing already-funded gains.
+    if(parsed.imprintPriceVersion!==undefined&&parsed.imprintPriceVersion!==1)throw Error('Unsupported imprint price version');
     const comboFile = fileVersion === 78;
     const protectedFile = WIS.Core.Config.saveVersion === 76 && (fileVersion === 77 || comboFile);
     if (protectedFile && (parsed.schemaVersion !== fileVersion || parsed.version !== fileVersion)) throw Error('受保护存档的版本标识不一致');
@@ -286,7 +287,12 @@
     }
     const candidate = yield ()=>WIS.Core.State.migrate(schemaVersion, data,preparation?.migrationContext);
     const offlineRecovery = yield ()=>migrateRecovery(discardLegacyBacklog?null:parsed.offlineRecovery, schemaVersion);
-    if(WIS.Core.Config.saveVersion>=75&&WIS.Core.ClosedBatchMigration){if(parsed.numericModelVersion===2&&candidate.meta.closedBatchModel!==2)throw Error('数值模型2状态标识不匹配');if(parsed.numericModelVersion!==2)candidate.meta.closedBatchModel=1;yield ()=>WIS.Core.ClosedBatchMigration.upgrade(candidate);}
+    if(WIS.Core.Config.saveVersion>=75&&WIS.Core.ClosedBatchMigration){
+      if(parsed.numericModelVersion===2&&candidate.meta.closedBatchModel!==2)throw Error('数值模型2状态标识不匹配');
+      if(parsed.numericModelVersion!==2)candidate.meta.closedBatchModel=1;
+      const legacyPricing=parsed.numericModelVersion===2&&parsed.imprintPriceVersion===undefined;
+      yield ()=>WIS.Core.ClosedBatchMigration.upgrade(candidate,legacyPricing);
+    }
     yield ()=>WIS.Core.Runtime.withState(candidate, () => WIS.Core.Effects.withIsolatedState(candidate, () => {
       WIS.Meta.TreasureProgress.ensure(candidate);
       WIS.Cultivation.ExplorationProgress?.validate?.(candidate);
@@ -555,7 +561,7 @@
       schemaVersion: fileVersion,
       version: fileVersion,
       ...(pending ? {pendingTrainingCombo:true,trainingComboPrefix,baseSchemaVersion} : {}),
-      ...(WIS.Core.Amount?.enabled()?{numericModelVersion:state.meta.closedBatchModel===2?2:1,numericTailPolicyVersion:WIS.Core.AmountProducts.tailPolicy.version,numericEconomyPolicyVersion:WIS.Core.AmountProducts.economyPolicy.version,...(state.meta.closedBatchModel===2?{settlementRule:WIS.Core.Config.fixedSettlement.version}:{})}:{}),
+      ...(WIS.Core.Amount?.enabled()?{numericModelVersion:state.meta.closedBatchModel===2?2:1,numericTailPolicyVersion:WIS.Core.AmountProducts.tailPolicy.version,numericEconomyPolicyVersion:WIS.Core.AmountProducts.economyPolicy.version,...(state.meta.closedBatchModel===2?{settlementRule:WIS.Core.Config.fixedSettlement.version,imprintPriceVersion:1}:{})}:{}),
       ...(includeExportMetadata ? { exportedAt: new Date().toISOString() } : {}),
       ...(offlineRecovery ? { offlineRecovery } : {}),
       data: sparseData(state)

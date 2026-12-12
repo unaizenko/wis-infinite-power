@@ -31,6 +31,7 @@
   function open(dialog, focus = document.activeElement) {
     if (!dialog) throw new Error("窗口不存在");
     if (dialog.open) return;
+    dialog.ownerDocument?.dispatchEvent(new Event("wis-dialog-opening"));
     if (typeof dialog.showModal === "function") {
       if (!watched.has(dialog)) {
         dialog.addEventListener("close", () => finishClose(dialog));

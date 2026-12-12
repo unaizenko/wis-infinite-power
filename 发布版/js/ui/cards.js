@@ -74,6 +74,7 @@
     if(contentName==="成就"||contentName==="宝物"){
       const message=document.createElement("p");
       message.className="catalog-no-results";
+      message.hidden=true;
       message.textContent=contentName==="成就"?"当前筛选下没有成就。":"当前没有可显示的宝物。";
       container.appendChild(message);
     }
@@ -81,6 +82,7 @@
 
   function updateCatalogGroupCounts(container, contentName) {
     if (!container) return;
+    let hasVisibleItems=false;
     container.querySelectorAll(":scope > [data-catalog-system-group]").forEach((group) => {
       const system = catalogSystems.find((entry) => entry.key === group.dataset.catalogSystemGroup);
       const summary = group.querySelector(":scope > summary small");
@@ -90,7 +92,10 @@
       const text=`${system.description} · ${unlockedCount}项`;
       if(summary.textContent!==text)summary.textContent=text;
       if(contentName==="成就"||contentName==="宝物")group.hidden=unlockedCount===0;
+      if(unlockedCount)hasVisibleItems=true;
     });
+    const empty=container.querySelector(":scope > .catalog-no-results");
+    if(empty&&empty.hidden!==hasVisibleItems)empty.hidden=hasVisibleItems;
   }
 
   function renderUpgradeCards(container, definitions) {

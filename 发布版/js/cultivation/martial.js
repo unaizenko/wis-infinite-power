@@ -884,10 +884,10 @@
   function heartRemovesStage(s,stage) {
     return heartReliefEnabled(s) && enoughHeart(complete(s,"heart"),heartRequirementValue(stage));
   }
-  const lateHeartStages = WIS.Core.Config.softcaps.filter(stage => Object.hasOwn(C.lateHeartThresholds,stage.name));
+  const lateHeartStages = WIS.Core.Config.softcaps.filter(stage => Object.prototype.hasOwnProperty.call(C.lateHeartThresholds,stage.name));
   function computeHeartRequirement(stage) {
     const name = typeof stage === "string" ? stage : stage?.name || "";
-    if (Object.hasOwn(C.lateHeartThresholds,name)) return C.lateHeartThresholds[name];
+    if (Object.prototype.hasOwnProperty.call(C.lateHeartThresholds,name)) return C.lateHeartThresholds[name];
     for (const [label,value] of Object.entries(C.heartThresholds)) if (name.includes(label)) return B.BN(value);
     let threshold = typeof stage === "number" || B.isDecimal(stage) ? stage : stage?.power ?? stage?.threshold ?? stage?.requirement ?? stage?.start ?? stage?.startPower;
     if (threshold == null && WIS.Core.Config?.softcaps) threshold = WIS.Core.Config.softcaps.find(x => x.name === name)?.threshold;

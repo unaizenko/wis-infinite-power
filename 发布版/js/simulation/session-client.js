@@ -1,10 +1,10 @@
 (function(W){
  'use strict';
  const P=()=>W.Simulation.WorkerProtocol;
- function create({install,render,notice,onFirstOnlineSettlement,onDisplayOwnerChange}){
+ function create({install,render,notice,onPresentationError,onFirstOnlineSettlement,onDisplayOwnerChange}){
   let controller=null,store=null,view=null,active=false,starting=true,busy=0,held=false,timer=null,clockBusy=false,closed=false,mirrorError=null;
   let manual=null,releaseLock=null,watchdog=null,inflight=0,resumeAfterFailedClose=false;
-  let importRestoreSlot=null;
+  let importRestoreSlot=null,importOwnerSlot=null,releasingImport=null,releaseEdge=null;
   const failures=new Set(),subscribers=new Set(),slotPrefix='main-';
   let firstOnlineNotified=false,pulseMs=0,lastAlert=-1,noticeAt=-Infinity;
   const incomeLabels={highMultiverseCoefficient:'高阶多元',construction:'树构造点',silverSea:'银海',joules:'J',power:'战力',passiveMana:'被动法力',explorationMana:'探寻法力',immortalPower:'仙力',
@@ -147,7 +147,7 @@
    const result=command({type:'cancel',reason});result.catch(()=>{});return result;
   }
   async function perform(body){
-   if(!active||held||controller.error())throw Error('当前会话暂不能执行操作，请先重试保存');
+   if(!active||held||restarting||controller.error())throw Error('当前会话暂不能执行操作，请先重试保存');
    if(busy||closed||isAway())return false;
    cancelBoundary();busy++;const metadata=manual;
    try{
@@ -188,7 +188,8 @@
    store=await window.SessionStore.open({name:W.Core.Config.saveKey+'-session-v2'});
    if(closed){store.close();throw Error('会话已关闭');}
    controller=window.AsyncSessionController.create({
-    store,build:W.Core.Build.buildId,onView:changed,onError:error,
+    store,build:W.Core.Build.buildId,stopOnCommitError:()=>held,onView:changed,onError:error,onPresentationError,
+    onSlow:()=>notice?.('会话响应较慢，正在等待确认，请勿重复操作。'),
     factory(){
      const bundle=W.Simulation.SessionWorkerBundle;
      if(!bundle||bundle.build!==W.Core.Build.buildId)throw Error('会话线程版本不一致');
@@ -196,6 +197,13 @@
     }
    });
    await controller.ready();
+   // Start before the first load reply. A throttled callback never counts a long sleep.
+   const monotonic=()=>window.performance?.now()??Date.now();
+   let lastCheck=monotonic();
+   watchdog=window.setInterval(()=>{
+    const now=monotonic(),elapsed=now-lastCheck;lastCheck=now;
+    if(!closed)controller.checkHealth?.(isAway()||elapsed>3000?0:elapsed,!!(inflight||busy));
+   },1000);
   }
   async function hasCheckpoint(){
    if(!supportsStorage())return false;
@@ -211,9 +219,9 @@
     await command({type:'return',at:Date.now(),newPage:true});
    }
    starting=false;schedulePulse();scheduleBoundary();
-   watchdog=window.setInterval(()=>{if(!closed&&!controller.error()&&(inflight||busy||controller.heartbeatInFlight()))controller.query();},1000);
    document.addEventListener('visibilitychange',()=>{
-    if(closed||held||!active)return;
+    if(closed||!active)return;
+    if(held){observeAfterCancellation();return;}
     if(document.hidden)void save({closing:true}).catch(()=>{});
     else void resumeForeground().catch(()=>{});
    });
@@ -221,7 +229,7 @@
   }
   async function tick(fromBoundary=false){
    cancelBoundary();
-   if(!active||held||closed||wakePaused||nativeInactive||view?.frozen||document.hidden||clockBusy||controller.error())return;
+   if(!active||held||closed||restarting||wakePaused||nativeInactive||view?.frozen||document.hidden||clockBusy||controller.error())return;
    if(fromBoundary)schedulePulse(true);
    // Admission is durable before dispatch. Coalescing an unsent watermark is
    // still possible while a previous clock is waiting for its actual ACK.
@@ -239,11 +247,18 @@
   function captureSave(type,periodic=false){return watchSave(()=>command({type,at:Date.now(),...(periodic?{periodic:true}:{})}));}
   async function save(options={}){
    if(!active)return false;
+   // Only the picker transaction may recover a held owner.
+   if(held && !options.allowHeld)return false;
    if(options.closing){finishReturnAdmission(false);lifecycleGeneration++;wakePaused=true;cancelBoundary();}
    const generation=lifecycleGeneration;
    const departure=options.closing&&isAway()&&!held;
    if(departure)observeLifecycle('freeze');
-   if(controller.error()){await retry();return false;}
+   if(controller.error()){
+    if(options.periodic&&controller.failed())return false;
+    const wasStopped=controller.failed();
+    await retry();
+    if(!wasStopped||controller.error()||options.closing)return false;
+   }
    if(resumeAfterFailedClose&&!options.closing&&!isAway())await resumeForeground();
    if(held&&!options.allowHeld)return false;
    try{
@@ -267,37 +282,91 @@
   }
   function exportConfirmedSave(){
    const checkpoint=view;
-   if(!active||!checkpoint)throw Error('尚无已确认进度');
+   const frame=controller.view();
+   if(!active||!checkpoint||!frame||controller.activeSlot()!==frame.slot||
+      displayKey!==JSON.stringify([frame.slot,frame.epoch]))throw Error('尚无已确认进度');
    const backup=confirmedBackup(checkpoint);
    backup.state.lastUpdateAt=checkpoint.now;
    return JSON.stringify(W.Core.Save.envelope(backup.state,false,{offlineRecoveryOverride:backup.recovery,pendingTrainingCombo:backup.pendingTrainingCombo,trainingComboPrefix:backup.trainingComboPrefix}));
   }
   async function beginImport(){
-   if(held)throw Error('导入事务尚未结束');held=true;finishReturnAdmission(false);lifecycleGeneration++;cancelBoundary();
-   try{if(pendingLifecycle.length)await watchSave(flushLifecycle);await command({type:'importHold',at:Date.now()});return confirmedBackup(view);}
-   catch(e){held=false;scheduleBoundary();throw e;}
+   if(held||releasingImport)throw Error('导入事务尚未结束');
+   if(controller.error())throw Error('请先恢复当前会话再导入');
+   held=true;finishReturnAdmission(false);lifecycleGeneration++;cancelBoundary();
+   importOwnerSlot=controller.activeSlot();
+   releaseEdge=null;
+   try{
+    if(pendingLifecycle.length)await watchSave(flushLifecycle);
+    await command({type:'importHold',at:Date.now()});
+    return confirmedBackup(view);
+   }catch(e){
+    // A stopped worker may have admitted the hold before losing its reply.
+    if(!controller.failed()&&!view?.importHeld){
+     held=false;importOwnerSlot=null;scheduleBoundary();
+    }
+    throw e;
+   }
   }
-  async function rollbackImport(reason){
-   if(!held)return;
-   if(importRestoreSlot!==null){
-    await controller.start(importRestoreSlot);
+  function noteImportCancellation(reason){
+   if(held&&!releaseEdge)releaseEdge={type:'importRelease',at:Date.now(),reason,away:isAway()};
+  }
+  function observeAfterCancellation(){
+   if(!releaseEdge)return;
+   const type=isAway()?'freeze':'return';
+   if(!pendingLifecycle.length&&releaseEdge.away===isAway())return;
+   observeLifecycle(type);
+  }
+  function rollbackImport(reason){
+   if(releasingImport)return releasingImport;
+   if(!held)return Promise.resolve(false);
+   noteImportCancellation(reason);
+   releasingImport=releaseOriginal().finally(()=>{releasingImport=null;});
+   return releasingImport;
+  }
+  async function releaseOriginal(){
+   const slot=importRestoreSlot||importOwnerSlot;
+   // The transaction may finish while the worker error is being delivered.
+   await controller.idle();
+   if(!slot||controller.activeSlot()!==slot)throw Error('无法确认导入前的活动存档，请保留页面');
+   if(importRestoreSlot!==null||controller.failed()){
+    // No coldStart: replay all previously admitted inputs, including a
+    // possibly durable release, before deciding whether another is needed.
+    await controller.start(slot);
     importRestoreSlot=null;
    }
-   await command({type:'importRelease',at:Date.now(),reason,away:isAway()});
-   held=false;
+   if(controller.view()?.slot!==slot||!controller.retryPresentation())throw Error('原存档尚未确认恢复');
+   if(view.importHeld)await command(releaseEdge);
+   if(controller.failed()||!controller.retryPresentation()||view.importHeld)throw Error('原存档仍处于导入冻结状态');
+   held=false;importOwnerSlot=null;releaseEdge=null;
+   if(pendingLifecycle.length){wakePaused=true;await watchSave(flushLifecycle);}
    if(isAway()&&!view.frozen)await save({closing:true});
    else if(!isAway()&&view.frozen)await resumeForeground();
    scheduleBoundary();return true;
+  }
+  async function finishImportedSlot(){
+   held=false;importOwnerSlot=null;wakePaused=isAway();resumeAfterFailedClose=false;
+   try{return {mirrorSaved:await save({closing:isAway()})};}
+   catch(e){error(e);return {mirrorSaved:false};}
   }
   async function importPrepared(prepared){
    if(!held)throw Error('缺少导入冻结');
    const old=controller.view().slot,next=old===slotPrefix+'0'?slotPrefix+'1':slotPrefix+'0';
    try{
     await controller.start(next,initial(prepared.state,prepared.offlineRecovery,true,prepared.pendingTrainingCombo,prepared.trainingComboPrefix),{replace:true});
-    held=false;wakePaused=isAway();resumeAfterFailedClose=false;
-    try{return {mirrorSaved:await save({closing:isAway()})};}
-    catch(e){error(e);return {mirrorSaved:false};}
+    return finishImportedSlot();
    }catch(e){
+    await controller.idle();
+    // A durable switch wins even if its first view/receipt was interrupted.
+    if(controller.activeSlot()===next){
+     try{
+      await controller.start(next);
+      if(controller.view()?.slot!==next||!controller.retryPresentation())throw Error('新存档界面尚未恢复');
+     }catch(failure){
+      held=false;importOwnerSlot=null;wakePaused=isAway();
+      W.Core.Save.diagnose('import-switch',e);error(failure);return {mirrorSaved:false,presentationPending:true};
+     }
+     return finishImportedSlot();
+    }
     importRestoreSlot=old;
     try{await rollbackImport('import-failed');}
     catch(restoreError){
@@ -308,7 +377,12 @@
     throw e;
    }
   }
-  async function retry(){
+  let restarting=null;
+  function retry(){
+   if(!restarting)restarting=retryOnce().finally(()=>{restarting=null;});
+   return restarting;
+  }
+  async function retryOnce(){
    if(controller?.failed()){
     await controller.restart();
     if(view.importHeld)await command({type:'importRelease',at:Date.now(),reason:'restore-failed-import',away:isAway()});
@@ -325,7 +399,10 @@
    return command({type:'recovery',method,args,at:Date.now()});
   }
   return Object.freeze({
+   failed:()=>controller?.failed()===true,
+   retryPresentation:()=>controller?.retryPresentation(),
    displayOwner:()=>displayOwner,
+   recoverySuspended:()=>held||pendingLifecycle.length>0||isAway(),
    hasCheckpoint,checkpointTheme:()=>store?.activeTheme(),isAway,
    start,active:()=>active,readonly,dispatch,
    trainingCombo(times,owner){
@@ -333,9 +410,9 @@
     // command() captures the controller's slot now, before the first await.
     return foregroundCommand({type:'trainingCombo',times}).then(receipt=>receipt.status==='done');
    },
-   nativeActive(value){nativeInactive=!value;if(starting||!active||held||closed)return;void (value?resumeForeground():save({closing:true})).catch(error);},facade:(group,original)=>W.Simulation.SessionActions.facade(group,original,dispatch),
+   nativeActive(value){nativeInactive=!value;if(starting||!active||closed)return;if(held){observeAfterCancellation();return;}void (value?resumeForeground():save({closing:true})).catch(error);},facade:(group,original)=>W.Simulation.SessionActions.facade(group,original,dispatch),
    withManual(meta,fn){const old=manual;manual=meta;try{return fn();}finally{manual=old;}},
-   busy:()=>busy>0||held,view:()=>view,save,exportSave,exportConfirmedSave,beginImport,rollbackImport,importPrepared,
+   busy:()=>busy>0||held,view:()=>view,save,exportSave,exportConfirmedSave,beginImport,noteImportCancellation,rollbackImport,importPrepared,
    setDevSpeed:value=>foregroundCommand({type:'devSpeed',value}),
    resumeAfterExitFailure:()=>view?.frozen&&wakePaused?resumeForeground():Promise.resolve(),
    preference:(key,value)=>foregroundCommand({type:'preference',key,value}).then(receipt=>receipt.status==='done'?value:false),

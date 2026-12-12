@@ -1203,32 +1203,54 @@
   const words=Object.freeze(other.concat(retained));
   return {words,resultTerms:words.length,errorWords:omitted.filter(bound=>bound.count).map(boundWord)};
  }
- function compactArchive(values){
-  // Each block certifies a lower balance and its maximum shortfall. Adding
-  // those bounds also covers cancellation between blocks of opposite signs.
+ function* compactArchive(values){
+  // Retain the expansion cursor and finished blocks across proof suspensions.
+  // Only append a block once its directed proof has completed.
   const partial=[],errors=[],block=[];
   let sourceTerms=0;
-  function flush(){
-   const part=compact(block,{force:true});
+  function* flush(){
+   const part=yield ()=>compact(block,{force:true});
    partial.push(...part.words);errors.push(...part.errorWords);block.length=0;
   }
   for(const word of L.expand(values)){
    if(++sourceTerms>65536)fail('quantity leaves exceed capacity','amount-unresolved');
    block.push(word);
-   if(block.length===256)flush();
+   if(block.length===256)yield* flush();
   }
-  if(block.length)flush();
-  const result=compact(partial,{force:true});
+  if(block.length)yield* flush();
+  const result=yield ()=>compact(partial,{force:true});
   return Object.freeze({...result,sourceTerms,compacted:true,
    errorWords:Object.freeze([...errors,...result.errorWords])});
  }
  function compact(values,{force=false,collapse=false,continuous=false}={}){
-  let input;
-  try{input=prepare(values);}catch(error){
-   if((error.capacityReason??error.message)!=='Quantity product term capacity'||!W.Core.Amount?.enabled()||collapse||continuous||
-      !largeSumInput(values))throw error;
-   return compactArchive(values);
+  // Keep the expensive failed flat preparation inside the resumable task.
+  // Prepared sums can have different numeric rows for identical printed words.
+  if(!collapse&&!continuous&&W.Core.Amount?.enabled()&&Array.isArray(values)&&
+     !preparedInput(values)&&largeSumInput(values)){
+   // L.expand reads scalar leaves as strings, including numeric legacy inputs.
+   // Re-entering the same large input must not stringify its pages again.
+   const memo=C.memo('archive-snapshots');
+   let snapshots=memo.get('inputs');
+   if(!snapshots){snapshots=new WeakMap();memo.set('inputs',snapshots);}
+   let snapshot=snapshots.get(values);
+   if(!snapshot||snapshot.length!==values.length||!snapshot.every((word,i)=>word===values[i])){
+    snapshot=Object.freeze(Array.from(values,String));
+    snapshots.set(values,snapshot);
+   }
+   const id=numericIdentity('archive-inputs',snapshot,()=>JSON.stringify(snapshot));
+   return C.task('archive-cap|'+tailPolicy.id+'|'+force+'|'+id,function*(){
+    let input;
+    try{input=yield ()=>prepare(snapshot);}
+    catch(error){
+     if((error.capacityReason??error.message)!=='Quantity product term capacity')throw error;
+     return yield* compactArchive(snapshot);
+    }
+    return yield ()=>compactPrepared(input,force,false,false);
+   });
   }
+  return compactPrepared(prepare(values),force,collapse,continuous);
+ }
+ function compactPrepared(input,force,collapse,continuous){
   const original=preparedWords.get(input);
   if(!W.Core.Amount?.enabled()||!force&&input.length<=tailPolicy.capacity&&!input.some(oversizedCoefficient))return Object.freeze({words:original,errorWords:Object.freeze([]),sourceTerms:input.length,resultTerms:input.length,compacted:false,policyId:tailPolicy.id});
   return C.task('tail-cap|'+tailPolicy.id+'|'+collapse+'|'+continuous+'|'+proofIdentity(input),function*(){

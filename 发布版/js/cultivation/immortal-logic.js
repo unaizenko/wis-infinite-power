@@ -113,7 +113,6 @@
   const showNotice = (...args) => runtime.call("showNotice", ...args);
   const achievementStates = (...args) => runtime.call("achievementStates", ...args);
   const notifyNewAchievements = (...args) => runtime.call("notifyNewAchievements", ...args);
-  const cultivationUnlocked = (...args) => runtime.call("cultivationUnlocked", ...args);
   const treasuresUnlocked = (...args) => runtime.call("treasuresUnlocked", ...args);
   const format = (...args) => runtime.call("format", ...args);
   const freshDefaultState = () => runtime.call("freshState");

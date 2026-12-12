@@ -50,11 +50,11 @@ html[data-theme="dark"] {
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-#ordinary-upgrades-panel.hide-unlocked-upgrades .item-row.purchased,
+#ordinary-upgrades-panel.hide-unlocked-upgrades .item-row.purchased { display: none !important; }
 #ordinary-upgrades-panel.hide-unlocked-upgrades .upgrade-group:not(:has(.item-row:not(.purchased))) { display: none !important; }
 #immortal-abilities-panel.hide-unlocked-abilities .item-row.purchased,
 #immortal-abilities-panel.hide-unlocked-abilities #xiuzhen-innate-nie,
-#immortal-abilities-panel.hide-unlocked-abilities #xiuzhen-innate-taTian,
+#immortal-abilities-panel.hide-unlocked-abilities #xiuzhen-innate-taTian { display: none !important; }
 #immortal-abilities-panel.hide-unlocked-abilities .upgrade-group:not(:has(.item-row:not(.purchased):not([hidden]))) { display: none !important; }
 #toggle-immortal-ability-filter { margin-bottom: 12px; }
 
@@ -692,6 +692,9 @@ button, input, select { font: inherit; }
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+#offline-save-rescue:not([hidden]) { display: flex; flex-wrap: wrap; gap: 10px; overflow-wrap: anywhere; }
+#offline-save-rescue p, #offline-save-rescue strong { flex: 1 0 100%; margin: 0; }
+#offline-save-rescue button { min-height: 44px; flex: 1 1 150px; }
 .offline-progress-copy { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
 .offline-progress-copy strong { color: var(--accent); font-size: 22px; }
 .offline-progress-copy span { color: var(--muted); font-size: 12px; }
@@ -1113,7 +1116,6 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
 #training-meter::-webkit-progress-value { background:var(--accent); }
 #training-meter::-moz-progress-bar { background:var(--accent); }
 .catalog-no-results { margin:0; padding:18px; color:var(--muted); font-size:14px; }
-.catalog-groups:has(> details:not([hidden])) > .catalog-no-results { display:none; }
 .catalog-group[data-catalog-system-group="仙道"] > summary,
 .catalog-group[data-catalog-system-group="武道"] > summary { border-inline-start:3px solid var(--accent); }
 .catalog-group[data-catalog-system-group="武道"] > summary { border-inline-start-color:#a76d42; }

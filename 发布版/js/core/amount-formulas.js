@@ -279,6 +279,18 @@
   const t=logT.hi < -BigInt(c.places+2)*c.scale?{lo:0n,hi:1n}:yield ()=>c.pow10(logT);
   return {value:yield* fromLog(c.add(logT,{lo:0n,hi:t.hi}),c)};
  }
+ // The derivative bound and scaled fallback consume the same exponent.
+ // Share only completed enclosures for the exact directed input, within
+ // the current proof owner. A failed or suspended logarithm is never cached.
+ function incrementExponentLog(c,positive){
+  const memo=C.memo('increment-exponent-logs');
+  const key=c.places+'|'+positive.lo+'|'+positive.hi;
+  const prior=memo.get(key);
+  if(prior)return prior;
+  const log=c.log10(positive);
+  if(memo.size<64&&key.length<=2048)memo.set(key,Object.freeze({...log}));
+  return log;
+ }
  // For p>1 and s,d>0 the increment lies strictly between d^p and
  // (s+d)^p. Compare the full ledgers with the decade when a remote
  // signed tail leaves an interval straddling a rounding midpoint.
@@ -378,7 +390,7 @@
         // a large exponent can amplify it. If this enclosure cannot round,
         // continue with the full difference below in the same precision context.
         try {
-          const logP=yield ()=>c.log10(sign>0?p:neg(p));
+          const logP=yield ()=>incrementExponentLog(c,sign>0?p:neg(p));
           return yield* fromLog(c.add(c.add(deltaLog,c.mul(pm,startLog)),c.add(logP,bound)),c,sign);
         }catch(error){if(!['rank-cost-unresolved','amount-formula-unresolved','amount-unresolved'].includes(error.code))throw error;}
         // Scale BEFORE rounding a tiny r=d/s: u=|p|*r may be ordinary even
@@ -387,7 +399,7 @@
         // The outward ratio bound is used only for this relative correction;
         // never multiply its one-unit absolute error by the huge exponent.
         try {
-          const logP=yield ()=>c.log10(sign>0?p:neg(p)),scaled=yield ()=>c.pow10(c.add(logP,ratioLog)),one=c.fraction(1n);
+          const logP=yield ()=>incrementExponentLog(c,sign>0?p:neg(p)),scaled=yield ()=>c.pow10(c.add(logP,ratioLog)),one=c.fraction(1n);
           const weight=c.div(one,c.add(one,{lo:0n,hi:ratio.hi})),argument=c.mul(scaled,weight);
           const powered=yield ()=>c.exp(sign>0?argument:neg(argument));
           const increment=sign>0?c.sub(powered,one):c.sub(one,powered);
@@ -400,7 +412,7 @@
         // The absolute log enclosures may overlap for two enormous, nearby
         // stocks. The mean value theorem bounds the increment by d times
         // the endpoint derivatives, without subtracting their logarithms.
-        const logP=yield ()=>c.log10(sign>0?p:neg(p));
+        const logP=yield ()=>incrementExponentLog(c,sign>0?p:neg(p));
         const left=c.mul(pm,startLog),right=c.mul(pm,endLog);
         const bounds={lo:left.lo<right.lo?left.lo:right.lo,hi:left.hi>right.hi?left.hi:right.hi};
         return yield* fromLog(c.add(c.add(deltaLog,logP),bounds),c,sign);

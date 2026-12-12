@@ -58,7 +58,8 @@
   let savedOfflineRecovery = null, savedTrainingCombo = false, savedTrainingPrefix, saveReadError = null;
   let session=null, hasActiveSlot=false;
   session=WIS.Simulation.SessionClient.create({
-    onDisplayOwnerChange:()=>UI.resetAchievementPresentation(),
+    onPresentationError:reportRenderFailure,
+    onDisplayOwnerChange:()=>{UI.cancelActiveHolds();UI.resetAchievementPresentation();},
     onFirstOnlineSettlement:()=>UI.onFirstOnlineSettlement(),
     install(snapshot,tick,rates,owner){const next=session.readonly(WIS.Core.State.cloneForSimulation(snapshot.domain));previewOwners.set(next,owner);setStateDirect(next);WIS.Power.Scale.restoreTreasureTransient(snapshot.powerTransient);WIS.Cultivation.Immortal.restoreTreasureTransient(snapshot.cultivationTransient);WIS.tmp.tick=tick;WIS.tmp.rates=rates;},
     render(){requestRender();scheduleRender(Date.now());},notice:message=>showNotice(message,6000)
@@ -274,6 +275,28 @@
     }
   }
 
+  const renderPanel=document.getElementById('render-failure-panel');
+  function retryDisplay(){
+    if(retryFrame!==null)window.cancelAnimationFrame(retryFrame);
+    retryFrame=null;
+    try{
+      if(session?.retryPresentation?.()===false)throw Error('无法读取已确认的显示状态');
+      if(renderFailures>=2){UI.clearPresentationCaches();markCostGroupsDirty();requestRender("all");}
+      else requestRender();
+      flushRender(Date.now(),{force:true});
+    }catch(error){reportRenderFailure(error);}
+  }
+  function reportRenderFailure(error){
+    WIS.Core.Save.diagnose('render',error);
+    renderFailures++;
+    if(renderFailures>=3){
+      if(renderPanel)renderPanel.hidden=false;
+      return;
+    }
+    if(retryFrame===null)retryFrame=window.requestAnimationFrame(retryDisplay);
+  }
+  document.getElementById('retry-render')?.addEventListener('click',retryDisplay);
+
   function requestRender(pageName) {
     if (WIS.Core.Runtime.isProjection()) return;
     markGlobalDirty();
@@ -315,12 +338,17 @@
       const urgent = queuedRenderForce;
       queuedRenderForce = false;
       if (document.hidden) return; // Keep dirty state for the foreground.
-      flushRender(Date.now(), { force: urgent });
+      if(renderFailures>=3)return;
+      try{flushRender(Date.now(), { force: urgent });}catch(error){
+        if(!initialLoadComplete)throw error; // Boot must reject an incompatible checkpoint.
+        reportRenderFailure(error);
+      }
     }, 0);
     queuedRender = handle;
     return true;
   }
 
+  let renderFailures=0, retryFrame=null;
   function flushRender(now = Date.now(), { force = false } = {}) {
     if (!renderPending && !force) return false;
     if (!force && now >= lastRenderAt && now - lastRenderAt < RENDER_INTERVAL_MS) return false;
@@ -328,6 +356,12 @@
     queuedRender = null;
     queuedRenderForce = false;
     render();
+    if(renderFailures){
+      renderFailures=0;
+      if(renderPanel)renderPanel.hidden=true;
+      if(retryFrame!==null)window.cancelAnimationFrame(retryFrame);
+      retryFrame=null;
+    }
     renderPending = false;
     lastRenderAt = now;
     return true;

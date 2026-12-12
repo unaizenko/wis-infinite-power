@@ -158,9 +158,9 @@
   const ENDURANCE_ENHANCEMENT_COST = POWER_COSTS.enduranceEnhancement, BULLET_TIME_COST = POWER_COSTS.bulletTime, DYNAMIC_FOCUS_COST = POWER_COSTS.dynamicFocus;
   const SUPER_PERCEPTION_COST = POWER_COSTS.superPerception, INVULNERABLE_COST = POWER_COSTS.invulnerable, REGENERATION_COST = POWER_COSTS.regeneration;
   const SUPERPOWER_COST = POWER_COSTS.superpower, SUPER_SPEED_THINKING_COST = POWER_COSTS.superSpeedThinking, MOUNTAIN_COLLAPSE_COST = POWER_COSTS.mountainCollapse;
-  const MIND_DIVISION_COSTS = POWER_COSTS.mindDivision, HYPER_REGENERATION_COST = POWER_COSTS.hyperRegeneration, MENTAL_DOMAIN_COST = POWER_COSTS.mentalDomain;
+  const HYPER_REGENERATION_COST = POWER_COSTS.hyperRegeneration, MENTAL_DOMAIN_COST = POWER_COSTS.mentalDomain;
   const EARTH_SPLIT_COST = POWER_COSTS.earthSplit, GODSPEED_COST = POWER_COSTS.godspeed, SUPERPOWER_EVOLUTION_COST = POWER_COSTS.superpowerEvolution;
-  const SUBTLE_COST = POWER_COSTS.subtle, SKY_SPLIT_COST = POWER_COSTS.skySplit, ROCK_BASE_COST = POWER_COSTS.rockBase;
+  const SUBTLE_COST = POWER_COSTS.subtle, SKY_SPLIT_COST = POWER_COSTS.skySplit;
   const BIOLOGICAL_QUANTIFICATION_COST = POWER_COSTS.biologicalQuantification, GHOST_MAN_TRANSFORMATION_COST = POWER_COSTS.ghostManTransformation;
   const DESTROY_COUNTRY_COST = POWER_COSTS.destroyCountry, HUMAN_GHOST_TRANSFORMATION_COST = POWER_COSTS.humanGhostTransformation;
   const KILLING_INTENT_SUBSTANCE_COST = POWER_COSTS.killingIntentSubstance, ENERGY_CYCLE_COST = POWER_COSTS.energyCycle;
@@ -183,13 +183,12 @@
   const GREAT_ATTRACTOR_COST = POWER_COSTS.greatAttractor, LARGE_SCALE_ADAPTATION_COST = POWER_COSTS.largeScaleAdaptation;
   const SUPERCLUSTER_COLLAPSE_COST = POWER_COSTS.superclusterCollapse, COSMIC_WEB_COST = POWER_COSTS.cosmicWeb;
   const SCALE_UNIFICATION_COST = POWER_COSTS.scaleUnification, SPACETIME_FRAMEWORK_COST = POWER_COSTS.spacetimeFramework;
-  const ROCK_BASE_LEVEL_CAP = CONFIG.rockBaseLevelCap;
-  const QI_REFINING_COST = IMMORTAL_COSTS.qiRefining, FOUNDATION_BASE_COST = IMMORTAL_COSTS.foundation, GOLDEN_CORE_BASE_COST = IMMORTAL_COSTS.goldenCore;
+  const QI_REFINING_COST = IMMORTAL_COSTS.qiRefining;
   const ADVANCED_REALMS = CONFIG.realms;
   const IMMORTAL_LIFE_COST = IMMORTAL_COSTS.immortalLife, CIRCULATION_COST = IMMORTAL_COSTS.circulation, MINOR_TECHNIQUE_COST = IMMORTAL_COSTS.minorTechnique;
   const FLYING_ESCAPE_COST = IMMORTAL_COSTS.flyingEscape, MATERIAL_CONTROL_COST = IMMORTAL_COSTS.materialControl, DIVINE_SENSE_COST = IMMORTAL_COSTS.divineSense;
   const GREAT_CULTIVATOR_COST = IMMORTAL_COSTS.greatCultivator, SPIRIT_WORLD_ASCENSION_COST = IMMORTAL_COSTS.spiritWorldAscension, AURA_CONTROL_COST = IMMORTAL_COSTS.auraControl;
-  const EQUAL_HEAVEN_LONGEVITY_COST = IMMORTAL_COSTS.equalHeavenLongevity, FIVE_ELEMENTS_COST = IMMORTAL_COSTS.fiveElements, HEAVENLY_TREASURE_COSTS = IMMORTAL_COSTS.heavenlyTreasure;
+  const EQUAL_HEAVEN_LONGEVITY_COST = IMMORTAL_COSTS.equalHeavenLongevity, FIVE_ELEMENTS_COST = IMMORTAL_COSTS.fiveElements;
   const BRAHMA_DEMON_ART_COST = IMMORTAL_COSTS.brahmaDemonArt;
   const VOID_REFINING_TO_QI_COST = IMMORTAL_COSTS.voidRefiningToQi, SPIRIT_REFINING_ART_COST = IMMORTAL_COSTS.spiritRefiningArt;
   const SECOND_NASCENT_SOUL_COST = IMMORTAL_COSTS.secondNascentSoul, ABUNDANT_AURA_COST = IMMORTAL_COSTS.abundantAura;
@@ -210,18 +209,13 @@
   const UNDYING_PRIMORDIAL_SPIRIT_COST = IMMORTAL_POWER_CONFIG.abilityCosts.undyingPrimordialSpirit;
   const XUAN_IMMORTAL_BODY_COST = IMMORTAL_POWER_CONFIG.abilityCosts.xuanImmortalBody;
   const LAW_COST = IMMORTAL_POWER_CONFIG.abilityCosts.law;
-  const MINOR_TRIBULATION_BASE_TRIGGER_LOAD = CONFIG.minorTribulationBaseTriggerLoad;
-  const LONGEVITY_800_COSTS = IMMORTAL_COSTS.longevity800, MANA_LIQUEFACTION_COST = IMMORTAL_COSTS.manaLiquefaction;
-  const QI_SPELL_COSTS = IMMORTAL_COSTS.qiSpell, FOUNDATION_SPELL_COSTS = IMMORTAL_COSTS.foundationSpell, LONGEVITY_COSTS = IMMORTAL_COSTS.longevity;
-  const GOLDEN_CORE_LONGEVITY_COSTS = IMMORTAL_COSTS.goldenCoreLongevity, MANA_SOLIDIFICATION_COST = IMMORTAL_COSTS.manaSolidification;
+  const MANA_LIQUEFACTION_COST = IMMORTAL_COSTS.manaLiquefaction;
+  const MANA_SOLIDIFICATION_COST = IMMORTAL_COSTS.manaSolidification;
   const TECHNIQUE_COST = IMMORTAL_COSTS.technique, MAGIC_TREASURE_COST = IMMORTAL_COSTS.magicTreasure;
   const EXPLORATION_BASE_MANA = CONFIG.exploration.baseMana, EXPLORATION_MINIMUM_POWER_COST = CONFIG.exploration.minimumPowerCost;
-  const EXPLORATION_STANDARD_POWER_COST = CONFIG.exploration.standardPowerCost, EXPLORATION_COST_EXPONENT_SCALE = CONFIG.exploration.costExponentScale;
-  const AUTOMATIC_EXPLORATION_EFFICIENCY = CONFIG.exploration.automaticEfficiency;
   const EXPLORATION_MANA_CURVE_CONFIG = CONFIG.exploration.manaCurve;
   const MAGIC_TREASURE_MANA_CURVE_CONFIG = CONFIG.magicTreasure.manaCurve;
   const FOCUS_SOURCE_CURVE_CONFIG = CONFIG.focus.sourceCurve;
-  const TRAINING_J_DECAY_SCALE = CONFIG.training.decayScale, TRAINING_J_DECAY_LOG_DIVISOR = CONFIG.training.decayLogDivisor, TRAINING_J_DECAY_POWER = CONFIG.training.decayPower;
   const SCATTER_RETAINED_UPGRADE_TIERS = CONFIG.scatterRetainedUpgradeTiers;
   const REINCARNATION_ROOTS = CONFIG.reincarnationRoots;
   const CHALLENGE_DEFINITIONS = CONFIG.challenges;
@@ -319,7 +313,7 @@
     immortalCrystalCount, immortalCrystalChance, immortalCrystalIncrement, immortalCrystalMultiplier,
     automaticManaBeforeSuppressionPerSecond, automaticManaBeforeGoogolPenaltyPerSecond,
     advancedRealmResource, nextRealmResource,
-    immortalCultivationActive, cultivationRealmLevel, cultivationRealmName, qiSpellPowerMultiplier, foundationSpellPowerMultiplier, greatCultivatorJMultiplier, immortalFitnessBaseMultiplier, equalHeavenLongevityFitnessMultiplier, baLingChiCount, baLingChiFitnessMultiplier, manaLiquefactionManaJMultiplier, manaJBonus, spiritRefiningArtExponent, reincarnationManaJExponent, manaJRawBonus, magicTreasurePotentialPowerBonus, magicTreasureManaExponent, magicTreasureManaCurve, materialControlMultiplier, magicTreasurePowerBonus, magicTreasurePowerSource, brahmaDemonArtPowerSource, trueSpiritTransformationMultiplier, rollTianNiPearlAttempts, minorTribulationPowerExponent, minorTribulationExplorationBaseExponent, minorTribulationExplorationMinimumExponent, minorTribulationExplorationDecayCoefficient, minorTribulationExplorationManaExponent, baLingChiChance, immortalTreasureChanceMultiplier, activeRootRequirementMultiplier, realmRequirementMultiplier, activeRootName, permanentRootDefinition, effectiveScatterRebuildLevel, nextRealmRequirementStackCount, foundationCost, goldenCoreCost, goldenCoreBaseCost, advancedRealmCost, advancedRealmBaseCost, nextRealmCost, breathingRealmConfig, breathingManaDecayMultiplier, baseBreathingManaGain, breathingJCurveExponent, breathingManaGain, breathingManaSource, voidRefiningToQiExponent, auraControlPotentialMultiplier, auraControlMultiplier, immortalRealmDivineAbilityPotentialMultiplier, immortalRealmDivineAbilityMultiplier, manaMultiplierGroups, manaGainMultiplier, bottleneckManaMultiplier, cultivationBottleneckManaMultiplier, scatterRebuildManaMultiplier, naturalTreasureManaMultiplier, naturalTreasureUpgradeChance, naturalTreasureLevelCap, xuTianDingCount, xuTianDingMultiplier, xuTianDingChance, wanYaoFanCount, wanYaoFanMultiplier, wanYaoFanChance, phantomHeavenMirrorCount, phantomHeavenMirrorChance, phantomHeavenMirrorLoadMultiplier, mysticHeavenSacredTreeCount, mysticHeavenSacredTreeChance, mysticHeavenSpiritSlayingSwordCount, mysticHeavenSpiritSlayingSwordChance, mysticHeavenSpiritSlayingSwordExponent, tianNiPearlCount, tianNiPearlManaMultiplier, tianNiPearlChance, mysteriousGreenBottleCount, mysteriousGreenBottleMultiplier, mysteriousGreenBottleChance, fuBaoCount, fuBaoChance, fuBaoManaRatio, fuBaoExplorationManaBonus, formatProbability, joulesForNextBaseMana, automaticManaPerSecond, automaticExplorationAmountPerSecond, automaticExplorationManaPerSecond, circulationManaSource, circulationManaPerSecond, circulationPercent, explorationManaGain, explorationPotentialManaGain, silverTadpoleScriptExplorationExponent, minorTribulationTriggerLoad, spiritWorldAscensionExplorationMultiplier, finalManaGainFromSources, flyingEscapeMultiplier, explorationPowerCost, rawExplorationAmountForCost, explorationAmountForCost, explorationManaAmount, divineSenseMultiplier, explorationBaseMana, rollMysteriousGreenBottleAttempts, rollFuBaoAttempts, rollNaturalTreasureAttempts, rollXuTianDingAttempts, rollWanYaoFanAttempts, rollBaLingChiAttempts, rollSeizeFoundationAttempts, processExplorationJudgements, addExplorationProgress, tryTianNiPearl, longevityCost, qiSpellCost, foundationSpellCost, goldenCoreLongevityCost, longevity800Cost, heavenlyTreasureCost, trueSpiritTransformationCost, mysticHeavenlyTreasureCost, manualImmortalAbilityHistory, hasManuallyUpgradedImmortalAbility, recordManualProgress, recordManualRealmBreakthrough, autoUpgradeImmortalAbilities, autoBreakthroughImmortalRealms, chooseCultivation, grantMahayanaReincarnationEffects, unlockQiRefining, breathe, minorTribulationPreviewForExploration, registerSuccessfulExploration, unlockFoundation, unlockGoldenCore, unlockAdvancedRealm, unlockImmortalLife, buyQiSpell, unlockCirculation, unlockManaLiquefaction, unlockTechnique, buyFoundationSpell, buyLongevity, buyGoldenCoreLongevity, unlockManaSolidification, unlockMagicTreasure, unlockMinorTechnique, unlockFlyingEscape, unlockMaterialControl, unlockDivineSense, unlockGreatCultivator, unlockSecondNascentSoul, buyLongevity800, unlockManaAbility, unlockVoidRefinementAbility, buyHeavenlyTreasure, buyTrueSpiritTransformation, buyMysticHeavenlyTreasure, unlockMahayanaAbility, grantThreeDeficienciesResetReward, explore, scatterAndRebuild, reincarnate
+    immortalCultivationActive, cultivationRealmLevel, cultivationRealmName, qiSpellPowerMultiplier, foundationSpellPowerMultiplier, greatCultivatorJMultiplier, immortalFitnessBaseMultiplier, equalHeavenLongevityFitnessMultiplier, baLingChiCount, baLingChiFitnessMultiplier, manaLiquefactionManaJMultiplier, manaJBonus, spiritRefiningArtExponent, reincarnationManaJExponent, manaJRawBonus, magicTreasurePotentialPowerBonus, magicTreasureManaExponent, magicTreasureManaCurve, materialControlMultiplier, magicTreasurePowerBonus, magicTreasurePowerSource, brahmaDemonArtPowerSource, trueSpiritTransformationMultiplier, rollTianNiPearlAttempts, minorTribulationPowerExponent, minorTribulationExplorationBaseExponent, minorTribulationExplorationMinimumExponent, minorTribulationExplorationDecayCoefficient, minorTribulationExplorationManaExponent, baLingChiChance, immortalTreasureChanceMultiplier, activeRootRequirementMultiplier, realmRequirementMultiplier, activeRootName, permanentRootDefinition, effectiveScatterRebuildLevel, nextRealmRequirementStackCount, foundationCost, goldenCoreCost, goldenCoreBaseCost, advancedRealmCost, advancedRealmBaseCost, nextRealmCost, breathingRealmConfig, breathingManaDecayMultiplier, baseBreathingManaGain, breathingJCurveExponent, breathingManaGain, breathingManaSource, voidRefiningToQiExponent, auraControlPotentialMultiplier, auraControlMultiplier, immortalRealmDivineAbilityPotentialMultiplier, immortalRealmDivineAbilityMultiplier, manaMultiplierGroups, bottleneckManaMultiplier, cultivationBottleneckManaMultiplier, scatterRebuildManaMultiplier, naturalTreasureManaMultiplier, naturalTreasureUpgradeChance, naturalTreasureLevelCap, xuTianDingCount, xuTianDingMultiplier, xuTianDingChance, wanYaoFanCount, wanYaoFanMultiplier, wanYaoFanChance, phantomHeavenMirrorCount, phantomHeavenMirrorChance, phantomHeavenMirrorLoadMultiplier, mysticHeavenSacredTreeCount, mysticHeavenSacredTreeChance, mysticHeavenSpiritSlayingSwordCount, mysticHeavenSpiritSlayingSwordChance, mysticHeavenSpiritSlayingSwordExponent, tianNiPearlCount, tianNiPearlManaMultiplier, tianNiPearlChance, mysteriousGreenBottleCount, mysteriousGreenBottleMultiplier, mysteriousGreenBottleChance, fuBaoCount, fuBaoChance, fuBaoManaRatio, fuBaoExplorationManaBonus, formatProbability, joulesForNextBaseMana, automaticManaPerSecond, automaticExplorationAmountPerSecond, automaticExplorationManaPerSecond, circulationManaSource, circulationManaPerSecond, circulationPercent, explorationManaGain, explorationPotentialManaGain, silverTadpoleScriptExplorationExponent, minorTribulationTriggerLoad, spiritWorldAscensionExplorationMultiplier, finalManaGainFromSources, flyingEscapeMultiplier, explorationPowerCost, rawExplorationAmountForCost, explorationAmountForCost, explorationManaAmount, divineSenseMultiplier, explorationBaseMana, rollMysteriousGreenBottleAttempts, rollFuBaoAttempts, rollNaturalTreasureAttempts, rollXuTianDingAttempts, rollWanYaoFanAttempts, rollBaLingChiAttempts, rollSeizeFoundationAttempts, processExplorationJudgements, addExplorationProgress, tryTianNiPearl, longevityCost, qiSpellCost, foundationSpellCost, goldenCoreLongevityCost, longevity800Cost, heavenlyTreasureCost, trueSpiritTransformationCost, mysticHeavenlyTreasureCost, manualImmortalAbilityHistory, hasManuallyUpgradedImmortalAbility, recordManualProgress, recordManualRealmBreakthrough, autoUpgradeImmortalAbilities, autoBreakthroughImmortalRealms, chooseCultivation, grantMahayanaReincarnationEffects, unlockQiRefining, breathe, minorTribulationPreviewForExploration, registerSuccessfulExploration, unlockFoundation, unlockGoldenCore, unlockAdvancedRealm, unlockImmortalLife, buyQiSpell, unlockCirculation, unlockManaLiquefaction, unlockTechnique, buyFoundationSpell, buyLongevity, buyGoldenCoreLongevity, unlockManaSolidification, unlockMagicTreasure, unlockMinorTechnique, unlockFlyingEscape, unlockMaterialControl, unlockDivineSense, unlockGreatCultivator, unlockSecondNascentSoul, buyLongevity800, unlockManaAbility, unlockVoidRefinementAbility, buyHeavenlyTreasure, buyTrueSpiritTransformation, buyMysticHeavenlyTreasure, unlockMahayanaAbility, grantThreeDeficienciesResetReward, explore, scatterAndRebuild, reincarnate
   } = Immortal;
   const {
     lawImmortalPowerPotentialMultiplier,
@@ -344,7 +338,7 @@
     const dirtyPages = new Set(PAGE_NAMES);
     const structuralPages = new Set(PAGE_NAMES);
     let structureKey = "", structureRevision = 0, renderingStructure = false;
-    const heavyPreviewCache = new WeakMap();
+    let heavyPreviewCache = new WeakMap();
     const sourcePreviewWorks = new Map();
     let sourcePreviewAttempts = new WeakMap();
     const HEAVY_PREVIEW_REFRESH_MS = 1000;
@@ -360,7 +354,7 @@
     const automationViews = new Map();
     const automationGroupViews = new Map();
     let offlineCatchUpStatus = Object.freeze({ phase: "idle", locked: false });
-    let importTransaction = null;
+    let importTransaction = null, importSequence = 0;
     let importPickerReturnTimer = null;
     let importPickerAway = false;
     let offlineDialogDelayTimer = null;
@@ -478,13 +472,19 @@
     const emptyState = rawById("automation-empty");
     if (!groupsRoot || !emptyState) return;
 
-    const signature = AUTOMATION_DEFINITIONS
-      .map((definition) => `${definition.id}:${definition.isUnlocked() ? 1 : 0}:${definition.isEnabled() ? 1 : 0}:${definition.isDisabled?.() ? 1 : 0}`)
+    // This snapshot belongs to one render only. Event handlers recheck the live rules.
+    const states = new Map();
+    const signature = AUTOMATION_DEFINITIONS.map(definition => {
+      const unlocked = definition.isUnlocked(), enabled = definition.isEnabled();
+      const disabled = Boolean(definition.isDisabled?.());
+      states.set(definition,{unlocked,enabled,disabled});
+      return [definition.id,+!!unlocked,+!!enabled,+disabled].join(":");
+    })
       .join("|") + "|" + String(state.treeSuperAutomationMultiplier) + "|" + state.cultivationAutomationTarget;
     if (!force && signature === automationRenderSignature) return;
     automationRenderSignature = signature;
 
-    const unlockedDefinitions = AUTOMATION_DEFINITIONS.filter((definition) => definition.isUnlocked());
+    const unlockedDefinitions = AUTOMATION_DEFINITIONS.filter(definition => states.get(definition).unlocked);
     const unlockedIds = new Set(unlockedDefinitions.map((definition) => definition.id));
     for (const [id, view] of automationViews) {
       if (unlockedIds.has(id)) continue;
@@ -565,17 +565,17 @@
             .map((next) => automationViews.get(next.id)?.row).find(Boolean);
           groupView.items.insertBefore(row, nextDefinition || null);
         }
+        const {enabled,disabled}=states.get(definition);
         if(definition.id==='numbers-tree-super') {
           const input=rawById('tree-super-auto-multiplier'),apply=rawById('save-tree-super-auto-multiplier');
           if(document.activeElement!==input)input.value=String(state.treeSuperAutomationMultiplier);
-          input.disabled=apply.disabled=Boolean(definition.isDisabled());
+          input.disabled=apply.disabled=disabled;
         }
         if(definition.kind==='selection'){
-          view.toggle.value=state.cultivationAutomationTarget;view.toggle.disabled=Boolean(definition.isDisabled());return;
+          view.toggle.value=state.cultivationAutomationTarget;view.toggle.disabled=disabled;return;
         }
-        const enabled = definition.isEnabled();
         const toggle = view.toggle;
-        toggle.disabled = Boolean(definition.isDisabled?.());
+        toggle.disabled = disabled;
         toggle.setAttribute("aria-pressed", String(enabled));
         toggle.setAttribute("aria-label", `${definition.name}：${enabled ? "已开启" : "已关闭"}`);
         const statusText = enabled ? "已开启" : "已关闭";
@@ -592,7 +592,6 @@
     const errorMessage = diagnostic?.error?.message;
     if (diagnostic?.reason === "fast-forward-unavailable") return "剩余时间已保留。点击重试，由当前版本继续处理。";
     if (errorMessage) return `${activity}中发生异常：${errorMessage}。剩余时间已保留，可手动重试。`;
-    if (diagnostic?.reason === "player-paused") return "已暂停并保留剩余时间，点击重试结算可继续。";
     if (diagnostic?.reason === "zero-progress") {
       return "当前状态无法继续推进。剩余时间已完整保留，可在状态恢复后重试结算。";
     }
@@ -707,7 +706,6 @@
       startButton.hidden = !awaitingOfflineChoice(status);
       startButton.disabled = startButton.hidden || offlineAbandonPending;
     }
-    const remainingSeconds = Math.max(0, Number(status?.pendingClockSeconds) || 0);
     const title = rawById("offline-progress-title");
     const detail = rawById("offline-progress-detail");
     const pausePanel = rawById("offline-pause-panel");
@@ -762,7 +760,7 @@
       for(const id of ['convert-offline-progress','offline-conversion-help']){const element=rawById(id);if(element)element.hidden=true;}
     } else if (status?.phase === "paused") {
       title.textContent = activity+"已暂停";
-      detail.textContent = "剩余时间已保留，可手动继续。"+(status?.convertibleClockSeconds>0?"仅尚未处理的实际离线时间可以转换为两倍在线收益。":"");
+      detail.textContent = "本次打开期间可继续。重开游戏或导入暂停存档时，未结时间可能被舍弃。建议先重试结算。"+(status?.convertibleClockSeconds>0?"仅尚未处理的实际离线时间可以转换为两倍在线收益。":"");
       rawById("offline-pause-reason").textContent = offlinePauseDescription(status.pauseReason,status.pauseOrigin,source);
     } else if (awaitingOfflineChoice(status)) {
       title.textContent = "选择离线收益";
@@ -806,7 +804,7 @@
   function recoveryOwnerAvailable(status) {
     const view = session?.view?.();
     return !importTransaction && !importSave.pending && !document.hidden &&
-      status?.awaySuspended !== true && !view?.importHeld && !view?.frozen;
+      !session?.recoverySuspended?.() && status?.awaySuspended !== true && !view?.importHeld && !view?.frozen;
   }
 
   function completionAcknowledgementOwner() {
@@ -1108,6 +1106,23 @@
     byId("save-failure-message").textContent=releaseFailed
       ? importTransaction.rollbackError?.message || "尚未解除导入冻结，请点击重试保存。"
       : status.message;
+    const rescue=rawById('offline-save-rescue');
+    if(rescue){
+      const stopped=session?.failed?.();
+      const show=releaseFailed||stopped||status.unsaved;
+      const reveal=rescue.hidden&&show;
+      rescue.hidden=!show;
+      if(show){
+        rawById('offline-save-message').textContent=stopped
+          ? '结算线程已停止，请先恢复会话或导出进度。' : rawById('save-failure-message').textContent;
+        const retry=rawById('offline-retry-save');
+        retry.textContent=stopped?'恢复会话':'重试保存';
+        if(reveal&&WIS.UI.Dialog.top()===rawById('offline-progress-dialog')){
+          retry.focus();
+          rescue.scrollIntoView({block:'nearest'});
+        }
+      }
+    }
   }
 
   function captureExportText() {
@@ -1239,10 +1254,19 @@
   function beginUIImportTransaction(phase = "reading") {
     if(session){
       if(importTransaction)return importTransaction;
-      cancelDeferredRecoveryStart();cancelExplorationPreviewWorks();
-      const transaction={token:Date.now(),startedAt:Date.now(),phase,committed:false};
+      cancelActiveHolds();cancelDeferredRecoveryStart();cancelExplorationPreviewWorks();
+      const transaction={token:++importSequence,startedAt:Date.now(),phase,committed:false};
       importTransaction=transaction;
-      transaction.ready=session.beginImport().then(previous=>{transaction.previous=previous;return previous;});
+      // Bind both handlers before opening the native picker. It may stay
+      // open for minutes, and a delayed change must never install a failed hold.
+      transaction.ready=session.beginImport().then(previous=>{
+        transaction.previous=previous;
+        return {ok:true,previous};
+      },error=>{
+        if(transaction===importTransaction&&transaction.phase==='picking')
+          rollbackUIImportTransaction(transaction,'import-hold-failed');
+        return {ok:false,error};
+      });
       return transaction;
     }
     if (importTransaction) return importTransaction;
@@ -1268,19 +1292,27 @@
   function rollbackUIImportTransaction(transaction = importTransaction, reason = "import-cancel") {
     if(session){
       if(!transaction||transaction!==importTransaction||transaction.committed||transaction.phase==="releasing")return false;
+      session.noteImportCancellation?.(reason);
       transaction.phase="releasing";
-      void transaction.ready.then(()=>session.rollbackImport(reason),()=>{}).then(()=>{
+      transaction.retirePicker?.();
+      void transaction.ready.then(async result=>{
+        const released=await session.rollbackImport(reason);
+        return {result,released};
+      }).then(({result,released})=>{
         if(importTransaction!==transaction)return;
         importTransaction=null;
         handleOfflineCatchUpStatus(getCatchUpStatus());
         applyTheme();markGlobalDirty();markPagesDirty();render({forceGlobal:true,forcePage:true});
-        if (transaction.rollbackError) showNotice("原进度已恢复，可以重新导入存档。", 3000);
+        renderSaveStatus();
+        if (!result.ok&&!released) showNotice("未能开始导入，原存档未切换。"+(result.error?.message||""),6000);
+        else if (transaction.rollbackError) showNotice("原进度已恢复，可以重新导入存档。", 3000);
         else if(reason.startsWith("import-picker-"))showNotice("已取消导入，原进度已恢复。",1800);
       },error=>{
+        if (transaction!==importTransaction) return;
         transaction.phase="release-failed";
         WIS.Core.Save.noteFailure(error,"尚未解除导入冻结，请点击重试保存。");
         showNotice("尚未解除导入冻结，请点击重试保存。",6000);
-      });
+      }).catch(error=>WIS.Core.Save.diagnose("import-release-view",error));
       return true;
     }
     if (!transaction || transaction !== importTransaction || transaction.committed) return false;
@@ -1351,7 +1383,12 @@
     const timer = createImportTimer();
     traceImportLifecycle("read-start", { token: transaction.token });
     try {
-      if (session) previous = await transaction.ready;
+      if (session) {
+        const ready=await transaction.ready;
+        if(!ready.ok)throw ready.error;
+        if(transaction!==importTransaction||transaction.phase!=="reading")return;
+        previous=ready.previous;
+      }
       stage = "read";
       const text = await readSaveFileText(file);
       if (transaction !== importTransaction || transaction.committed) return;
@@ -1393,9 +1430,15 @@
         return;
       }
       if(session){
-        ({mirrorSaved} = await session.importPrepared(prepared));
+        const imported=await session.importPrepared(prepared);
+        mirrorSaved=imported.mirrorSaved;
         transaction.committed=true;importTransaction=null;installed=true;
         stage = "present";
+        if (imported.presentationPending) {
+          WIS.UI.Dialog.close(byId("settings-dialog"));
+          showNotice("新存档已写入，界面尚未恢复。请重试保存以载入新进度。",6000);
+          return;
+        }
         clearOfflineSummaryPresentation();
         offlineCompletedSummary=null;
         offlineSummarySeen.clear();
@@ -1603,7 +1646,7 @@
 
   function switchCultivationPage(pageName) {
     if (!WIS.Core.Registries.isCultivationActive(state,"immortal") || !["realms", "abilities"].includes(pageName)) return;
-    if(pageName!==activeCultivationPage){runtime.call('cancelDeferredAction','route');cancelExplorationPreviewWorks();}
+    if(pageName!==activeCultivationPage){cancelActiveHolds();runtime.call('cancelDeferredAction','route');cancelExplorationPreviewWorks();}
     activeCultivationPage = pageName;
     renderCultivationPage();
     structuralPages.add("cultivation");
@@ -1665,7 +1708,7 @@
     const restoreScroll = portraitResources?.matches && pageName !== activePage && !deferRender;
     if (restoreScroll) portraitScroll.set(activePage, window.scrollY);
     if (pageName !== activePage) {
-      cancelExplorationHold();
+      cancelActiveHolds();
       if (activePage === "actions" || pageName === "actions") martialPage.leaveActions();
     }
     if (activePage === "treasures" && pageName !== activePage) {
@@ -2085,10 +2128,6 @@
     button.disabled = !active && !WIS.Meta.Challenges.challengeStartable(challengeKey);
   }
 
-  function challengeUnlocked(challengeKey) {
-    return WIS.Meta.Challenges.challengeUnlocked(challengeKey);
-  }
-
   
 
   function challengeRequiredScaleIndex(challengeKey) {
@@ -2137,6 +2176,7 @@
     });
   }
 
+  let debugPreviewWork=null;
   function renderResourceDebugPanel() { return false; }
 
   function renderAdditionalResources(published=context.getCommittedRates?.()) {
@@ -3888,6 +3928,19 @@
     pageRenderers[pageName]?.();
   }
 
+  function clearPresentationCaches() {
+    cancelExplorationPreviewWorks();
+    debugPreviewWork?.cancel();
+    explorationPreviews.clear();
+    heavyPreviewCache=new WeakMap();
+    treasureMemo.clear();
+    treasureMemoState=null;
+    martialPage.invalidateActionQuotes();
+    automationRenderSignature=null;
+    markGlobalDirty();
+    markPagesDirty();
+  }
+
   function render(options) {
     if(rawById("settings-dialog")?.open)renderSettlementStatus();
     const diag=WIS.Simulation?.FixedSegment?.diagnostics;
@@ -3937,6 +3990,11 @@
     if (rawById("automation-dialog")?.open) renderAutomationManager();
   }
 
+  const activeHolds = new Set();
+  function cancelActiveHolds() {
+    for (const stop of activeHolds) stop();
+  }
+
   function bindHoldButton(id, action, { repeatAction = action, canRepeat = () => true, cooperative = false, managedCommit = false, waitForRepeat = null, onPending = null } = {}) {
     const commit = work => () => {
       if (managedCommit) return work();
@@ -3964,6 +4022,16 @@
     let repeatTimer = null;
     let repeatFrame = null;
     let handledPointer = null;
+    let touchStart = null;
+    let heldPage = null;
+    const stillVisible = () => !document.hidden && button.isConnected !== false &&
+      heldPage === activePage && (!button.getClientRects || button.getClientRects().length > 0);
+    function moved(event) {
+      if (!touchStart) return false;
+      if (Math.hypot(event.clientX-touchStart.x,event.clientY-touchStart.y)>10) return true;
+      const box = button.getBoundingClientRect?.();
+      return box && (event.clientX<box.left || event.clientX>=box.right || event.clientY<box.top || event.clientY>=box.bottom);
+    }
     let isHolding = false;
     let activePointerId = null;
     let cancelRepeatWait = null;
@@ -3979,12 +4047,17 @@
 
     const stopRepeat = () => {
       gesture++;
+      const wasHolding = activeHolds.delete(stopRepeat);
+      touchStart = null;
       isHolding = false;
+      if (activePointerId !== null && button.hasPointerCapture?.(activePointerId)) {
+        try { button.releasePointerCapture(activePointerId); } catch { /* already revoked */ }
+      }
       cancelRepeatWait?.();
       cancelRepeatWait = null;
       clearTimers();
       activePointerId = null;
-      if (cooperative && explorationHoldActive) {
+      if (cooperative && wasHolding && explorationHoldActive) {
         explorationHoldActive = false;
         // The accepted operation publishes on completion. Releasing the
         // pointer while it runs must leave the busy control available to paint.
@@ -3993,17 +4066,16 @@
       }
     };
 
-    const cancelRepeat = () => {
-      stopRepeat();
-      handledPointer = null;
-    };
+    // Retain the pointer identity until click or a new press. A cancelled
+    // gesture must never be resubmitted by a compatibility mouse event.
+    const cancelRepeat = stopRepeat;
 
     const runRepeat = () => {
       if (offlineCatchUpStatus.locked === true) {
         cancelRepeat();
         return;
       }
-      if (!isHolding || !canRepeat()) {
+      if (!isHolding || !stillVisible() || !canRepeat()) {
         stopRepeat();
         return;
       }
@@ -4028,7 +4100,6 @@
       if (gesture !== started) return;
       if ((cooperative || managedCommit) && result === false) { stopRepeat(); return; }
       if (offlineCatchUpStatus.locked === true || !isHolding || (!waitForRepeat && button.disabled) || !canRepeat()) {
-        if (offlineCatchUpStatus.locked === true) handledPointer = null;
         stopRepeat();
         return;
       }
@@ -4057,6 +4128,9 @@
         return;
       }
       if (button.disabled || isHolding || (event.pointerType === "mouse" && event.button !== 0)) return;
+      if (event.isPrimary === false) return;
+      heldPage = activePage;
+      activeHolds.add(stopRepeat);
       isHolding = true;
       activePointerId = event.pointerId;
       handledPointer = { id: event.pointerId, type: event.pointerType };
@@ -4067,6 +4141,22 @@
         // 不支持 Pointer Capture 的环境继续依赖取消、失焦与页面隐藏兜底。
       }
 
+      if (event.pointerType === "touch" || event.pointerType === "pen") {
+        touchStart = {x:event.clientX,y:event.clientY};
+        const started = gesture;
+        delayTimer = window.setTimeout(() => {
+          if (started !== gesture || !touchStart) return;
+          delayTimer = null;
+          touchStart.committed = true;
+          if (!stillVisible() || button.disabled || offlineCatchUpStatus.locked) return stopRepeat();
+          startHold(110);
+        },420);
+        return;
+      }
+      startHold(420);
+    });
+
+    function startHold(delay) {
       if (cooperative) explorationHoldActive = true;
       let result;
       const started = gesture;
@@ -4081,22 +4171,22 @@
       delayTimer = window.setTimeout(() => {
         delayTimer = null;
         runRepeat();
-      }, 420);
+      }, delay);
       };
       if(result&&typeof result.then==='function')result.then(afterCompletion,error=>{if(gesture===started)stopRepeat();runtime.call('showNotice',error.message);});
       else afterCompletion(result);
+    }
+
+    button.addEventListener("pointermove",event=>{
+      if (activePointerId===event.pointerId && moved(event)) stopRepeat();
     });
-
-    button.addEventListener("pointerup", (event) => {
-      if (activePointerId !== null && event.pointerId !== activePointerId) return;
+    button.addEventListener("pointerup", event => {
+      if (!isHolding || activePointerId!==event.pointerId) return;
+      const tap = touchStart && !touchStart.committed && !moved(event) && stillVisible() && !button.disabled && !offlineCatchUpStatus.locked;
       stopRepeat();
-
-      try {
-        if (button.hasPointerCapture(event.pointerId)) {
-          button.releasePointerCapture(event.pointerId);
-        }
-      } catch {
-        // 指针可能已由浏览器释放。
+      if (tap) {
+        const result=action();
+        if(result&&typeof result.then==='function')result.catch(error=>runtime.call('showNotice',error.message));
       }
     });
 
@@ -4198,6 +4288,10 @@
       }else showActionText(field,title,field.textContent.trim());
     }
     function bindEvents() {
+      document.addEventListener("wis-dialog-opening",cancelActiveHolds);
+      window.addEventListener("pointerdown",event=>{
+        if (event.isPrimary===false || activeHolds.size) cancelActiveHolds();
+      },true);
       rawById("ordinary-actions-panel").addEventListener("click",readActionText);
       rawById("action-info-close").addEventListener("click",()=>WIS.UI.Dialog.close(rawById("action-info-dialog")));
       rawById("treasure-list").addEventListener("focusin", event => {
@@ -4237,13 +4331,13 @@
       if (event.target?.closest?.("#training-combo-practice") && comboAvailable()) return;
       // Recovery actions bypass ordinary gameplay admission, but must never
       // mutate the session captured by an active import transaction.
-      const recoveryControl = event.target?.closest?.("#retry-online-settlement, #start-offline-progress, #pause-offline-progress, #retry-offline-progress, #abandon-offline-progress, #convert-offline-progress, #convert-quiet-catch-up, #close-offline-progress, #retry-failed-save");
+      const recoveryControl = event.target?.closest?.("#retry-render, #retry-online-settlement, #start-offline-progress, #pause-offline-progress, #retry-offline-progress, #abandon-offline-progress, #convert-offline-progress, #convert-quiet-catch-up, #close-offline-progress, #retry-failed-save, #offline-retry-save");
       if (recoveryControl) {
-        if (recoveryControl.id==='retry-failed-save' && importTransaction?.phase==='release-failed') return;
+        if (recoveryControl.matches('#retry-failed-save, #offline-retry-save') && importTransaction?.phase==='release-failed') return;
         if (canChangeRecovery()) return;
         event.preventDefault(); event.stopImmediatePropagation(); return;
       }
-      const readOnlyControl = event.target?.closest?.(".action-info, #action-info-dialog, #button-confirmation-dialog, #boot-status-panel, #save-export-dialog, #app-download-dialog, #dismiss-paused-catch-up, #show-paused-catch-up, #export-save, #export-unsaved-progress, #export-protected-save, #app-download-export, #open-settings, #close-settings, #offline-open-settings");
+      const readOnlyControl = event.target?.closest?.(".action-info, #action-info-dialog, #button-confirmation-dialog, #boot-status-panel, #save-export-dialog, #app-download-dialog, #dismiss-paused-catch-up, #show-paused-catch-up, #export-save, #export-unsaved-progress, #offline-export-confirmed, #export-protected-save, #app-download-export, #open-settings, #close-settings, #offline-open-settings");
       if (readOnlyControl) return;
       // Only these presentation settings may drift while settlement owns a
       // candidate. Import owns the entire session, including its preferences.
@@ -4302,7 +4396,7 @@
         if (button.closest(".page")) return true;
         if (button.closest("#settings-dialog, #automation-dialog"))
           return !button.matches("#toggle-button-confirmation, #close-settings, #open-automation-manager, #close-automation-manager");
-        return button.matches("[data-confirm-action], #retry-failed-save, #export-unsaved-progress, #retry-offline-progress, #pause-offline-progress, #convert-offline-progress, #convert-quiet-catch-up");
+        return button.matches("[data-confirm-action], #retry-failed-save, #offline-retry-save, #offline-export-confirmed, #export-unsaved-progress, #retry-offline-progress, #pause-offline-progress, #convert-offline-progress, #convert-quiet-catch-up");
       }
     });
     ["pointerdown", "click", "keydown", "input", "change", "submit"].forEach((eventName) => {
@@ -4660,6 +4754,7 @@
     }
 
     if (WIS.UI.NativePlatform?.isNative()) {
+      window.addEventListener('wis-memory-pressure',clearPresentationCaches);
       void WIS.UI.NativePlatform.install({
         notice: safeOperationNotice, onExitFailed:()=>session?.resumeAfterExitFailure(), saveBeforeLeaving: async()=>{
           if(!session)return saveBeforeLeaving();
@@ -4667,7 +4762,7 @@
           try{const saved=await saveState({closing:true});return saved===true&&!WIS.Core.Save.status().unsaved;}
           catch(error){WIS.Core.Save.noteFailure(error);return false;}
         },
-        onAppState: active => { if (!active) { cancelExplorationHold(); cancelExplorationPreviewWorks(); } context.onNativeAppState?.(active); nativeActive = active; if (active) void nativeBackup?.check(); },
+        onAppState: active => { if (!active) { cancelActiveHolds(); cancelExplorationPreviewWorks(); } context.onNativeAppState?.(active); nativeActive = active; if (active) void nativeBackup?.check(); },
         closeSurface: () => {
           const dialogs = Array.from(document.querySelectorAll("dialog[open]"));
           const dialog = WIS.UI.Dialog.top() || document.activeElement?.closest?.("dialog[open]") || dialogs[dialogs.length - 1];
@@ -4682,7 +4777,7 @@
     const settingsDialog = byId("settings-dialog");
     const automationDialog = byId("automation-dialog");
     const offlineProgressDialog = byId("offline-progress-dialog");
-    const importInput = byId("import-file");
+    let importInput = byId("import-file");
     const renderAutoCloseSetting = () => {
       const enabled=state.autoCloseOfflineDialogEnabled!==false;
       const button=byId("auto-close-offline-toggle");
@@ -4743,9 +4838,24 @@
         handleOfflineCatchUpStatus(getCatchUpStatus());
       }
     });
-    byId("pause-offline-progress").addEventListener("click", () => {
-      if (canChangeRecovery()) context.pauseCatchUpByPlayer();
-    });
+    let changingRecovery = false;
+    async function changeRecovery(button, action) {
+      if (changingRecovery || offlineAbandonPending || !canChangeRecovery()) return;
+      changingRecovery = true;
+      button.disabled = true;
+      try {
+        await action();
+      } catch (error) {
+        // Session commands already report the error to Save and the notice area.
+        if (!session) safeOperationNotice("结算操作失败：" + (error?.message || error));
+      } finally {
+        changingRecovery = false;
+        button.disabled = false;
+        handleOfflineCatchUpStatus(getCatchUpStatus(), true);
+      }
+    }
+    byId("pause-offline-progress").addEventListener("click", event =>
+      changeRecovery(event.currentTarget, () => context.pauseCatchUpByPlayer()));
     for (const id of ["convert-offline-progress", "convert-quiet-catch-up"]) byId(id).addEventListener("click", async () => {
       if (!canChangeRecovery() || offlineAbandonPending) return;
       offlineAbandonPending = true;
@@ -4798,10 +4908,8 @@
         renderSettlementStatus();
       }
     });
-    byId("retry-offline-progress").addEventListener("click", () => {
-      if (!canChangeRecovery()) return;
-      void retryCatchUp();
-    });
+    byId("retry-offline-progress").addEventListener("click", event =>
+      changeRecovery(event.currentTarget, () => retryCatchUp()));
     byId("abandon-offline-progress").addEventListener("click", () => {
       void abandonOfflineProgress();
     });
@@ -4844,13 +4952,24 @@
     });
     WIS.Core.Save.subscribeStatus(renderSaveStatus);
     renderSaveStatus();
-    byId("retry-failed-save").addEventListener("click", async () => {
+    let retryingSave=false;
+    const retrySave=async () => {
+      if(retryingSave)return;
       if(importTransaction?.phase==="release-failed"){rollbackUIImportTransaction(importTransaction,"import-picker-retry");return;}
       if (!canChangeRecovery()) return;
-      try { await saveState(); } catch (error) { WIS.Core.Save.noteFailure(error); }
-    });
-    byId("export-unsaved-progress").addEventListener("click", () => exportSave({confirmedOnly:true}));
+      retryingSave=true;
+      try {
+        await saveState();
+        handleOfflineCatchUpStatus(getCatchUpStatus(),true);
+      } catch (error) { WIS.Core.Save.noteFailure(error); }
+      finally { retryingSave=false;renderSaveStatus(); }
+    };
+    for (const id of ["retry-failed-save","offline-retry-save"])
+      byId(id).addEventListener("click",retrySave);
+    for (const id of ["export-unsaved-progress","offline-export-confirmed"])
+      byId(id).addEventListener("click",()=>exportSave({confirmedOnly:true}));
     byId("restore-save-backup").addEventListener("click", () => {
+      if (importTransaction || importSave.pending) { showNotice("正在导入，请等待当前操作完成。"); return; }
       const text=localStorage.getItem(WIS.Core.Save.backupKey());
       if (!text) { showNotice("还没有导入前备份。"); return; }
       void importSave({ text: async () => text, preserveBackup: true });
@@ -4861,6 +4980,7 @@
       openSaveExport(text, "WIS-本地原始存档.json", "raw");
     });
     const beginImportSelection = () => {
+      cancelActiveHolds();
       if (importSave.pending || importTransaction) {
         showNotice("正在导入，请等待当前操作完成。");
         return;
@@ -4870,6 +4990,17 @@
         showNotice("无法开始导入：当前会话无法进入安全冻结状态。", 4000);
         return;
       }
+      const picker=importInput;
+      transaction.retirePicker=()=>{
+        if (picker!==importInput) return;
+        window.clearTimeout(importPickerReturnTimer);importPickerReturnTimer=null;
+        importPickerAway=false;
+        // Late events keep targeting the detached input. Never reinterpret
+        // them as a selection made for a new transaction.
+        importInput=picker.cloneNode(false);
+        picker.replaceWith(importInput);
+        bindPicker(importInput);
+      };
       importInput.value = "";
       importPickerAway = false;
       // Do not leave the old recovery modal stacked behind the file picker.
@@ -4882,27 +5013,35 @@
       }
     };
     byId("import-save").addEventListener("click", beginImportSelection);
-    importInput.addEventListener("change", () => {
-      const [file] = importInput.files;
-      if (file) {
+    function bindPicker(input) {
+      input.addEventListener("change", () => {
+        if(input!==importInput||importTransaction&&importTransaction.phase!=="picking")return;
+        const [file] = input.files;
+        if (file) {
+          window.clearTimeout(importPickerReturnTimer); importPickerReturnTimer = null;
+          importPickerAway = false;
+          if (importTransaction) {
+            importTransaction.phase = "reading";
+            importTransaction.retirePicker?.();
+          }
+          traceImportLifecycle("file-change", { token: importTransaction?.token || null, name: file.name || "" });
+          void importSave(file);
+        } else if (importTransaction?.phase === "picking") {
+          if (rollbackUIImportTransaction(importTransaction, "import-picker-empty") && !session)
+            showNotice("已取消导入，原进度已恢复。", 1800);
+        }
+        input.value = "";
+      });
+      input.addEventListener("cancel", () => {
+        if(input!==importInput)return;
+        if (importTransaction?.phase !== "picking") return;
         window.clearTimeout(importPickerReturnTimer); importPickerReturnTimer = null;
         importPickerAway = false;
-        if (importTransaction) importTransaction.phase = "reading";
-        traceImportLifecycle("file-change", { token: importTransaction?.token || null, name: file.name || "" });
-        void importSave(file);
-      } else if (importTransaction?.phase === "picking") {
-        if (rollbackUIImportTransaction(importTransaction, "import-picker-empty") && !session)
+        if (rollbackUIImportTransaction(importTransaction, "import-picker-cancel") && !session)
           showNotice("已取消导入，原进度已恢复。", 1800);
-      }
-      importInput.value = "";
-    });
-    importInput.addEventListener("cancel", () => {
-      if (importTransaction?.phase !== "picking") return;
-      window.clearTimeout(importPickerReturnTimer); importPickerReturnTimer = null;
-      importPickerAway = false;
-      if (rollbackUIImportTransaction(importTransaction, "import-picker-cancel") && !session)
-        showNotice("已取消导入，原进度已恢复。", 1800);
-    });
+      });
+    }
+    bindPicker(importInput);
     const notePickerReturn = () => {
       if (!importPickerAway) return;
       importPickerAway = false;
@@ -4935,10 +5074,10 @@
       onFirstOnlineSettlement: () => appDistribution?.afterOnlineSettlement(),
       render, renderResourceDebugPanel, renderAchievements, renderChallenges, renderCultivationPage,
       ensureAchievementCards, applyTheme, switchPage, switchCultivationPage,
-      showNotice, showAchievementNotice, resetAchievementPresentation, showScaleNotice, bindEvents,
+      showNotice, showAchievementNotice, cancelActiveHolds, resetAchievementPresentation, showScaleNotice, bindEvents,
       resetCultivationPage, dismissOfflineSummary, effectiveDevSpeed, getDebugSpeedMultiplier: effectiveDevSpeed,
       ensureAdvancedRealmAbilityGroups,
-      markGlobalDirty, markCurrentPageDirty, markPagesDirty,
+      clearPresentationCaches, markGlobalDirty, markCurrentPageDirty, markPagesDirty,
       markCostGroupsDirty, markAchievementsDirty
     });
   }

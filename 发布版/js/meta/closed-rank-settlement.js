@@ -92,7 +92,14 @@
    r=withTail(C.create({n0:rank(n.gIndex),context:spec,funding:money,acc}),r?.context.pricing!==pricing?scaledTail(r,M.milestoneMultiplier(n.gIndex),pricing==='base'):r?.fundingTail);
   }return r;
  }
- function writeG(n,r,result){n.gBatch=r;n.gIndex=packed(result.count);n.superProgress=result.balance.mul(r.context.pricing==='base'?M.milestoneMultiplier(n.gIndex):1);n.superResidual=[];delete n.gBudget;}
+ function writeG(n,r,result){
+  // Without a purchase, count is only the Decimal projection of the
+  // published rank. Repacking it can lose integers or exact residuals.
+  if(result.gained.gt(0))n.gIndex=packed(result.count);
+  n.gBatch=r;
+  n.superProgress=result.balance.mul(r.context.pricing==='base'?M.milestoneMultiplier(n.gIndex):1);
+  n.superResidual=[];delete n.gBudget;
+ }
  function* advanceGSteps(n,seconds,q,state,options={},maximum=M.maximumG(state),findCrossing=false){
   const old=rank(n.gIndex);
   if(old.eq(0))return {milestoneCrossings:0,crossingSeconds:seconds};

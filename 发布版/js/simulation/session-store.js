@@ -1,7 +1,15 @@
 // Isolated v2 store: small command records; exact numerical redo; atomic export reference.
 (function(g){'use strict';
 const D=g.SessionDelta,empty=()=>({active:null,epoch:0,slots:{}}),validSlot=s=>typeof s==='string'&&/^[a-zA-Z0-9_.-]{1,64}$/.test(s)&&!['__proto__','constructor','prototype'].includes(s),validRef=r=>typeof r==='string'&&/^[1-9]\d*:[1-9]\d*$/.test(r);
-const hash=async (v,text=JSON.stringify(v))=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))),b=>b.toString(16).padStart(2,'0')).join('');
+const digest=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+const hash=(v,text=JSON.stringify(v))=>digest(new TextEncoder().encode(text));
+// Both export writers construct a plain {id,text} object. Adding the last
+// hash field replaces the closing brace with a comma and the field plus brace.
+async function prepareExport(blob){
+ const bytes=new TextEncoder().encode(JSON.stringify(blob));
+ const hash=await digest(bytes);
+ return {row:{...blob,hash},size:bytes.length+D.bytes({hash})-1};
+}
 function commandValue(s){const c={nextSeq:s.nextSeq,journal:D.clone(s.journal)};if(!Number.isSafeInteger(c.nextSeq)||c.nextSeq<1||!Array.isArray(c.journal)||c.journal.length>32||D.bytes(c.journal)>65536)throw Error('command journal full or invalid');for(let i=0;i<c.journal.length;i++){const r=c.journal[i];if(r.seq!==c.nextSeq-c.journal.length+i||!r.body||D.bytes(r.body)>2048)throw Error('command sequence or size');}return c;}
 const stateValue=s=>({initial:s.checkpoint?null:s.initial,checkpoint:s.checkpoint?JSON.parse(s.checkpoint):null,revision:s.revision});
 // Older games restore same-origin IndexedDB slots directly, bypassing file import checks.
@@ -122,14 +130,22 @@ async function open({name,mode='delta',maxRecords=16,maxBytes=262144}={}){
   for(const input of inputs){const {slot,value,commands}=input,text=JSON.stringify(value),commandText=JSON.stringify(commands),old=cache.get(slot),changed=old?.text!==text,ref=value.checkpoint?.engine?.saveRef||null;let state=null;
    const stateFormat=changed?stateReaderFormat(value):old.stateFormat;
    root.format=Math.max(root.format,slotReaderFormat(stateFormat,commands));
-   if(ref&&!validRef(ref))throw Error('save reference');if(exportInput?.slot===slot){const b=exportInput.blob;if(ref!==b.id||b.id!==root.epoch+':'+value.revision||typeof b.text!=='string'||ref===old?.saveRef)throw Error('save version mismatch');exportRow={...b,hash:await hash(b)};}else if(ref!==(old?.saveRef||null))throw Error('missing new saved export');
-   if(changed){const serial=(old?.head.serial||0)+1,ops=old?D.diff(old.value,value):null,row={previous:serial-1,serial,ops},size=D.bytes(row),full=!old||!!old.head.integrity||mode==='full'||old.head.count>=maxRecords||old.head.bytes+size>maxBytes;const head={serial,baseSerial:full?serial:old.head.baseSerial,count:full?0:old.head.count+1,bytes:full?0:old.head.bytes+size,hash:await hash(value,text)};state={row,full,head};}
+   if(ref&&!validRef(ref))throw Error('save reference');if(exportInput?.slot===slot){const b=exportInput.blob;if(ref!==b.id||b.id!==root.epoch+':'+value.revision||typeof b.text!=='string'||ref===old?.saveRef)throw Error('save version mismatch');exportRow=await prepareExport(b);}else if(ref!==(old?.saveRef||null))throw Error('missing new saved export');
+   if(changed){
+    const serial=(old?.head.serial||0)+1;
+    let row=null,size=0,full=!old||!!old.head.integrity||mode==='full'||old.head.count>=maxRecords;
+    if(!full){
+     row={previous:serial-1,serial,ops:D.diff(old.value,value)};
+     size=D.bytes(row);
+     full=old.head.bytes+size>maxBytes;
+    }
+    const head={serial,baseSerial:full?serial:old.head.baseSerial,count:full?0:old.head.count+1,bytes:full?0:old.head.bytes+size,hash:await hash(value,text)};state={row,full,head,size};}
    // Legacy layout has no separate command record even if its text is unchanged.
    const commandsChanged=old?.commandText!==commandText||Object.prototype.hasOwnProperty.call(old?.value||{},'journal')||!old;
    const commandRow=commandsChanged?{value:commands,hash:await hash(commands,commandText)}:null;changes.push({slot,value,stateFormat,text,commands,commandText,old,state,commandRow,saveRef:ref});
   }
   const prep=performance.now()-start;metrics.prepareMs+=prep;metrics.maxPrepareMs=Math.max(metrics.maxPrepareMs,prep);
-  await transaction(expected,root,(s,put)=>{for(const c of changes){if(c.state){const {head,row,full}=c.state;if(full){put({serial:head.serial,value:c.value},key(c.slot,'base'));for(let i=0;i<(c.old?.head.count||0);i++)s.delete(key(c.slot,'log/'+i));}else put(row,key(c.slot,'log/'+c.old.head.count));put(head,key(c.slot,'head'));}if(c.commandRow)put(c.commandRow,key(c.slot,'commands'));}if(exportRow)put(exportRow,key(exportInput.slot,'save'));for(const [slot,old]of cache)if(!root.slots.includes(slot)){for(const p of ['base','head','commands','save'])s.delete(key(slot,p));for(let i=0;i<old.head.count;i++)s.delete(key(slot,'log/'+i));}});
+  await transaction(expected,root,(s,put)=>{for(const c of changes){if(c.state){const {head,row,full}=c.state;if(full){put({serial:head.serial,value:c.value},key(c.slot,'base'));for(let i=0;i<(c.old?.head.count||0);i++)s.delete(key(c.slot,'log/'+i));}else put(row,key(c.slot,'log/'+c.old.head.count),c.state.size);put(head,key(c.slot,'head'));}if(c.commandRow)put(c.commandRow,key(c.slot,'commands'));}if(exportRow)put(exportRow.row,key(exportInput.slot,'save'),exportRow.size);for(const [slot,old]of cache)if(!root.slots.includes(slot)){for(const p of ['base','head','commands','save'])s.delete(key(slot,p));for(let i=0;i<old.head.count;i++)s.delete(key(slot,'log/'+i));}});
   for(const c of changes){unavailableSlots.delete(c.slot);cache.set(c.slot,{head:c.state?.head||c.old.head,value:c.value,stateFormat:c.stateFormat,text:c.text,commands:c.commands,commandText:c.commandText,saveRef:c.saveRef});if(c.state)metrics[c.state.full?'checkpoints':'deltas']++;}for(const slot of [...cache.keys()])if(!root.slots.includes(slot))cache.delete(slot);if(exportRow)metrics.exportWrites++;
  }
  // Normal confirmation captures only this immutable wire packet. Other slots
@@ -161,12 +177,12 @@ async function open({name,mode='delta',maxRecords=16,maxBytes=262144}={}){
   const digest=full?await hash(value):row.hash;
   const head={serial,baseSerial:full?serial:old.head.baseSerial,count:full?0:old.head.count+1,bytes:full?0:old.head.bytes+rowBytes,hash:digest,integrity:'chain-v1'};
   const commandRow=commandText!==old.commandText?{value:commands,hash:await hash(commands,commandText)}:null;
-  const exportRow=blob?{...blob,hash:await hash(blob)}:null;
+  const exportRow=blob?await prepareExport(blob):null;
   const prep=performance.now()-start;metrics.prepareMs+=prep;metrics.maxPrepareMs=Math.max(metrics.maxPrepareMs,prep);
   await transaction(expected,root,(s,put)=>{
    if(full){put({serial,value,hash:digest},key(slot,'base'));for(let i=0;i<old.head.count;i++)s.delete(key(slot,'log/'+i));}
    else put(row,key(slot,'log/'+old.head.count),rowBytes);
-   put(head,key(slot,'head'));if(commandRow)put(commandRow,key(slot,'commands'));if(exportRow)put(exportRow,key(slot,'save'));
+   put(head,key(slot,'head'));if(commandRow)put(commandRow,key(slot,'commands'));if(exportRow)put(exportRow.row,key(slot,'save'),exportRow.size);
   });
   cache.set(slot,{head,value,stateFormat,text:null,commands,commandText,saveRef:ref});metrics[full?'checkpoints':'deltas']++;if(exportRow)metrics.exportWrites++;
   return checkpoint;

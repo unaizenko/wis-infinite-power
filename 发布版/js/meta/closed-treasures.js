@@ -819,6 +819,70 @@
   const award=B.BN(anchor.context.award),cost=model(state,key,anchor.n0,award,anchor.context).cost(count.sub(anchor.n0).div(award).ceil());
   if(!C.coversPublished(effective(anchor,readFundingTail(prefix.record)),cost))throw Error('Unpaid closed treasure source prefix');
  }
- function validate(state){for(const key of T.keys){const stored=state.meta.treasureBatch?.[key];if(!stored)continue;const r=C.read(stored);const n=B.BN(state.meta.treasures[key]),award=B.BN(r.context.award);if(n.lt(r.n0)||!n.floor().eq(n)||!award.gt(0)||state.meta.treasureProgressFinite?.[key])throw Error('Invalid closed treasure ownership');if(state.meta.treasureStockResidual?.[key]?.length)T.quantity(state,key);validatePrefix(state,key,stored,n);const cost=model(state,key,r.n0,award,r.context).cost(n.sub(r.n0).div(award).ceil());if(!C.coversPublished(effective(r,readFundingTail(stored)),cost))throw Error('Closed treasure unpaid inventory');}}
+ const pricedImprints=new Set(['emperorImprint','sourceStoneImprint','sacredBodyImprint','godBodyImprint']);
+ // The old geometric curve ran the exponent through ln/exp. Its rounded
+ // quotes cannot be reconstructed from the new integer decade coordinate.
+ // Only import can grandfather a proven purchase. Live solves stay strict.
+ function migrateImprint(state,key,stored,r,n,award,batches,tail,funds,cost){
+  const rule=P.rules[key],m=state.meta;
+  if(!pricedImprints.has(key)||
+     !W.Core.Amount?.enabled()||stored.sourcePrefix||m.treasureProgressPending?.[key]?.length||
+     m.treasureStockResidual?.[key]?.length||m.treasureProgressStatus?.[key]?.code==='closed-funding-capacity'||
+     ![1,2].some(a=>award.eq(a))||!batches.gt(0)||!batches.floor().eq(batches)||
+     !P.decadePrice(rule,n)||!P.decadePrice(rule,r.n0)||cost.layer!==1||
+     !Number.isSafeInteger(cost.mag)||cost.mag<2**32)return null;
+  const canonical=context(state,key,award);
+  if(Object.keys(canonical).some(k=>canonical[k]!==r.context[k]))return null;
+  const ratio=B.ONE.div(rule.q),first=B.BN(rule.base).mul(ratio.pow(r.n0));
+  const legacy=C.geometric(first,ratio.ln().mul(award));
+  const paid=legacy.cost(batches),next=legacy.cost(batches.add(1));
+  // Check the adjacent quotes too: very high exponents can lose monotonicity.
+  if(paid.eq(cost)||!legacy.cost(batches.sub(1)).lt(paid)||!next.gt(paid)||
+     C.compareFunds(funds,paid)<0)return null;
+  const balance=B.max(0,r.funding.sub(paid));
+  if(!balance.eq(m.treasureProgress[key]??0))return null;
+  const purse=fundingWords(r,tail);
+  if(L.compare(purse,[String(paid)])<0||L.compare(purse,[String(next)])>=0)return null;
+  const remaining=L.subtract(purse,[String(paid)]);
+  const anchor=C.create({n0:n,context:canonical,funding:balance});
+  const residual=L.subtract(remaining,[String(balance)]);
+  if(L.compare(fundingWords(anchor,residual),remaining)!==0)return null;
+  return storeTail(anchor,residual);
+ }
+ function* validateSteps(state,legacyPricing){
+  const replacements=[];
+  for(const key of T.keys){
+   const stored=state.meta.treasureBatch?.[key];if(!stored)continue;
+   const r=C.read(stored),n=B.BN(state.meta.treasures[key]),award=B.BN(r.context.award);
+   if(n.lt(r.n0)||!n.floor().eq(n)||!award.gt(0)||state.meta.treasureProgressFinite?.[key])
+    throw Error('Invalid closed treasure ownership');
+   if(state.meta.treasureStockResidual?.[key]?.length)yield ()=>T.quantity(state,key);
+   if(stored.sourcePrefix)yield ()=>validatePrefix(state,key,stored,n);
+   const batches=n.sub(r.n0).div(award);
+   const imprint=pricedImprints.has(key);
+   // Historical queues can carry independent grants. Only a nonempty
+   // prefix on an integer decade curve uses the 1-or-2 purchase contract.
+   if(imprint&&n.gt(r.n0)&&P.decadePrice(P.rules[key],n)&&
+      ((!award.eq(1)&&!award.eq(2))||!batches.eq(batches.floor())))
+    throw Error('Invalid closed treasure ownership or multiplier: unpaid inventory');
+   const cost=yield ()=>model(state,key,r.n0,award,r.context).cost(batches.ceil());
+   const tail=yield ()=>readFundingTail(stored);
+   const funds=yield ()=>effective(r,tail);
+   const covered=C.coversPublished(funds,cost);
+   // An older, higher charge also passes today's funding check. Its old
+   // balance distinguishes a settled prefix from a genuinely cheaper one.
+   // An ambiguous or already-current purse must never get a second credit.
+   if(legacyPricing&&imprint&&(!covered||
+      !B.max(0,r.funding.sub(cost)).eq(state.meta.treasureProgress[key]??0))){
+    const replacement=yield ()=>migrateImprint(state,key,stored,r,n,award,batches,tail,funds,cost);
+    if(replacement){replacements.push([key,replacement]);continue;}
+   }
+   if(!covered)throw Error('Closed treasure unpaid inventory');
+  }
+  for(const [key,record]of replacements)state.meta.treasureBatch[key]=record;
+ }
+ function validate(state,legacyPricing=false){
+  return W.Core.State.normalizationTask('closed-treasure-validation',[state,legacyPricing],()=>validateSteps(state,legacyPricing));
+ }
  W.Meta.ClosedTreasures=Object.freeze({enabled,model,advance,organizeArchives,ensure,adopt,down,external,write,validate,checkedBlockedQueue,ownsRecovery:key=>coreImprints.has(key),recoveryNeeded,recoverySteps});
 }(window.WIS));

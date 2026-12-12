@@ -456,6 +456,85 @@
     }
     return null;
   }
+  // Pages have immutable children and signed inversions have their own
+  // children. Cache only flat page summaries, never a balance or a verdict.
+  const towerPages=new WeakMap(),towerCountLimit=10n**BigInt(MAX_DIGITS);
+  function collectTowers(terms,depth=0){
+    if(depth>32)return null;
+    const towers=new Map();
+    let leaves=0;
+    function add(mag,count){
+      const total=(towers.get(mag)??0n)+count;
+      if(total>=towerCountLimit||total<=-towerCountLimit)return false;
+      towers.set(mag,total);
+      return true;
+    }
+    let flat=true;
+    for(const raw of terms){
+      const children=page(raw);
+      if(children){
+        flat=false;
+        let part=towerPages.get(children);
+        if(!part){
+          part=collectTowers(children,depth+1);
+          if(!part)return null;
+          if(part.flat&&Object.isFrozen(children))towerPages.set(children,part);
+        }
+        leaves+=part.leaves;
+        if(leaves>65536)return null;
+        for(const [mag,count]of part.towers)if(!add(mag,count))return null;
+        continue;
+      }
+      if(++leaves>65536)return null;
+      const {term,count}=counted(raw);
+      if(/^-?ee-?\d+(?:\.\d+)?$/.test(term)){
+        const value=project(term);
+        if(value.layer!==2||!Number.isFinite(value.mag))return null;
+        if(value.mag>=0&&!add(value.mag,value.sign<0?-count:count))return null;
+      }else if(term.length>8192||!(/^-?\d+(?:\.\d*)?(?:e[+-]?\d{1,18})?$/i.test(term))){
+        return null;
+      }
+    }
+    return {leaves,towers,flat};
+  }
+  // Gross receipts can contain thousands of decimal words on both sides of
+  // a cancelled tower. Prove a dominant remaining tower before aligning them.
+  function dominantTower(terms) {
+    const summary=collectTowers(terms);
+    if(!summary)return null;
+    const {towers}=summary;
+    let p=0,n=0;
+    for(const [mag,count]of towers){
+      if(count>0n)p=Math.max(p,mag);
+      if(count<0n)n=Math.max(n,mag);
+    }
+    // log10(ee20) = 10^20. A gap of 1e-12 at that threshold
+    // separates the log10 values by over 10^8, well above 2048
+    // multiplicity digits and 65536 leaves. Decimal orders < 10^19.
+    if(Math.max(p,n)<20||Math.abs(p-n)<1e-12)return null;
+    return p>n?1:-1;
+  }
+  function archivedTowerSign(terms,limit){
+    if(terms.length<32||!terms.some(t=>/^-?@sum:/.test(t)))return null;
+    const math=WIS.Core.CertifiedRankMath;
+    const memo=math?.isWorkActive()?math.memo('signed-archive-towers'):null;
+    const bucket=memo?.get(terms.length);
+    if(bucket)for(const row of bucket){
+      if(row.limit===limit&&row.words.every((word,i)=>word===terms[i]))return row.sign;
+    }
+    const sign=dominantTower(terms);
+    if(sign!==null&&memo&&(!bucket||bucket.length<8)){
+      const size=terms.reduce((n,t)=>n+t.length,0);
+      const used=memo.get('characters')??0;
+      if(used+size<=131072){
+        const rows=bucket||[];
+        rows.push({limit,words:terms.slice(),sign});
+        if(!bucket)memo.set(terms.length,rows);
+        memo.set('characters',used+size);
+      }
+    }
+    return sign;
+  }
   function sign(terms, limit = MAX_TERMS) {
     terms = safeNormalize(terms, limit);
     if (!terms.length) return 0;
@@ -467,6 +546,7 @@
       if(terms.every(t=>String(t).startsWith('-')))return -1;
     }
     const exact=exactSign(terms);if(exact!==null)return exact;
+    const tower=archivedTowerSign(terms,limit);if(tower!==null)return tower;
     const refined=safeNormalize([...expand(terms)],limit);
     const atoms=[...expand(refined)];
     if(!atoms.length)return 0;

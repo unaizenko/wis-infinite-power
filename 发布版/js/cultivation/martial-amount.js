@@ -647,10 +647,10 @@
    const prepare=()=>{
    let input;
    if(key==='qi'||key==='body'){
-    mindInput??=A.scale(power(A.add(1,supportStock(s,'heart')),.5),2*owned.mindPlanet);
+    if(mindInput==null)mindInput=A.scale(power(A.add(1,supportStock(s,'heart')),.5),2*owned.mindPlanet);
     input=mindInput;
    }else{
-    innerInput??=min(stock(s,'qi'),stock(s,'body'));
+    if(innerInput==null)innerInput=min(stock(s,'qi'),stock(s,'body'));
     input=A.scale(innerInput,key==='heart'?.5:.05);
    }
    const acquisition=m.acquisitionMultiplier(s,key),rawBase=A.multiply(input,acquisition),base=W.Core.Penalties.cultivationGain(s,rawBase),current=stock(s,key),exponent=['qi','body'].includes(key)?m.conversionExponent(s):key==='soul'?m.soulExponent(s):B.ONE,rows=incomeThresholds(s,key);

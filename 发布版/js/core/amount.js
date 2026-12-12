@@ -73,7 +73,6 @@
     if(paged)validateArchiveLeaves(text);
     const normalized=L.safeNormalize(text),result=WIS.Core.AmountProducts.preparedView(normalized)||Object.freeze(normalized);if(memo)memo.set(key,result);return result;
   }
-  const full=a=>[a.main,...a.tail];
   function make(values,knownKey){return WIS.Core.CertifiedRankMath.withWork(()=>makeInWork(values,knownKey));}
   // A Decimal remainder can arrive through either the ordinary sum or a
   // product coefficient. Store the same decimal spelling at both exits.
