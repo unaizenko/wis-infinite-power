@@ -239,6 +239,7 @@
         if (WIS.Core.Config.challenges[key]?.unlockAchievementKey === 'martialGrandHarmony') row.content.append(el('p','开启资格：取得武道成就·大三合。'));
         else if(key==='martialDragonless')row.content.append(el('p','开启资格：武道成就·单体。'));
         else if(key==='martialAutumn')row.content.append(el('p','开启资格：成就·打破虚空，见神不坏；资格获得后永久保留。'));
+        else if (key === "martialEmperor") row.content.append(el("p", "开启需持有 C1·体系无限，并在秘境流解锁大帝劫。"));
         else if (prerequisite) row.content.append(el("p", `开启资格：解锁${prerequisite.name}；资格获得后永久保留。`));
         const rewardText = el("p", "奖励：" + reward); row.content.append(rewardText);
         const status = el("span");
@@ -405,8 +406,11 @@
     // Values come from the same read-only helpers used by production effects.
     function abilityEffect(s, key, level) {
       const running = s.meta?.challenges?.activeChallenge ?? s.activeChallenge;
-      const qualification = { stealHeaven: "盗天机挑战", innerHarmony: "三合挑战", innate: "任督二脉挑战" }[key];
-      if (qualification) return `${qualification}资格${level || s.meta?.martialQualifications?.[key] ? "已获得" : "未获得"}`;
+      const qualification = { stealHeaven: "盗天机挑战", innerHarmony: "三合挑战", innate: "任督二脉挑战", emperorTribulation: "大帝劫挑战" }[key];
+      if (qualification) {
+        const earned = level || s.meta?.martialQualifications?.[key] || (key === "emperorTribulation" && s.challengeCompletions?.martialEmperor);
+        return qualification + "资格" + (earned ? "已获得" : "未获得");
+      }
       if (WIS.Cultivation.Martial.essenceKeys.includes(key))
         return level ? "永久解锁烙印·"+(key==='dragonEssence'?'龙元':'凤元') : "未解锁";
       if (!level) return "未解锁";

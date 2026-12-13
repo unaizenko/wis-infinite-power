@@ -72,7 +72,7 @@
     ['fourPoles','四极','shroud',1,100000,{body:1000000,heart:15000},['daoPalace'],'体越多，元素化和极意产生的收益加成越强。各项加成在对应能力解锁后生效。']
     ,['dragonTransform','化龙九变','shroud',9,200000,{body:2000000},['fourPoles'],'每升一级，打岩的基础加成变为上一级的5倍，所需的体和神魂费用也会翻倍。完成化龙挑战后，体还能进一步增强打岩。'],
     ['immortalPlatform','登仙台','shroud',1,200000000,{body:1000000000,heart:100000},['dragonTransform'],'需化龙九变9级。心越多，炼化神魂时的加成越强。完成仙三斩道挑战可进一步增强这项效果。']
-    ,['emperorTribulation','大帝劫','shroud',1,400000000,{},['immortalPlatform'],'永久解锁武道挑战·大帝劫。'],
+    ,['emperorTribulation','大帝劫','shroud',1,400000000,{},['immortalPlatform'],'需无限强化 C1·体系无限。购买后保留大帝劫资格，开启挑战时仍需持有 C1。'],
     ['fiveRealms','5境合一','shroud',1,500000000,{},[],'完成大帝劫后可购买。购买后达到单体宇宙量级，根据气、体、心、魂的当前库存每秒获得单体宇宙系数 N。']
   ].map(([key,name,branch,maxLevel,price,requirements,prerequisites,description,group]) => Object.freeze({ key,name,branch,family:branch === "neijia" ? "human" : ["devour","shroud"].includes(branch) ? branch : "golden",maxLevel,price,upgradeResource:upgradeResources[key] || "soul",requirements:Object.freeze(requirements),prerequisites:Object.freeze(prerequisites),description,group,slot:branch === "inner" && key !== "taiXuan" }));
   const balance = Object.freeze({

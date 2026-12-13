@@ -145,10 +145,20 @@
   // can exceed a product-row quota during merging; the ledger can still prove
   // their exact order without truncating coefficients or raising that quota.
   function compareRangesOrLedger(P,x,y){
+    // A validated decimal archive is already a sparse exact sum. Avoid
+    // building a product row for every historical deposit just to order it.
+    const paged=words=>words.some(w=>w.startsWith('@sum:')||w.startsWith('-@sum:'));
+    if(paged(x)||paged(y)){
+      const order=L.exactSign([...x,...WIS.Core.SignedLedger.negate(y)]);
+      if(order!==null)return order;
+    }
     try{return P.compareRanges(x,y);}catch(error){
-      if(error.code!=="amount-unresolved"||error.message!=="Quantity product digit capacity"||
-        !x.every(w=>/^-?\d+e-?\d+$/.test(w))||!y.every(w=>/^-?\d+e-?\d+$/.test(w)))throw error;
-      return null;
+      const reason=error.capacityReason??error.message;
+      if(error.code!=="amount-unresolved"||
+        (reason!=="Quantity product digit capacity"&&reason!=="Quantity product term capacity"))throw error;
+      const order=L.exactSign([...x,...WIS.Core.SignedLedger.negate(y)]);
+      if(order===null)throw error;
+      return order;
     }
   }
   const compare=(a,b)=>{a=from(a);b=from(b);if(a===b)return 0;const originalX=canonicalWords.get(a),originalY=canonicalWords.get(b);if(!originalX.length)return originalY.length?-1:0;if(!originalY.length)return 1;const [x,y]=differentWords(originalX,originalY);if(!x.length)return y.length?-L.strict.sign(y):0;if(!y.length)return L.strict.sign(x);const single=compareSingleWords(x,y);if(single!==null)return single;const P=WIS.Core.AmountProducts;if(x.length+y.length>2||x.some(word=>word.length>256)||y.some(word=>word.length>256)||P.extended(x)===true||P.extended(y)===true){const order=compareRangesOrLedger(P,x,y);if(order!==null)return order;}return L.strict.compare(x,y);};

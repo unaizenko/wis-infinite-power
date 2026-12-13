@@ -203,6 +203,10 @@
     if(path && path!=="pending" && forcedSystem && forcedSystem!==path)return false;
     if (state.cultivation.active && !systemRequirementSatisfied(state, challenge)) return false;
     if (challenge.system === "martial") {
+      // A saved qualification survives a reset, but does not replace the current upgrade.
+      // Keep a legacy run accessible until the player finishes or exits it.
+      if (state.activeChallenge !== challengeKey && challenge.infinityUpgrade &&
+          !WIS.Meta.Infinity.has(state, challenge.infinityUpgrade)) return false;
       const prerequisite = challenge.martialPrerequisite;
       return WIS.Core.Registries.isCultivationActive(state,"martial") && (state.activeChallenge === challengeKey || completionCount(state, challengeKey) > 0 ||
         state.meta.martialQualifications?.[prerequisite] === true || (challenge.unlockAchievementKey ? WIS.Meta.Achievements.has(state,challenge.unlockAchievementKey) : (WIS.Cultivation.Martial.get(state).abilities[prerequisite] || 0) > 0));

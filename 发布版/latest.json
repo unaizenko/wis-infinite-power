@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.3.10",
-  "versionCode": 30310,
+  "version": "0.3.3.11",
+  "versionCode": 30311,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.3.10/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.3.11/wis.apk",
     "mirror": null,
-    "sha256": "877ee265e33dbde81369def1548095689de751ec85415ec2c7722001a36c22a7",
-    "sizeBytes": 6823997
+    "sha256": "fd2ca2af0eff5d9b35bfa7a47a92ffc85e357c09a5843d003d94b95965576d14",
+    "sizeBytes": 6826881
   },
-  "notes": "修复部分后期存档自动结算暂停、长账本读回失败的问题，改进武道和烙印的收益结算。修正天材地宝、G 数和 TREE 在升级临界点的费用与剩余进度，减少分次投入、批量升级和读档后的差异。转生和挑战重置后保留自动化开关及手动购买资格，重新升级仍需满足解锁条件并支付费用。调整行动、体系、强化和统计界面，恢复无限强化编号，手机顶部显示版本号。",
-  "publishedAt": "2026-12-13T00:28:42Z"
+  "notes": "修复部分后期存档因天材地宝进度累积而暂停在线和离线结算的问题，改进 G 和 TREE 的长期进度记录。修复部分武道存档在结算烙印等宝物收益时自动结算暂停的问题。无限强化有多个直接前置时，购买任意一项即可继续。节奏路线仍然互斥。使用新规则购买后，请在本版或更新版本中读档。武道购买大帝劫资格和开启挑战均需先解锁 C1 体系无限，已获得的资格保留。",
+  "publishedAt": "2026-12-13T02:31:28Z"
 }

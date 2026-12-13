@@ -833,6 +833,11 @@
     let reason = !active(s) ? "当前未选择武道" : level >= a.maxLevel ? "已达上限" : key === "longXiang" && level ? "龙象通过修炼进度升级" : "";
     if(!reason&&!abilityEnabled(s,key))reason='化龙挑战仅允许秘境流能力';
     if (!reason && (key === 'wind' || key === 'cloud' || a.branch === 'huntian' || essenceKeys.includes(key) || middleHumanArts.includes(key)) && !achievement(s,'martialMiddleEra')) reason='需获得中武时代成就';
+    if (key === 'emperorTribulation' && active(s)) {
+      const upgrade = WIS.Core.Config.challenges.martialEmperor.infinityUpgrade;
+      if (!WIS.Meta.Infinity.has(s, upgrade)) reason = '需无限强化·' + WIS.Meta.InfinityConfig.nodes[upgrade].name;
+      else if (!reason && (s.meta.martialQualifications?.[key] || completed(s,'martialEmperor'))) reason = '已获得大帝劫资格';
+    }
     if(!reason&&key==='fiveRealms'&&!completed(s,'martialEmperor'))reason='需完成大帝劫';
     if(!reason&&key==='immortalPlatform'&&lv(s,'dragonTransform')<9)reason='需化龙九变9级';
     if(!reason&&key==='shenJin'&&!harmony(s))reason='需内三合成就';

@@ -101,6 +101,7 @@
   // Without a purchase, count is only the Decimal projection of the
   // published rank. Repacking it can lose integers or exact residuals.
   if(result.gained.gt(0))n.gIndex=packed(result.count);
+  r=C.archiveFunding(r,result);
   n.gBatch=result.crossedPolynomial?{...r,context:{...r.context,unitFees:true}}:r;
   n.superProgress=result.balance.mul(r.context.pricing==='base'?M.milestoneMultiplier(n.gIndex):1);
   n.superResidual=[];delete n.gBudget;
@@ -251,6 +252,7 @@
   if(r.n0.lt(3)&&result.gained.gt(0)){
    r=reanchorFunding(r,result,treeContext(result.count,r.context.boosted));
   }
+  else r=C.archiveFunding(r,result);
   t.batch=r;t.superProgress=result.balance.div(treePrice(result.count,r.context.boosted));
   delete t.rankBudget;delete t.elapsedBudget;
   if(n.rankBasis)n.rankBasis.tree.targetRank=W.Core.RankBasis.target(t.rank);
@@ -357,7 +359,7 @@
   const income=multiplyFunding(fundingRate,seconds);
   return advanceTree(branch,seconds,M.maximumTree(state),stop,boosted,income);
  }
- function bankTree(n,amount){const t=n.tree;let r=treeRecord(t,false);r=creditFunding(r,treeFunds(amount,rank(t.rank),false),!!r.context.unitFees);const x=settleFunding(r,treeModel(r),{previous:rank(t.rank),limit:0});t.batch=r;t.superProgress=x.balance.div(treePrice(rank(t.rank),false));delete t.rankBudget;delete t.elapsedBudget;}
+ function bankTree(n,amount){const t=n.tree;let r=treeRecord(t,false);r=creditFunding(r,treeFunds(amount,rank(t.rank),false),!!r.context.unitFees);const x=settleFunding(r,treeModel(r),{previous:rank(t.rank),limit:0});t.batch=C.archiveFunding(r,x);t.superProgress=x.balance.div(treePrice(rank(t.rank),false));delete t.rankBudget;delete t.elapsedBudget;}
  function resetTree(t,discard=false){delete t.elapsedBudget;if(discard){delete t.batch;delete t.rankBudget;return;}if(t.batch?.context.unitFees){
    const current=rank(t.rank),r=readFunding(t.batch);
    const paid=settleFunding(r,treeModel(r),{previous:current,limit:0});

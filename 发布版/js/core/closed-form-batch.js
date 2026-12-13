@@ -208,12 +208,33 @@
    if(!hi){
     if(!fits(next))return result(lo,at(next));
     lo=next;
-    const upper=represent(B.max(lo.add(1),lo.mul(2)));
+    if(cap&&lo.gte(cap))return result(lo);
+    // A head and signed carry can cancel even when the full ledger pays
+    // many batches. Once the next purchase is proved, reseed from the
+    // complete purse. This is only a hint: fits still prices every probe.
+    let target=B.max(lo.add(1),lo.mul(2));
+    if(i===0 && model.seed){
+     const funds=W.Core.AmountLedger.value(words);
+     if(funds.gt(0))target=B.max(target,positive(model.seed(funds),'estimate').floor());
+    }
+    // Repeated doubling can exhaust the proof budget or stall entirely
+    // at higher layers. Grow in the stored coordinate for a distant bound.
+    if(i>=4 && lo.layer>0)target=B.max(target,B.Decimal.fromComponents(1,lo.layer,lo.mag*2));
+    const upper=represent(cap?B.min(cap,target):target);
     if(upper.lte(lo))continue;
     if(fits(upper)){lo=upper;continue;}
     hi=upper;
    }
-   const mid=represent(lo.add(hi).div(2).floor());
+   // Bisection in value space can round to hi for every high-layer
+   // midpoint. Halve large gaps in magnitude, then verify as usual.
+   let middle=lo.add(hi).div(2).floor();
+   if(hi.layer>0 && (hi.layer>1 || hi.layer!==lo.layer || hi.mag-lo.mag>1 || middle.gte(hi))){
+    const lower=lo.layer===hi.layer?lo.mag:
+     lo.layer+1===hi.layer?Math.log10(Math.max(1,lo.mag)):0;
+    const probe=B.Decimal.fromComponents(1,hi.layer,lower+(hi.mag-lower)/2).floor();
+    if(probe.gt(lo)&&probe.lt(hi))middle=probe;
+   }
+   const mid=represent(middle);
    if(mid.lte(lo)||mid.gte(hi)){
     if(!fits(next))return result(lo,at(next));
     lo=next;
@@ -338,6 +359,34 @@
   if(!exactCredit&&!r.fundingTail?.length&&(!A?.isAmount(input)||!input.tail.length))return next;
   return packFunding(next,L.add(fundingWords(r),A.words(A.from(input))));
  }
+ // Run only on a committed funding candidate, after the full purse has
+ // paid its cumulative quote. Keep both coordinates and the price anchor.
+ // The archive proof rounds down, so it cannot unlock the next batch.
+ function archiveFunding(r,result){
+  const tail=r.fundingTail;
+  if(!tail?.length||!W.Core.Amount?.enabled()||result.exactRank!==undefined)return r;
+  const L=W.Core.AmountLedger;
+  if(tail.length<96&&!tail.some(w=>w.startsWith('@sum:')||w.startsWith('-@sum:')))return r;
+  try{
+   const packed=W.Core.AmountProducts.boundFundingArchive(tail);
+   if(!packed)return r;
+   const debit=result.debit??[String(result.spent)];
+   const candidate=withTail(read(r),packed.words);
+   const after=L.subtract(fundingWords(candidate),debit);
+   // Prove the absolute error <= 1e-24 of the remaining balance, even
+   // when nearly all funds have already been spent. No float projection
+   // authorizes a debit. Unsupported non-decimal proofs keep the full tail.
+   const bound=L.scale(packed.errorWords,'1e24');
+   const proof=L.exactSign([...after,...L.negate(bound)]);
+   if(proof===null||proof<0)return r;
+   const before=result.change??L.subtract(fundingWords(r),debit);
+   if(!L.value(after).eq(L.value(before)))return r;
+   return candidate;
+  }catch(e){
+   if(e.code==='amount-unresolved'||e.code==='ledger-capacity')return r;
+   throw e;
+  }
+ }
  // The same signed purse authorizes the purchase and supplies the
  // change for repricing, manual targets and crossings between regions.
  function settleLedger(r,curve,options){
@@ -355,11 +404,11 @@
   const result=solve(r,priced,{...options,fullFunds});
   const debit=quoteWords(priced,result.batches,result.spent);
   const change=result.batches.gt(0)?L.subtract(fullFunds,debit):fullFunds;
-  return {...result,change,balance:B.max(0,L.value(change))};
+  return {...result,debit,change,balance:B.max(0,L.value(change))};
  }
  function rebase(result,context){
   return packFunding(create({n0:result.count,context,funding:result.balance}),result.change);
  }
  function reanchor(record,result,context=record.context){const r=read(record);if(result.batches.eq(0))return r;if(!result.gained.gte(0)||(result.gained.eq(0)?!coversPublished(r,result.spent):compareFunds(r,result.spent)<0))error('Invalid reanchor');return create({n0:result.count,context,funding:B.max(0,r.funding.sub(result.spent)),acc:r.acc});}
- W.Core.ClosedFormBatch=Object.freeze({diagnostics:()=>({...creditDiagnostics,discardedCoordinate:String(creditDiagnostics.discardedCoordinate),solve:{...solveDiagnostics}}),create,read,credit,solve,reanchor,readFunding,withTail,fundingWords,packFunding,creditFunding,settleLedger,rebase,geometricBounds,quoteWords,coversLedger,ledgerOrder,coversPublished,compareFunds,belowThreshold,coordinateSignificance,twoSum,log1p,expm1,geometric});
+ W.Core.ClosedFormBatch=Object.freeze({diagnostics:()=>({...creditDiagnostics,discardedCoordinate:String(creditDiagnostics.discardedCoordinate),solve:{...solveDiagnostics}}),create,read,credit,solve,reanchor,readFunding,withTail,fundingWords,packFunding,creditFunding,archiveFunding,settleLedger,rebase,geometricBounds,quoteWords,coversLedger,ledgerOrder,coversPublished,compareFunds,belowThreshold,coordinateSignificance,twoSum,log1p,expm1,geometric});
 }(window.WIS));

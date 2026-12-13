@@ -35,7 +35,13 @@
     // Legacy scalar callers combine two region fees in binary64.
     // Keep their subtraction contract only at this same-call crossing.
     const scalar=!p.naturalBatch&&B.isDecimal(amount)&&r.acc.eq(0)&&!r.fundingTail?.length&&x.batches.eq(1);
-    r=scalar?C.reanchor(r,x,{region:1,award:1}):C.rebase(x,{region:1,award:1});continue;}break;
+    r=scalar?C.reanchor(r,x,{region:1,award:1}):C.rebase(x,{region:1,award:1});continue;}
+   const archived=C.archiveFunding(r,x);
+   if(archived!==r){
+    r=archived;
+    change=W.Core.AmountLedger.subtract(C.fundingWords(r),x.debit);
+   }
+   break;
   }
   // The event scheduler reads the finite point. Preserve sub-ULP deficits
   // there as well, even when the projected balance equals the next price.
