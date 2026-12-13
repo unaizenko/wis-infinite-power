@@ -582,8 +582,52 @@
     if (WIS.Core.Config.challenges[state.activeChallenge]?.reapplySoftcaps?.includes(stage.name)) return false;
     return !!level && get(state).highestRealm >= level;
   }
+  // The private and shared ledgers retain their totals through system resets.
+  // Only infinity clears them. Keep closed runs out of the spendable ledger.
+  function normalizeStatistics(raw) {
+    const A=WIS.Core.Amount, result={};
+    const valid=row=>row && typeof row==="object" && !Array.isArray(row);
+    if(!valid(raw))throw Error("修真统计格式无效");
+    if(raw.partial===true)result.partial=true;
+    for(const key of resourceKeys) {
+      if(raw[key]===undefined)continue;
+      if(!valid(raw[key]))throw Error("修真资源统计格式无效");
+      const row=result[key]={};
+      for(const field of ["peak","total"]) {
+        if(!A?.enabled()){row[field]=nonnegative(raw[key][field]);continue;}
+        const value=A.field(raw[key],field);
+        if(A.compare(value,0)<0)throw Error("修真统计不能为负");
+        Object.assign(row,A.boundedFieldParts(value,field));
+      }
+    }
+    return result;
+  }
+  function incompleteStatistics(s) {
+    const past=s.meta.statistics.xiuzhenHistory;
+    return past ? past.partial===true : WIS.Meta.Infinity.get(s).rebirthCount>0;
+  }
+  function resourceRecord(s,key,lifetime=false) {
+    const row=resourceEntry(s,key), past=lifetime && s.meta.statistics.xiuzhenHistory?.[key];
+    const A=WIS.Core.Amount;
+    if(!A?.enabled())return {peak:B.max(past?.peak||0,B.max(row.peak,row.amount)),total:B.add(past?.total||0,row.total)};
+    const max=(a,b)=>A.compare(a,b)>0?a:b;
+    const peak=max(A.field(row,"peak"),A.field(row)),total=A.field(row,"total");
+    return past ? {peak:max(peak,A.field(past,"peak")),total:A.add(total,A.field(past,"total"))} : {peak,total};
+  }
+  function archiveStatistics(s) {
+    const A=WIS.Core.Amount, result=incompleteStatistics(s)?{partial:true}:{};
+    for(const key of resourceKeys) {
+      const {peak,total}=resourceRecord(s,key,true);
+      if(A?.enabled()){
+        if(A.compare(peak,0)>0||A.compare(total,0)>0)
+          result[key]={...A.boundedFieldParts(peak,"peak"),...A.boundedFieldParts(total,"total")};
+      }else if(B.gt(peak,0)||B.gt(total,0))result[key]={peak,total};
+    }
+    return result;
+  }
   function reset(state, previous, profile, challengeKey) {
     if (profile === "infinity") {
+      state.meta.statistics.xiuzhenHistory=archiveStatistics(previous);
       const n = fresh();
       const old = normalize(get(previous));
       n.history = old.history; n.lifetimeHighestRealm = old.lifetimeHighestRealm;
@@ -621,7 +665,7 @@
     if (next?.run()) changes = 1 + automation(state, kind);
     return changes;
   }
-  WIS.Cultivation.Xiuzhen = Object.freeze({ resourceEntry,installPrepared,validate, realms, abilities, resourceKeys, labels, fresh, normalize, restoreCheckpointResources, get, statisticsRealmName, statisticsScaleName, reachedInfiniteBox, unlocked, available, active,
+  WIS.Cultivation.Xiuzhen = Object.freeze({ resourceRecord, normalizeStatistics, incompleteStatistics, lifetimeRealmLevel, resourceEntry,installPrepared,validate, realms, abilities, resourceKeys, labels, fresh, normalize, restoreCheckpointResources, get, statisticsRealmName, statisticsScaleName, reachedInfiniteBox, unlocked, available, active,
     sealed, qiPathSealed, yinYang, has, amount, quantity,words, availableWords, canSpend, canBreakthrough, breakthrough,
     canBuy, buy, tenthStepActive, fifthStepActive, highMultiverseRawRate, fourthStepActive, daoWuYaExponent, applyDaoWuYa, multiverseRate, abilityMultiplier, yuanCrystalMultiplier, thirdStepActive, thirdStepRates, originProgressGain, awardOrigin, shengIncome, captureSheng, awardSheng, rawRates, rates, intervalSupport, discreteYuanModel, plan, prepare, prepareOperation, commit, effects, abilityView, softcapRemoved, reset, automation,
     universeGainMultiplier,

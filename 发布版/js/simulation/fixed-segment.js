@@ -195,9 +195,13 @@
     const changShengGain=yield ()=>income?income('changSheng',quote,undefined,
       ()=>WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,{state:snapshot}),
       ()=>WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,{state:snapshot,conservative:true})):quote();
+    // Only online transactions which keep the original snapshot can defer.
+    if(!options.offline&&!gainOptions.frozen&&(options.onlineIncome||options.foregroundSource)&&seconds===.1)
+      gainOptions.deferred=[];
     const martialPassiveGains=yield* WIS.Cultivation.MartialAmount.passiveGainStages(sources.martialPassive,seconds,gainOptions);
+    const deferredMartial=gainOptions.deferred?.length?gainOptions.deferred:null;
     const sourceMs=clock()-started;statistics.sourceMs+=sourceMs;recordCost("sourcePreparation",sourceMs);
-    return { ...(income?{income}:{}), snapshot, seconds, sources, groups, plan, cultivation, bigNumbers, changShengGain, martialPassiveGains, options, started,
+    return { ...(income?{income}:{}), snapshot, seconds, sources, groups, plan, cultivation, bigNumbers, changShengGain, martialPassiveGains, deferredMartial, options, started,
       frozenStart:options.frozenOffline ? {activeChallenge:snapshot.activeChallenge,
         activeChallengeElapsedSeconds:snapshot.activeChallengeElapsedSeconds,discardedElapsedSeconds:snapshot.meta.challenges.discardedElapsedSeconds||0,power:snapshot.activeChallenge==='infinityFast'&&WIS.Core.Amount?.enabled()
           ? WIS.Core.Resources.readExact('core.power',snapshot) : B.BN(snapshot.power)} : null };
@@ -505,7 +509,19 @@
       operations+=R.withState(state,()=>WIS.Meta.BigNumbers.automate(state));
     // Natural qi is awarded after all same-frame conversions and purchases.
     WIS.Cultivation.Martial.awardChangSheng(state,unit.changShengGain,unit.options.frozenOffline ? unit.snapshot : null,unit.income);
-    WIS.Cultivation.Martial.awardPassive(state,unit.martialPassiveGains,unit.options.frozenOffline ? unit.snapshot : null,unit.income);
+    let passive=unit.martialPassiveGains;
+    if(unit.deferredMartial){
+      const resolve=()=>WIS.Cultivation.MartialAmount.resolvePassive(unit.martialPassiveGains,
+        unit.deferredMartial,unit.sources.martialPassive,seconds,unit.snapshot,state,unit.income);
+      if(numericScope){
+        const work=WIS.Core.CertifiedRankMath.createWork(resolve);
+        try{
+          while(!work.advance({deadline:options.rewardDeadline(),minimumOperations:1,maximumOperations:256}).done)yield;
+          passive=work.result();
+        }finally{work.cancel();}
+      }else passive=resolve();
+    }
+    WIS.Cultivation.Martial.awardPassive(state,passive,unit.options.frozenOffline ? unit.snapshot : null,unit.income);
     E.invalidate();
     for(const key of WIS.Simulation.FixedSources.keys) WIS.tmp.rates[key+"PerSecond"]=sources.rates[key];
     unit.options.onPhase?.("next-state");

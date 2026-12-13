@@ -326,9 +326,9 @@
 
     const PAGE_NAMES = ["actions", "upgrades", "cultivation", "treasures", "challenges", "achievements", "statistics"];
     let activePage = "actions";
-    const portraitScroll = new Map();
-    const wideResources=window.matchMedia?.("(min-width: 901px)");
-    const portraitResources=window.matchMedia?.("(max-width: 600px) and (orientation: portrait)");
+    const pageScroll = new Map();
+    let settingsPosition = null;
+    const compactResources=window.matchMedia?.("(max-width: 900px)");
     let phoneExpanded=false, desktopExpanded=true, focusedRows=[];
     let explorationHoldActive = false;
     let cancelExplorationHold = () => {};
@@ -1358,7 +1358,9 @@
   }
 
   function ensureImportedPageUnlocked() {
-    portraitScroll.clear();
+    pageScroll.clear();
+    settingsPosition = null;
+    actionTab = "ordinary-actions";
     if ((activePage === "upgrades" && !upgradesUnlocked()) ||
         (activePage === "achievements" && !achievementsUnlocked()) ||
         (activePage === "cultivation" && !cultivationUnlocked()) ||
@@ -1551,7 +1553,7 @@
     }
     offlineCompletedSummary = null;
     if(session){
-      try{await session.beginImport();await session.importPrepared({state:freshDefaultState(),offlineRecovery:null});portraitScroll.clear();activePage="actions";activeCultivationPage="realms";markGlobalDirty();markPagesDirty();applyTheme();switchPage("actions");
+      try{await session.beginImport();await session.importPrepared({state:freshDefaultState(),offlineRecovery:null});pageScroll.clear();activePage="actions";activeCultivationPage="realms";markGlobalDirty();markPagesDirty();applyTheme();switchPage("actions");
         WIS.UI.Dialog.close(byId("settings-dialog"));
         showNotice(WIS.Core.Save.status().unsaved?"游戏已重置，存档副本尚未确认。":"游戏已重置");}
       catch(error){showNotice(error.message,6000);}return;
@@ -1567,7 +1569,8 @@
     markGlobalDirty();
     markPagesDirty();
     setLastTickAt(Date.now());
-    portraitScroll.clear();
+    pageScroll.clear();
+    actionTab = "ordinary-actions";
     activePage = "actions";
     activeCultivationPage = "realms";
     WIS.Core.Save.remove();
@@ -1646,12 +1649,14 @@
 
   function switchCultivationPage(pageName) {
     if (!WIS.Core.Registries.isCultivationActive(state,"immortal") || !["realms", "abilities"].includes(pageName)) return;
-    if(pageName!==activeCultivationPage){cancelActiveHolds();runtime.call('cancelDeferredAction','route');cancelExplorationPreviewWorks();}
+    const switching = pageName !== activeCultivationPage;
+    if(switching){rememberScroll();cancelActiveHolds();runtime.call('cancelDeferredAction','route');cancelExplorationPreviewWorks();}
     activeCultivationPage = pageName;
     renderCultivationPage();
     structuralPages.add("cultivation");
     dirtyCostGroupPages.add("cultivation");
     runtime.call("renderImmediately", "cultivation");
+    if (switching) restorePageScroll();
   }
 
   function renderCultivationPage() {
@@ -1665,18 +1670,28 @@
   }
 
   function syncNavigationLayout() {
-    const portrait = portraitResources?.matches;
-    const sidebar = document.querySelector(".sidebar");
+    const wide = !compactResources?.matches;
+    const home = document.querySelector(wide ? ".sidebar" : ".game-bar");
     const panel = document.querySelector(".resource-panel");
-    const body = sidebar.parentElement;
-    if (wideResources?.matches) {
-      if (panel.parentElement !== sidebar) sidebar.appendChild(panel);
-    } else if (panel.parentElement !== body) body.prepend(panel);
+    if (panel.parentElement !== home) home.appendChild(panel);
     const info = rawById("portrait-settings-info");
-    const version = rawById("game-version");
-    const versionHome = portrait ? info : document.querySelector(".version-actions");
-    if (version.parentElement !== versionHome) versionHome.prepend(version);
+    const links = document.querySelector(".version-actions");
+    if (info && links && links.parentElement !== info) info.appendChild(links);
   }
+
+  function scrollKey() {
+    if (activePage === "actions") return "actions/" + actionTab;
+    if (activePage === "cultivation") {
+      const system = displayedCultivation();
+      const tab = system === "martial" ? martialPage.family() : activeCultivationPage;
+      return "cultivation/" + system + "/" + tab;
+    }
+    if (activePage === "statistics") return rawById("statistics-current-panel").hidden ? "stats/total" : "stats/current";
+    if (activePage === "upgrades") return "upgrades/" + (infinityPage.isUpgrades() ? "infinite" : "ordinary");
+    return activePage;
+  }
+  function rememberScroll() { pageScroll.set(scrollKey(), window.scrollY); }
+  function restorePageScroll() { window.scrollTo(0, pageScroll.get(scrollKey()) || 0); }
 
   function switchPage(pageName, { deferRender = false } = {}) {
     if(pageName!==activePage){runtime.call('cancelDeferredAction','route');cancelExplorationPreviewWorks();}
@@ -1705,8 +1720,8 @@
       return;
     }
 
-    const restoreScroll = portraitResources?.matches && pageName !== activePage && !deferRender;
-    if (restoreScroll) portraitScroll.set(activePage, window.scrollY);
+    const restoreScroll = pageName !== activePage && !deferRender;
+    if (restoreScroll) rememberScroll();
     if (pageName !== activePage) {
       cancelActiveHolds();
       if (activePage === "actions" || pageName === "actions") martialPage.leaveActions();
@@ -1736,7 +1751,7 @@
       markGlobalDirty();
       markPagesDirty(pageName);
     } else runtime.call("renderImmediately", pageName);
-    if (restoreScroll) window.scrollTo(0, portraitScroll.get(pageName) || 0);
+    if (restoreScroll) restorePageScroll();
   }
 
   function updateNavigation() {
@@ -2169,11 +2184,14 @@
     WIS.UI.Cards.updateCatalogGroupCounts(byId("challenge-list"), "挑战");
     byId("challenge-list").querySelectorAll(":scope > [data-catalog-system-group]").forEach(group => {
       const cards = [...group.querySelectorAll("[data-challenge-key]")];
-      group.hidden = Boolean(state.cultivation.active) && cards.length > 0 && cards.every(card => {
+      group.hidden = !cards.some(card => !card.hidden) || Boolean(state.cultivation.active) && cards.every(card => {
         const challenge = WIS.Meta.Challenges.get(card.dataset.challengeKey);
         return challenge?.system && !WIS.Core.Registries.isCultivationActive(state,challenge.system);
       });
     });
+    const list=byId("challenge-list");
+    const noResults=rawById("challenge-empty");
+    if(noResults) noResults.hidden=!!list.querySelector(":scope > [data-catalog-system-group]:not([hidden])");
   }
 
   let debugPreviewWork=null;
@@ -2189,7 +2207,7 @@
       const rankText = WIS.UI.Format.rank;
       setTextIfChanged(byId("big-number-dominant"), v.phase === 'tree' ? `TREE(${rankText(v.treeRank)})` : v.phase === 'g'
         ? `G${rankText(v.gIndex)}` : `${f(v.amount)} ${v.symbol}`);
-      setTextIfChanged(byId("big-number-rate"), v.phase === 'tree' ? "当前 TREE 层级已完成" : v.phase === 'g'
+      setTextIfChanged(byId("big-number-rate"), v.phase === 'tree' ? "" : v.phase === 'g'
         ? `超分形 ${f(v.progress)}% · +${f(v.speed)}%/秒`
         : `（+${f(v.rate)}/秒）`);
     }
@@ -2230,7 +2248,7 @@
     const unavailable=rate==null || status?.phase==="paused" || status?.rateStopped || (status?.clockSuspended && !status.rateSource);
     let rateText = unavailable ? "" : format(rate);
     if(!unavailable&&gtBN(rate,ZERO)&&rateText==="0")rateText=WIS.UI.Format.scientificMultiplier(rate);
-    const hint = unavailable || (portraitResources?.matches && !phoneExpanded) ? "" : relativeGrowthHint(key, current, rate, byId(key).textContent, rateText);
+    const hint = unavailable || (compactResources?.matches && !phoneExpanded) ? "" : relativeGrowthHint(key, current, rate, byId(key).textContent, rateText);
     const source = status?.rateSource === "offline" ? "离线" : "在线";
     const title = unavailable ? "" : `最近一次已确认的${source}自动产出，按实际结算的游戏秒数计算。`
       + (status?.rateStale ? "当前尚无更新结果，显示上次速率。" : "")
@@ -2241,7 +2259,7 @@
 
   function syncResourceMode() {
     const button=byId("toggle-resource-panel"),panel=button.closest(".resource-panel");
-    const phone=portraitResources?.matches,expanded=phone?phoneExpanded:desktopExpanded;
+    const phone=compactResources?.matches,expanded=phone?phoneExpanded:desktopExpanded;
     button.setAttribute("aria-expanded",String(expanded));
     panel.classList.toggle("resources-focused",!!phone&&!expanded);
     panel.classList.toggle("resources-collapsed",!phone&&!expanded);
@@ -2253,12 +2271,12 @@
     const enabled = WIS.Cultivation.Martial.active(state);
     setHiddenIfChanged(rawById("martial-summary"), !enabled);
     renderFocusedResources();
-    if (enabled && (portraitResources?.matches || desktopExpanded))
-      martialPage.renderSummary(portraitResources?.matches && !phoneExpanded);
+    if (enabled && (compactResources?.matches || desktopExpanded))
+      martialPage.renderSummary(compactResources?.matches && !phoneExpanded);
   }
 
   function renderFocusedResources(){
-    if(!portraitResources?.matches||phoneExpanded)return;
+    if(!compactResources?.matches||phoneExpanded)return;
     let preferred=[];
     if(activePage==="cultivation"||activePage==="treasures"){
       const immortal=["mana","nieForce","yuanForce","xianForce","immortal-power"];
@@ -2269,8 +2287,12 @@
         const firstImmortal=immortal.find(id=>!rawById(id).closest("[hidden]"));
         if(firstImmortal)preferred=martialFirst?[martial[0],firstImmortal]:[firstImmortal,martial[0]];
       }
-    }else if(activePage==="actions"&&["tree-tab","big-number-tab"].some(id=>rawById(id)?.getAttribute("aria-selected")==="true")){
-      preferred=["big-number-dominant","power"];
+    }else if(activePage==="actions" && (actionTab==="tree" || actionTab==="big-number")){
+      preferred=["big-number-dominant","context-amount","power"];
+    }else if((activePage==="actions" && actionTab==="infinity") || (activePage==="upgrades" && infinityPage.isUpgrades())){
+      preferred=["context-amount","power"];
+    }else{
+      preferred=["power","joules"];
     }
     const next=[];
     for(const id of [...preferred,"joules","power"]){
@@ -2294,7 +2316,6 @@
     const passivePowerGain = published?.rates?.powerPerSecond ?? null;
     const passiveManaGain = published?.rates?.manaPerSecond ?? null;
     const passiveImmortalPowerGain = published?.rates?.immortalPowerPerSecond ?? null;
-    setTextIfChanged(byId("game-version"), `v${GAME_VERSION}`);
     setTextIfChanged(byId("joules"), format(state.joules));
     setTextIfChanged(byId("power"), format(state.power));
     const singleUniverseScale = WIS.Meta.UniverseCoefficients.singleUniverseActive(state);
@@ -2302,12 +2323,18 @@
     const highMultiverseScale = WIS.Meta.HighMultiverse.active(state);
     const infiniteBoxScale = WIS.Cultivation.Xiuzhen.tenthStepActive(state);
     setTextIfChanged(byId("current-scale"), infiniteBoxScale ? "无限盒子" : highMultiverseScale ? "高阶多元" : fourthStepScale ? "多元宇宙" : singleUniverseScale ? "单体宇宙" : SCALE_THRESHOLDS[state.highestScaleIndex].name);
-    setHiddenIfChanged(byId("next-scale-progress"), singleUniverseScale || highMultiverseScale);
     const nextScale = SCALE_THRESHOLDS[state.highestScaleIndex + 1];
-    const nextScaleDetails = nextScale ? scaleRequirementDetails(state.highestScaleIndex + 1, state) : null;
-    setTextIfChanged(byId("next-scale-progress"), singleUniverseScale || highMultiverseScale ? "" : nextScaleDetails
-      ? `下一量级：${nextScale.name}（基础 ${format(nextScaleDetails.baseRequirement, 0)}${!eqBN(nextScaleDetails.rewardMultiplier, ONE) ? `；黑洞挑战奖励 ×${format(nextScaleDetails.rewardMultiplier, 5)}` : ""}${!eqBN(nextScaleDetails.blackHoleMultiplier, ONE) ? `；黑洞倍率 ×${format(nextScaleDetails.blackHoleMultiplier, 3)}` : ""}；实际需求 ${format(nextScaleDetails.actualRequirement, 0)} 战力）`
-      : "已达到当前量级系统上限");
+    let target;
+    if (infiniteBoxScale) target = "已达当前版本量级上限";
+    else if (highMultiverseScale || fourthStepScale || singleUniverseScale || !nextScale) {
+      const [name, key] = highMultiverseScale ? ["无限盒子", "C8"]
+        : fourthStepScale ? ["高阶多元", "C6"] : singleUniverseScale ? ["多元宇宙", "C5"] : ["单体宇宙", "C1"];
+      target = "下一量级 · " + name + "　需" + WIS.Meta.InfinityConfig.nodes[key].name + (key === "C8" ? "强化" : "");
+    } else {
+      const actual = scaleRequirementDetails(state.highestScaleIndex + 1, state).actualRequirement;
+      target = "下一量级 · " + nextScale.name + "　需 " + format(actual, 0) + " 战力";
+    }
+    setTextIfChanged(byId("next-scale-progress"), target);
     setTextIfChanged(byId("joules-rate"), committedRateText("joules",state.joules,gain,rateStatus));
     setTextIfChanged(byId("power-rate"), committedRateText("power",state.power,passivePowerGain,rateStatus));
     setHiddenIfChanged(byId("power-rate"), false);
@@ -2438,6 +2465,7 @@
     runtime.call(!urgent && previewBacklogActive() ? 'render' : 'renderImmediately',WIS.Core.Amount?.enabled()?undefined:activePage);
   }
   function startExplorationPreviewWork(key,element) {
+    const includeProcess=key==="breathing" && !!element.firstElementChild?.open;
     const first=!explorationPreviews.has(key),explicit=explicitPreviewRequests.has(key);
     explicitPreviewRequests.delete(key);
     const last=explorationPreviewAttempts.get(key);
@@ -2453,13 +2481,13 @@
       const valueQuery=()=>key==='breathing'?{mana:Immortal.breathingManaGainProgressive(),...(entry.detailWork?{nextManaJ:entry.detailWork.result()}: {})}:explorationPreviewValues({includeFinal:key==='action'});
       const C=WIS.Core.CertifiedRankMath,whole=WIS.Core.Amount?.enabled();
       const value=whole?C.task('action-preview-value',function*(){return yield ()=>entry.manaScope?entry.manaScope.run(valueQuery):valueQuery();}):valueQuery();
-      const recordsQuery=()=>key==='breathing'?WIS.UI.SourcePreview.query(['breathing'],snapshot,{actionFinals:{breathing:value.mana}}):key==='action'?WIS.UI.SourcePreview.query(['exploration'],snapshot,{actionFinals:{exploration:value.mana}}):null;
+      const recordsQuery=()=>key==='breathing'?WIS.UI.SourcePreview.query(['breathing'],snapshot,{includeProcess,actionFinals:{breathing:value.mana}}):key==='action'?WIS.UI.SourcePreview.query(['exploration'],snapshot,{actionFinals:{exploration:value.mana}}):null;
       const records=whole?C.task('action-preview-records',function*(){return yield recordsQuery;}):recordsQuery();
       return {value,records,calculatedAt:entry.startedAt,dirty:entry.refreshAfterCompletion===true};
     };
     if(key==='breathing'&&WIS.Core.Amount?.enabled()&&WIS.Simulation.MathWorker){
-      entry.previewWork=WIS.Simulation.MathWorker.createWork('breathing-preview',snapshot,{}, {
-        isCurrent:current,local:()=>WIS.Simulation.PureMathWork.create('breathing-preview',snapshot,{}, {isCurrent:current})
+      entry.previewWork=WIS.Simulation.MathWorker.createWork('breathing-preview',snapshot,{includeProcess}, {
+        isCurrent:current,local:()=>WIS.Simulation.PureMathWork.create('breathing-preview',snapshot,{includeProcess}, {isCurrent:current})
       });
     } else if(WIS.Core.Amount?.enabled()){
       entry.manaScope=Immortal.createManaPreviewScope?.(snapshot);
@@ -2525,6 +2553,7 @@
     // The formal action still settles exactly; only its presentation is merged.
     if (explorationHoldActive || context.isDeferredActionPending?.()) return null;
     let snapshot = explorationPreviews.get(key);
+    if(key==="breathing"&&element.firstElementChild?.open&&snapshot?.records&&!snapshot.records[0].process)snapshot.dirty=true;
     if(key==="breathing"&&snapshot&&Date.now()-snapshot.calculatedAt>=(snapshot.error?5000:previewRefreshDelay()))snapshot.dirty=true;
     if(explorationPreviewWorks.has(key))return snapshot||null;
     if (explorationPreviewRefreshPending) return snapshot || null;
@@ -2534,7 +2563,17 @@
     }
     if (!snapshot || snapshot.dirty) {
       const last=explorationPreviewAttempts.get(key),elapsed=performance.now()-last?.at;
-      if(WIS.Core.Amount?.enabled()&&last!==undefined&&elapsed>=0&&elapsed<previewRefreshDelay(last.urgent))return snapshot||null;
+      if(WIS.Core.Amount?.enabled()&&last!==undefined&&elapsed>=0&&elapsed<previewRefreshDelay(last.urgent)){
+        if(key==="breathing"&&element.firstElementChild?.open&&!snapshot?.records?.[0]?.process&&!last.retryScheduled){
+          last.retryScheduled=true;
+          window.setTimeout(()=>{
+            last.retryScheduled=false;
+            if(explorationPreviewAttempts.get(key)===last&&element.firstElementChild?.open&&previewVisible(element))
+              publishPreview({urgent:true});
+          },Math.ceil(previewRefreshDelay(last.urgent)-elapsed));
+        }
+        return snapshot||null;
+      }
       startExplorationPreviewWork(key,element);
     }
     return snapshot;
@@ -2685,7 +2724,8 @@
     if (last !== undefined && sameSourcePreviewRequest(last.request, request) && elapsed >= 0 && elapsed < previewRefreshDelay(last.urgent)) {
       // A cancelled worker no longer has a completion callback. An empty
       // preview needs its own wakeup even when the game clock has stopped.
-      if (first && !last.retryScheduled) {
+      const needsDetails = options.includeProcess && !heavyPreviewCache.get(element)?.records?.[0]?.process;
+      if ((first || needsDetails) && !last.retryScheduled) {
         last.retryScheduled = true;
         window.setTimeout(() => {
           last.retryScheduled = false;
@@ -2750,14 +2790,18 @@
     if (!previewVisible(element)) return [];
     // Rendering only reads published presentation results. Formal actions still
     // compute their own synchronous Preview; this cache never feeds settlement.
+    if (element.dataset && element.dataset.foldSource === undefined) element.dataset.foldSource = "";
+    const includeProcess = !!element.firstElementChild?.open;
     let cached = heavyPreviewCache.get(element);
     if (publishRecords && cached && (cached.owner !== currentPreviewOwner() || cached.generation !== explorationPreviewGeneration)) {
       heavyPreviewCache.delete(element);
       sourcePreviewAttempts.delete(element);
       cached = undefined;
     }
-    const request = { ids: Array.isArray(sourceIds) ? sourceIds : [sourceIds], options: { assumeUnlocked, actionFinals } };
-    if (heavyPreviewDue(element) || cached?.generation !== explorationPreviewGeneration || !sameSourcePreviewRequest(cached?.request, request)) {
+    const request = { ids: Array.isArray(sourceIds) ? sourceIds : [sourceIds], options: { assumeUnlocked, actionFinals, includeProcess } };
+    // Opening a quote never cancels a running calculation or bypasses the
+    // rate limiter. Retry with metadata at the next allowed refresh.
+    if ((includeProcess && !cached?.records?.[0]?.process) || heavyPreviewDue(element) || cached?.generation !== explorationPreviewGeneration || !sameSourcePreviewRequest(cached?.request, request)) {
       scheduleSourcePreview(element, sourceIds, request.options, publishRecords);
     }
     return heavyPreviewCache.get(element)?.records || [{ final: ZERO }];
@@ -3081,6 +3125,19 @@
     }
     const selectedIds = WIS.Core.Registries.activeCultivationIds(state);
     const canAddSystem = hasAchievement("systemMastery") && selectedIds.length > 0;
+    if (activePage === "cultivation") {
+      const tools = rawById("system-tools");
+      const mode = cultivationSelected ? "manage" : "choose";
+      if (tools.dataset.mode !== mode) {
+        tools.dataset.mode = mode;
+        tools.open = !cultivationSelected;
+      }
+      setHiddenIfChanged(tools, cultivationSelected && !canAddSystem && rawById("cultivation-management").hidden);
+      setTextIfChanged(tools.querySelector("summary"), !cultivationSelected ? "选择体系"
+        : selectedIds.length > 1 ? "体系管理 · 兼修设置" : canAddSystem ? "开始兼修与体系管理" : "体系管理");
+      setHiddenIfChanged(rawById("cultivation-page").querySelector(".page-header"), cultivationSelected);
+      setHiddenIfChanged(rawById("cultivation-status"), selectedIds.length > 1);
+    }
     setHiddenIfChanged(byId("cultivation-choices"), cultivationSelected && !canAddSystem);
     setTextIfChanged(byId("cultivation-status"), cultivationSelected
       ? "已选择：" + selectedIds.map(id => ({immortal:"仙道",martial:"武道"}[id] || id)).join("、")
@@ -3456,7 +3513,8 @@
     if (renderStatistics) {
     const current = !byId("statistics-current-panel").hidden;
     const immortalActive = WIS.Core.Registries.isCultivationActive(state,"immortal");
-    const currentImmortal = immortalActive || state.currentRebirthHighestCultivationRealmLevel > 0 ||
+    const hasPrivateResources = renderXiuzhenStatistics(current);
+    const currentImmortal = hasPrivateResources || immortalActive || state.currentRebirthHighestCultivationRealmLevel > 0 ||
       gtBN(state.currentRebirthTotalMana, ZERO) || gtBN(state.currentRebirthTotalImmortalPower, ZERO) ||
       !!WIS.Cultivation.Xiuzhen.statisticsRealmName(state);
     const historicImmortal = !current && (currentImmortal || state.immortalSelectionCount > 0 || state.lifetimeHighestCultivationRealmLevel > 0 ||
@@ -3667,16 +3725,71 @@
     sortCostGroups();
   }
 
-  const infinityPage = WIS.UI.Infinity.create({ ...context, performSavedAction });
-  const bigNumberPage = WIS.UI.BigNumbers.create({ ...context, performSavedAction, bindHoldButton, isControlVisible: previewVisible, onReturnToActions: () => martialPage.renderActions() });
-  const xiuzhenPage = WIS.UI.Xiuzhen.create({ ...context, setTextIfChanged, performSavedAction });
-  const martialPage = WIS.UI.Martial.create({ ...context, setTextIfChanged, setActionFailure, performSavedAction, bindHoldButton, isControlVisible: previewVisible, writeSourcePreview });
-  function renderActionsPage() {
-    bigNumberPage.render();
-    if (!infinityPage.renderActions() && !bigNumberPage.isSelected()) renderPageContent("actions");
-    martialPage.renderActions();
+  let actionTab = "ordinary-actions";
+  const actionPanels = ["ordinary-actions", "big-number", "tree", "infinity"];
+  function summary(label, amount, rate) {
+    setTextIfChanged(rawById("context-label"), label);
+    setTextIfChanged(rawById("context-amount"), amount);
+    setTextIfChanged(rawById("context-rate"), rate);
+    setHiddenIfChanged(rawById("context-resource"), false);
   }
-  function renderUpgradesPage() { if (!infinityPage.renderUpgrades()) renderPageContent("upgrades"); }
+  function openInfinity() {
+    actionTab = "infinity";
+    switchPage("actions");
+  }
+  const infinityPage = WIS.UI.Infinity.create({ ...context, performSavedAction, summary, openInfinity, switchPage, rememberScroll, restorePageScroll });
+  const bigNumberPage = WIS.UI.BigNumbers.create({ ...context, performSavedAction, bindHoldButton, isControlVisible: previewVisible, actionTab: () => actionTab, summary });
+  const xiuzhenPage = WIS.UI.Xiuzhen.create({ ...context, setTextIfChanged, performSavedAction });
+  const martialPage = WIS.UI.Martial.create({ ...context, rememberScroll, restorePageScroll, savePreference, performSavedAction, setTextIfChanged, setActionFailure, bindHoldButton, isControlVisible: previewVisible, writeSourcePreview });
+  function selectActionTab(next) {
+    if (next === actionTab || rawById(next+"-tab").hidden) return;
+    rememberScroll();
+    cancelActiveHolds();
+    cancelExplorationPreviewWorks();
+    martialPage.leaveActions();
+    actionTab = next;
+    structuralPages.add("actions");
+    runtime.call("renderImmediately", "actions");
+    restorePageScroll();
+  }
+  function renderActionsPage() {
+    const M = WIS.Meta.BigNumbers;
+    const available = [true, M.isUnlocked(state), M.treeUnlocked(state), WIS.Meta.Infinity.get(state).unlocked];
+    if (!available[actionPanels.indexOf(actionTab)]) actionTab = "ordinary-actions";
+    if (actionTab !== "tree" && actionTab !== "infinity") setHiddenIfChanged(rawById("context-resource"),true);
+    const alone = !available[1] && !available[2] && !available[3];
+    setHiddenIfChanged(rawById("big-number-tabs"), alone);
+    setHiddenIfChanged(document.querySelector(".action-banner"), !alone);
+    actionPanels.forEach((key,i) => {
+      const button = rawById(key+"-tab"), selected = actionTab === key;
+      setHiddenIfChanged(button, !available[i]);
+      setDisabledIfChanged(button, !available[i]);
+      if (button.getAttribute("aria-selected") !== String(selected)) button.setAttribute("aria-selected", String(selected));
+      setHiddenIfChanged(rawById(key+"-panel"), !selected);
+    });
+    if (actionTab === "infinity") infinityPage.renderActions();
+    else if (actionTab === "ordinary-actions") {
+      renderPageContent("actions");
+      martialPage.renderActions();
+    } else bigNumberPage.render();
+  }
+  function renderUpgradesPage() {
+    if (infinityPage.renderUpgrades()) return;
+    renderPageContent("upgrades");
+    let count = 0;
+    const hiding = state.hideUnlockedUpgrades;
+    if (!hiding) {
+      setHiddenIfChanged(rawById("ordinary-filter-empty"), true);
+      for (const group of rawById("ordinary-upgrades-panel").querySelectorAll(".filtered-out")) group.classList.remove("filtered-out");
+      return;
+    }
+    for (const group of rawById("ordinary-upgrades-panel").querySelectorAll(".upgrade-group")) {
+      const empty = !group.querySelector(".item-row:not(.purchased):not([hidden])");
+      group.classList.toggle("filtered-out", empty);
+      if (!empty && !group.hidden) count++;
+    }
+    setHiddenIfChanged(rawById("ordinary-filter-empty"), count > 0);
+  }
   function displayedCultivation() {
     return state.cultivation.additional?.includes(viewedCultivation) ? viewedCultivation : state.cultivation.active;
   }
@@ -3688,6 +3801,8 @@
     setHiddenIfChanged(byId("cultivation-panel-switch"), !state.cultivation.additional?.length);
     for (const button of document.querySelectorAll("[data-system-panel]")) {
       const shown = button.dataset.systemPanel === selected;
+      const name = button.dataset.systemPanel === "martial" ? "武道" : "仙道";
+      setTextIfChanged(button,name + (button.dataset.systemPanel === state.cultivation.active ? " · 主修" : " · 兼修"));
       if (button.getAttribute("aria-pressed") !== String(shown)) button.setAttribute("aria-pressed",String(shown));
       toggleClassIfChanged(button,"active",shown);
       setHiddenIfChanged(byId(button.dataset.systemPanel+"-progress"),!shown);
@@ -3889,11 +4004,14 @@
   function renderAchievementsPage() { renderAchievements(); }
   function switchStatisticsView(view) {
     const showCurrent = view === "current";
+    const switching = activePage === "statistics" && rawById("statistics-current-panel").hidden === showCurrent;
+    if (switching) rememberScroll();
     byId("statistics-total-panel").hidden = showCurrent;
     byId("statistics-current-panel").hidden = !showCurrent;
     byId("statistics-total-tab").setAttribute("aria-selected", String(!showCurrent));
     byId("statistics-current-tab").setAttribute("aria-selected", String(showCurrent));
     if (activePage === "statistics") runtime.call("renderImmediately", activePage);
+    if (switching) restorePageScroll();
   }
 
   function renderBaseMultiplier(id, activity, purchased, ability) {
@@ -3906,6 +4024,78 @@
     });
   }
 
+  const xiuzhenTables=new Map();
+  function createXiuzhenTable(current) {
+    const X=WIS.Cultivation.Xiuzhen, scope=current?"current":"total";
+    const section=rawById("statistics-"+scope+"-immortal");
+    const table=section.querySelector("table");
+    const shared=document.createElement("details");
+    shared.className="statistics-section";
+    shared.id="statistics-"+scope+"-universe";
+    shared.innerHTML="<summary>宇宙资源</summary>";
+    const universe=table.cloneNode(false);
+    universe.removeAttribute("id");
+    universe.append(table.tHead.cloneNode(true));
+    universe.createTBody();
+    shared.append(universe);
+    section.after(shared);
+    const rows=new Map();
+    for(const key of [...X.resourceKeys,"highMultiverse"]) {
+      const row=table.tBodies[0].rows[0].cloneNode(true);
+      const [peak,total]=row.querySelectorAll("b"),label=row.querySelector("th");
+      label.textContent=X.labels[key]||"高阶多元";
+      const prefix=current?"statistics-current-":"statistics-";
+      peak.id=prefix+"highest-"+key;total.id=prefix+"total-"+key;
+      (WIS.Meta.UniverseCoefficients.shared(key)||key==="highMultiverse"?universe:table).tBodies[0].append(row);
+      rows.set(key,{row,label,peak,total});
+    }
+    const view={rows,shared};
+    if(current){
+      const note=document.createElement("small");
+      note.className="statistics-resource-note";
+      note.textContent="修真资源按本次无限转生统计。";
+      section.append(note);
+      view.note=note;
+      const sharedNote=note.cloneNode();
+      sharedNote.textContent="宇宙系数按本次无限转生统计，高阶多元仅计当前阶。";
+      shared.append(sharedNote);
+    }
+    xiuzhenTables.set(scope,view);
+    return view;
+  }
+  function renderXiuzhenStatistics(current) {
+    const X=WIS.Cultivation.Xiuzhen,H=WIS.Meta.HighMultiverse,A=WIS.Core.Amount;
+    const view=xiuzhenTables.get(current?"current":"total")||createXiuzhenTable(current);
+    const model=X.get(state),level=current?model.highestRealm:X.lifetimeRealmLevel(model);
+    const partial=!current&&X.incompleteStatistics(state);
+    const stages={xianForce:2,yuanForce:3,nieForce:7,universeCoefficient:7,multiverseCoefficient:11,infiniteBoxCoefficient:17};
+    const display=v=>A?.enabled()?A.project(v):v;
+    const number=v=>partial&&!gtBN(v,ZERO)?"未记录":format(v);
+    let hasPrivate=false,hasShared=false;
+    for(const key of X.resourceKeys) {
+      const {row,peak,total}=view.rows.get(key),record=X.resourceRecord(state,key,!current);
+      const high=display(record.peak),sum=display(record.total);
+      const show=level>=stages[key]||gtBN(high,ZERO)||gtBN(sum,ZERO);
+      setHiddenIfChanged(row,!show);
+      if(!show)continue;
+      if(WIS.Meta.UniverseCoefficients.shared(key))hasShared=true;
+      else hasPrivate=true;
+      setTextIfChanged(peak,number(high));setTextIfChanged(total,number(sum));
+    }
+    // Different orders use different units. Never sum N^k across promotions.
+    const high=current?H.get(state):H.highest(state);
+    const item=view.rows.get("highMultiverse");
+    setHiddenIfChanged(item.row,high.order==="0");
+    if(high.order!=="0"){
+      hasShared=true;
+      setTextIfChanged(item.label,"高阶多元 "+H.symbol(high.order));
+      setTextIfChanged(item.peak,format(current?high.peak:high.coefficient));
+      setTextIfChanged(item.total,current?format(high.total):"—");
+    }
+    setHiddenIfChanged(view.shared,!hasShared);
+    if(current)setHiddenIfChanged(view.note,!hasPrivate);
+    return hasPrivate;
+  }
   function renderStatisticsPage() {
     renderPageContent("statistics");
     for (const table of byId("statistics-page").querySelectorAll("[role=tabpanel]:not([hidden]) .statistics-table")) {
@@ -3969,6 +4159,8 @@
         globalDirty = false;
       }
       if (forcePage || dirtyPages.has(activePage)) {
+        if (activePage !== "actions" && activePage !== "upgrades")
+          setHiddenIfChanged(rawById("context-resource"), true);
         renderPage(activePage);
         dirtyPages.delete(activePage);
         structuralPages.delete(activePage);
@@ -4279,13 +4471,11 @@
         return;
       }
       // Read layout only on demand, never on a quote refresh.
-      const field=target.closest(".martial-action-preview b, [data-fold-source] summary, [data-fold-source] small, .action-control > small, .purchase-control > small, .purchase-control > span, [data-fold-source]");
+      if(target.closest("[data-fold-source]"))return;
+      const field=target.closest(".martial-action-preview b, .action-control > small, .purchase-control > small, .purchase-control > span");
       if(!field || (field.scrollWidth<=field.clientWidth && field.scrollHeight<=field.clientHeight))return;
       const title=card.querySelector("h2").firstChild.textContent.trim();
-      if(field.tagName==="SUMMARY"){
-        event.preventDefault();
-        showActionText(field,title,[...field.parentElement.children].map(n=>n.textContent).join("\n"));
-      }else showActionText(field,title,field.textContent.trim());
+      showActionText(field,title,field.textContent.trim());
     }
     function bindEvents() {
       document.addEventListener("wis-dialog-opening",cancelActiveHolds);
@@ -4301,6 +4491,18 @@
       document.addEventListener("toggle", event => {
         const details = event.target;
         if (details.tagName !== "DETAILS" || !details.open || !details.closest(".page") || !previewVisible(details)) return;
+        if (details.parentElement?.hasAttribute("data-fold-source")) {
+          const element=details.parentElement;
+          const snapshot=element.id==="breathing-preview"?explorationPreviews.get("breathing"):heavyPreviewCache.get(element);
+          if (snapshot?.records) {
+            // Keep the last confirmed quote while the worker prepares the detail.
+            const body=details.lastElementChild;
+            if(!snapshot.records[0]?.process)body.textContent=body.textContent.split("\n")[0]+"\n正在计算加成明细…";
+            else WIS.UI.SourcePreview.writeRecords(element,snapshot.records,format,{...snapshot.request?.options,summary:details.firstElementChild.textContent});
+          }
+          publishPreview({urgent:true});
+          return;
+        }
         if (details.parentElement?.id === "martial-actions") martialPage.invalidateActionQuotes();
         structuralPages.add(activePage);
         dirtyPages.add(activePage);
@@ -4308,6 +4510,12 @@
       }, true);
     configureBuildControlledUI();
     infinityPage.bind();
+    const challengeEmpty = document.createElement("p");
+    challengeEmpty.id = "challenge-empty";
+    challengeEmpty.textContent = "当前筛选下暂无可见挑战。";
+    challengeEmpty.hidden = true;
+    rawById("challenge-list").append(challengeEmpty);
+    for (const key of actionPanels) rawById(key+"-tab").addEventListener("click", () => selectActionTab(key));
     bigNumberPage.bind();
     xiuzhenPage.bind();
     const practiceOwnerAvailable = () => !document.hidden && !importTransaction && !importSave.pending &&
@@ -4388,7 +4596,7 @@
       needsConfirmation(button) {
         if (button.id === "training-combo-practice") return !trainingCombo.isArmed();
         // Page tabs, filters and detail selectors only change what is displayed.
-        if (button.matches('.action-info, [role="tab"], [data-page], [data-system-panel], [data-node], [aria-expanded], [id$="-filter"], #ordinary-upgrades-tab, #infinity-upgrades-tab')) return false;
+        if (button.matches('[data-ui-link], [data-selection-mode=stop], .action-info, [role="tab"], [data-page], [data-system-panel], [data-node], [aria-expanded], [id$="-filter"], #ordinary-upgrades-tab, #infinity-upgrades-tab')) return false;
         const challenge = button.closest("[data-challenge-key]")?.dataset.challengeKey;
         if (challenge) return WIS.Meta.Infinity.isChallengeActive(state, challenge);
         // These operations already explain their consequences and ask for consent.
@@ -4408,7 +4616,10 @@
     });
     subscribeCatchUpStatus(status=>handleOfflineCatchUpStatus(status,false));
     document.querySelectorAll(".nav-item").forEach((button) => {
-      button.addEventListener("click", () => switchPage(button.dataset.page));
+      button.addEventListener("click", () => {
+        if (button.dataset.page === activePage) window.scrollTo(0,0);
+        else switchPage(button.dataset.page);
+      });
     });
     const trainingAction=manual=>{if(session)return Scale.train(manual);if(!WIS.Core.Amount?.enabled())return train(manual);cancelExplorationPreviewWorks();const factory=snapshot=>WIS.Power.ScaleLogic.createTrainingActionWork(snapshot,manual,{worker:true});return context.requestDeferredAction?context.requestDeferredAction(factory):runtime.call('requestDeferredAction',factory);};
     bindHoldButton("train-button", () => trainingAction(true), {
@@ -4657,6 +4868,9 @@
     const cultivationControls=document.createElement('section');cultivationControls.id='cultivation-management';cultivationControls.className='infinity-details';cultivationControls.hidden=true;
     cultivationControls.innerHTML='<h3>体系管理</h3><p>清空体系当前资源、境界、能力及自动化进度；保留J、战力、大数、宝物、成就、挑战奖励、历史统计与永久重修奖励、宝物资格。挑战或离线结算进行中不可操作。</p><button type="button" id="cultivation-reset">重置当前体系</button> <button type="button" id="cultivation-switch-immortal">切换到仙道</button> <button type="button" id="cultivation-switch-martial">切换到武道</button>';
     rawById('cultivation-choices').after(cultivationControls);
+    rawById("system-tools").addEventListener("toggle", () => {
+      if (activePage === "cultivation" && rawById("system-tools").open) runtime.call("renderImmediately","cultivation");
+    });
     for(const [id,target] of [['cultivation-reset',null],['cultivation-switch-immortal','immortal'],['cultivation-switch-martial','martial']])rawById(id).addEventListener('click',()=>{
       const I=actionFacade('infinity',WIS.Meta.Infinity);if(getCatchUpStatus().locked||I.cultivationActionStatus(state,target)!=='ready')return;
       const name=target==='immortal'?'仙道':target==='martial'?'武道':'当前体系';
@@ -4668,12 +4882,16 @@
     document.querySelectorAll("[data-system-panel]").forEach(button => button.addEventListener("click", () => {
       const selected = button.dataset.systemPanel;
       if (selected !== (viewedCultivation || state.cultivation.active)) cancelExplorationPreviewWorks();
+      if (selected === displayedCultivation()) return;
+      rememberScroll();
       viewedCultivation = selected;
       renderCultivationContentPage();
       renderResourceSummary();
+      restorePageScroll();
     }));
     document.querySelectorAll("[data-cultivation]").forEach((button) => {
       button.addEventListener("click", () => {
+        if (button.dataset.selectionMode === "stop" && !window.confirm("停止兼修"+button.dataset.cultivation+"？已获得的进度将保留。")) return;
         const choose = () => chooseCultivation(button.dataset.cultivation,button.dataset.selectionMode);
         if (session) return performSavedAction(choose,resetCultivationPage);
         choose();
@@ -4800,24 +5018,42 @@
         renderButtonConfirmation();
       }
     });
+    settingsDialog.addEventListener("close", () => {
+      const before = settingsPosition;
+      settingsPosition = null;
+      if (!before || before.key !== scrollKey()) return;
+      requestAnimationFrame(() => {
+        if (!settingsDialog.open && !document.querySelector("dialog[open]") && before.key === scrollKey())
+          window.scrollTo(0, before.y);
+      });
+    });
     const openSettings = () => {
+      settingsPosition = { key:scrollKey(), y:window.scrollY };
       renderButtonConfirmation();
       renderSettlementStatus();
       renderAutoCloseSetting();
       WIS.UI.Dialog.open(settingsDialog);
     };
     document.documentElement.classList.toggle("tap-overlay", /-tap(?:-|$)/i.test(window.WIS_BUILD?.id || ""));
-    syncResourceMode();
+    for(const id of ["game-version","mobile-game-version"]) setTextIfChanged(byId(id), `v${GAME_VERSION}`);
     syncNavigationLayout();
-    wideResources?.addEventListener("change", syncNavigationLayout);
-    portraitResources?.addEventListener("change", () => {
+    syncResourceMode();
+    const bar = document.querySelector(".game-bar");
+    const measureBar = () => document.documentElement.style.setProperty("--bar-height", bar.offsetHeight + "px");
+    measureBar();
+    if (window.ResizeObserver) new ResizeObserver(measureBar).observe(bar);
+    else window.addEventListener("resize", measureBar);
+
+    compactResources?.addEventListener("change", () => {
       syncNavigationLayout();
       syncResourceMode();
+      markPagesDirty(activePage);
     });
     byId("toggle-resource-panel").addEventListener("click", () => {
-      if(portraitResources?.matches)phoneExpanded=!phoneExpanded;
+      if(compactResources?.matches)phoneExpanded=!phoneExpanded;
       else desktopExpanded=!desktopExpanded;
       syncResourceMode();
+      runtime.call("renderImmediately",activePage);
     });
     byId("open-settings").addEventListener("click", openSettings);
     byId("offline-open-settings").addEventListener("click", openSettings);

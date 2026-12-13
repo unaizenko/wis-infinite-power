@@ -80,10 +80,10 @@
         };
         const exponent = (label, value) => { if (!B.eq(value, 1)) add(label, "power", value); };
         const time = () => exponent("时间法则", I.daoTimeLawExponent());
-        const googol = () => {
+        const googol = (progressive = false) => {
           const amount = WIS.Cultivation.Xiuzhen.resourceKeys.includes(resource) ? WIS.Cultivation.Xiuzhen.amount(state, resource) : stock(resource,state);
           const value = WIS.Core.Penalties.googolPenaltyMultiplier(resource, amount, state);
-          if (!B.eq(value, 1)) add("古戈尔惩罚", "multiply", value);
+          if (!B.eq(value, 1)) add(progressive ? "古戈尔惩罚（起始值）" : "古戈尔惩罚", "multiply", value);
         };
         if (["joules", "power"].includes(resource)) {
           if (resource === "power") {
@@ -103,7 +103,7 @@
           const planet = S.planetSuppressionSoftcapExponent(stock(resource,state));
           if (!B.eq(planet, 1)) add("星球压制" + (progressive ? "（起始指数）" : ""), "softcap", planet);
           if (progressive) note("单次锻炼按库存变化分段结算软上限，以上为起始参数");
-          else googol();
+          googol(progressive);
           if(WIS.Cultivation.Martial.active(state)&&state.activeChallenge==='martialSeverDao')add("仙三斩道", "shiftedPower", .5);
         } else if (resource === "mana") {
           const exploration = ["exploration", "explorationNormal", "explorationFuBao", "automaticExploration"].includes(id);
@@ -123,7 +123,7 @@
           exponent("道无涯", WIS.Cultivation.Xiuzhen.daoWuYaExponent(state));
           exponent("天人衰劫", I.immortalPowerManaSuppressionExponent());
           if (automatic) add("自动探寻效率", "multiply", WIS.Core.Config.exploration.automaticEfficiency);
-          if (!progressive) googol();
+          googol(progressive);
           if (progressive) note(`按本次行动的法力变化分段结算，${id === "breathing" ? "吐纳来源衰减与" : ""}境界瓶颈随库存更新；以上为起始参数`);
         } else if (resource === "immortalPower") {
           grouped("仙灵力区域倍率", "multiply", I.immortalPowerMultiplierGroups());
@@ -213,6 +213,7 @@
         return { id, name: names[id] || externalSources().find(s => s.id === id)?.name || id,
           resource, raw: display(raw), final: display(final ?? resourceFinal(resource, raw, id)), unit, extra:extra.map(row=>({...row,raw:display(row.raw),final:display(row.final)})),
           ...(includeProcess ? { process: processFor(id, resource),
+            effectiveLevel: id === "fitness" ? S.effectiveFitnessLevel() : id === "rock" ? S.effectiveRockLevel() : null,
             extraProcess: extra.length ? [{ label: "探寻量：神识", op: "multiply", value: B.BN(I.divineSenseMultiplier()) }] : [] } : {}) };
       }
       return (ids || [...primary, ...externalSources().map(s => s.id)]).map(one);
@@ -244,6 +245,37 @@
       (r.extraProcess?.length ? `；${processText(r.extraProcess, format)}` : "")).join("；")}` : "";
     return `原始获取：${line("raw")}${process}\n最终获取：${line("final")}`;
   }
+  // Only format metadata returned by the same snapshot as the final quote.
+  // Multipliers precede nonlinear steps. Their product is not final / raw.
+  const detailCache = new WeakMap();
+  function breakdown(records, format) {
+    const previous = detailCache.get(records);
+    if (previous?.format === format) return previous.value;
+    const value = records.map(row => {
+      if (!row.process) return "正在计算加成明细…";
+      const modifiers = [], limits = [], registered = [], notes = [];
+      for (const step of [...row.process,...(row.extraProcess || [])]) {
+        if (step.op === "note") { notes.push(step.label); continue; }
+        for (const group of step.groups || []) {
+          const factor = step.op === "power" ? "^" : "×";
+          const value=B.gt(group.value,0)&&B.lt(group.value,"0.001") ? WIS.UI.Format.scientificMultiplier(group.value) : format(group.value,5);
+          registered.push(group.name + factor + value);
+        }
+        if (B.eq(step.value,1) && !step.bonus && step.op !== "shiftedPower") continue;
+        const target = step.op === "softcap" || step.op === "shiftedPower" || /惩罚|衰减|瓶颈|压制|限制/.test(step.label) ? limits : modifiers;
+        target.push(processText([{...step,groups:null}],format));
+      }
+      const lines = [];
+      if(records.length>1) lines.push(row.name);
+      if(row.effectiveLevel!=null) lines.push("有效等级："+row.effectiveLevel);
+      lines.push("总加成："+(modifiers.join(" → ") || "无额外加成"),
+        "软上限影响："+(limits.join(" → ") || "当前无额外压制"),
+        "有效登记："+(registered.join("，") || "无额外乘区"));
+      return lines.concat(notes).join("\n");
+    }).join("\n");
+    detailCache.set(records, {format, value});
+    return value;
+  }
   function writeRecords(element, records, format, options) {
     if (!element) return;
     if (!element.classList.contains("source-gain-preview")) element.classList.add("source-gain-preview");
@@ -253,11 +285,14 @@
       if (!details || details.tagName !== "DETAILS") {
         details = document.createElement("details");
         details.append(document.createElement("summary"), document.createElement("small"));
-        element.replaceChildren(details);
+        element.textContent = "";
+        element.append(details);
       }
-      const [raw, final] = value.split("\n");
+      const [raw, result] = value.split("\n");
+      const final = options?.summary || result;
+      const body = details.open ? raw + "\n" + breakdown(records,format) : raw;
       if (details.firstElementChild.textContent !== final) details.firstElementChild.textContent = final;
-      if (details.lastElementChild.textContent !== raw) details.lastElementChild.textContent = raw;
+      if (details.lastElementChild.textContent !== body) details.lastElementChild.textContent = body;
     } else if (element.textContent !== value) element.textContent = value;
     const title = options?.assumeUnlocked ? "未解锁的来源按解锁后预览；最终获取按该来源单独结算。" : "按当前状态单独结算该来源。";
     if (element.title !== title) element.title = title;

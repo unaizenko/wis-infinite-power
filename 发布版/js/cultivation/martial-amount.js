@@ -84,7 +84,7 @@
  const optionalPrecisionCodes=new Set(['amount-unresolved','amount-formula-unresolved','amount-boundary-unresolved',
   'amount-budget-unresolved','amount-integer-unresolved','amount-compaction-unresolved','rank-cost-unresolved',
   'rank-unresolved','signed-interval','ledger-capacity']);
- function* findAffordableGain(s,budget,high){
+ function* findAffordableGain(s,budget,high,tinyOnly=false){
   const cap=yield ()=>A.project(high);
   if(cap.mag===0)return zero();
   const bits=new DataView(new ArrayBuffer(8));
@@ -124,9 +124,11 @@
     if(yield ()=>!positive(tangent))return null;
     const seed=yield ()=>A.project(product([budget],[tangent]));
     if(seed.sign<=0)return null;
+    if(tinyOnly&&(seed.layer!==1||seed.mag>=-325))return null;
     // A normal upper bound can be many layers above a tiny positive root.
     // Only enter the negative-magnitude grid once the normal search found zero.
-    if(crossLayer ? seed.layer!==2||seed.mag>=0 : seed.layer!==cap.layer)return null;
+    // Layer 1 also represents positive roots below Number.MIN_VALUE.
+    if(crossLayer ? (seed.layer!==1&&seed.layer!==2)||seed.mag>=0 : seed.layer!==cap.layer)return null;
     const center=indexOf(seed.mag),minimum=crossLayer?0n:floor,maximum=crossLayer?zeroIndex:upper;
     if(center<=minimum||center>=maximum)return null;
     const first=yield ()=>at(center,seed.layer);
@@ -147,6 +149,9 @@
    }catch(error){if(!optionalPrecisionCodes.has(error?.code))throw error;}
    return null;
   }
+  // Mixed convex/concave prices have no global tangent bound. Accept
+  // only a bracket with both adjacent prices checked on the tiny grid.
+  if(tinyOnly)return yield* nearTangent(true);
   if(cap.layer>=2){
    const near=yield* nearTangent(false);
    if(near)return near;
@@ -219,6 +224,15 @@
   if(B.gte(s.p,1)&&B.gte(s.r,1)){const tangent=yield ()=>s.slope(s.start);if(yield ()=>positive(tangent))high=yield ()=>min(high,product([budget],[tangent]));}if(limit)high=yield ()=>min(high,limit);
   let low=zero(),cost=yield ()=>s.cost(high);
   if(yield ()=>A.compare(cost,budget)<=0)return yield ()=>publish(high);
+  if(B.gte(s.p,1)&&B.lt(s.r,1)){
+   try{
+    const start=yield ()=>A.project(s.start),cap=yield ()=>A.project(high);
+    if(start.layer===1&&start.mag>0&&cap.layer===1&&cap.mag>0&&B.eq(B.add(start,cap),start)){
+     const tiny=yield* findAffordableGain(s,budget,high,true);
+     if(tiny)return tiny;
+    }
+   }catch(error){if(!optionalPrecisionCodes.has(error?.code))throw error;}
+  }
   // The upper endpoint stays over budget. Carry its verified price until it changes.
   let newtonCandidate;
   for(let i=0;i<80;i++){
@@ -336,12 +350,33 @@
    throw error;
   }
  }
- function balanced(s,key,current,investment,exponent,preparedRows=null){const rows=preparedRows||thresholds(s,key);
-  return C.task('martial-balanced|'+JSON.stringify([rows,current,investment,exponent]),function*(){
+ // A sub-unit rate is unaffected by the human power bonus. Qi and body
+ // receive no Dragonless multiplier. The remaining modifiers only reduce it.
+ function canDeferPassive(key,p,seconds){
+  if((key!=='qi'&&key!=='body')||seconds!==.1||(p.gainExponent!=null&&p.gainExponent!==1))return false;
+  let stock;
+  try{stock=A.project(p.current);}
+  catch(error){if(optionalPrecisionCodes.has(error?.code))return false;throw error;}
+  if(stock.layer!==1||stock.mag<100||stock.sign<=0)return false;
+  const base=W.Core.Config.googolPenalty.resources[key];
+  return B.gt(base,0)&&B.lte(base,1)&&(!p.humanGainRule||B.gte(p.humanGainRule.divisor,1));
+ }
+ function* belowOnePerSecond(part,remaining,gained,room){
+  // Price 0.1 units with the original two terms, in a single band. A
+  // strictly higher cost proves that a 0.1 s award is below 0.1 units.
+  try{
+   if(yield ()=>positive(gained)||(room&&A.compare(room,.1)<=0))return false;
+   const price=yield ()=>part.cost(q(.1));
+   return yield ()=>A.compare(price,remaining)>0;
+  }catch(error){if(!optionalPrecisionCodes.has(error?.code))throw error;return false;}
+ }
+ function balanced(s,key,current,investment,exponent,preparedRows=null,defer=false){const rows=preparedRows||thresholds(s,key);
+  return C.task((defer?'martial-bounded|':'martial-balanced|')+JSON.stringify([rows,current,investment,exponent]),function*(){
    let legacy;
    if(yield ()=>A.compare(current,rows[0].value)<0){legacy=yield ()=>unattenuated(current,investment,exponent);if(yield ()=>A.compare(A.add(current,legacy),rows[0].value)<=0)return legacy;}
    let value=q(current),remaining=q(investment),gained=zero(),attenuation=0,coefficient=q(1);const e=B.BN(exponent);
    for(const t of rows){if(yield ()=>A.compare(value,t.value)<0){const delta=yield ()=>A.subtract(t.value,value),part=yield ()=>segment(value,e,attenuation,coefficient);
+     if(defer&&attenuation&&(yield* belowOnePerSecond(part,remaining,gained,delta)))return null;
      const cost=yield ()=>s===null&&key==='heart'&&heartThresholdUnreachable(part,delta,remaining)?null:part.cost(delta);
      if(yield ()=>cost===null||A.compare(remaining,cost)<0){if(!attenuation)return legacy;const gain=yield ()=>solve(part,remaining,delta);return yield ()=>A.add(gained,gain);}
      const next=yield ()=>({remaining:A.subtract(remaining,cost),gained:A.add(gained,delta)});remaining=next.remaining;gained=next.gained;value=t.value;
@@ -349,6 +384,7 @@
    }
    if(yield ()=>!positive(remaining))return gained;
    const finalPart=yield ()=>segment(value,e,attenuation,coefficient);
+   if(defer&&attenuation&&(yield* belowOnePerSecond(finalPart,remaining,gained,null)))return null;
    const gain=yield ()=>solve(finalPart,remaining);
    return yield ()=>A.add(gained,gain);
   });
@@ -673,7 +709,7 @@
    if(!prepared.skipped)result[key]=prepared;
   }return result;
  }
- function* passiveGainStages(profile,seconds,{frozen=false,state=W.Core.Runtime.getState(),penaltyStrengthGroup,income=null}={}){
+ function* passiveGainStages(profile,seconds,{frozen=false,state=W.Core.Runtime.getState(),penaltyStrengthGroup,income=null,deferred=null}={}){
   const result={};
   for(const key of M().resourceKeys){
    if(key==='soul' && M().soulBlocked(state)){result[key]=zero();continue;}
@@ -690,8 +726,14 @@
    if(gain==null){
     const investment=yield ()=>A.multiply(p.base,seconds);
     pricing=true;
-    gain=yield ()=>balanced(null,key,p.current,investment,p.exponent,p.thresholds);
+    const defer=deferred&&(yield ()=>canDeferPassive(key,p,seconds));
+    gain=yield ()=>balanced(null,key,p.current,investment,p.exponent,p.thresholds,defer);
     pricing=false;
+    if(defer&&gain===null){
+     deferred.push(key);
+     result[key]=zero();
+     continue;
+    }
    }
    if(B.gt(seconds,0)){
     if(p.gainExponent && p.gainExponent!==1){
@@ -721,6 +763,22 @@
   }
   return result;
  }
+ // Recheck after all conversions, purchases and Chang Sheng. A fractional
+ // or depleted balance requires the original quote from the step-start owner.
+ function resolvePassive(gains,deferred,profile,seconds,state,live,income=null){
+  let resolved=gains;
+  for(const key of deferred){
+   try{if(M().truncatesSubunit(stock(live,key)))continue;}
+   catch(error){if(!optionalPrecisionCodes.has(error?.code))throw error;}
+   if(resolved===gains)resolved={...gains};
+   const replay={[key]:profile[key]};
+   const stages=()=>passiveGainStages(replay,seconds,{state,income});
+   // Each asynchronous replay owns a private work object. Never reuse its
+   // state-dependent penalty or its result across separate sync quotes.
+   resolved[key]=(C.isWorkActive()?C.task('passive-full|'+key,stages):finishStages(stages()))[key];
+  }
+  return resolved;
+ }
  function passiveGains(profile,seconds,options){
   return finishStages(passiveGainStages(profile,seconds,options));
  }
@@ -729,5 +787,5 @@
   while(!step.done)step=stages.next(step.value());
   return step.value;
  }
- W.Cultivation.MartialAmount=Object.freeze({capturePassive,passiveGains,passiveGainStages,stock,core,potential,thresholds,emptyPreview,preview,naturalAward,naturalGain,naturalRate,capture,heartRewards});
+ W.Cultivation.MartialAmount=Object.freeze({capturePassive,passiveGains,passiveGainStages,resolvePassive,stock,core,potential,thresholds,emptyPreview,preview,naturalAward,naturalGain,naturalRate,capture,heartRewards});
 }(window.WIS));

@@ -29,7 +29,9 @@
  function shape(value,required,optional=[]){if(!value||typeof value!=='object'||Array.isArray(value)||required.some(k=>!Object.prototype.hasOwnProperty.call(value,k))||Object.keys(value).some(k=>!required.includes(k)&&!optional.includes(k)))fail('record fields invalid');}
  const abs=n=>n<0n?-n:n,gcd=(a,b)=>{a=abs(a);b=abs(b);while(b){const t=a%b;a=b;b=t;}return a;};
  function integer(v,positive=false){if(!['string','number','bigint'].includes(typeof v))fail('integer input type');if(typeof v==='number'&&!Number.isSafeInteger(v))fail('unsafe integer input');const s=String(v);if(!/^-?\d+$/.test(s)||s.replace('-','').length>MAX_DIGITS)fail('integer capacity/format');const n=BigInt(s);if(positive&&n<=0n)fail('positive denominator required');return n;}
- const integerCapacity=10n**BigInt(MAX_DIGITS),negativeIntegerCapacity=-integerCapacity;const check=n=>{if(n>=integerCapacity||n<=negativeIntegerCapacity)fail('exact rational digit capacity');return n;};
+ const integerCapacity=10n**BigInt(MAX_DIGITS),negativeIntegerCapacity=-integerCapacity;
+ const fits=n=>n<integerCapacity&&n>negativeIntegerCapacity;
+ const check=n=>{if(!fits(n))fail('exact rational digit capacity');return n;};
  function canonicalWord(text){
   const m=/^(-?)(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text);if(!m)return text;
   const fraction=m[3]||'',digits=m[2]+fraction,zeros=L.trailingZeroCount(digits);
@@ -63,19 +65,32 @@
   const rows=words.map(word=>{const m=/^(-?\d+)e([+-]?\d+)$/.exec(word);if(m)return {n:BigInt(m[1]),e:BigInt(m[2])};const c=/^(-?)(.*?)(?:\*([1-9]\d*))?$/.exec(word);return {n:(c[1]?-1n:1n)*BigInt(c[3]||1),atom:c[2]};});
   let common=d;for(const row of rows)common=gcd(common,row.n);if(common>1n){for(const row of rows)row.n/=common;d/=common;}
   if(rows.every(row=>row.atom===undefined)){
+   const originalDenominator=d;
    let twos=0n,fives=0n;while(d%2n===0n){d/=2n;twos++;}while(d%5n===0n){d/=5n;fives++;}
    const shift=twos>fives?twos:fives,multiplier=2n**(shift-twos)*5n**(shift-fives);
-   for(const row of rows){row.n=check(row.n*multiplier);row.e-=shift;}
+   // Removing 2/5 factors is optional. Keep the reduced denominator when
+   // that decimal shift would widen even one otherwise valid coefficient.
+   if(multiplier!==1n&&rows.some(row=>!fits(row.n*multiplier)))d=originalDenominator;
+   else for(const row of rows){row.n*=multiplier;row.e-=shift;}
   }
   const reduced=rows.map(row=>{check(row.n);if(row.atom===undefined)return String(row.n)+'e'+String(row.e);return (row.n<0n?'-':'')+row.atom+(abs(row.n)===1n?'':'*'+String(abs(row.n)));});
   return {words:normalizeWords(reduced),d:check(d)};
  }
- function makePair(n,d){const g=gcd(n,d);n=check(n/g);d=check(d/g);return canonicalQ({terms:n===0n?[]:[canonicalWord(String(n))],denominator:String(d)});}
+ function makePair(n,d,allowSparse=false){
+  const g=gcd(n,d);n/=g;d/=g;
+  if(!fits(n)||!fits(d)){
+   if(allowSparse)return null;
+   fail('exact rational digit capacity');
+  }
+  return canonicalQ({terms:n===0n?[]:[canonicalWord(String(n))],denominator:String(d)});
+ }
  function make(terms,denominator=1n){
   let d=integer(denominator,true),words=normalizeWords(terms);
   const dense=denseWords(words);
-  if(dense)return makePair(dense.n,d*dense.d);
-  else {const reduced=reduceSparse(words,d);words=reduced.words;d=reduced.d;}
+  // A stored exponent and denominator can each fit while their expanded
+  // denominator does not. Only commit to the dense form after reduction.
+  if(dense){const value=makePair(dense.n,d*dense.d,true);if(value)return value;}
+  const reduced=reduceSparse(words,d);words=reduced.words;d=reduced.d;
   for(const word of words)if(word.length>4096)fail('word capacity/format');return canonicalQ({terms:words,denominator:String(d)});
  }
  const exact=v=>W.Core.RankExact?.is(v);

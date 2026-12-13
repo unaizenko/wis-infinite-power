@@ -13,7 +13,8 @@
     if(WIS.Meta.ClosedTreasures?.enabled(state)&&state.meta.treasureBatch?.[key]){
       const record=state.meta.treasureBatch[key],balance=String(state.meta.treasureProgress[key]||0);
       if(!record.fundingTail?.length)return [balance];
-      const words=safeNormalize([balance,String(record.acc),...record.fundingTail]);
+      const words=whole()?WIS.Meta.ClosedTreasures.progressWords(state,key):
+        safeNormalize([balance,String(record.acc),...record.fundingTail]);
       return sign(words)<0?[]:words;
     }
     const finite=state.meta.treasureProgressFinite?.[key];

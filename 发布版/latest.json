@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.3.8",
-  "versionCode": 30308,
+  "version": "0.3.3.10",
+  "versionCode": 30310,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.3.8/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.3.10/wis.apk",
     "mirror": null,
-    "sha256": "135cc912dcc7f3348af9a808b6451e7d257190b015d05768a0b50c0ad160b5e9",
-    "sizeBytes": 6794061
+    "sha256": "877ee265e33dbde81369def1548095689de751ec85415ec2c7722001a36c22a7",
+    "sizeBytes": 6823997
   },
-  "notes": "修复部分 Android 10 设备使用旧版 WebView 时无法进入游戏的问题。修复部分历史烙印存档无法导入、启动后保存失败及打岩等级异常的问题。优化大存档加载和高阶数值计算，减少重复运算，修正部分累计统计显示。修复部分滑动误购、切换页面后连购和取消导入后无法继续游戏的问题。",
-  "publishedAt": "2026-12-12T07:41:28Z"
+  "notes": "修复部分后期存档自动结算暂停、长账本读回失败的问题，改进武道和烙印的收益结算。修正天材地宝、G 数和 TREE 在升级临界点的费用与剩余进度，减少分次投入、批量升级和读档后的差异。转生和挑战重置后保留自动化开关及手动购买资格，重新升级仍需满足解锁条件并支付费用。调整行动、体系、强化和统计界面，恢复无限强化编号，手机顶部显示版本号。",
+  "publishedAt": "2026-12-13T00:23:20Z"
 }

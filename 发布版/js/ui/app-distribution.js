@@ -101,7 +101,7 @@
       }
       node('app-download-primary').textContent=isUpdate?'去下载':'下载安卓 APK';
       node('app-update-later').hidden=!isUpdate;
-      const qr=node('app-download-qr'); qr.replaceChildren();qr.hidden=kind!=='desktop';
+      const qr=node('app-download-qr'); qr.textContent="";qr.hidden=kind!=='desktop';
       if(!qr.hidden)try{const code=global.qrcode(0,'M');code.addData(latest.apk.primary);code.make();qr.innerHTML=code.createSvgTag({cellSize:4,margin:16,scalable:true});qr.querySelector('svg').setAttribute('aria-label','安卓 App 下载二维码');qr.querySelector('svg').setAttribute('role','img');const caption=doc.createElement('p');caption.textContent='用手机浏览器扫描下载';qr.append(caption);}catch(_){qr.hidden=true;}
       W.UI.Dialog.open(dialog);
     }

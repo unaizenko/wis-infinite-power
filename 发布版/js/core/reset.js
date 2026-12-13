@@ -46,6 +46,17 @@
   function preservesContent(id,state) {
     return false; // Compatibility query: no achievement preserves all gameplay content.
   }
+  // These are player choices and records of manual actions, not owned levels.
+  // Use the incoming state: scatter rebuilds martial in its current-domain copy.
+  function preservePlayerRecords(next, previous) {
+    next.core.preferences = clone(previous.core.preferences);
+    const before = previous.cultivation.systems, after = next.cultivation.systems;
+    next.powerSystem.systems.scale.history = clone(previous.powerSystem.systems.scale.history);
+    after.immortal.history = clone(before.immortal.history);
+    if (before.immortal.xiuzhen?.history)
+      after.immortal.xiuzhen.history = clone(before.immortal.xiuzhen.history);
+    Object.assign(after.martial.automation, before.martial?.automation);
+  }
   function apply(id, currentState, createFreshState, { context = {}, overrides = {} } = {}) {
     const profile = profiles.get(id);
     if (!profile) throw new Error(`未注册重置配置：${id}`);
@@ -102,7 +113,6 @@
       const p=result.explorationRewards;
       result.explorationRewards={version:1,natural:[],seize:[],levelResidual:clone(p?.levelResidual||[])};
     }
-    result.core.preferences = clone(currentDomain.core.preferences);
     result.core.runtime.randomState = currentDomain.core.runtime.randomState;
     result.core.runtime.timeLedger = clone(currentDomain.core.runtime.timeLedger);
     result.core.runtime.compensation = clone(currentDomain.core.runtime.compensation);
@@ -125,8 +135,8 @@
       const history = martial.archiveStatistics(currentDomain);
       if (history) result.meta.statistics.martialHistory = history;
       result.cultivation.systems.martial = martial.fresh();
-      Object.assign(result.cultivation.systems.martial.automation, martial.get(currentDomain).automation);
     }
+    preservePlayerRecords(result, currentState);
     const normalized = WIS.Core.State.normalizeDomain(WIS.Core.State.toSerializable(result));
     // Match Save.finishMigration at this committed reset boundary.
     WIS.Cultivation.ExplorationProgress?.validate(normalized);
@@ -184,20 +194,20 @@
     rebirthLevel: REBIRTH_LEVEL.SYSTEM,
     rebirthType: "reincarnation",
     preserve: [...metaAndStatistics, "activeChallenge", "activeChallengeElapsedSeconds", "discardedElapsedSeconds", "reincarnationManaJRewardLevel"],
-    preservePaths: ["meta", "powerSystem.systems.scale.history", "cultivation.systems.immortal.history"]
+    preservePaths: ["meta"]
   });
   register("challenge", {
     rebirthLevel: REBIRTH_LEVEL.CHALLENGE,
     rebirthType: "challenge",
     preserve: [...metaAndStatistics, "permanentRootLevel"],
-    preservePaths: ["meta", "powerSystem.systems.scale.history", "cultivation.systems.immortal.history"]
+    preservePaths: ["meta"]
   });
   register("infinity", {
     rebirthLevel: REBIRTH_LEVEL.INFINITE,
     rebirthType: "infinite",
     preserve: metaAndStatistics.filter(key => !["treasureImprints", "challengeCompletions", "bestQiLayer"].includes(key)),
-    preservePaths: ["meta.infinity", "meta.martialQualifications", "powerSystem.systems.scale.history", "cultivation.systems.immortal.history"]
+    preservePaths: ["meta.infinity", "meta.martialQualifications"]
   });
 
-  WIS.Core.Reset = Object.freeze({ REBIRTH_LEVEL, register, describe, apply, preservesContent });
+  WIS.Core.Reset = Object.freeze({ REBIRTH_LEVEL, register, describe, apply, preservePlayerRecords, preservesContent });
 }(window.WIS));

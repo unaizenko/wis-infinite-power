@@ -733,10 +733,11 @@
             const preparation=prepareCadence(dt,defer,boundary,covered);activePreparation=preparation;
             while(!C.withFactor(covered?2:1,()=>preparation.advance(sliceDeadline)).done)yield;
             const unit=preparation.result();F.checkUnit(unit);activePreparation=null;progress++;yield;
-            // Only automation needs to retain the pre-income domain. With no
+            // Automation and deferred martial quotes retain the start domain. With no
             // eligible candidates, all remaining inputs are already captured
             // values, so mutate the private outer branch without proxy overhead.
-            const draft=unit.groups.some(group=>group.candidates.length)?S.createDraft(candidate):null;
+            const retainStart=unit.deferredMartial||unit.groups.some(group=>group.candidates.length);
+            const draft=retainStart?S.createDraft(candidate):null;
             if(draft)candidate=draft.state;R.setState(candidate);
             // The start snapshot stays immutable while commits copy only changed containers.
             const powerPeak={};

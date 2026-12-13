@@ -113,7 +113,48 @@
  }
  function parts(origin,rules){const d=B.pow10(rules.treeDelta??0),starts=[origin,...rewardCuts(rules).filter(x=>x.gt(origin))],out=[];for(const start of starts){const active=!gated(rules)||rawFee(start,rules).gt(d),spec=active?rules:{...rules,reward:false};if(out.length&&out[out.length-1].rules.reward===spec.reward)continue;if(out.length)out[out.length-1].end=start;out.push({start,end:null,rules:spec});}return out;}
  function cost(origin,count,rules){origin=B.BN(origin);count=B.BN(count).floor();if(!gated(rules))return legacyCost(origin,count,rules);let total=B.ZERO,left=count;for(const part of parts(origin,rules)){if(left.lte(0))break;const size=part.end?B.min(left,part.end.sub(part.start)):left;total=total.add(legacyCost(part.start,size,part.rules));left=left.sub(size);}return total;}
+ // G costs are piecewise polynomials before challenge/reward powers.
+ // Accumulate in 1/512 units (16 for the square, 32 for milestones).
+ // The amount never goes through a binary logarithm at the payment edge.
+ function polynomialWords(origin,count,rules){
+  if(!origin.gte(0)||!count.gt(0)||![origin,count].every(v=>v.layer===0&&Number.isSafeInteger(v.mag)))return null;
+  const delta=Number(rules.treeDelta??0);
+  if(!Number.isSafeInteger(delta)||Math.abs(delta)>Number.MAX_SAFE_INTEGER-9)return null;
+  let start=BigInt(origin.mag),end=start+BigInt(count.mag),total=0n;
+  function region(stop){
+   const upper=stop<end?stop:end;
+   if(upper<=start)return;
+   const n=upper-start,pairs=n*(n-1n),indices=start*n+pairs/2n;
+   let units;
+   if(start<64n){
+    units=(rules.d6?(start>=58n?42n*n:100n*n-indices):100n*n)*16n;
+   }else if(rules.d6&&start===64n)units=42n*16n;
+   else{
+    const x=start-56n;
+    units=25n*(x*x*n+x*pairs+pairs*(2n*n-1n)/6n);
+    if(rules.d6)units-=16n*indices;
+   }
+   const divisor=rules.pricing==='base'?BigInt(multiplier(B.BN(Number(start)))):1n;
+   total+=units*(32n/divisor);start=upper;
+  }
+  for(const stop of [2n,4n,8n,16n,32n,58n,64n,65n])region(stop);
+  region(end);
+  const units=[String(total*1953125n)+'e-9'];
+  if(!delta)return units;
+  // TREE's divisor is a published coordinate. In particular pow10(k)
+  // need not serialize to 1e{k}. Divide once by that same recorded value.
+  const A=W.Core.Amount;
+  return A.words(A.divide(A.fromParts(0,units),B.pow10(B.BN(rules.treeDelta))));
+ }
  function model(origin,rules){
+  const curve=estimatedModel(origin,rules);
+  if(rules.unitFees&&!rules.challenge&&!rules.reward&&currentArithmetic(rules)){
+   const start=B.BN(origin);
+   curve.quoteWords=m=>polynomialWords(start,m,rules);
+  }
+  return curve;
+ }
+ function estimatedModel(origin,rules){
   origin=B.BN(origin);if(!gated(rules))return legacyModel(origin,rules);
   const pieces=parts(origin,rules).map(p=>({...p,curve:legacyModel(p.start,p.rules)}));
   if(pieces.length===1)return pieces[0].curve;

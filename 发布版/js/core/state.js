@@ -206,7 +206,7 @@
     fiveElementsTreasureRollProgress: 0, immortalCrystalRollProgress: 0, minorTribulationExplorationLoad: ZERO,
     activeChallenge: null, activeChallengeElapsedSeconds: 0, discardedElapsedSeconds: 0, threeCorpseChallengesUnlocked: false,
     currentQiLayer: 1, bestQiLayer: 0,
-    hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, offlineFastForwardEnabled: true, autoCloseOfflineDialogEnabled: true, buttonConfirmationEnabled: false,
+    hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, hideMaxedMartialAbilities: false, offlineFastForwardEnabled: true, autoCloseOfflineDialogEnabled: true, buttonConfirmationEnabled: false,
     martialAbilityAutomationEnabled: true,
     immortalAbilityAutomationEnabled: true, immortalRealmAutomationEnabled: true,
     scaleUpgradeAutomationEnabled: true, scaleActionAutomationEnabled: true,
@@ -752,6 +752,7 @@
       hideUnlockedUpgrades: source.hideUnlockedUpgrades === true,
       hideUnlockedInfinityUpgrades: source.hideUnlockedInfinityUpgrades === true,
       hideUnlockedImmortalAbilities: source.hideUnlockedImmortalAbilities === true,
+      hideMaxedMartialAbilities: source.hideMaxedMartialAbilities === true,
       // The retired player toggle no longer disables the standard settlement path.
       offlineFastForwardEnabled: true,
       autoCloseOfflineDialogEnabled: source.autoCloseOfflineDialogEnabled !== false,
@@ -782,7 +783,7 @@
     "core.resources": ["joules", "joulesGainResidual", "joulesGainResidualTail", "power", "powerGainResidual", "powerGainResidualTail"],
     "core.runtime": ["totalElapsedSeconds", "reincarnationElapsedSeconds", "currentScaleElapsedSeconds", "lastUpdateAt", "randomState", "timeLedger", "compensation"],
     "core.preferences": [
-      "hideUnlockedAchievements", "hideCompletedChallenges", "hideUnlockedUpgrades", "hideUnlockedInfinityUpgrades", "hideUnlockedImmortalAbilities", "martialAbilityAutomationEnabled", "immortalAbilityAutomationEnabled", "immortalRealmAutomationEnabled",
+      "hideUnlockedAchievements", "hideCompletedChallenges", "hideUnlockedUpgrades", "hideUnlockedInfinityUpgrades", "hideUnlockedImmortalAbilities", "hideMaxedMartialAbilities", "martialAbilityAutomationEnabled", "immortalAbilityAutomationEnabled", "immortalRealmAutomationEnabled",
       "scaleUpgradeAutomationEnabled", "scaleActionAutomationEnabled", "scaleFitnessAutomationEnabled", "scaleRockAutomationEnabled", "fractalAutomationEnabled", "treeUpgradeAutomationEnabled", "treeSuperAutomationEnabled", "treeSuperAutomationMultiplier", "cultivationAutomationTarget", "theme", "offlineFastForwardEnabled", "autoCloseOfflineDialogEnabled", "buttonConfirmationEnabled"
     ],
     "powerSystem.systems.scale.progress": ["highestPower", "totalPower", "maxSinglePowerGain", "brickUnlocked", "wallUnlocked", "highestScaleIndex", "superLollipopRollProgress", "fiveSpiritStoneRollProgress"],
@@ -915,6 +916,7 @@
       if(packed.compacted){entries.set(key,packed.value);changed=true;}
     }
     if(changed){
+      yield ()=>greater('totalPower',stock('power'));
       for(const prefix of ['lifetime','currentRebirth']){
         yield ()=>greater(prefix+'HighestPower',entries.get('highestPower'));
         yield ()=>greater(prefix+'TotalPower',entries.get('totalPower'));
@@ -1461,6 +1463,8 @@
       const A=WIS.Core.Amount, best=yield ()=>A.field(source.meta.challenges.dragonlessBestHeart);
       if (A.compare(best,0)>0) domain.meta.challenges.dragonlessBestHeart=yield ()=>A.fieldParts(best);
     }
+    if (source.meta?.statistics?.xiuzhenHistory !== undefined)
+      domain.meta.statistics.xiuzhenHistory = yield () => WIS.Cultivation.Xiuzhen.normalizeStatistics(source.meta.statistics.xiuzhenHistory);
     if (source.meta?.statistics?.martialHistory !== undefined)
       domain.meta.statistics.martialHistory = yield () => WIS.Cultivation.Martial.normalizeHistory(source.meta.statistics.martialHistory);
     domain.meta.martialQualifications = Object.fromEntries(["stealHeaven", "innerHarmony", "innate", "shenJin", "dragonTransform", "immortalPlatform", "emperorTribulation", "shatterVoid", ...WIS.Cultivation.Martial.essenceKeys].filter(key => source.meta?.martialQualifications?.[key] === true).map(key => [key, true]));
@@ -1739,7 +1743,9 @@
     if(A.compare(candidate,current)<=0)return current;
     // Total floors arrive from an already stored peak or totalPower.
     // Repacking that floor can leave the total below the peak on every tick.
-    const stored=key.includes('Total')?candidate:A.compact(candidate).value;
+    // Peaks already come from a stored balance. Downward compression a
+    // second time would undercut that balance until the next save reload.
+    const stored=key==='maxSinglePowerGain'?A.compact(candidate).value:candidate;
     installStatisticParts(state,key,A.fieldParts(stored,key));
     return stored;
   }
@@ -1779,7 +1785,9 @@
     // leave the independently accumulated total just below the stock peak.
     // Reconcile at the authoritative update boundary, not during rendering.
     if (WIS.Core.Amount?.enabled()) {
-      const totalPower=readStatistic(state,'totalPower');
+      // Mirror the stock floor enforced by load normalization. A separately
+      // compacted total may have dropped a small positive piece of the stock.
+      const totalPower=statisticMaximum(state,'totalPower',powerBalance);
       for (const prefix of ['lifetime','currentRebirth']) for (const suffix of ['J','Power','Mana','ImmortalPower']) {
         statisticMaximum(state,prefix+'Total'+suffix,peaks[prefix][suffix],suffix==='Power'?totalPower:undefined);
       }

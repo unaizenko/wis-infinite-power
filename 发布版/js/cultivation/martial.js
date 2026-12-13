@@ -435,6 +435,7 @@
     WIS.Core.Effects?.invalidate?.();
   }
   const wholeDecimalWords = value => WIS.Core.Amount.wordView(value).every(word => /^-?\d+e\d+$/.test(word));
+  const truncatesSubunit = (current,whole=wholeDecimalWords(current)) => whole && WIS.Core.Amount.compare(current,1e6)>=0;
   function knownFraction(value) {
     const A=WIS.Core.Amount;
     try {return A.splitInteger(value).fraction;}
@@ -449,7 +450,7 @@
     }
     const wholeStock=wholeDecimalWords(current);
     if (wholeStock && wholeDecimalWords(gain)) return gain;
-    if (!wholeStock || A.compare(current,1e6)<0) {
+    if (!truncatesSubunit(current,wholeStock)) {
       const next=A.add(current,gain);
       if (A.compare(next,1e6)<0) return gain;
       const fraction=knownFraction(next);
@@ -713,6 +714,32 @@
     }
     return result;
   }
+  // Only the historical counter may round down. The actual conversion,
+  // stock, potential and cost keep the full quote. A single fractional
+  // tail can exhaust the denominator budget before add() returns.
+  function boundInvestmentOperand(value, increment) {
+    const A=WIS.Core.Amount,P=WIS.Core.AmountProducts;
+    const tail=value.tail;
+    if(!tail.length||!tail.some(word=>word.length>P.tailPolicy.coefficientDigits))return value;
+    try {
+      if(!P.wordKinds(tail))return value;
+      const proof=A.compact(value);
+      if(!proof.compacted||A.compare(proof.lossUpper,A.scale(proof.value,'1e-24'))>0)return value;
+      // Do not lower an already published cumulative investment. The
+      // incoming lower bound must pay for the entire prior shortfall.
+      if(increment&&A.compare(proof.lossUpper,increment)>=0)return value;
+      return proof.value;
+    }catch(error){
+      if(error.code==='rank-cost-unresolved'||/^amount-.*unresolved$/.test(error.code))return value;
+      throw error;
+    }
+  }
+  function addHeartInvestment(previous,incoming) {
+    const A=WIS.Core.Amount;
+    const increment=boundInvestmentOperand(incoming);
+    const history=boundInvestmentOperand(previous,increment);
+    return archiveHeartInvestment(A.add(history,increment));
+  }
   function archiveHeartInvestment(value) {
     const A = WIS.Core.Amount, P = WIS.Core.AmountProducts;
     const tail = value.tail;
@@ -738,7 +765,7 @@
     if(key==='heart'){
       // grant already rebased the potential on the credited balance for a free conversion.
       if(p.potentialQuantity!==undefined)Object.assign(n,A.fieldParts(p.potentialQuantity,'heartPotential'));
-      Object.assign(n,A.fieldParts(archiveHeartInvestment(A.add(A.field(n,'heartInvestment'),p.investmentQuantity)),'heartInvestment'));
+      Object.assign(n,A.fieldParts(addHeartInvestment(A.field(n,'heartInvestment'),p.investmentQuantity),'heartInvestment'));
     }
     return Object.keys(core).length?core:null;
   }
@@ -1029,5 +1056,5 @@
     consumeCadence(n,(start+1)%4);
     commitTiming(s,n,n.abilities.longXiang); return false;
   }
-  WIS.Cultivation.Martial = Object.freeze({middleHumanArts,humanGainRule,humanGain,soulBlocked,dragonlessBestHeart,dragonlessMultiplier,applyDragonlessReward,creditableGain,freeConversion,heartDisabled,gainExponent,powerGain,huntianFactor,huntianValue,essenceKeys,essenceUnlocked,essenceMultiplier,emperorActive,emperorGain,fiveRealmsBaseRate,fiveRealmsRate,resourceRecord,normalizeHistory,archiveStatistics,abilityEnabled,level:lv,soulExponent,limitPositiveRate,imprintMultiplier,willMultiplier,prepareHeartLoss,hasCoreGainRewards,prepareCoreGainRewards,clearGainReceipts,attenuationFactor,prepareGainRewards,capturePassive,passiveGains,awardPassive,lawMultiplier,quantity,harmony,grandHarmony,grandHarmonyMeta,recordInnerMastery,recordEraAchievements,recordHighEra:recordEraAchievements,windCloudRatio,acquisitionMultiplier,applyHeartSpendRewards,innerCount,captureChangSheng,changShengGain,awardChangSheng,resourceKeys,fresh,normalize,get,amount,active,F,abilityMultiplier,qiPowerSource,preview,convert,abilityView,canBuy,buy,slots,slotUsed,sources,effects,heartRequirement,heartReliefEnabled,heartRemovesStage,heartExponent,advance,automate,automaticUnlocked,setAutomation,conversionExponent,efficiency});
+  WIS.Cultivation.Martial = Object.freeze({middleHumanArts,humanGainRule,humanGain,soulBlocked,dragonlessBestHeart,dragonlessMultiplier,applyDragonlessReward,creditableGain,truncatesSubunit,freeConversion,heartDisabled,gainExponent,powerGain,huntianFactor,huntianValue,essenceKeys,essenceUnlocked,essenceMultiplier,emperorActive,emperorGain,fiveRealmsBaseRate,fiveRealmsRate,resourceRecord,normalizeHistory,archiveStatistics,abilityEnabled,level:lv,soulExponent,limitPositiveRate,imprintMultiplier,willMultiplier,prepareHeartLoss,hasCoreGainRewards,prepareCoreGainRewards,clearGainReceipts,attenuationFactor,prepareGainRewards,capturePassive,passiveGains,awardPassive,lawMultiplier,quantity,harmony,grandHarmony,grandHarmonyMeta,recordInnerMastery,recordEraAchievements,recordHighEra:recordEraAchievements,windCloudRatio,acquisitionMultiplier,applyHeartSpendRewards,innerCount,captureChangSheng,changShengGain,awardChangSheng,resourceKeys,fresh,normalize,get,amount,active,F,abilityMultiplier,qiPowerSource,preview,convert,abilityView,canBuy,buy,slots,slotUsed,sources,effects,heartRequirement,heartReliefEnabled,heartRemovesStage,heartExponent,advance,automate,automaticUnlocked,setAutomation,conversionExponent,efficiency});
 }(window.WIS));

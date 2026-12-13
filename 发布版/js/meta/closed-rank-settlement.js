@@ -8,32 +8,8 @@
  const maxCount=(n,max)=>max==null?null:B.max(0,rank(max).sub(rank(n)));
  const project=x=>W.Core.Amount?.isAmount(x)?W.Core.Amount.project(x):B.BN(x);
  const A=W.Core.Amount,L=W.Core.AmountLedger;
- function readFunding(raw){
-  const r=C.read(raw),tail=raw.fundingTail;
-  if(tail===undefined)return r;
-  if(!Array.isArray(tail)||tail.some(word=>typeof word!=='string'))throw Error('Invalid rank funding residual');
-  return withTail(r,L.safeNormalize(tail));
- }
- function withTail(r,tail){if(tail?.length)r.fundingTail=tail;return r;}
- function fundingWords(r){return L.add([String(r.funding),String(r.acc)],r.fundingTail||[]);}
- function packFunding(r,words){
-  const correction=L.subtract(words,[String(r.funding)]);
-  let acc;
-  try{acc=L.value(correction);}catch(error){
-   if(error.capacity!==true)throw error;
-   // The scalar error term is optional. Keep the complete signed correction
-   // when its scalar projection needs an unavailable tower logarithm.
-   return withTail(C.create({...r,acc:0}),correction);
-  }
-  return withTail(C.create({...r,acc}),L.subtract(correction,[String(acc)]));
- }
+ const {readFunding,withTail,fundingWords,packFunding,creditFunding}=C;
  function multiplyFunding(value,factor){return A?.isAmount(value)?A.multiply(value,factor):B.mul(value,factor);}
- function creditFunding(r,input,exactCredit=false){
-  const projected=project(input);
-  const next=C.credit(r,projected).record;
-  if(!exactCredit&&!r.fundingTail?.length&&(!A?.isAmount(input)||!input.tail.length))return next;
-  return packFunding(next,L.add(fundingWords(r),A.words(input)));
- }
  function fundingFloor(words){
   try{return L.strict.sign(words)>0?W.Meta.ClosedTreasures.down(words):B.ZERO;}catch(error){
    if(error.capacity!==true)throw error;
@@ -57,6 +33,19 @@
   }
  }
  function settleFunding(r,curve,options){
+  if(curve.quoteWords)return C.settleLedger(r,curve,options);
+  // A single uncapped credit can start before G64 and pay for ranks
+  // beyond it. Include every crossed milestone in one polynomial quote.
+  const spec=r.context;
+  if(spec.mode==='g-polynomial'&&r.n0.lt(64)&&spec.costModel==='anchored-v4'&&
+     !spec.challenge&&!spec.reward&&Number.isSafeInteger(Number(spec.treeDelta))&&
+     (options.limit==null||B.add(options.previous,options.limit).gt(64))&&
+     r.funding.gte(curve.cost(B.BN(64).sub(r.n0)))){
+   const exact=G.model(r.n0,{...spec,unitFees:true});
+   const first=B.BN(65).sub(r.n0);
+   if(C.coversLedger(fundingWords(r),exact,first,exact.cost(first)))
+    return {...C.settleLedger(r,exact,options),crossedPolynomial:true};
+  }
   if(!r.fundingTail?.length)return C.solve(r,curve,options);
   // Each curve fee is a representable Decimal. Its floor comparison
   // is exact even when the budget has more than two signed coordinates.
@@ -65,6 +54,7 @@
   return {...result,record:r,balance:B.max(0,r.funding.sub(result.spent)),acc:r.acc};
  }
  function reanchorFunding(r,result,context=r.context){
+  if(result.change)return C.rebase(result,context);
   if(!r.fundingTail?.length)return C.reanchor(r,result,context);
   if(!result.batches.gt(0))return readFunding(r);
   return packFunding(C.create({n0:result.count,context,funding:result.balance}),L.subtract(fundingWords(r),[String(result.spent)]));
@@ -78,7 +68,22 @@
  function gRecord(n,s,pricing){const spec={...W.Meta.RankSettlement.rules(s,pricing),award:1,costModel:'anchored-v3',rewardAboveOne:true};spec.treeDelta=String(rank(spec.treeDelta));let r=n.gBatch&&readFunding(n.gBatch);
   // Preserve already-published ranks by closing old anchors at their original debit.
   if(!spec.challenge)spec.costModel='anchored-v4';
+  const useUnits=rank(n.gIndex).gte(64)&&!spec.challenge&&!spec.reward&&Number.isSafeInteger(Number(spec.treeDelta));
+  if(useUnits)spec.unitFees=true;
   const same=r&&['pricing','d6','reward','challenge','costModel','rewardAboveOne'].every(k=>(r.context[k]??null)===(spec[k]??null))&&B.eq(r.context.treeDelta??0,spec.treeDelta);
+  // Close existing purchases at the price recorded when they were made.
+  // Repricing converts the complete remainder, including signed corrections.
+  if(r&&!n.gBudget&&r.context.costModel==='anchored-v4'&&
+     (r.context.unitFees||useUnits)&&(!same||!!r.context.unitFees!==useUnits)){
+   const current=rank(n.gIndex),m=current.sub(r.n0),old=G.model(r.n0,r.context);
+   const spent=old.cost(m);
+   let change=L.subtract(fundingWords(r),C.quoteWords(old,m,spent));
+   if(r.context.pricing!==pricing){
+    const factor=[String(M.milestoneMultiplier(n.gIndex))];
+    change=pricing==='base'?L.divide(change,factor):L.multiply(change,factor);
+   }
+   return C.rebase({count:current,balance:B.max(0,L.value(change)),change},spec);
+  }
   if(!same){
    let money=B.BN(n.superProgress||0),acc=r?.acc||B.ZERO;
    if(r){const previousRules={...r.context,costModel:r.context.costModel??'legacy',rewardAboveOne:r.context.rewardAboveOne===true};const paid=['anchored-v2','anchored-v3','anchored-v4'].includes(r.context.costModel)?G.model(r.n0,previousRules).cost(rank(n.gIndex).sub(r.n0)):G.cost(r.n0,rank(n.gIndex).sub(r.n0),previousRules);money=B.max(0,r.funding.sub(paid));if(r.context.pricing==='base')money=money.mul(M.milestoneMultiplier(n.gIndex));}
@@ -96,7 +101,7 @@
   // Without a purchase, count is only the Decimal projection of the
   // published rank. Repacking it can lose integers or exact residuals.
   if(result.gained.gt(0))n.gIndex=packed(result.count);
-  n.gBatch=r;
+  n.gBatch=result.crossedPolynomial?{...r,context:{...r.context,unitFees:true}}:r;
   n.superProgress=result.balance.mul(r.context.pricing==='base'?M.milestoneMultiplier(n.gIndex):1);
   n.superResidual=[];delete n.gBudget;
  }
@@ -118,7 +123,7 @@
     B.eq(qRate,1)?M.exposureQuantity(q,t,n.beyondFractal):A.divide(M.exposureQuantity(q,A.multiply(t,qRate),n.beyondFractal),qRate);
    let earned=A.multiply(exposure,speed);
    if(pricing==='raw')earned=A.multiply(earned,M.milestoneMultiplier(n.gIndex));
-   return creditFunding(initial,earned);
+   return creditFunding(initial,earned,!!initial.context.unitFees);
   }
   const final=yield ()=>at(seconds);
   const result=yield ()=>settleFunding(final,curve,{previous:old,limit:maxCount(old,maximum)});
@@ -161,7 +166,7 @@
   while(!step.done)step=stages.next(step.value());
   return step.value.milestoneCrossings;
  }
- function frozenG(n,seconds,profile){if(!profile.active)return;let r=gRecord(n,profile.requirementState,'raw'),earned=profile.quantityRate?A.scale(profile.quantityRate,seconds):B.mul(profile.rate,seconds);r=creditFunding(r,earned);writeG(n,r,settleFunding(r,G.model(r.n0,r.context),{previous:rank(n.gIndex),limit:maxCount(n.gIndex,profile.maximum)}));}
+ function frozenG(n,seconds,profile){if(!profile.active)return;let r=gRecord(n,profile.requirementState,'raw'),earned=profile.quantityRate?A.scale(profile.quantityRate,seconds):B.mul(profile.rate,seconds);r=creditFunding(r,earned,!!r.context.unitFees);writeG(n,r,settleFunding(r,G.model(r.n0,r.context),{previous:rank(n.gIndex),limit:maxCount(n.gIndex,profile.maximum)}));}
  function treePrice(n,boosted){const target=n.lt(3)?B.BN(3):n.add(1),raw=B.BN(28800).mul(B.BN(1.4).pow(target.sub(3)));if(!boosted)return raw;
   const boost=B.BN(1.2).pow(n);
   if(raw.layer>=2&&raw.eq(boost)){
@@ -171,7 +176,33 @@
   }
   return raw.div(boost);
  }
- function treeModel(r){return C.geometric(treePrice(r.n0,r.context.boosted),B.BN(r.context.boosted?7/6:1.4).ln());}
+ // For the ordinary integral domain keep powers bounded by the
+ // persisted 2048-digit atom budget. Larger ranks use tower coordinates.
+ const unitTree=n=>n.gte(3)&&n.layer===0&&Number.isSafeInteger(n.mag)&&n.mag<2048;
+ function treeContext(n,boosted){
+  return {boosted,award:n.lt(3)?3:1,...(unitTree(n)?{unitFees:true}:{})};
+ }
+ function treeQuote(n,m,boosted){
+  if(!unitTree(n)||!m.gt(0)||m.layer!==0||!Number.isSafeInteger(m.mag)||n.mag+m.mag>2048)return null;
+  // 28800 (7/5)^(n-2), optionally divided by (6/5)^n.
+  // Sum the geometric progression before dividing, even for a single step.
+  const start=BigInt(n.mag),count=BigInt(m.mag),base=boosted?6n:5n;
+  const sum=(7n**count-base**count)/(7n-base);
+  const numerator=720000n*7n**(start-2n)*sum;
+  const denominator=base**(start+count-1n);
+  return A.words(A.divide(A.fromParts(0,[String(numerator)]),A.fromParts(0,[String(denominator)])));
+ }
+ function treeModel(r){
+  const boosted=r.context.boosted,curve=C.geometric(treePrice(r.n0,boosted),B.BN(boosted?7/6:1.4).ln());
+  if(r.context.unitFees&&unitTree(r.n0)){
+   curve.quoteWords=m=>treeQuote(r.n0,m,boosted);
+  }
+  return curve;
+ }
+ function treeFunds(value,n,boosted){
+  const words=treeQuote(n,B.ONE,boosted);
+  return words?A.multiply(value,A.fromParts(0,words)):multiplyFunding(value,treePrice(n,boosted));
+ }
  function treeRecord(t,boosted){
   const current=rank(t.rank);
   let r=t.batch&&readFunding(t.batch);
@@ -181,7 +212,16 @@
    const paid=settleFunding(r,treeModel(r),{previous:current,limit:0});
    r=withTail(C.create({n0:current,context:{boosted:r.context.boosted,award:1},funding:paid.balance,acc:r.acc}),r.fundingTail);
   }
-  if(r&&r.context.boosted===boosted)return r;
+  if(r&&r.context.boosted===boosted&&(!unitTree(current)||r.context.unitFees))return r;
+  if(r&&(r.context.unitFees||unitTree(current))){
+   const paid=settleFunding(r,treeModel(r),{previous:current,limit:0});
+   let change=paid.change??L.subtract(fundingWords(r),[String(paid.spent)]);
+   if(r.context.boosted!==boosted){
+    const factor=[String(B.BN(1.2).pow(current))];
+    change=boosted?L.divide(change,factor):L.multiply(change,factor);
+   }
+   return C.rebase({count:current,change,balance:B.max(0,L.value(change))},treeContext(current,boosted));
+  }
   const price=treePrice(current,boosted);
   let p=B.BN(t.superProgress||0);
   if(t.rankBudget)p=downQ(Budget.view(t.rankBudget).progress);
@@ -191,7 +231,8 @@
    const convert=value=>boosted?value.div(factor):value.mul(factor);
    return withTail(C.create({n0:current,context:{boosted,award:current.lt(3)?3:1},funding:convert(paid.balance),acc:convert(r.acc)}),scaledTail(r,factor,boosted));
   }
-  return C.create({n0:current,context:{boosted,award:current.lt(3)?3:1},funding:p.mul(price)});
+  const fresh=C.create({n0:current,context:treeContext(current,boosted),funding:p.mul(price)});
+  return unitTree(current)&&p.gt(0)?packFunding(fresh,A.words(treeFunds(p,current,boosted))):fresh;
  }
  function treeIncome(state,seconds,exactCredit=false){
   const t=M.get(state).tree,exposure=M.treeTimeExposure(t.superElapsedSeconds,seconds,I.has(state,'D11-1'));
@@ -201,14 +242,14 @@
  }
  function completedTreeWork(t){
   const r=readFunding(t.batch),prior=settleFunding(r,treeModel(r),{previous:rank(t.rank),limit:0});
-  const balance=A.project(A.fromParts(0,L.subtract(fundingWords(r),[String(prior.spent)])));
+  const balance=A.project(A.fromParts(0,prior.change??L.subtract(fundingWords(r),[String(prior.spent)])));
   return r.context.boosted?B.mul(balance,B.BN(1.2).pow(rank(t.rank))):balance;
  }
  function writeTree(n,r,result,maximum,stop){
   const t=n.tree,old=rank(t.rank);
   if(result.gained.gt(0))t.rank=result.exactRank??packed(result.count);
   if(r.n0.lt(3)&&result.gained.gt(0)){
-   r=reanchorFunding(r,result,{boosted:r.context.boosted,award:1});
+   r=reanchorFunding(r,result,treeContext(result.count,r.context.boosted));
   }
   t.batch=r;t.superProgress=result.balance.div(treePrice(result.count,r.context.boosted));
   delete t.rankBudget;delete t.elapsedBudget;
@@ -219,7 +260,10 @@
    if(r.context.boosted){
     // This stopped interval earned the boost of the rank at its start.
     const factor=B.BN(1.2).pow(old),funding=result.balance.mul(factor);
-    t.batch=withTail(C.create({n0:result.count,context:{boosted:false,award:1},funding,acc:r.acc.mul(factor)}),scaledTail(r,factor));
+    if(result.change){
+     const change=L.multiply(result.change,[String(factor)]);
+     t.batch=C.rebase({count:result.count,balance:funding,change},treeContext(result.count,false));
+    }else t.batch=withTail(C.create({n0:result.count,context:{boosted:false,award:1},funding,acc:r.acc.mul(factor)}),scaledTail(r,factor));
     t.superProgress=funding.div(treePrice(result.count,false));
    }
   }
@@ -250,7 +294,7 @@
   let x=solveTreeBatch(n.tree,r,first?B.min(limit??1,1):limit);
   if(x.exactRank!==undefined)r=x.record;
   if(first&&x.gained.gt(0)&&!stop&&(maximum==null||rank(maximum).gt(3))&&(batchLimit==null||B.gt(batchLimit,1))){
-   r=reanchorFunding(r,x,{boosted:r.context.boosted,award:1});
+   r=reanchorFunding(r,x,treeContext(x.count,r.context.boosted));
    let rest=maxCount(x.count,maximum);
    if(batchLimit!=null){const remaining=B.sub(batchLimit,1);rest=rest==null?remaining:B.min(rest,remaining);}
    x=settleFunding(r,treeModel(r),{previous:x.count,limit:rest});
@@ -265,7 +309,7 @@
   let r=treeRecord(t,boosted);
   if(seconds>0){
    const current=rank(t.rank),single=stop&&current.add(1).eq(current);
-   r=creditFunding(r,frozenIncome===null?treeIncome(state,seconds,single):frozenIncome,single);
+   r=creditFunding(r,frozenIncome===null?treeIncome(state,seconds,single||!!r.context.unitFees):frozenIncome,single||!!r.context.unitFees);
   }
   return settleTree(n,r,maximum,stop,null,seconds);
  }
@@ -278,11 +322,12 @@
    const single=old.add(1).eq(old);
    if(single)r=reanchorFunding(r,x);
    const target=single?treePrice(old,false):treeModel(r).cost(x.batches.add(1));
-   const need=A.fromParts(0,L.subtract([String(target)],fundingWords(r)));
-   const income=treeIncome(state,seconds,single);
+   const debit=single?[String(target)]:C.quoteWords(treeModel(r),x.batches.add(1),target);
+   const need=A.fromParts(0,L.subtract(debit,fundingWords(r)));
+   const income=treeIncome(state,seconds,single||!!r.context.unitFees);
    if(A.compare(income,need)<0){
     used=seconds;remaining=0;
-    x=settleTree(n,creditFunding(r,income,single),maximum,true,1,used);
+    x=settleTree(n,creditFunding(r,income,single||!!r.context.unitFees),maximum,true,1,used);
    }else{
     // D11's time-dependent speed requires D10, so funding here is linear.
     // Evaluate the shorter interval directly even when the other rounds to
@@ -293,7 +338,7 @@
     const duration=seconds*Math.min(1,fraction);
     used=shorter?duration:seconds-duration;
     remaining=shorter?seconds-duration:duration;
-    const paid=C.create({...r,funding:target,acc:0});
+    const paid=packFunding(C.create({...r,funding:target,acc:0}),debit);
     x=settleTree(n,paid,maximum,true,1,used);
    }
   }else writeTree(n,x.record,x,maximum,true);
@@ -308,23 +353,33 @@
   // coordinate. Divide out the matching frozen atom before scaling the time.
   const inverse=fee.layer>=2?B.Decimal.fromComponents_noNormalize(1,fee.layer,-fee.mag):null;
   const fundingRate=profile.quantities?.funding??(inverse&&A.isAmount(rate)&&A.wordView(rate).includes(String(inverse))
-   ?A.divide(rate,inverse):multiplyFunding(rate,fee));
+   ?A.divide(rate,inverse):treeFunds(rate,rank(profile.rank),boosted));
   const income=multiplyFunding(fundingRate,seconds);
   return advanceTree(branch,seconds,M.maximumTree(state),stop,boosted,income);
  }
- function bankTree(n,amount){const t=n.tree;let r=treeRecord(t,false);r=creditFunding(r,multiplyFunding(amount,treePrice(rank(t.rank),false)));const x=settleFunding(r,treeModel(r),{previous:rank(t.rank),limit:0});t.batch=r;t.superProgress=x.balance.div(treePrice(rank(t.rank),false));delete t.rankBudget;delete t.elapsedBudget;}
- function resetTree(t,discard=false){delete t.elapsedBudget;if(discard){delete t.batch;delete t.rankBudget;return;}if(t.batch)t.batch=withTail(C.create({n0:rank(t.rank),context:{boosted:false,award:rank(t.rank).lt(3)?3:1},funding:B.BN(t.superProgress).mul(treePrice(rank(t.rank),false)),acc:t.batch.acc}),t.batch.fundingTail);}
+ function bankTree(n,amount){const t=n.tree;let r=treeRecord(t,false);r=creditFunding(r,treeFunds(amount,rank(t.rank),false),!!r.context.unitFees);const x=settleFunding(r,treeModel(r),{previous:rank(t.rank),limit:0});t.batch=r;t.superProgress=x.balance.div(treePrice(rank(t.rank),false));delete t.rankBudget;delete t.elapsedBudget;}
+ function resetTree(t,discard=false){delete t.elapsedBudget;if(discard){delete t.batch;delete t.rankBudget;return;}if(t.batch?.context.unitFees){
+   const current=rank(t.rank),r=readFunding(t.batch);
+   const paid=settleFunding(r,treeModel(r),{previous:current,limit:0});
+   const change=paid.change??L.subtract(fundingWords(r),[String(paid.spent)]);
+   const words=r.context.boosted?L.multiply(change,[String(B.BN(1.2).pow(current))]):change;
+   const balance=B.max(0,L.value(words));
+   t.batch=C.rebase({count:current,change:words,balance},treeContext(current,false));
+   t.superProgress=balance.div(treePrice(current,false));
+   return;
+  }
+  if(t.batch)t.batch=withTail(C.create({n0:rank(t.rank),context:{boosted:false,award:rank(t.rank).lt(3)?3:1},funding:B.BN(t.superProgress).mul(treePrice(rank(t.rank),false)),acc:t.batch.acc}),t.batch.fundingTail);}
  function prepare(state,operation={}){
   const copy=W.Core.State.cloneForSimulation(state),n=M.get(copy),kind=operation.kind;
   if(!M.isUnlocked(copy))throw Error('Closed rank domain is locked');
   const input=operation.funding??B.ZERO;let r,x,limit;
   if(kind==='g-raw'){
    if(n.fractalLevel!==5||rank(n.gIndex).lte(0))throw Error('G work is not active');
-   r=creditFunding(gRecord(n,copy,'raw'),input);limit=maxCount(n.gIndex,M.maximumG(copy));if(operation.limit!=null)limit=limit==null?B.BN(operation.limit):B.min(limit,operation.limit);
+   r=gRecord(n,copy,'raw');r=creditFunding(r,input,!!r.context.unitFees);limit=maxCount(n.gIndex,M.maximumG(copy));if(operation.limit!=null)limit=limit==null?B.BN(operation.limit):B.min(limit,operation.limit);
    x=settleFunding(r,G.model(r.n0,r.context),{previous:rank(n.gIndex),limit});writeG(n,r,x);
   }else if(kind==='tree-raw'){
    if(n.tree.phase!=='super'||!M.treeUnlocked(copy))throw Error('TREE work is not active');
-   r=creditFunding(treeRecord(n.tree,false),multiplyFunding(input,treePrice(rank(n.tree.rank),false)));
+   r=treeRecord(n.tree,false);r=creditFunding(r,treeFunds(input,rank(n.tree.rank),false),!!r.context.unitFees);
    x=settleTree(n,r,M.maximumTree(copy),!I.has(copy,'D10')||!copy.treeSuperAutomationEnabled,operation.limit);
   }else throw Error('Unknown closed rank operation');
   return {state:copy,result:x};

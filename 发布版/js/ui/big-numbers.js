@@ -3,7 +3,7 @@
   WIS.UI.BigNumbers = Object.freeze({ create(context) {
     const M = (context.session?context.session.facade('numbers',WIS.Meta.BigNumbers):WIS.Meta.BigNumbers), B = WIS.Core.BigNum;
     const state = WIS.Core.Runtime.state, $ = id => document.getElementById(id);
-    let selected = false, lastGraham = false;
+    let lastGraham = false;
     const text = (id, value) => { const el = $(id); if (el.textContent !== value) el.textContent = value; };
     const f = (x, digits = 4) => WIS.UI.Format.quantity(x, digits);
     const rankText = WIS.UI.Format.rank;
@@ -13,13 +13,16 @@
       const v = M.treeView(state), locked = context.getCatchUpStatus().locked === true;
       text("tree-target", v.phase === "complete" ? `TREE(${rankText(v.rank)})` : M.rankCompare(v.rank,3)<0
         ? `目标：TREE(${rankText(v.target)})` : `TREE(${rankText(v.rank)}) → TREE(${rankText(v.target)})`);
+      $("tree-target").hidden = v.phase === "super";
       for (const phase of ["explicit", "super", "complete"]) $("tree-" + phase).hidden = v.phase !== phase;
       $("tree-construction-panel").hidden = v.phase !== "explicit" && !(v.phase === "super" && v.superPointIncome);
       $("tree-upgrades").hidden = v.phase !== "explicit" && !v.superUpgrades;
+      if ($("tree-construction-panel").hidden) $("context-resource").hidden = true;
       if (!$("tree-construction-panel").hidden) {
         const decayText = `T${context.format(v.decayIndex, 0)}`;
         text("tree-construction", context.format(v.construction, 4));
         text("tree-rate", `+${context.format(v.constructionRate, 4)} /秒`);
+        context.summary("树构造点", $("tree-construction").textContent, $("tree-rate").textContent);
         treeRows.forEach(({ key, el, level, effect, cost, button }) => {
           const u = v.upgrades[key]; el.hidden = !u.unlocked; if (!u.unlocked) return; level.textContent = `Lv.${u.level}`; cost.textContent = `费用：${f(u.cost)}`;
           const multiplier = context.format(u.multiplier, 2);
@@ -66,22 +69,9 @@
       }
     }
     function render() {
-      const unlocked = M.isUnlocked(state);
-      const treeUnlocked = M.treeUnlocked(state);
-      const tab = $("big-number-tab"); tab.disabled = !unlocked;
-      $("big-number-tabs").hidden = !unlocked && !treeUnlocked;
-      tab.hidden = !unlocked;
-      tab.title = unlocked ? "符号层级与系数" : "";
-      $("tree-tab").hidden = !treeUnlocked;
-      if (selected === "tree" ? !treeUnlocked : !unlocked) selected = false;
-      $("ordinary-actions-panel").hidden = !!selected;
-      $("big-number-panel").hidden = selected !== true;
-      $("tree-panel").hidden = selected !== "tree";
-      $("ordinary-actions-tab").setAttribute("aria-selected", String(!selected));
-      tab.setAttribute("aria-selected", String(selected === true));
-      $("tree-tab").setAttribute("aria-selected", String(selected === "tree"));
-      if (!selected) return;
-      if (selected === "tree") { renderTree(); return; }
+      if (context.actionTab() === "tree") { renderTree(); return; }
+      if (context.actionTab() !== "big-number") return;
+      const treeUnlocked = !$("tree-tab").hidden;
       const v = M.view(state), order = v.dominantOrder, graham = M.rankCompare(v.gIndex,0)>0;
       text("big-number-page-dominant", M.rankCompare(v.tree.rank,3)>=0 ? `TREE(${rankText(v.tree.rank)})` : graham ? `G${rankText(v.gIndex)}` : quantity(v.amounts[order], order));
       text("big-number-secondary", graham ? `次级：${quantity(v.amounts[4], 4)}；Q = ${f(v.amounts[4], 2)}`
@@ -107,8 +97,10 @@
       });
       if (graham) {
         const maximum = M.maximumG(state), complete = maximum !== null && M.rankCompare(v.gIndex,maximum)>=0;
-        text("super-fractal-next", complete ? treeUnlocked ? `G${rankText(v.gIndex)} · 本阶段完成；大数·树已开放` : `G${rankText(v.gIndex)} · 本阶段完成；完成古戈尔成就后开放大数·树` : `下一阶位：G${rankText(M.rankAdd(v.gIndex,1))}`);
-        text("super-fractal-progress", complete ? "本阶段已完成" : `${f(v.progress)} / ${f(v.requirement)}`);
+        const over = !complete && B.gt(v.progress, v.requirement);
+        text("super-fractal-next", over ? "当前阶位：G" + rankText(v.gIndex) : complete ? treeUnlocked ? `G${rankText(v.gIndex)} · 本阶段完成；大数·树已开放` : `G${rankText(v.gIndex)} · 本阶段完成；完成古戈尔成就后开放大数·树` : `下一阶位：G${rankText(M.rankAdd(v.gIndex,1))}`);
+        text("super-fractal-progress", complete ? "本阶段已完成" : over ? "累计进度点 " + f(v.progress) + " · 每阶需求 " + f(v.requirement) : `${f(v.progress)} / ${f(v.requirement)}`);
+        $("super-fractal-bar").hidden = over;
         $("super-fractal-bar").value = complete ? 100 : Math.min(100, B.toNumber(B.mul(B.div(v.progress,v.requirement),100), 0));
         text("super-fractal-sources", `当前进度速度：${f(v.speed)}%/秒 · 基础：${M.BASE_SUPER_SPEED}%/秒 · Graham里程碑：×${v.milestoneMultiplier} · 超越分形：×${f(v.fractalMultiplier)}`);
         const nextTarget = M.MILESTONES.find(g => M.rankCompare(g,v.gIndex)>0);
@@ -119,14 +111,6 @@
       }
     }
     function bind() {
-      $("ordinary-actions-tab").addEventListener("click", () => {
-        const returning = Boolean(selected);
-        selected = false;
-        render();
-        if (returning) context.onReturnToActions?.();
-      });
-      $("big-number-tab").addEventListener("click", () => { selected = M.isUnlocked(state); render(); });
-      $("tree-tab").addEventListener("click", () => { selected = M.treeUnlocked(state) ? "tree" : false; render(); });
       const treeAction = action => {
         if (context.getCatchUpStatus().locked) return;
         const previous = context.achievementStates();
@@ -138,13 +122,13 @@
         const el = document.createElement("article"); el.className = "tree-upgrade";
         const title = document.createElement("strong"), level = document.createElement("span"), cost = document.createElement("small");
         const effect = document.createElement("p"); effect.className = "tree-upgrade-effect";
-        title.textContent = key === "amplify" ? `4·${rule.name}` : rule.name; title.title = rule.description;
+        title.textContent = rule.name; title.title = rule.description;
         const button = document.createElement("button"); button.type = "button"; button.className = "primary-button";
         button.id = `tree-upgrade-${key}`; button.textContent = "升级";
         button.title = rule.description;
         el.append(title, level, effect, cost, button); $("tree-upgrades").append(el); treeRows.push({ key, el, level, effect, cost, button });
         context.bindHoldButton(button.id, () => treeAction(() => M.purchaseTreeUpgrade(state, key)), {
-          managedCommit: true, canRepeat: () => selected === "tree" && context.isControlVisible(button) && M.canPurchaseTreeUpgrade(state,key)
+          managedCommit: true, canRepeat: () => context.actionTab() === "tree" && context.isControlVisible(button) && M.canPurchaseTreeUpgrade(state,key)
         });
       }
       for (let i = 0; i < 5; i++) {
@@ -171,6 +155,6 @@
       }
       render();
     }
-    return { render, bind, isSelected: () => selected };
+    return { render, bind };
   } });
 }(window.WIS));

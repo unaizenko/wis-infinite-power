@@ -627,6 +627,9 @@
   }
   function hasUnsettled(state,key) {
     if(state.meta.treasureProgressPending?.[key]?.length)return true;
+    const closed=WIS.Meta.ClosedTreasures;
+    if(closed?.enabled(state)&&WIS.Core.Amount?.enabled()&&state.meta.treasureBatch?.[key]?.fundingTail?.length)
+      return closed.hasProgress(state,key);
     const credit=state.meta.treasureCredits?.[key];
     const point=state.meta.treasureProgressFinite?.[key];
     return credit ? BigInt(credit.n)!==0n : point ? B.gt(WIS.Core.FiniteProgress.value(point),0) : L.sign(L.progress(state,key))>0;

@@ -82,22 +82,163 @@
    seed(f){if(first.eq(0)||f.lt(first))return B.ZERO;if(logStep.eq(0))return f.div(first).floor();const x=f.ln().sub(first.ln()).add(den.ln());const l=x.gt(40)?x.add(log1p(x.neg().exp())):log1p(x.exp());return l.div(logStep).floor();},
    fee(m){return first.mul(logStep.mul(m).exp());}};
  }
+ // The projected solve is a search hint. Its cache is deliberately blind to
+ // tail identity. Recheck the actual purse outside that cache on every use.
+ // A decimal block encloses a positive value by [lo,hi]*10^e.
+ // Concatenating geometric runs uses S(a+b)=S(a)+R^a*S(b).
+ // Keep a relative exponent: neither the power nor its zero padding is expanded.
+ function geometricBounds(base,ratio,origin,award,m,places){
+  if(![origin,award,m].every(x=>x.layer===0&&Number.isSafeInteger(x.mag)&&x.sign>=0))return null;
+  function atom(v){
+   const parts=/^(\d+)(?:\.(\d+))?(?:e\+?(-?\d+))?$/i.exec(String(v));
+   if(!parts)return null;
+   const f=parts[2]||'',n=BigInt(parts[1]+f);
+   return {lo:n,hi:n,e:BigInt(parts[3]||0)-BigInt(f.length)};
+  }
+  const b=atom(base),q=atom(ratio);
+  if(!b||!q||!m.sign)return null;
+  const one={lo:1n,hi:1n,e:0n};
+  function bound(lo,hi,e){
+   const shift=String(hi).length-places;
+   if(shift<=0)return {lo,hi,e};
+   const k=10n**BigInt(shift);
+   return {lo:lo/k,hi:(hi+k-1n)/k,e:e+BigInt(shift)};
+  }
+  const mul=(x,y)=>bound(x.lo*y.lo,x.hi*y.hi,x.e+y.e);
+  function add(x,y){
+   if(!x)return y;
+   if(x.e<y.e)return add(y,x);
+   const gap=x.e-y.e;
+   if(gap>BigInt(places+1))return bound(x.lo,x.hi+1n,x.e);
+   const k=10n**gap;
+   return bound(x.lo*k+y.lo,x.hi*k+y.hi,y.e);
+  }
+  function pow(x,n){
+   let p=one;
+   for(;n;n=Math.floor(n/2)){if(n%2)p=mul(p,x);if(n>1)x=mul(x,x);}
+   return p;
+  }
+  let step=pow(q,award.mag),block=one,total=null,weight=mul(b,pow(q,origin.mag));
+  for(let n=m.mag;n;n=Math.floor(n/2)){
+   if(n%2){total=add(total,mul(weight,block));weight=mul(weight,step);}
+   if(n>1){block=add(block,mul(step,block));step=mul(step,step);}
+  }
+  const word=n=>String(n)+'e'+String(total.e);
+  return {lo:[word(total.lo)],hi:[word(total.hi)],exact:total.lo===total.hi};
+ }
+ function quoteWords(model,m,cost){
+  return model.quoteWords?.(m,cost)??[String(cost)];
+ }
+ function coversLedger(words,model,m,cost){
+  return cost.eq(0)||ledgerOrder(words,model,m,cost)>=0;
+ }
+ function ledgerOrder(words,model,m,cost){
+  if(cost.eq(0))return W.Core.AmountLedger.sign(words);
+  const A=W.Core.Amount;
+  let amount;
+  try{amount=A.fromParts(0,words);}catch(e){
+   if(e.code==='amount-negative')return -1;
+   throw e;
+  }
+  for(const precision of [64,192,640,2048]){
+   const bounds=model.quoteBounds?.(m,precision);
+   if(!bounds)return A.compare(amount,A.fromParts(0,quoteWords(model,m,cost)));
+   const lower=A.compare(amount,A.fromParts(0,bounds.lo));
+   if(bounds.exact||lower<0)return lower;
+   if(A.compare(amount,A.fromParts(0,bounds.hi))>0)return 1;
+  }
+  throw Object.assign(Error('Geometric purchase proof unresolved'),{code:'amount-unresolved',capacityReason:'geometric-proof'});
+ }
  function solve(record,model,options={}){
+  const words=options.fullFunds;
+  if(!words)return estimate(record,model,options);
+  record=read(record);
+  const prev=positive(options.previous??record.n0,'previous count'),a=positive(record.context.award??1,'award');
+  if(!a.gt(0))error('Zero award');
+  const origin=record.n0,old=prev.sub(origin).div(a).ceil();
+  const cap=options.limit==null?null:old.add(positive(options.limit,'limit').floor());
+  const guess=estimate(record,model,{...options,checkLedger:true});
+  const price=m=>positive(model.cost(m),'cost');
+  const affordable=(m,c)=>coversLedger(words,model,m,c);
+  const paid=old.eq(guess.batches)?guess.spent:price(old);
+  const inherited=options.retainedDebt&&record.acc.sign<0&&(paid.layer>0||record.acc.layer>0)&&record.funding.eq(paid);
+  if(!inherited&&!affordable(old,paid))error('Published count exceeds funding');
+  // Search only representable, whole awarded batches. No price equality
+  // shortcut: adjacent batches may have the same projected price.
+  const represent=m=>{
+   if(m.lte(old))return old;
+   const n=origin.add(a.mul(m)).floor();
+   return n.lte(prev)?old:n.sub(origin).div(a).ceil();
+  };
+  const at=m=>m.eq(guess.batches)?guess.spent:m.eq(old)?paid:
+   guess.nextCost&&m.eq(old.add(1))?guess.nextCost:price(m);
+  const fits=m=>m.eq(old)||((!cap||m.lte(cap))&&affordable(m,at(m)));
+  const result=(m,nextCost)=>{
+   const spent=at(m),count=m.eq(old)?prev:origin.add(a.mul(m)).floor();
+   return {...guess,batches:m,count,gained:count.sub(prev),spent,
+    balance:B.max(0,record.funding.sub(spent)),nextCost:m.eq(old)?nextCost:undefined};
+  };
+  let lo=guess.batches,hi=null;
+  if(!fits(lo)){
+   hi=lo;lo=old;
+   const prior=represent(hi.sub(1));
+   if(prior.gt(lo)&&prior.lt(hi)&&fits(prior))return result(prior,at(hi));
+  }
+  for(let i=0;i<128;i++){
+   if(cap&&lo.gte(cap))return result(lo);
+   let next=represent(lo.add(1));
+   if(next.lte(lo)){
+    // Advance the public count by one coordinate, not a rounded-away batch.
+    const count=lo.eq(old)?prev:origin.add(a.mul(lo)).floor();
+    const view=new DataView(new ArrayBuffer(8));view.setFloat64(0,count.mag);
+    // Subtraction of a nonzero anchor can round several successive
+    // inventory coordinates onto the same whole batch. Probe in order,
+    // without charging or skipping an intervening distinct purchase.
+    for(let j=0;j<64&&next.lte(lo);j++){
+     view.setBigUint64(0,view.getBigUint64(0)+1n);
+     const quantity=B.Decimal.fromComponents(1,count.layer,view.getFloat64(0));
+     next=represent(quantity.sub(origin).div(a).ceil());
+    }
+    if(next.lte(lo))throw Object.assign(Error('Unrepresentable batch successor'),{
+     code:'amount-unresolved',capacityReason:'batch-successor'
+    });
+   }
+   if(cap&&next.gt(cap))return result(lo);
+   if(hi&&next.gte(hi))return result(lo,cap&&hi.gt(cap)?undefined:at(hi));
+   if(!hi){
+    if(!fits(next))return result(lo,at(next));
+    lo=next;
+    const upper=represent(B.max(lo.add(1),lo.mul(2)));
+    if(upper.lte(lo))continue;
+    if(fits(upper)){lo=upper;continue;}
+    hi=upper;
+   }
+   const mid=represent(lo.add(hi).div(2).floor());
+   if(mid.lte(lo)||mid.gte(hi)){
+    if(!fits(next))return result(lo,at(next));
+    lo=next;
+   }else if(fits(mid))lo=mid;else hi=mid;
+  }
+  throw Object.assign(Error('Batch purchase proof budget exhausted'),{
+   code:'amount-unresolved',capacityReason:'batch-proof-budget'
+  });
+ }
+ function estimate(record,model,options={}){
   const r=read(record),previous=options.previous??r.n0,limit=options.limit??null;
-  const key=JSON.stringify([r,String(previous),limit==null?null:String(limit),model.key??null]);
+  const key=JSON.stringify([r,String(previous),limit==null?null:String(limit),model.key??null,!!options.checkLedger]);
   // Only private arithmetic is suspended. Domain adapters publish after this
   // task returns; candidate cancellation owns the task and all memo entries.
-  if(model.key)return W.Core.CertifiedRankMath.task('closed-solve|'+key,()=>solveSteps(r,model,{previous,limit}));
-  const it=solveSteps(r,model,{previous,limit});let n=it.next();while(!n.done)n=it.next(typeof n.value==='function'?n.value():undefined);return n.value;
+  if(model.key)return W.Core.CertifiedRankMath.task('closed-solve|'+key,()=>solveSteps(r,model,{previous,limit,checkLedger:options.checkLedger}));
+  const it=solveSteps(r,model,{previous,limit,checkLedger:options.checkLedger});let n=it.next();while(!n.done)n=it.next(typeof n.value==='function'?n.value():undefined);return n.value;
  }
- function* solveSteps(r,model,{previous,limit}){
+ function* solveSteps(r,model,{previous,limit,checkLedger}){
   const comparePrice=model.compareFunds??compareFunds;
   const a=positive(r.context.award??1,'award'),prev=positive(previous,'previous count');if(!a.gt(0))error('Zero award');
   const origin=r.n0,old=B.max(0,prev.sub(origin).div(a).ceil());if(prev.lt(origin))error('External count change requires reanchor');
   const cap=limit==null?null:old.add(positive(limit,'limit').floor()),funds=r.funding,memo=new Map();let calls=0,newton=0,binary=0,correction=0,fallback=false;
   function* cost(m){const key=String(m);if(memo.has(key))return memo.get(key);calls++;const c=yield ()=>positive(model.cost(m),'cost');memo.set(key,c);return c;}
   const paid=yield* cost(old);
-  if(!coversPublished(r,paid))error('Published count exceeds funding');
+  if(!checkLedger&&!coversPublished(r,paid))error('Published count exceeds funding');
   const adjacent=(v,up)=>{if(v.layer===0&&v.lt(1e12))return v.add(up?1:-1).floor();const bits=new DataView(new ArrayBuffer(8));bits.setFloat64(0,v.mag);bits.setBigUint64(0,bits.getBigUint64(0)+((v.mag>=0)===up?1n:-1n));return B.Decimal.fromComponents(v.sign,v.layer,bits.getFloat64(0)).floor();};
   const representation=m=>{const count=m.lte(old)?prev:B.max(prev,origin.add(a.mul(m))).floor(),batches=count.eq(prev)?old:B.max(old,count.sub(origin).div(a).ceil());return {count:batches.lte(old)?prev:count,m:batches};};
   function output(candidate,spent){solveDiagnostics.calls++;solveDiagnostics.costCalls+=calls;solveDiagnostics.maxCostCalls=Math.max(solveDiagnostics.maxCostCalls,calls);solveDiagnostics.newton+=newton;solveDiagnostics.binary+=binary;solveDiagnostics.correction+=correction;if(fallback)solveDiagnostics.fallbacks=(solveDiagnostics.fallbacks||0)+1;
@@ -169,6 +310,56 @@
   for(let j=0;j<2&&(comparePrice(r,spent)<0||cap!==null&&candidate.m.gt(cap));j++){candidate=representation(B.max(old,adjacent(candidate.count,false).sub(origin).div(a).floor()));spent=yield* cost(candidate.m);}
   return comparePrice(r,spent)>=0&&(cap===null||candidate.m.lte(cap))?output(candidate,spent):output(original,paid);
  }
+ function readFunding(raw){
+  const L=W.Core.AmountLedger;
+  const r=read(raw),tail=raw.fundingTail;
+  if(tail===undefined)return r;
+  if(!Array.isArray(tail)||tail.some(word=>typeof word!=='string'))throw Error('Invalid batch funding residual');
+  return withTail(r,L.safeNormalize(tail));
+ }
+ function withTail(r,tail){if(tail?.length)r.fundingTail=tail;return r;}
+ function fundingWords(r){return W.Core.AmountLedger.add([String(r.funding),String(r.acc)],r.fundingTail||[]);}
+ function packFunding(r,words){
+  const L=W.Core.AmountLedger;
+  const correction=L.subtract(words,[String(r.funding)]);
+  let acc;
+  try{acc=L.value(correction);}catch(error){
+   if(error.capacity!==true)throw error;
+   // The scalar error term is optional. Keep the complete signed correction
+   // when its scalar projection needs an unavailable tower logarithm.
+   return withTail(create({...r,acc:0}),correction);
+  }
+  return withTail(create({...r,acc}),L.subtract(correction,[String(acc)]));
+ }
+ function creditFunding(r,input,exactCredit=false){
+  const {Amount:A,AmountLedger:L}=W.Core;
+  const projected=A?.isAmount(input)?A.project(input):B.BN(input);
+  const next=credit(r,projected).record;
+  if(!exactCredit&&!r.fundingTail?.length&&(!A?.isAmount(input)||!input.tail.length))return next;
+  return packFunding(next,L.add(fundingWords(r),A.words(A.from(input))));
+ }
+ // The same signed purse authorizes the purchase and supplies the
+ // change for repricing, manual targets and crossings between regions.
+ function settleLedger(r,curve,options){
+  const L=W.Core.AmountLedger,fullFunds=fundingWords(r);
+  // Reuse only inside this immutable quote, never across funding changes.
+  const quotes=new Map();
+  const priced=curve.quoteWords?{...curve,quoteWords:(m,cost)=>{
+   const id=m.layer+'|'+m.mag;
+   if(!quotes.has(id)){
+    if(quotes.size>=8)quotes.clear();
+    quotes.set(id,quoteWords(curve,m,cost));
+   }
+   return quotes.get(id);
+  }}:curve;
+  const result=solve(r,priced,{...options,fullFunds});
+  const debit=quoteWords(priced,result.batches,result.spent);
+  const change=result.batches.gt(0)?L.subtract(fullFunds,debit):fullFunds;
+  return {...result,change,balance:B.max(0,L.value(change))};
+ }
+ function rebase(result,context){
+  return packFunding(create({n0:result.count,context,funding:result.balance}),result.change);
+ }
  function reanchor(record,result,context=record.context){const r=read(record);if(result.batches.eq(0))return r;if(!result.gained.gte(0)||(result.gained.eq(0)?!coversPublished(r,result.spent):compareFunds(r,result.spent)<0))error('Invalid reanchor');return create({n0:result.count,context,funding:B.max(0,r.funding.sub(result.spent)),acc:r.acc});}
- W.Core.ClosedFormBatch=Object.freeze({diagnostics:()=>({...creditDiagnostics,discardedCoordinate:String(creditDiagnostics.discardedCoordinate),solve:{...solveDiagnostics}}),create,read,credit,solve,reanchor,coversPublished,compareFunds,belowThreshold,coordinateSignificance,twoSum,log1p,expm1,geometric});
+ W.Core.ClosedFormBatch=Object.freeze({diagnostics:()=>({...creditDiagnostics,discardedCoordinate:String(creditDiagnostics.discardedCoordinate),solve:{...solveDiagnostics}}),create,read,credit,solve,reanchor,readFunding,withTail,fundingWords,packFunding,creditFunding,settleLedger,rebase,geometricBounds,quoteWords,coversLedger,ledgerOrder,coversPublished,compareFunds,belowThreshold,coordinateSignificance,twoSum,log1p,expm1,geometric});
 }(window.WIS));

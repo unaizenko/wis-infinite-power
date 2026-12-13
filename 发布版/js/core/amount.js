@@ -302,8 +302,21 @@
     }
   }
 
+  // Private proof ownership and cancellation match the simulation's work API.
+  // Never turn a suspended comparison into an equality or an unpaid result.
+  function compareProof(left,right,options={}){
+    const M=WIS.Core.CertifiedRankMath,a=from(left),b=from(right);
+    return M.createWork(()=>M.task('amount-order',function*(){
+      const x=wordView(a),y=wordView(b);
+      if(x.length&&y.length){
+        const order=yield ()=>compareRangesOrLedger(WIS.Core.AmountProducts,x,y);
+        if(order!==null)return order;
+      }
+      return yield ()=>compare(a,b);
+    }),{...options,isolated:true});
+  }
   let legacyDepth=0;
   const enabled=()=>WIS.Core.Config?.saveVersion>=75&&legacyDepth===0;
   function withLegacy(work){legacyDepth++;try{return work();}finally{legacyDepth--;}}
-  WIS.Core.Amount=Object.freeze({recordCredit,creditFieldParts,price,boundContinuousGain,compact,boundedFieldParts,isCanonicalTail:tail=>storedPairs.has(tail)||WIS.Core.AmountProducts.isOwnedFundingWords(tail),isCanonicalAmount:value=>known.has(value),enabled,withLegacy,field,fieldParts,from:(value=0)=>from(value),fromParts,read,serialize,wordView,words,add,addWords,subtract,compare,project,normalize,splitInteger,integerPart,floor,scale,multiply,divide,isAmount:v=>known.has(v)||!!v&&typeof v==='object'&&v.kind==='wis-amount'});
+  WIS.Core.Amount=Object.freeze({recordCredit,creditFieldParts,price,boundContinuousGain,compact,boundedFieldParts,isCanonicalTail:tail=>storedPairs.has(tail)||WIS.Core.AmountProducts.isOwnedFundingWords(tail),isCanonicalAmount:value=>known.has(value),enabled,withLegacy,field,fieldParts,from:(value=0)=>from(value),fromParts,read,serialize,wordView,words,add,addWords,subtract,compare,compareProof,project,normalize,splitInteger,integerPart,floor,scale,multiply,divide,isAmount:v=>known.has(v)||!!v&&typeof v==='object'&&v.kind==='wis-amount'});
 }(window.WIS));

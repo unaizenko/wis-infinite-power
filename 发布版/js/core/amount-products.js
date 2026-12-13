@@ -60,10 +60,13 @@
  const sumRanges=new WeakMap(),wordRanges=new WeakMap(),normalizedInputs=new WeakMap(),encodedInputs=new WeakMap(),tokenCache=new Map(),atomCache=new Map();let tokenBytes=0,atomBytes=0;
  const gcd=(a,b)=>{a=abs(a);while(b){const t=a%b;a=b;b=t;}return a||1n;};
  const digitBounds=new Map();
- const digits=(n,limit=2048)=>{
+ const digitBound=limit=>{
   let bound=digitBounds.get(limit);
   if(bound===undefined){bound=10n**BigInt(limit);digitBounds.set(limit,bound);}
-  if(abs(n)>=bound)fail('Quantity product digit capacity','amount-unresolved');
+  return bound;
+ };
+ const digits=(n,limit=2048)=>{
+  if(abs(n)>=digitBound(limit))fail('Quantity product digit capacity','amount-unresolved');
   return n;
  };
  // Decimal's negative layer coordinate encodes the reciprocal of the same
@@ -197,6 +200,41 @@
   const result=[];index=0;try{for(const word of merged){const r=canonical({n:word.c,d:denominator,e:word.e,f:emptyFactors});result.push(Object.freeze({n:r.n,d:r.d,e:r.e}));if(++index%8===0)yield;}}
   catch(error){if(error.code!=='amount-unresolved')throw error;return null;}return Object.freeze(result);
  }
+ // When the shared-denominator pass would exceed the wire limit, cancel
+ // close opposite terms first. All rows here have the same factor map.
+ // Align only the *gap*, never an absolute exponent. Two 2048-digit
+ // coefficients and a <=4095 digit shift fit the 8192-digit work budget.
+ function* cancelWidePairs(group){
+  if(!group.some(row=>row.n<0n)||!group.some(row=>row.n>0n))return null;
+  const ranked=[];
+  for(const row of group){
+   ranked.push({row,order:row.e+rationalOrder(row.n,row.d)});
+   if(ranked.length%16===0)yield;
+  }
+  ranked.sort((a,b)=>a.order>b.order?-1:a.order<b.order?1:0);
+  const out=[];
+  let i=0;
+  for(const item of ranked){
+   if(++i%16===0)yield;
+   const last=out[out.length-1];
+   if(!last||abs(last.order-item.order)>1n||(last.row.n<0n)===(item.row.n<0n)){
+    out.push(item);continue;
+   }
+   const a=last.row,b=item.row,e=a.e<b.e?a.e:b.e;
+   if(abs(a.e-b.e)>4095n){out.push(item);continue;}
+   const g=gcd(a.d,b.d),left=b.d/g,right=a.d/g;
+   let n=a.n*left*10n**(a.e-e)+b.n*right*10n**(b.e-e),d=a.d*left;
+   if(!n){out.pop();continue;}
+   const divisor=gcd(n,d);n/=divisor;d/=divisor;
+   // Canonical inputs have denominators coprime to 10. The reduced
+   // denominator cannot require any extra decimal shifts.
+   if(d>=coefficientLimit||abs(n)>=coefficientLimit){out.push(item);continue;}
+   const order=e+rationalOrder(n,d);
+   if(order+8n>last.order){out.push(item);continue;}
+   out[out.length-1]={row:canonical({n,d,e,f:a.f}),order};
+  }
+  return out.length<group.length?out.map(item=>item.row):null;
+ }
  function finishSteps(steps){
   let next=steps.next();
   while(!next.done)next=steps.next();
@@ -235,7 +273,10 @@
     if(memo)memo.set(key,compact);
    }
    if(compact===null){
-    result.push(...group);
+    // Retry collection after an exact reduction. It can expose a second
+    // cancellation at a much lower order, even with an unrelated denominator.
+    const net=sliced?yield* cancelWidePairs(group):finishSteps(cancelWidePairs(group));
+    result.push(...(net||group));
    }else{
     const original=new Map();
     for(const row of group){
@@ -257,13 +298,20 @@
  function collect(input,limit=productRowsLimit){
   return finishSteps(collectSteps(input,limit,false));
  }
- function* collectSteps(input,limit,sliced=true){
+ // If an exponent bucket cannot be stored as one fraction, retry with
+ // separate denominators. Equal denominators still cancel exactly. Include
+ // them in the carry check too, so distinct fractions do not re-key forever.
+ const fractionKey=row=>rowKey(row)+'/'+row.d;
+ function* collectSteps(input,limit,sliced=true,separate=false){
+  const bucket=separate?fractionKey:rowKey;
   let processed=0;
   if(input.length===1){const row=canonical(input[0]);return row.n?[row]:[];}
-  const table=new Map();for(const raw of input){if(sliced&&++processed%64===0)yield;const r=canonical(raw);if(!r.n)continue;const key=rowKey(r),old=table.get(key);
+  const table=new Map();for(const raw of input){if(sliced&&++processed%64===0)yield;const r=canonical(raw);if(!r.n)continue;const key=bucket(r),old=table.get(key);
    if(old){let n=old.d===r.d?old.n+r.n:old.n*r.d+r.n*old.d,d=old.d===r.d?old.d:old.d*r.d;const g=gcd(n,d);n/=g;d/=g;const merged={...old,n,d};
     // Bound temporary coefficients before splitting the final net numerator.
     if(abs(n)>=coefficientLimit||d>=coefficientLimit){
+     if(!separate&&d>=coefficientLimit&&(d>=digitBound(8192)||abs(n)>=digitBound(8192)))
+      return yield* collectSteps(input,limit,sliced,true);
      digits(n,8192);digits(d,8192);
     }
     table.set(key,merged);
@@ -275,12 +323,13 @@
   for(const row of table.values()){
    if(sliced&&++processed%64===0)yield;
    if(!row.n)continue;
+   if(!separate&&row.d>=coefficientLimit)return yield* collectSteps(input,limit,sliced,true);
    appendArithmeticRow(result,row,limit);
   }
   const compacted=!sliced&&input.length<256?compactCoefficients(result):
    yield* compactCoefficientsSteps(result,sliced,false);
   if(compacted.length<result.length)return yield* collectSteps(compacted,limit,sliced);
-  if(result.some(r=>table.get(rowKey(r))!==undefined&&table.get(rowKey(r)).e!==r.e)||new Set(result.map(rowKey)).size!==result.length)
+  if(result.some(r=>table.get(bucket(r))!==undefined&&table.get(bucket(r)).e!==r.e)||new Set(result.map(bucket)).size!==result.length)
    return yield* collectSteps(result,limit,sliced);
   return result.sort((a,b)=>rowKey(a)<rowKey(b)?-1:rowKey(a)>rowKey(b)?1:0);
  }
@@ -768,19 +817,70 @@
   const rows=prepare(values);if(rationalRanges.has(rows))return rationalRanges.get(rows);
   const remember=value=>{const result=value&&Object.freeze(value);rationalRanges.set(rows,result);return result;};
   if(!rows.length||rows.some(row=>row.f.size))return remember(null);
+  const range=signedRationalBounds(rows,24n);
+  return remember(range.lo>0n?range:null);
+ }
+ // All rows are plain fractions with <=2048-digit coefficients. Working
+ // relative to the largest order keeps non-remote shifts in [-2047,6143]
+ // even at 4096 places, independent of the absolute resource exponent.
+ function signedRationalBounds(rows,places){
   const orders=rows.map(row=>row.e+BigInt(String(abs(row.n)).length-String(row.d).length));
-  const order=orders.reduce((a,b)=>a>b?a:b),places=24n;let lo=0n,hi=0n;
+  const order=orders.reduce((a,b)=>a>b?a:b);let lo=0n,hi=0n;
   for(let i=0;i<rows.length;i++){
    const row=rows[i];
    // |row| < 10^(orders[i]+1). Remote terms remain enclosed,
    // including their signs; they are never deleted from the balance.
    if(orders[i]+1n+places<=order){if(row.n<0n)lo--;else hi++;continue;}
-   const shift=row.e-order+places;if(shift>4096n||shift< -4096n)return remember(null);
+   const shift=row.e-order+places;
    const numerator=shift>=0n?row.n*10n**shift:row.n,denominator=shift>=0n?row.d:row.d*10n**(-shift);
    const q=numerator/denominator,r=numerator-q*denominator;
    lo+=q-(r<0n?1n:0n);hi+=q+(r>0n?1n:0n);
   }
-  return remember(lo>0n?{order,lo,hi}:null);
+  return {order,lo,hi};
+ }
+ // A common denominator is optional for a sign proof. Round outwards,
+ // refine only overlapping intervals, and never round an uncertain sum to zero.
+ function wideRationalSign(rows){
+  for(const places of [24n,96n,384n,1536n,4096n]){
+   const {lo,hi}=signedRationalBounds(rows,places);
+   if(lo>0n)return 1;
+   if(hi<0n)return -1;
+   if(lo===hi)return 0;
+  }
+  return exactRationalSign(rows);
+ }
+ // Rare unresolved cancellation. This is a transient proof, never a stored
+ // coefficient. A bounded denominator tree and sparse decimal columns avoid
+ // expanding the (possibly thousands of digits long) absolute exponent.
+ function exactRationalSign(rows){
+  const budget=()=>{throw Object.assign(Error('Rational comparison proof budget exhausted'),
+   {code:'amount-unresolved',capacity:true,capacityReason:'rational-proof-budget'});};
+  let layer=[...new Set(rows.map(t=>t.d))];
+  const limit=digitBound(16384);
+  while(layer.length>1){
+   const next=[];
+   for(let i=0;i<layer.length;i+=2){
+    const a=layer[i],b=layer[i+1]||1n,d=a/gcd(a,b)*b;
+    if(d>=limit)budget();
+    next.push(d);
+   }
+   layer=next;
+  }
+  const den=layer[0],width=String(den).length+2048+5;
+  if(rows.length*width>4194304)budget();
+  const sorted=rows.slice().sort((a,b)=>a.e===b.e?0:a.e>b.e?-1:1);
+  let sum=0n,last=sorted[0].e;
+  for(const {e,n,d} of sorted){
+   const gap=last-e;
+   // Every remaining scaled coefficient has < (width-4) digits,
+   // and at most 4096 of them remain. A larger prefix decides the sign.
+   if(sum&&gap){
+    if(gap>=BigInt(width)||String(abs(sum)).length>width)return sum<0n?-1:1;
+    sum*=10n**gap;
+   }
+   sum+=n*(den/d);last=e;
+  }
+  return sum===0n?0:sum>0n?1:-1;
  }
  function compareRanges(a,b){
   const left=positiveRange(a),right=positiveRange(b);
@@ -990,7 +1090,15 @@
    if(maximum(negative,'lo')>maximum(positive,'hi')+BigInt(String(positive.length).length))return -1;
   }
   if(bounds.some(b=>!b)){const remote=remoteSeparatedSign(r);if(remote!==null)return remote;}
-  if(r.every(t=>!t.f.size)){let denominator=1n;for(const row of r){denominator=denominator/gcd(denominator,row.d)*row.d;digits(denominator);}return L.strict.sign(r.map(row=>String(row.n*(denominator/row.d))+'e'+String(row.e)));}for(const p of (W.Core.Amount?.enabled()?[32,80,160,320,512]:[80,160,320,512]))try{return proof(r,C.context(p),false).sign;}catch(e){
+  if(r.every(t=>!t.f.size)){
+   let denominator=1n;
+   for(const row of r){
+    if(denominator%row.d)denominator=denominator/gcd(denominator,row.d)*row.d;
+    if(denominator>=coefficientLimit)return wideRationalSign(r);
+   }
+   return L.strict.sign(r.map(row=>String(row.n*(denominator/row.d))+'e'+String(row.e)));
+  }
+  for(const p of (W.Core.Amount?.enabled()?[32,80,160,320,512]:[80,160,320,512]))try{return proof(r,C.context(p),false).sign;}catch(e){
    if(e.capacity===true){
     const reduced=withoutCommonFactors(r)||r;
     const separated=remoteSeparatedSign(reduced,true);if(separated!==null)return separated;

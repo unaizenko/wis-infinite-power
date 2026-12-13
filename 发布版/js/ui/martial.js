@@ -9,7 +9,8 @@
     const actionNames = Object.freeze({ qi: "凝气", body: "锻体", heart: "炼心", soul: "神魂" });
     const families = [["golden", "金古黄梁"], ["human", "国术—人仙"], ["devour", "宇宙流"], ["shroud", "秘境流"]];
     const rows = [], abilities = [], challengeRows = [], summaryValues = [], heartRows = [], tabs = [], panels = [];
-    let heartGroup, huntianGroup;
+    let heartGroup;
+    const abilityGroups = [];
     const settingsDialogs = [$("settings-dialog"), $("automation-dialog")];
     const actionsVisible = () => !document.hidden && !settingsDialogs.some(dialog => dialog.open) &&
       context.isControlVisible(rows[0].convert);
@@ -61,6 +62,7 @@
     }
     function switchFamily(key, focus = false) {
       const changed = activeFamily !== key;
+      if (changed) context.rememberScroll();
       activeFamily = key;
       for (const tab of tabs) {
         const selected = tab.dataset.martialPage === key;
@@ -72,7 +74,7 @@
         const selected = panel.dataset.martialBranch === key;
         panel.hidden = !selected; panel.classList.toggle("active", selected);
       }
-      if (changed) renderCultivation();
+      if (changed) { renderCultivation(); context.restorePageScroll(); }
     }
     function mount() {
       if (mounted) return; mounted = true;
@@ -127,7 +129,7 @@
 
       const cultivation = $("martial-progress");
       const overview = el("div", "", "martial-overview");
-      overview.append(el("p", "首次解锁消耗神魂，后续升级按卡片所示消耗资源；前置要求本身不额外扣除。已解锁能力直接生效。", "martial-note"));
+      overview.append(el("p", "首次解锁消耗神魂，升级消耗见各项说明。前置要求不扣除，解锁即生效。", "martial-note"));
       const sources = el("p", "", "martial-note"); sources.id = "martial-sources"; overview.append(sources);
       const finalSources = el("p", "", "martial-note"); finalSources.id = "martial-final-sources";
       finalSources.title = "按当前状态分别结算各项武道来源，包含倍率、挑战限制与软上限；各项预览不代表全部来源合并后的总收益。";
@@ -148,8 +150,19 @@
       heartGroup.details.addEventListener("toggle", () => {
         if (heartGroup.details.open && active(R.getState())) renderHeart(R.getState());
       });
-      cultivation.append(overview);
+
       const tablist = el("div", "", "cultivation-tabs"); tablist.setAttribute("role", "tablist"); tablist.setAttribute("aria-label", "武道界面"); cultivation.append(tablist);
+      const toolbar = el("div", "", "martial-toolbar");
+      const slots = el("p", "", "martial-note"); slots.id = "martial-slots";
+      const filter = button("隐藏已满级", "toggle-martial-filter", async () => {
+        await context.savePreference("hideMaxedMartialAbilities", !R.getState().hideMaxedMartialAbilities);
+        renderCultivation();
+      });
+      filter.className = "secondary-button";
+      toolbar.append(slots, filter);
+      const empty = el("p", "本路线可见强化均已满级，可切换至显示全部。", "martial-note");
+      empty.id = "martial-filter-empty"; empty.hidden = true;
+      cultivation.append(overview, toolbar, empty);
       for (const [key, name] of families) {
         const tab = button(name, "martial-" + key + "-tab", () => switchFamily(key));
         tab.className = "cultivation-tab"; tab.dataset.martialPage = key;
@@ -163,16 +176,15 @@
         const panel = el("section", "", "cultivation-subpage"); panel.id = "martial-" + key + "-panel"; panel.dataset.martialBranch = key;
         panel.setAttribute("role", "tabpanel"); panel.setAttribute("aria-labelledby", tab.id); panels.push(panel); cultivation.append(panel);
         const groups = el("div", "", "upgrade-groups"); panel.append(groups);
-        if (key === "golden") {
-          const slots = el("p", "", "martial-note"); slots.id = "martial-slots"; panel.prepend(slots);
-        }
         const categories = key === "golden"
           ? [["inner", "内功", "首次解锁占用名额，升级不再占用；太玄经不占名额。"], ["moves", "招式", "提升武道来源与转换效率。"], ["jueji", "绝技", "各项能力按自身效果生效。"], ["shengong", "神功", "长生诀、天魔策、慈航剑典、战神图录"], ["special", "特殊能力", "挑战资格与内功名额。"], ["huntian", "浑天宝鉴", "气越多，对应量级强化的收益加成越高，最高增加50%。"]]
           : key === "devour" ? [["devour", "宇宙流", "基因与精神修炼，提升武道资源获取。"]]
           : key === "shroud" ? [["shroud", "秘境流", "根据气、体、心增强已有强化。"],["special","特殊","挑战资格与五境修行。"]]
           : [["strength", "劲力", "明劲、暗劲、化劲、罡劲、丹劲"], ["body", "肉身", "易筋、易骨、易髓"], ["boxing", "国术", "拳法与武道修行"], ["special", "特殊能力", "挑战资格与特殊功法"]];
         const categoryLists = new Map(categories.map(([category, name, description], index) => [category, group(groups, name, description, index === 0).list]));
-        if (key === "golden") huntianGroup = categoryLists.get("huntian").closest("details");
+        for (const list of categoryLists.values()) {
+          abilityGroups.push({family:key, details:list.closest("details"), list});
+        }
         for (const a of C.abilities.filter(a => (a.family || a.group || a.branch) === key)) {
           const category = a.key==="emperorTribulation" ? "special" : key !== "human" ? a.branch : ["mingJin", "anJin", "huaJin", "gangJin", "danJin"].includes(a.key) ? "strength" : ["yiJin", "yiGu", "yiSui"].includes(a.key) ? "body" : ["stealHeaven", "innerHarmony", "reverseArt", "innate"].includes(a.key) ? "special" : "boxing";
           const row = item(categoryLists.get(category), a.name, a.description);
@@ -188,6 +200,7 @@
         }
 
       }
+      cultivation.append(heartGroup.details);
       switchFamily(activeFamily);
 
       const summary = el("div", "", "martial-summary"); summary.id = "martial-summary"; summary.hidden = true;
@@ -462,7 +475,7 @@
     const finalSourceIds = ["martialQiJ", "martialBodyPower", "martialQiPower"];
     function publishFinalSources(element, finals) {
       const text = `最终获取：气 +${f(finals[0].final)} J/秒；体 +${f(finals[1].final)} 战力/秒；招式 +${f(finals[2].final)} 战力/秒。`;
-      if (element.textContent !== text) element.textContent = text;
+      WIS.UI.SourcePreview.writeRecords(element,finals,context.format,{summary:text});
     }
     function renderCultivation() {
       mount(); const s = R.getState(), enabled = active(s);
@@ -472,11 +485,20 @@
       setText($("martial-sources"), `武道来源：+${f(sources.joules)} J/秒；体 +${f(sources.power)} 战力/秒；招式 +${f(sources.qiPower)} 战力/秒。`);
       context.writeSourcePreview("martial-final-sources", finalSourceIds, false, null, publishFinalSources);
       renderHeart(s);
-      huntianGroup.hidden = !s.unlockedAchievements.martialMiddleEra;
+      const hiding = s.hideMaxedMartialAbilities === true;
+      const filter = $("toggle-martial-filter");
+      $("martial-slots").hidden = activeFamily !== "golden";
+      let hiddenCount = 0, remaining = 0;
       for (const row of abilities) {
         const {key,family} = row.definition;
         if (family !== activeFamily) continue;
-        if (key === 'wind' || key === 'cloud' || WIS.Cultivation.Martial.essenceKeys.includes(key) || M.middleHumanArts.includes(key)) row.article.hidden = !s.unlockedAchievements.martialMiddleEra;
+        // Decide eligibility before the visibility check so a reset or a higher cap can restore a hidden row.
+        const gated = !s.unlockedAchievements.martialMiddleEra &&
+          (row.definition.branch === "huntian" || key === "wind" || key === "cloud" || M.essenceKeys.includes(key) || M.middleHumanArts.includes(key));
+        const maxed = !gated && hiding && M.level(s, key) >= row.definition.maxLevel;
+        if (maxed) hiddenCount++;
+        if (!gated && !maxed) remaining++;
+        if (row.article.hidden !== (gated || maxed)) row.article.hidden = gated || maxed;
         if (!context.isControlVisible(row.article)) continue;
         const v = M.abilityView(s, key);
         setText(row.level, `层级：${v.level}/${v.maxLevel}`);
@@ -492,6 +514,14 @@
         row.article.classList.toggle("at-cap", v.level >= v.maxLevel);
         row.buy.disabled = locked() || !v.allowed; row.article.classList.toggle("purchased", v.level > 0);
       }
+      for (const group of abilityGroups) {
+        if (group.family !== activeFamily) continue;
+        const empty = !group.list.querySelector(".item-row:not([hidden])");
+        if (group.details.hidden !== empty) group.details.hidden = empty;
+      }
+      setText(filter, hiding ? "显示全部（已隐藏 " + hiddenCount + "）" : "隐藏已满级");
+      if (filter.getAttribute("aria-pressed") !== String(hiding)) filter.setAttribute("aria-pressed", String(hiding));
+      $("martial-filter-empty").hidden = remaining !== 0 || !hiddenCount;
     }
     function renderChallenges() {
       mount(); const s = R.getState(), enabled = active(s), meta = WIS.Meta.Challenges;
@@ -518,6 +548,6 @@
       }
     }
     mount();
-    return Object.freeze({ invalidateActionQuotes, leaveActions, renderActions, renderCultivation, renderChallenges, renderSummary });
+    return Object.freeze({ family:()=>activeFamily, invalidateActionQuotes, leaveActions, renderActions, renderCultivation, renderChallenges, renderSummary });
   } });
 }(window.WIS));

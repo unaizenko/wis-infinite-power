@@ -311,7 +311,7 @@
         if(WIS.Cultivation.Martial.essenceUnlocked(s,key))next.meta.martialQualifications[key]=true;
       next.totalElapsedSeconds=s.totalElapsedSeconds;
       next.meta.highMultiverse=WIS.Meta.HighMultiverse.rebirthState(s);
-      next.core.preferences={...s.core.preferences};
+      WIS.Core.Reset.preservePlayerRecords(next,s);
       next.core.runtime.randomState=s.core.runtime.randomState;
       // Keep the infinity economy together so retained upgrades remain valid and refundable.
       next.meta.infinity={...next.meta.infinity,unlocked:old.unlocked,upgradesUnlocked:old.upgradesUnlocked,

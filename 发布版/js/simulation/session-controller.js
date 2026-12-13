@@ -16,7 +16,11 @@ function create({factory,store,build,onView=()=>{},onError=()=>{},onSlow=()=>{},
  function high(slot,s){if(!s.revision)return 0;const cached=highWatermarks.get(slot);if(cached?.revision===s.revision)return cached.high;const value=JSON.parse(s.checkpoint).high;highWatermarks.set(slot,{revision:s.revision,high:value});return value;}
  function stopWorker(o,cause){
   if(owner!==o||o.fatal)return;
-  const failure=Error('会话已停止，操作结果尚未确认，请重试保存以恢复会话。'+(cause?.message||cause||'Worker error'));
+  const numeric=['closed-form-batch','amount-unresolved','amount-compaction-unresolved',
+   'rank-cost-unresolved','economic-policy-unresolved'].includes(cause?.code);
+  const detail=cause?.message||cause||'Worker error';
+  const failure=Error(numeric?'数值结算未完成，会话已停止。请保留存档并导出诊断。'+detail:
+   '会话已停止，操作结果尚未确认，请重试保存以恢复会话。'+detail);
   o.fatal=true;error=failure.message;clearClockTimer(o);try{o.worker?.terminate();}catch{}
   for(const group of waiters.values())for(const waiter of group)waiter.reject(failure);
   waiters.clear();
@@ -49,7 +53,7 @@ function create({factory,store,build,onView=()=>{},onError=()=>{},onSlow=()=>{},
   return true;
  }
  function accept(o,m){if(owner!==o||o.fatal||m.protocol!=='wis-session-v2'||m.build!==build||m.slot!==o.slot||m.epoch!==o.epoch||!filter('in',m))return;
-  if(m.type==='fatal'){stopWorker(o,m.message);return;}
+  if(m.type==='fatal'){stopWorker(o,{code:m.code,message:m.message||'Worker error'});return;}
   if(m.type==='status'){o.silence=0;return;}
   if(m.type!=='checkpoint')return;
   o.silence=0;o.committing++;

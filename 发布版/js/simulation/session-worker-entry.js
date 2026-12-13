@@ -31,7 +31,7 @@
   const deadline=monotonic()+(slowAck?Math.min(1000,5*lastAckMs):24);
   const passive=task=>task.onlineTimer||(slowAck&&task.clock);
   function finish(){
-   try{if(dirty&&!dead)publish();}catch(e){dead=true;emit({type:'fatal',message:String(e.message||e)});}
+   try{if(dirty&&!dead)publish();}catch(e){dead=true;emit({type:'fatal',code:typeof e.code==='string'?e.code:undefined,message:String(e.message||e)});}
    finally{running=false;kick();}
   }
   function run(){
@@ -51,9 +51,9 @@
        if(queue.length&&queue.every(passive)&&monotonic()<deadline)run();
        else finish();
       },0);
-     }catch(e){dead=true;emit({type:'fatal',message:String(e.message||e)});finish();}
+     }catch(e){dead=true;emit({type:'fatal',code:typeof e.code==='string'?e.code:undefined,message:String(e.message||e)});finish();}
     });
-   }catch(e){dead=true;emit({type:'fatal',message:String(e.message||e)});finish();}
+   }catch(e){dead=true;emit({type:'fatal',code:typeof e.code==='string'?e.code:undefined,message:String(e.message||e)});finish();}
   }
   dispatchTask(run);
  }
@@ -93,7 +93,7 @@ proposal={type:'checkpoint',revision:revision+1,payload,...(incremental?{encodin
 if(saveRef){if(!m.saveBlob||m.saveBlob.id!==saveRef||typeof m.saveBlob.text!=='string')throw Error('missing saved export for restore');initial.saveText=m.saveBlob.text;}
 else if(m.saveBlob)throw Error('unexpected saved export');lastSaveText=initial.saveText||null;
 engine=W.Simulation.SessionEngine.create(initial,{...host,historicalOnline:m.historicalOnline===true});publish();
-   }catch(e){dead=true;emit({type:'fatal',message:String(e.message||e)});}return;
+   }catch(e){dead=true;emit({type:'fatal',code:typeof e.code==='string'?e.code:undefined,message:String(e.message||e)});}return;
   }
   if(!stamp||m.slot!==stamp.slot||m.epoch!==stamp.epoch)return;
   if(m.type==='query'){if(proposal)emit(proposal);else emit({type:'status',revision,receipts});return;}

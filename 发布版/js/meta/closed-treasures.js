@@ -15,7 +15,23 @@
  function imprintCurve(rule,n0,award,first){
   const curve=C.geometric(first,B.ONE.div(rule.q).ln().mul(award));
   const anchor=P.decadePrice(rule,n0);
-  if(!anchor||!(award.eq(1)||award.eq(2)))return curve;
+  if(anchor&&!(award.eq(1)||award.eq(2)))return curve;
+  if(!anchor){
+   const ratio=B.ONE.div(rule.q);
+   // The quotation belongs to this one immutable anchor and multiplier.
+   // Bound the cache even during a pathological inversion.
+   const prices=new Map();
+   curve.quoteBounds=(m,places)=>{
+    if(!m.gt(0)||m.layer!==0||m.eq(1))return null;
+    const id=m.mag+'|'+places;
+    if(prices.has(id))return prices.get(id);
+    const result=C.geometricBounds(rule.base,ratio,n0,award,m,places);
+    if(prices.size>=8)prices.clear();
+    prices.set(id,result);
+    return result;
+   };
+   return curve;
+  }
   const start=anchor.exponent,stride=anchor.step*award.toNumber();
   const minExponent=({1:2**49,2:2**46,3:2**42,6:2**32})[stride];
   const cost=curve.cost;
@@ -40,6 +56,13 @@
   curve.key=JSON.stringify(['decade',start,stride]);
   curve.scale=price(B.ONE);
   curve.cost=price;
+  curve.quoteWords=(m,cost)=>{
+   if(m.layer!==0||!Number.isSafeInteger(m.mag)||!m.gt(0))return null;
+   if(m.eq(1))return ['1e'+start];
+   const end=start+stride*m.mag;
+   if(!Number.isSafeInteger(end))return null;
+   return W.Core.Amount.words(decadeSum(start,end,stride));
+  };
   // A rounded head equal to the last fee cannot by itself pay all earlier
   // fees. Their sum starts at 10^(E-d) and lies below its next coordinate.
   // Preserve the legacy published-count contract; only new awards use this.
@@ -205,7 +228,7 @@
    const after=yield ()=>effective(record,packed.words,words);
    if(!after.funding.eq(funds.funding)||!after.acc.eq(funds.acc))return tail;
    if(packed.errorWords.length){
-    const available=yield ()=>L.subtract(words,[String(spent)]);
+    const available=yield ()=>L.subtract(words,Array.isArray(spent)?spent:[String(spent)]);
     if((yield ()=>L.sign(available))<=0)return tail;
     const limit=yield ()=>A.scale(A.fromParts(0,available),ARCHIVE_ERROR_RATIO);
     if((yield ()=>A.compare(A.fromParts(0,packed.errorWords),limit))>0)return tail;
@@ -235,11 +258,11 @@
   const funds=yield ()=>effective(r,tail);
   const curve=yield ()=>model(state,key,r.n0,award,r.context);
   const priced=words=>curve.withFunding?curve.withFunding(funds,()=>fundingWords(r,words)):curve;
-  const before=yield ()=>C.solve(funds,priced(tail),{previous:n});
+  const before=yield ()=>C.solve(funds,priced(tail),{previous:n,fullFunds:fundingWords(r,tail)});
   if(!before.count.eq(n))return null;
-  const packed=yield* compactFundingTail(r,tail,funds,before.spent,null,null,1);
+  const packed=yield* compactFundingTail(r,tail,funds,curve.quoteBounds?.(before.batches,64)?.hi??C.quoteWords(curve,before.batches,before.spent),null,null,1);
   if(packed===tail||packed.length>=stored.fundingTail.length)return null;
-  const after=yield ()=>C.solve(funds,priced(packed),{previous:n});
+  const after=yield ()=>C.solve(funds,priced(packed),{previous:n,fullFunds:fundingWords(r,packed)});
   if(!after.count.eq(n)||!before.spent.eq(after.spent))return null;
   const bytes=words=>words.reduce((sum,w)=>sum+w.length+3,0);
   if(bytes(packed)>=bytes(stored.fundingTail))return null;
@@ -315,21 +338,50 @@
   const last=r.type==='exponential'?gain.div(r.base).ln().div(B.ONE.div(r.q).ln()):gain.div(r.base).pow(1/r.exponent).sub(1).mul(r.scale);
   return B.max(0,last.sub(n).div(award).floor().add(1));
  }
+ // The anchor owns the complete purse. Subtract the settled prefix once,
+ // including any part paid by a carry or by an archived tail.
+ function unspent(r,tail,curve,batches,paid){
+  const words=fundingWords(r,tail);
+  if(!batches.gt(0))return words;
+  for(const precision of [64,192,640,2048]){
+   const interval=curve.quoteBounds?.(batches,precision);
+   if(!interval)return L.subtract(words,C.quoteWords(curve,batches,paid));
+   const lower=L.subtract(words,interval.hi);
+   if(interval.exact)return lower;
+   // Only materialize change for a reanchor or a capped source. Require the
+   // same relative error bound as archive packing, on unspent funds alone.
+   const width=L.subtract(interval.hi,interval.lo);
+   if(L.sign(lower)>0&&L.compare(width,L.scale(lower,ARCHIVE_ERROR_RATIO))<=0)return lower;
+  }
+  throw Object.assign(Error('Unspent funding proof unresolved'),{code:'amount-unresolved',capacityReason:'unspent-proof'});
+ }
+ function remaining(state,key,r,n,tail){
+  const a=B.BN(r.context.award),m=n.sub(r.n0).div(a).ceil(),curve=model(state,key,r.n0,a,r.context);
+  return unspent(r,tail,curve,m,curve.cost(m));
+ }
+ // A zero test needs only an order, never a projected or materialized remainder.
+ function hasProgress(state,key){
+  const stored=state.meta.treasureBatch[key],r=C.read(stored),a=B.BN(r.context.award);
+  const m=B.BN(state.meta.treasures[key]).sub(r.n0).div(a).ceil();
+  const curve=model(state,key,r.n0,a,r.context);
+  return C.ledgerOrder(fundingWords(r,readFundingTail(stored)),curve,m,curve.cost(m))>0;
+ }
+ function progressWords(state,key){
+  const stored=state.meta.treasureBatch[key];
+  return remaining(state,key,C.read(stored),B.BN(state.meta.treasures[key]),readFundingTail(stored));
+ }
+ function carryForward(state,key,r,n,tail,spec,origin=n){
+  const words=remaining(state,key,r,n,tail);
+  const head=L.sign(words)>0?down(words):B.ZERO;
+  return {record:C.create({n0:origin,context:spec,funding:head}),tail:L.subtract(words,[String(head)])};
+ }
  function exactCredit(state,key,row,r,n,balance,tail,demand,curveFor){
   const A=W.Core.Amount,linear=rate=>({income:A.multiply(row.full,rate)});
   if(row.gain.lt(demand))return linear(row.gain);
   // The first interval may hold unpaid debt carried from a previous anchor.
-  let progress=L.add([String(balance),String(r.acc)],tail);
+  const progress=remaining(state,key,r,n,tail);
   const decimal=demand.layer===1&&demand.mag>=2**32?P.decadePrice(r.context,r.n0):null;
-  if(decimal&&n.gt(r.n0)&&balance.gt(0)&&(row.award.eq(1)||row.award.eq(2))){
-   // The Decimal subtraction can lose the entire previously paid prefix.
-   // Compute (10^(start+d*m)-10^start)/(10^d-1) with two sparse terms.
-   const d=decimal.step*row.award.mag,m=n.sub(r.n0).div(row.award).ceil();
-   if(m.layer===0&&decimal.exponent+d*m.mag<9e15){
-    const paid=decadeSum(decimal.exponent,decimal.exponent+d*m.mag,d);
-    progress=L.subtract(fundingWords(r,tail),A.words(paid));
-   }
-  }
+
   const funded=L.add(progress,A.words(A.multiply(row.full,demand)));
   if(L.compare(funded,[String(demand)])<0)return linear(demand);
   const credits=A.divide(A.fromParts(0,funded),demand),cap=cappedBatches(rule(state,key),n,row.gain,row.award);
@@ -340,7 +392,7 @@
   const rest=A.multiply(A.subtract(credits,batches),B.min(row.gain,P.requirement(key,next,state)));
   // Capped units have already paid each fee. Keep the proven count and
   // exact remainder instead of folding prior fees into a rounded final term.
-  if(batches.gt(0)&&decimal&&curve.compareFunds&&P.decadePrice(r.context,next)){
+  if(batches.gt(0)&&(curve.quoteBounds||decimal&&curve.compareFunds&&P.decadePrice(r.context,next))){
    const head=down(A.words(rest));
    return {anchor:C.create({n0:next,context:r.context,funding:head}),tail:A.words(A.subtract(rest,head))};
   }
@@ -495,9 +547,9 @@
    if(repriced){
     const oldAward=B.BN(r.context.award),batches=n.sub(r.n0).div(oldAward).ceil();
     const paid=batches.eq(0)?B.ZERO:model(state,key,r.n0,oldAward,r.context).cost(batches);
-    if(!C.coversPublished(effective(r,fundingTail),paid))throw Error('Closed treasure unpaid inventory');
-    const unspentHead=L.subtract([String(r.funding)],[String(paid)]);
-    const remaining=L.add(L.add(unspentHead,[String(r.acc)]),fundingTail);
+    if(!(A.enabled()?C.coversLedger(fundingWords(r,fundingTail),model(state,key,r.n0,oldAward,r.context),batches,paid):
+       C.coversPublished(effective(r,fundingTail),paid)))throw Error('Closed treasure unpaid inventory');
+    const remaining=yield ()=>unspent(r,fundingTail,model(state,key,r.n0,oldAward,r.context),batches,paid);
     balance=B.max(0,L.value(remaining));
     fundingTail=L.subtract(remaining,[String(balance)]);
     r=C.create({n0:n,context:context(state,key,a),funding:balance});
@@ -571,11 +623,25 @@
       yield ()=>baseCurve.withFunding(funds,currentFundingWords):baseCurve;
     // A nextCost is available only when solve kept this published count.
     // Recheck BOTH prices after a credit, including signed or legacy funding.
-    if(!lastSettlement?.nextCost || (curve.compareFunds??C.compareFunds)(funds,lastSettlement.nextCost)>=0 ||
-       !C.coversPublished(funds,lastSettlement.spent)){
-     lastSettlement=yield ()=>C.solve(funds,curve,{previous:n});n=lastSettlement.count;
+    const fullFunds=A.enabled()&&(fundingTail.length||r.acc.sign&&r.funding.layer>0||
+      (curve.quoteBounds||curve.quoteWords)&&r.funding.gt(0))?
+     yield currentFundingWords:null;
+    const sameTier=lastSettlement?.nextCost&&(yield ()=>{
+     const {batches,spent,nextCost}=lastSettlement;
+     if(!fullFunds)return C.coversPublished(funds,spent)&&(curve.compareFunds??C.compareFunds)(funds,nextCost)<0;
+     const next=batches.add(1);
+     return next.gt(batches)&&C.coversLedger(fullFunds,curve,batches,spent)&&
+      !C.coversLedger(fullFunds,curve,next,nextCost);
+    });
+    if(!sameTier){
+     lastSettlement=yield ()=>C.solve(funds,curve,{previous:n,fullFunds,retainedDebt:!fundingTail.length&&n.eq(start)});
+     n=lastSettlement.count;
     }
     balance=B.max(0,r.funding.sub(lastSettlement.spent));
+    if(fullFunds&&(curve.quoteBounds||curve.quoteWords)&&!fundingTail.length&&!r.acc.sign&&lastSettlement.batches.gt(0)){
+     const change=yield ()=>unspent(r,fundingTail,curve,lastSettlement.batches,lastSettlement.spent);
+     balance=B.max(0,L.value(change));
+    }
     // Ordinary runs keep their short tails small. A healthy inherited long
     // ledger can accept credits exactly; avoid a large synchronous proof on
     // the first purchase. Compact on crossing the next 16-word boundary so
@@ -599,7 +665,9 @@
      const quick=(martialArchive||inheritedArchive||generalArchive)&&(yield ()=>W.Core.AmountProducts.boundFundingArchive(fundingTail));
      checkedArchive=true;
      if(key==='originImprint'||compactCore||inheritedArchive||quick||periodic)
-      fundingTail=yield* compactFundingTail(r,fundingTail,funds,lastSettlement.spent,recovering,quick,generalArchive?8:1);
+      fundingTail=yield* compactFundingTail(r,fundingTail,funds,
+       yield ()=>curve.quoteBounds?.(lastSettlement.batches,64)?.hi??
+        C.quoteWords(curve,lastSettlement.batches,lastSettlement.spent),recovering,quick,generalArchive?8:1);
     }
    }
    function* postExact(row,demand,compactAfter=true){
@@ -701,10 +769,16 @@
     openingTail=null;
     const committedSpent=lastSettlement.spent;
     const spec=context(state,key,row.award);
-    if(Object.keys(spec).some(k=>String(spec[k])!==String(r.context[k]))){r=C.create({n0:n,context:spec,funding:balance,acc:r.acc});cachedCurve=null;}
+    if(Object.keys(spec).some(k=>String(spec[k])!==String(r.context[k]))){
+     if(A.enabled()&&fundingTail.length&&n.gt(r.n0)){
+      const carry=yield ()=>carryForward(state,key,r,n,fundingTail,spec);
+      r=carry.record;fundingTail=carry.tail;balance=r.funding;
+     }else r=C.create({n0:n,context:spec,funding:balance,acc:r.acc});
+     cachedCurve=null;
+    }
     const demand=P.requirement(key,n,state);let income;
     const cappedDecade=demand.layer===1&&demand.mag>=2**32&&row.gain.gte(demand)&&P.decadePrice(r.context,n);
-    if(row.full.tail.length||fundingTail.length||cappedDecade){
+    if(row.full.tail.length||fundingTail.length||cappedDecade||A.enabled()&&row.gain.gte(demand)&&curveFor(row.award).quoteBounds){
      // Preserve input words through cost comparison, persisting only the net
      // unfused residual of the two closed-batch funding coordinates.
      const previousRecord=r,previousTail=fundingTail;
@@ -744,7 +818,7 @@
        }
        deferred.push(unpaid(row));continue;
       }
-      if(!error.capacity||error.code!=='amount-unresolved'||error.layer<2)throw error;
+      if(!error.capacity||error.code!=='amount-unresolved'||!(error.layer>=2))throw error;
       // A remote product can exceed the proof budget even when the input
       // itself is orderable. Settle an affordable source prefix and retain
       // the entire unpaid suffix in its original FIFO context.
@@ -792,7 +866,13 @@
   if(isStock){
    if(A.compare(full,A.integerPart(full))!==0)throw Error('Noninteger closed stock');
    const old=B.BN(state.meta.treasures[key]),balance=B.BN(state.meta.treasureProgress[key]||0);
-   if(!main.eq(old))publish(state,key,storeTail(C.create({n0:main,context:r.context,funding:balance,acc:r.acc}),readFundingTail(stored)),main,balance);
+   if(!main.eq(old)){
+    const tail=readFundingTail(stored);
+    if(A.enabled()&&tail.length&&old.gt(r.n0)){
+     const carry=carryForward(state,key,r,old,tail,r.context,main);
+     publish(state,key,storeTail(carry.record,carry.tail),main,carry.record.funding);
+    }else publish(state,key,storeTail(C.create({n0:main,context:r.context,funding:balance,acc:r.acc}),tail),main,balance);
+   }
    setStockResidual(state,key,full.tail);
   }else{
    publish(state,key,storeTail(C.create({n0:state.meta.treasures[key],context:r.context,funding:main}),full.tail),state.meta.treasures[key],main);
@@ -817,7 +897,9 @@
   finite(prefix.balance,'source prefix balance');
   if(!finite(prefix.gain,'source prefix gain').gt(0)||A.compare(units,0)<=0||!state.meta.treasureProgressPending?.[key]?.length||count.lt(anchor.n0)||count.gt(current)||!count.floor().eq(count))throw Error('Invalid closed treasure source prefix');
   const award=B.BN(anchor.context.award),cost=model(state,key,anchor.n0,award,anchor.context).cost(count.sub(anchor.n0).div(award).ceil());
-  if(!C.coversPublished(effective(anchor,readFundingTail(prefix.record)),cost))throw Error('Unpaid closed treasure source prefix');
+  const tail=readFundingTail(prefix.record);
+  if(!(A.enabled()?C.coversLedger(fundingWords(anchor,tail),model(state,key,anchor.n0,award,anchor.context),count.sub(anchor.n0).div(award).ceil(),cost):
+     C.coversPublished(effective(anchor,tail),cost)))throw Error('Unpaid closed treasure source prefix');
  }
  const pricedImprints=new Set(['emperorImprint','sourceStoneImprint','sacredBodyImprint','godBodyImprint']);
  // The old geometric curve ran the exponent through ln/exp. Its rounded
@@ -868,7 +950,12 @@
    const cost=yield ()=>model(state,key,r.n0,award,r.context).cost(batches.ceil());
    const tail=yield ()=>readFundingTail(stored);
    const funds=yield ()=>effective(r,tail);
-   const covered=C.coversPublished(funds,cost);
+   // Historical two-coordinate batches can own a negative binary carry.
+   // Retain that debt only at the paid head, never for a signed archive.
+   const historicalDebt=!tail.length&&r.acc.sign<0&&r.funding.eq(cost)&&cost.layer>0;
+   const covered=!historicalDebt&&(tail.length||r.context.type==='exponential')&&W.Core.Amount?.enabled()?
+    yield ()=>C.coversLedger(fundingWords(r,tail),model(state,key,r.n0,award,r.context),batches.ceil(),cost):
+    C.coversPublished(funds,cost);
    // An older, higher charge also passes today's funding check. Its old
    // balance distinguishes a settled prefix from a genuinely cheaper one.
    // An ambiguous or already-current purse must never get a second credit.
@@ -884,5 +971,5 @@
  function validate(state,legacyPricing=false){
   return W.Core.State.normalizationTask('closed-treasure-validation',[state,legacyPricing],()=>validateSteps(state,legacyPricing));
  }
- W.Meta.ClosedTreasures=Object.freeze({enabled,model,advance,organizeArchives,ensure,adopt,down,external,write,validate,checkedBlockedQueue,ownsRecovery:key=>coreImprints.has(key),recoveryNeeded,recoverySteps});
+ W.Meta.ClosedTreasures=Object.freeze({enabled,model,advance,progressWords,hasProgress,organizeArchives,ensure,adopt,down,external,write,validate,checkedBlockedQueue,ownsRecovery:key=>coreImprints.has(key),recoveryNeeded,recoverySteps});
 }(window.WIS));

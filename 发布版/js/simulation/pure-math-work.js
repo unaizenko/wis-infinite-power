@@ -23,7 +23,7 @@
         const nextManaJ=C.task('breathing-next-cost',function*(){return yield ()=>I.joulesForNextBaseMana();});
         const query=()=>({mana:I.breathingManaGainProgressive(),nextManaJ});
         const value=C.task('action-preview-value',function*(){return yield ()=>manaScope?manaScope.run(query):query();});
-        const records=C.task('action-preview-records',function*(){return yield ()=>WIS.UI.SourcePreview.query(['breathing'],snapshot,{actionFinals:{breathing:value.mana}});});
+        const records=C.task('action-preview-records',function*(){return yield ()=>WIS.UI.SourcePreview.query(['breathing'],snapshot,{includeProcess:request.includeProcess===true,actionFinals:{breathing:value.mana}});});
         return {value,records};
       }
       throw Error('Unknown pure math request');
