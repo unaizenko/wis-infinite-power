@@ -132,7 +132,10 @@
   function exportSave(preserveSourceModels=false){
    if(!preserveSourceModels)h.offline.invalidateSourceModels();
    const state=S.cloneForSimulation(h.getState());state.lastUpdateAt=host.now();
-   saveText=JSON.stringify(W.Core.Save.envelope(state,false,{offlineRecoveryOverride:h.offline.getPersistenceSnapshot(),pendingTrainingCombo,trainingComboPrefix:loop.trainingPrefix()}));return saveText;
+   const envelope=W.Core.Save.envelope(state,false,{offlineRecoveryOverride:h.offline.getPersistenceSnapshot(),pendingTrainingCombo,trainingComboPrefix:loop.trainingPrefix()});
+   const failure=loop.lastOnlineFailure();
+   if(failure)envelope.lastOnlineFailure=failure;
+   saveText=JSON.stringify(envelope);return saveText;
   }
   function finish(id,status,value){if(activeAction===id)activeAction=null;flushTrainingCombo();host.completed(id,status,value);publish();}
   function captureActionTime(m){

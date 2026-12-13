@@ -1283,7 +1283,36 @@
  // arithmetic boundary. The existing32-place directed certificate is unchanged.
  const oversizedCoefficient=row=>String(abs(row.n)).length>tailPolicy.coefficientDigits||String(row.d).length>tailPolicy.coefficientDigits;
  const needsCompaction=values=>{const rows=prepare(values);return rows.length>tailPolicy.capacity||rows.some(oversizedCoefficient);};
- function boundFundingArchive(values){
+ // Removing remote terms can change whether compactGroupSteps can merge a
+ // whole fraction group, including the leading signed terms. Keep the widest
+ // pair within its alignment window as a second candidate. This is a heuristic
+ // only: the owner must still prove both coordinates and the unspent bound.
+ function retainAlignmentPair(decimals){
+  const ordered=decimals.map(row=>({row,e:BigInt(row.word.slice(row.word.indexOf('e')+1))}));
+  ordered.sort((a,b)=>a.e<b.e?-1:a.e>b.e?1:0);
+  let start=0,width=0n,pair=[];
+  for(const item of ordered){
+   while(item.e-ordered[start].e>2048n)start++;
+   const span=item.row.order-ordered[start].e;
+   if(span>width){width=span;pair=[ordered[start].row,item.row];}
+  }
+  // Narrow groups do not need this alternate representation. Leave their
+  // existing capacity retry, slicing and unpaid-source behavior untouched.
+  return width>=2048n?pair:null;
+ }
+ function boundFundingArchive(values,preserveGrouping=false){
+  if(preserveGrouping){
+   if(values.length<64||values.length>4096||!values.some(w=>/^-?@ratio:/.test(w)))return null;
+   // Never infer a prepared numeric row from a potentially ambiguous alias.
+   const prepared=preparedInput(values);
+   if(prepared){
+    if(prepared.some(row=>row.f.size))return null;
+    const decoded=rows(values);
+    if(decoded.length!==prepared.length||decoded.some((row,i)=>{
+     const r=prepared[i];return row.n!==r.n||row.d!==r.d||rowKey(row)!==rowKey(r);
+    }))return null;
+   }
+  }
   // Each absolute decimal is strictly below 10^(digits(coefficient)+exponent).
   // Keep the largest words exactly and enclose both omitted signs independently.
   // Only the funding owner decides whether the resulting interval fits.
@@ -1297,9 +1326,20 @@
    }
    decimals.push({word,negative:!!match[1],order:BigInt(match[3])+BigInt(match[2].length)});
   }
-  if(decimals.length<64)return null;
+  // A 64-word mixed purse includes its retained fraction rows.
+  if(decimals.length+(preserveGrouping?other.length:0)<64)return null;
   decimals.sort((a,b)=>a.order>b.order?-1:a.order<b.order?1:0);
-  const retained=decimals.slice(0,tailPolicy.retainedFullRows).map(row=>row.word);
+  let count=tailPolicy.retainedFullRows;
+  if(preserveGrouping){
+   const pair=retainAlignmentPair(decimals);
+   if(!pair)return null;
+   const keep=new Set([...decimals.slice(0,count),...pair]);
+   // Keep the omitted rows in descending order so the first of each sign
+   // still provides an upper bound for every term of that sign.
+   decimals.sort((a,b)=>Number(keep.has(b))-Number(keep.has(a)));
+   count=keep.size;
+  }
+  const retained=decimals.slice(0,count).map(row=>row.word);
   const omitted=[{count:0,order:0n},{count:0,order:0n}];
   for(let i=retained.length;i<decimals.length;i++){
    const row=decimals[i],bound=omitted[Number(row.negative)];

@@ -38,7 +38,13 @@
     }
     let insideActionBoundary=false;
     let onlineWork=null,onlineFailure=null,publishedSinceRender=false;
-    let discardFailure=null,timeoutFailures=0;
+    let discardFailure=null,timeoutFailures=0,lastOnlineFailure=null;
+    // Diagnostic only. Never restore a pause, a retry timer or candidate inputs.
+    function rememberFailure(stage,error,retryDelayMs=0,noProgressMs=null){
+      lastOnlineFailure={stage,at:lastTickAt,code:String(error?.code||'online-settlement-failed').slice(0,80),
+        message:String(error?.message||'').slice(0,240),retryDelayMs,
+        ...(Number.isFinite(noProgressMs)?{noProgressMs:Math.floor(noProgressMs)}:{})};
+    }
     const limit=WIS.Simulation.SettlementLimit;
     const bounded=!!limit&&WIS.Core.Config?.saveVersion>=76&&typeof context.commitDiscard==='function';
     const copyInterval=p=>({...p,source:p.source||'online'});
@@ -155,14 +161,16 @@
           publishedSinceRender=true;
         }
         return true;
-      }catch(error){discardFailure=error;if(queuedAction)cancelDeferredAction('discard-checkpoint-failed');context.onOnlineSettlementError?.(error);return false;}
+      }catch(error){discardFailure=error;rememberFailure('discard',error);if(queuedAction)cancelDeferredAction('discard-checkpoint-failed');context.onOnlineSettlementError?.(error);return false;}
     }
-    function stopFailedWork(error){
+    function stopFailedWork(error,noProgressMs=null){
       cancelOnlineWork(true);
       if(queuedAction)cancelDeferredAction('online-settlement-failed');
       syncPendingLedger();
       onlineFailure={key:onlineInputKey(),code:error?.code||'online-settlement-failed'};
-      if(error?.code==='online-candidate-timeout')onlineFailure.retryAt=monotonicNow()+Math.min(30000,1000*2**Math.min(timeoutFailures++,5));
+      const retryDelayMs=error?.code==='online-candidate-timeout'?Math.min(30000,1000*2**Math.min(timeoutFailures++,5)):0;
+      if(retryDelayMs)onlineFailure.retryAt=monotonicNow()+retryDelayMs;
+      rememberFailure('candidate',error,retryDelayMs,noProgressMs);
       context.onOnlineSettlementError?.(error,'candidate');
     }
     function retryOnlineSettlement(){
@@ -181,8 +189,9 @@
       const owner=onlineWork,now=onlineWatchdogNow(),progress=owner.job.progress?.();
       if(Number.isSafeInteger(progress)&&progress>(owner.progress||0)){owner.progress=progress;owner.lastProgressAt=now;}
       if(owner.job.isReady?.()||owner.job.ownsTimeout?.())return;
-      if(now-(owner.lastProgressAt??owner.startedAt)>=limit.candidateTimeoutMs)
-        stopFailedWork(Object.assign(Error('在线计算暂时无进展，将自动重试'),{code:'online-candidate-timeout'}));
+      const stalledMs=now-(owner.lastProgressAt??owner.startedAt);
+      if(stalledMs>=limit.candidateTimeoutMs)
+        stopFailedWork(Object.assign(Error('在线计算暂时无进展，将自动重试'),{code:'online-candidate-timeout'}),stalledMs);
     }
     function beforePlayerAction({deferOnline=false}={}){
       if(deferredAction||queuedAction||discardFailure)return false;
@@ -327,6 +336,7 @@
     function restore(snapshot,actionLedger=null,publishedRates=null){
       committedRates=checkpointRates(publishedRates);
       invalidateOnlineScheduler();
+      lastOnlineFailure=snapshot.lastOnlineFailure?{...snapshot.lastOnlineFailure}:null;
       lastTickAt=snapshot.lastTickAt;onlineAccumulator=snapshot.onlineAccumulator||0;
       tickRemaining=snapshot.tickRemaining||0;onlineIntervals=(snapshot.onlineIntervals||[]).map(copyInterval);
       if(snapshot.trainingComboPrefix!==undefined)setTrainingPrefix(snapshot.trainingComboPrefix);
@@ -881,7 +891,8 @@
       settlementStatus:()=>({bounded,stopped:!!onlineFailure||!!discardFailure,reason:discardFailure?.message||onlineFailure?.code||null,pendingDiscard:ledger().pendingDiscard||onlineIntervals.find(p=>p.source==='discard')||null}),
       isDeferredActionPending:()=>!!deferredAction||!!queuedAction,
       isImportHoldActive:()=>!!importHold,
-      snapshot:()=>({lastTickAt,onlineAccumulator,tickRemaining,...(trainingPrefix!==null?{trainingComboPrefix:trainingPrefix}:{}),onlineIntervals:onlineIntervals.map(part=>({...part}))}),
+      lastOnlineFailure:()=>lastOnlineFailure&&{...lastOnlineFailure},
+      snapshot:()=>({lastTickAt,onlineAccumulator,tickRemaining,...(lastOnlineFailure?{lastOnlineFailure:{...lastOnlineFailure}}:{}),...(trainingPrefix!==null?{trainingComboPrefix:trainingPrefix}:{}),onlineIntervals:onlineIntervals.map(part=>({...part}))}),
       restore,restoreAfterActionReset,
       getUnprocessedOnlineClockSeconds:()=>onlineAccumulator,
       getSimulationClockAccumulator:()=>onlineAccumulator});

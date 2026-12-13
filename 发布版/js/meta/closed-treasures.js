@@ -217,22 +217,33 @@
   }finally{work.cancel();}
  }
  const ARCHIVE_ERROR_RATIO = 1e-24;
- function* compactFundingTail(record,tail,funds,spent,deadline,quick,minimumReduction){
+ function* compactFundingTail(record,tail,funds,spent,deadline,quick,minimumReduction,verifyPrice=null,alignmentOnly=false){
   try{
    const products=W.Core.AmountProducts,A=W.Core.Amount;
-   const packed=quick|| (yield* boundedProof(()=>products.compact(tail,{force:true}),tail.length>=256?deadline:null));
+   if(alignmentOnly&&!quick)return tail;
+   let packed=quick|| (yield* boundedProof(()=>products.compact(tail,{force:true}),tail.length>=256?deadline:null));
    // A page can contain many rows. During a capacity retry the real posting
    // decides whether enough space was freed, independent of top-level length.
    if(minimumReduction!==null&&packed.resultTerms + minimumReduction > tail.length)return tail;
-   const words=yield ()=>fundingWords(record,packed.words);
-   const after=yield ()=>effective(record,packed.words,words);
-   if(!after.funding.eq(funds.funding)||!after.acc.eq(funds.acc))return tail;
+   let words=yield ()=>fundingWords(record,packed.words);
+   let after=yield ()=>effective(record,packed.words,words);
+   const matches=()=>after.funding.eq(funds.funding)&&after.acc.eq(funds.acc);
+   const regroup=!matches();
+   if(regroup){
+    if(alignmentOnly)return tail;
+    packed=yield ()=>products.boundFundingArchive(tail,true);
+    if(!packed||minimumReduction!==null&&packed.resultTerms+minimumReduction>tail.length)return tail;
+    words=yield ()=>fundingWords(record,packed.words);
+    after=yield ()=>effective(record,packed.words,words);
+    if(!matches())return tail;
+   }
    if(packed.errorWords.length){
     const available=yield ()=>L.subtract(words,Array.isArray(spent)?spent:[String(spent)]);
     if((yield ()=>L.sign(available))<=0)return tail;
     const limit=yield ()=>A.scale(A.fromParts(0,available),ARCHIVE_ERROR_RATIO);
     if((yield ()=>A.compare(A.fromParts(0,packed.errorWords),limit))>0)return tail;
    }
+   if(verifyPrice&&(regroup||alignmentOnly)&&!(yield ()=>verifyPrice(words)))return tail;
    return packed.words;
   }catch(error){
    if(['amount-compaction-unresolved','amount-unresolved','rank-cost-unresolved'].includes(error.code))return tail;
@@ -657,6 +668,9 @@
     const inheritedArchive=!checkedArchive&&baseRule.immortal&&fundingTail.length>=64&&
       stored.fundingTail?.some(word=>word.startsWith('@sum:')||word.startsWith('-@sum:'));
     if(allowCompaction&&A.enabled()&&(fundingTail.length>=64||periodic)){
+     const mixedBoundary=!checkedArchive&&!previousPrefix&&!recovering&&
+      Math.floor(fundingTail.length/64)>Math.floor((stored.fundingTail?.length||0)/64)&&
+      fundingTail.some(word=>/^-?@ratio:/.test(word));
      // Fresh martial credits can rebuild a flat decimal tail before it pages.
      // Keep prepared products on their own arithmetic path and try each purse once.
      const martialArchive=!checkedArchive&&martialFundingArchives.has(key)&&ordinaryWords(fundingTail);
@@ -664,10 +678,17 @@
      const generalArchive=!checkedArchive&&!covered&&ordinaryWords(fundingTail);
      const quick=(martialArchive||inheritedArchive||generalArchive)&&(yield ()=>W.Core.AmountProducts.boundFundingArchive(fundingTail));
      checkedArchive=true;
-     if(key==='originImprint'||compactCore||inheritedArchive||quick||periodic)
+     const regular=key==='originImprint'||compactCore||inheritedArchive||quick||periodic;
+     const alignment=!regular&&mixedBoundary&&(yield ()=>W.Core.AmountProducts.boundFundingArchive(fundingTail,true));
+     if(regular||alignment)
       fundingTail=yield* compactFundingTail(r,fundingTail,funds,
        yield ()=>curve.quoteBounds?.(lastSettlement.batches,64)?.hi??
-        C.quoteWords(curve,lastSettlement.batches,lastSettlement.spent),recovering,quick,generalArchive?8:1);
+        C.quoteWords(curve,lastSettlement.batches,lastSettlement.spent),recovering,quick||alignment,generalArchive?8:1,words=>{
+         const priced=baseCurve.withFunding?baseCurve.withFunding(funds,()=>words):baseCurve;
+         if(!C.coversLedger(words,priced,lastSettlement.batches,lastSettlement.spent))return false;
+         const check=C.solve(funds,priced,{previous:n,fullFunds:words});
+         return check.count.eq(n)&&check.spent.eq(lastSettlement.spent);
+        },!!alignment);
     }
    }
    function* postExact(row,demand,compactAfter=true){
