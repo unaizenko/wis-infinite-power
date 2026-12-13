@@ -27,12 +27,13 @@
         if(worker!==owner||!job||job.status!=='waiting'||!m||m.requestId!==job.id)return;
         if(m.protocol!==1||m.build!==build){infrastructureFailure(Error('在线线程响应版本不匹配'));return;}
         if(m.type==='progress'){
-          if(Number.isSafeInteger(m.progress)&&m.progress>job.progress){job.progress=m.progress;job.armTimer();}return;
+          if(Number.isSafeInteger(m.progress)&&m.progress>job.progress){job.progress=m.progress;job.detail=m.detail;job.armTimer();}return;
         }else if(m.type==='result'){
           if(typeof m.payload!=='string'){infrastructureFailure(Error('在线线程结果编码无效'));return;}
           counts.received++;counts.responseCharacters+=m.payload.length;job.payload=m.payload;job.status='ready';job.clearTimer();job.notify();
         }else if(m.type==='error'){
-          job.failure=Object.assign(Error(m.message||'在线候选计算失败'),{code:m.code||'online-candidate-failed'});
+          job.detail=m.detail??job.detail;
+          job.failure=Object.assign(Error(m.message||'在线候选计算失败'),{code:m.code||'online-candidate-failed',capacityReason:m.capacityReason});
           job.status='failed';job.clearTimer();job.notify();
         }
       };
@@ -53,7 +54,7 @@
         notify(){listener?.();}};
       active=job;
       const retire=()=>{job.clearTimer();listener=null;if(active===job)active=null;if(delivered===job)delivered=null;};
-      const api=Object.freeze({checksInputOnAdvance:true,waiting:()=>job.status==='waiting',isReady:()=>['ready','failed','fallback'].includes(job.status),ownsTimeout:()=>job.status==='waiting',progress:()=>job.status==='local'?job.progress+1+(local?.progress?.()||0):job.progress,
+      const api=Object.freeze({diagnostics:()=>local?.diagnostics?.()??job.detail,checksInputOnAdvance:true,waiting:()=>job.status==='waiting',isReady:()=>['ready','failed','fallback'].includes(job.status),ownsTimeout:()=>job.status==='waiting',progress:()=>job.status==='local'?job.progress+1+(local?.progress?.()||0):job.progress,
         onReady(callback){listener=callback;if(job.status!=='waiting'&&job.status!=='closed'&&job.status!=='consumed')callback();return ()=>{if(listener===callback)listener=null;};},
         valid:()=>job.status!=='closed'&&job.status!=='consumed'&&(local?.valid?local.valid():receiver.valid()),
         advance(deadline){

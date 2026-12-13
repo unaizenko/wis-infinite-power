@@ -146,6 +146,8 @@ const definitions={
     [
       "convert",
       "buy",
+      "buyBatch",
+      "buyFamily",
       "setAutomation"
     ],
     "Cultivation.Martial",

@@ -206,7 +206,7 @@
     fiveElementsTreasureRollProgress: 0, immortalCrystalRollProgress: 0, minorTribulationExplorationLoad: ZERO,
     activeChallenge: null, activeChallengeElapsedSeconds: 0, discardedElapsedSeconds: 0, threeCorpseChallengesUnlocked: false,
     currentQiLayer: 1, bestQiLayer: 0,
-    hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, hideMaxedMartialAbilities: false, offlineFastForwardEnabled: true, autoCloseOfflineDialogEnabled: true, buttonConfirmationEnabled: false,
+    hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, hideUnlockedImmortalRealms: false, hideMaxedMartialAbilities: false, offlineFastForwardEnabled: true, autoCloseOfflineDialogEnabled: true, buttonConfirmationEnabled: false,
     martialAbilityAutomationEnabled: true,
     immortalAbilityAutomationEnabled: true, immortalRealmAutomationEnabled: true,
     scaleUpgradeAutomationEnabled: true, scaleActionAutomationEnabled: true,
@@ -752,6 +752,7 @@
       hideUnlockedUpgrades: source.hideUnlockedUpgrades === true,
       hideUnlockedInfinityUpgrades: source.hideUnlockedInfinityUpgrades === true,
       hideUnlockedImmortalAbilities: source.hideUnlockedImmortalAbilities === true,
+      hideUnlockedImmortalRealms: source.hideUnlockedImmortalRealms === true,
       hideMaxedMartialAbilities: source.hideMaxedMartialAbilities === true,
       // The retired player toggle no longer disables the standard settlement path.
       offlineFastForwardEnabled: true,
@@ -783,7 +784,7 @@
     "core.resources": ["joules", "joulesGainResidual", "joulesGainResidualTail", "power", "powerGainResidual", "powerGainResidualTail"],
     "core.runtime": ["totalElapsedSeconds", "reincarnationElapsedSeconds", "currentScaleElapsedSeconds", "lastUpdateAt", "randomState", "timeLedger", "compensation"],
     "core.preferences": [
-      "hideUnlockedAchievements", "hideCompletedChallenges", "hideUnlockedUpgrades", "hideUnlockedInfinityUpgrades", "hideUnlockedImmortalAbilities", "hideMaxedMartialAbilities", "martialAbilityAutomationEnabled", "immortalAbilityAutomationEnabled", "immortalRealmAutomationEnabled",
+      "hideUnlockedAchievements", "hideCompletedChallenges", "hideUnlockedUpgrades", "hideUnlockedInfinityUpgrades", "hideUnlockedImmortalAbilities", "hideUnlockedImmortalRealms", "hideMaxedMartialAbilities", "martialAbilityAutomationEnabled", "immortalAbilityAutomationEnabled", "immortalRealmAutomationEnabled",
       "scaleUpgradeAutomationEnabled", "scaleActionAutomationEnabled", "scaleFitnessAutomationEnabled", "scaleRockAutomationEnabled", "fractalAutomationEnabled", "treeUpgradeAutomationEnabled", "treeSuperAutomationEnabled", "treeSuperAutomationMultiplier", "cultivationAutomationTarget", "theme", "offlineFastForwardEnabled", "autoCloseOfflineDialogEnabled", "buttonConfirmationEnabled"
     ],
     "powerSystem.systems.scale.progress": ["highestPower", "totalPower", "maxSinglePowerGain", "brickUnlocked", "wallUnlocked", "highestScaleIndex", "superLollipopRollProgress", "fiveSpiritStoneRollProgress"],
@@ -1800,5 +1801,5 @@
 
   const shallowBranch = state => attachLegacyAliases({...state});
   const presentationPreferenceKeys = Object.freeze(['theme', 'autoCloseOfflineDialogEnabled', 'buttonConfirmationEnabled']);
-  WIS.Core.State = Object.freeze({ presentationPreferenceKeys,restoreCheckpointAchievements,normalizeTimeLedger,createLoadNormalizationScope,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
+  WIS.Core.State = Object.freeze({ presentationPreferenceKeys,restoreCheckpointAchievements,normalizeTimeLedger,createLoadNormalizationScope,loadNormalizationId:()=>loadNormalizationScope?.id,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
 }(window.WIS));

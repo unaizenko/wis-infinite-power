@@ -27,7 +27,7 @@
       for (const row of rows) { row.cancelHold(); row.freeScope=null; }
       invalidateActionQuotes();
     }
-    let mounted = false, pending = false, activeFamily = "golden";
+    let mounted = false, pending = false, activeFamily = "golden", purchaseCount = 1;
     const f = value => context.format(value, 3);
     const active = s => WIS.Core.Registries.isCultivationActive(s,"martial");
     const locked = () => pending || Boolean(context.getCatchUpStatus?.().locked);
@@ -159,7 +159,25 @@
         renderCultivation();
       });
       filter.className = "secondary-button";
-      toolbar.append(slots, filter);
+      const quantity = el("label", "单项购买", "martial-quantity");
+      const count = el("select"); count.id = "martial-buy-count";
+      for (const value of [1,5,10,"max"]) {
+        const option = el("option", value === "max" ? "最大" : value + " 级");
+        option.value = String(value); count.append(option);
+      }
+      count.addEventListener("change", () => {
+        purchaseCount = count.value === "max" ? "max" : Number(count.value);
+        renderCultivation();
+      });
+      quantity.append(count);
+      const familyBuy = button("购买本路线", "martial-buy-family", async () => {
+        const family = activeFamily, name = families.find(([key]) => key === family)[1];
+        if (locked() || !window.confirm("购买「"+name+"」全部可购能力？优先解锁，再尽量升级。\n将消耗相应资源，跳过占用名额的新内功和长生诀。")) return;
+        const ok = await perform(s => M.buyFamily(s, family), () => { renderCultivation(); renderActions(); });
+        if (!ok) context.showNotice("本路线暂无可批量购买的能力。");
+      });
+      familyBuy.className = "secondary-button";
+      toolbar.append(slots, quantity, familyBuy, filter);
       const empty = el("p", "本路线可见强化均已满级，可切换至显示全部。", "martial-note");
       empty.id = "martial-filter-empty"; empty.hidden = true;
       cultivation.append(overview, toolbar, empty);
@@ -192,11 +210,16 @@
           if (prerequisites.length) row.content.append(el("p", "能力前置：" + prerequisites.join("、")));
           row.article.id = "martial-ability-" + a.key;
           const level = el("span"), requirements = el("small"), price = el("small", "", "martial-ability-price"), reason = el("small", "", "martial-reason");
-          const buy = button("解锁", "martial-buy-" + a.key, () => perform(s => M.buy(s, a.key), () => { renderCultivation(); renderActions(); }));
+          const multi = a.maxLevel > 1 && a.key !== "longXiang";
+          const buy = button("解锁", "martial-buy-" + a.key, () => {
+            const count = purchaseCount;
+            return perform(s => multi && count !== 1 ? M.buyBatch(s, a.key, count) : M.buy(s, a.key),
+              () => { renderCultivation(); renderActions(); });
+          });
           const effect = el("small", "", "martial-ability-effect"), nextEffect = el("small", "", "martial-ability-next");
           row.content.append(effect, nextEffect, requirements);
           row.control.append(level, price, reason, buy);
-          abilities.push({ definition: a, ...row, effect, nextEffect, level, requirements, price, reason, buy });
+          abilities.push({ definition: a, multi, ...row, effect, nextEffect, level, requirements, price, reason, buy });
         }
 
       }
@@ -214,8 +237,8 @@
       const challenges = $("challenge-list").querySelector('[data-catalog-system-group="武道"]');
       challenges.id = "martial-challenges";
       challenges.querySelector(".catalog-empty")?.remove();
-      const count = el("p", "", "martial-note"); count.id = "martial-challenge-count"; challenges.append(count);
-      const note = el("p", "进入挑战会重置资源与能力；已获得的挑战资格永久保留，可退出后重试。", "martial-note"); challenges.append(note);
+      const challengeCount = el("p", "", "martial-note"); challengeCount.id = "martial-challenge-count"; challenges.append(challengeCount);
+      const note = el("p", "开启挑战会重置资源与能力。无龙心法退出时直接结算心的纪录。", "martial-note"); challenges.append(note);
       const list = challenges.querySelector(".item-list") || el("div", "", "item-list"); challenges.append(list);
       for (const [key, name, description, reward] of [
         ['martialDragon','化龙','仅秘境流能力生效且可购买；基础资源转换保留。目标：挑战内解锁化龙九变1级。','体越多，化龙九变对打岩的加成越强。'],
@@ -492,6 +515,7 @@
       const hiding = s.hideMaxedMartialAbilities === true;
       const filter = $("toggle-martial-filter");
       $("martial-slots").hidden = activeFamily !== "golden";
+      $("martial-buy-count").disabled = locked();
       let hiddenCount = 0, remaining = 0;
       for (const row of abilities) {
         const {key,family} = row.definition;
@@ -499,7 +523,7 @@
         // Decide eligibility before the visibility check so a reset or a higher cap can restore a hidden row.
         const gated = !s.unlockedAchievements.martialMiddleEra &&
           (row.definition.branch === "huntian" || key === "wind" || key === "cloud" || M.essenceKeys.includes(key) || M.middleHumanArts.includes(key));
-        const maxed = !gated && hiding && M.level(s, key) >= row.definition.maxLevel;
+        const maxed = !gated && hiding && M.abilityLevel(s, key) >= row.definition.maxLevel;
         if (maxed) hiddenCount++;
         if (!gated && !maxed) remaining++;
         if (row.article.hidden !== (gated || maxed)) row.article.hidden = gated || maxed;
@@ -513,8 +537,10 @@
         const requirements = positiveEntries(v.requirements).map(([key, value]) => `${labels[key] || key}≥${f(value)}`);
         setText(row.requirements, requirements.length ? "资源要求：" + requirements.join("、") : "");
         row.requirements.hidden = requirements.length === 0;
-        setText(row.price, `${labels[v.costResource] || "神魂"}价格：${f(v.cost)}`);
-        setText(row.reason, v.reason || ""); setText(row.buy, v.level >= v.maxLevel ? "已满级" : v.level ? "升级" : "解锁");
+        const bulk = row.multi && purchaseCount !== 1 && v.maxLevel-v.level > 1;
+        const caption = purchaseCount === "max" ? "买到最大" : "最多买" + purchaseCount + "级";
+        setText(row.price, `${bulk ? "下一级" : ""}${labels[v.costResource] || "神魂"}价格：${f(v.cost)}`);
+        setText(row.reason, v.reason || ""); setText(row.buy, v.level >= v.maxLevel ? "已满级" : bulk ? caption : v.level ? "升级" : "解锁");
         row.article.classList.toggle("at-cap", v.level >= v.maxLevel);
         row.buy.disabled = locked() || !v.allowed; row.article.classList.toggle("purchased", v.level > 0);
       }
@@ -525,6 +551,7 @@
       }
       setText(filter, hiding ? "显示全部（已隐藏 " + hiddenCount + "）" : "隐藏已满级");
       if (filter.getAttribute("aria-pressed") !== String(hiding)) filter.setAttribute("aria-pressed", String(hiding));
+      $("martial-buy-family").disabled = locked() || remaining === 0;
       $("martial-filter-empty").hidden = remaining !== 0 || !hiddenCount;
     }
     function renderChallenges() {
@@ -541,7 +568,7 @@
         const martial=WIS.Cultivation.Martial;
         if(dragonless && !row.article.hidden) setText(row.status,(running?'本次心 '+f(martial.amount(s,'heart'))+' · ':'')+'退出最高心 '+f(WIS.Core.Amount.project(martial.dragonlessBestHeart(s)))+' · 当前 ×'+f(martial.dragonlessMultiplier(s)));
         else setText(row.status, running ? "挑战进行中" : count ? "已完成 · 奖励永久生效" : unlocked ? "资格已解锁" : "资格未解锁");
-        setText(row.start, running ? "退出挑战" : count && dragonless ? "挑战更高纪录" : count ? "重试（无额外奖励）" : "开启挑战");
+        setText(row.start, running ? WIS.Meta.Challenges.exitLabel(s, row.key) : count && dragonless ? "挑战更高纪录" : count ? "重试（无额外奖励）" : "开启挑战");
         row.start.disabled = locked() || !enabled || (!running && !meta.challengeStartable(row.key));
       }
       setText($("martial-challenge-count"), `完成 ${completed}/${challengeRows.length}`);

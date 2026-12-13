@@ -1084,6 +1084,26 @@
    return proven;
   }
   if(!r.length)return 0;const signs=rowSigns.get(r);if(signs===1)return 1;if(signs===2)return -1;
+  // Resume only a completed proof for the exact frozen rows of this load.
+  // prepare() must run first: mutable inputs can acquire different rows.
+  const loadId=r.length>=64 && C.isWorkActive() && W.Core.State?.loadNormalizationId?.();
+  if(r.length<64||!Object.isFrozen(r))return mixedSign(r);
+  let signsByRows;
+  if(loadId)signsByRows=C.memo('load-product-sign|'+loadId);
+  else {
+   // A projection owns its budget session. Never transfer a proof to a
+   // replacement candidate, or retain formula inputs after cancellation.
+   if(!W.Core.Runtime?.isProjection?.()||!W.Core.RankBudget.Budget.activeSession())return mixedSign(r);
+   const space=W.Core.RankExact.memo('projection-product-sign');
+   if(!space.has('rows'))space.set('rows',new WeakMap());
+   signsByRows=space.get('rows');
+  }
+  if(signsByRows.has(r))return signsByRows.get(r);
+  const result=mixedSign(r);
+  signsByRows.set(r,result);
+  return result;
+ }
+ function mixedSign(r){
   const bounds=r.map(roughRowLog);if(bounds.every(Boolean)){
    const positive=bounds.filter((_,i)=>r[i].n>0n),negative=bounds.filter((_,i)=>r[i].n<0n),maximum=(values,key)=>values.reduce((v,b)=>v===null||b[key]>v?b[key]:v,null);
    if(maximum(positive,'lo')>maximum(negative,'hi')+BigInt(String(negative.length).length))return 1;

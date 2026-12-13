@@ -545,6 +545,34 @@ button, input, select { font: inherit; }
   border-radius: 10px;
   box-shadow: 0 24px 70px rgba(0, 0, 0, .28);
 }
+#import-progress-dialog {
+  width: min(360px, calc(100% - 28px));
+  padding: 20px;
+  overflow-y: auto;
+}
+#import-progress-dialog h2 { margin: 0; font-size: 21px; }
+#import-progress-dialog ol { list-style: none; margin: 16px 0; padding: 0; }
+#import-progress-dialog li {
+  padding: 8px 10px;
+  border-radius: 6px;
+  color: var(--muted);
+}
+#import-progress-dialog li::before { display: inline-block; width: 1.6em; content: "○"; }
+#import-progress-dialog [data-status="done"]::before { content: "✓"; color: var(--accent); }
+#import-progress-dialog [aria-current="step"] { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+#import-progress-dialog [aria-current="step"]::before { content: "●"; }
+.import-progress-footer {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
 #button-confirmation-dialog { width: min(360px, calc(100% - 32px)); padding: 20px; gap: 14px; }
 #button-confirmation-dialog h2, #button-confirmation-dialog p { margin: 0; }
 .button-confirmation-actions { display: flex; justify-content: flex-end; gap: 10px; }
@@ -1385,6 +1413,15 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
 #cultivation-panel-switch { margin:0 0 8px; }
 .martial-toolbar { display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin:6px 0 10px; }
 .martial-toolbar .martial-note { margin:0; }
+.martial-quantity { display:inline-flex; align-items:center; gap:6px; font-size:13px; color:var(--muted); }
+.martial-quantity select { min-height:40px; padding:5px 8px; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text); font:inherit; font-weight:700; }
+@media (max-width: 600px) {
+  .martial-toolbar { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .martial-toolbar .martial-note { grid-column:1/-1; }
+  .martial-toolbar .martial-quantity { justify-content:space-between; }
+  .martial-toolbar #toggle-martial-filter { grid-column:1/-1; }
+  .martial-toolbar button { min-height:40px; }
+}
 #toggle-martial-filter { margin-inline-start:auto; }
 #toggle-martial-filter[aria-pressed=true] { color:var(--text); background:var(--accent-soft); border-color:var(--accent); }
 #martial-progress .martial-overview { margin-top:12px; }

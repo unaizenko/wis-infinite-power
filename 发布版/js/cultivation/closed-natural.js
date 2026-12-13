@@ -51,7 +51,7 @@
   const gain=level.sub(start);if(gain.gt(0))W.Core.Effects?.invalidate?.();return gain;
  }catch(e){s.explorationRewards=before;s.naturalTreasureLevel=oldLevel;W.Core.Effects?.invalidate?.();throw e;}}
  function balance(p,level){if(!p.naturalBatch)return F.value(p.natural);const r=readBatch(p.naturalBatch),L=W.Core.AmountLedger;
-  const model=curve(r),m=decimal(level).sub(r.n0);
+  const model=curve(r),m=C.paidCount(r,decimal(level));
   return B.max(0,L.value(L.subtract(C.fundingWords(r),C.quoteWords(model,m,model.cost(m)))));}
  W.Cultivation.ClosedNatural=Object.freeze({natural,balance,demand,curve,point,readBatch});
 }(window.WIS));

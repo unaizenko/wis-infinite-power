@@ -75,7 +75,7 @@
   // Repricing converts the complete remainder, including signed corrections.
   if(r&&!n.gBudget&&r.context.costModel==='anchored-v4'&&
      (r.context.unitFees||useUnits)&&(!same||!!r.context.unitFees!==useUnits)){
-   const current=rank(n.gIndex),m=current.sub(r.n0),old=G.model(r.n0,r.context);
+   const current=rank(n.gIndex),m=C.paidCount(r,current),old=G.model(r.n0,r.context);
    const spent=old.cost(m);
    let change=L.subtract(fundingWords(r),C.quoteWords(old,m,spent));
    if(r.context.pricing!==pricing){
@@ -86,7 +86,7 @@
   }
   if(!same){
    let money=B.BN(n.superProgress||0),acc=r?.acc||B.ZERO;
-   if(r){const previousRules={...r.context,costModel:r.context.costModel??'legacy',rewardAboveOne:r.context.rewardAboveOne===true};const paid=['anchored-v2','anchored-v3','anchored-v4'].includes(r.context.costModel)?G.model(r.n0,previousRules).cost(rank(n.gIndex).sub(r.n0)):G.cost(r.n0,rank(n.gIndex).sub(r.n0),previousRules);money=B.max(0,r.funding.sub(paid));if(r.context.pricing==='base')money=money.mul(M.milestoneMultiplier(n.gIndex));}
+   if(r){const previousRules={...r.context,costModel:r.context.costModel??'legacy',rewardAboveOne:r.context.rewardAboveOne===true};const paid=['anchored-v2','anchored-v3','anchored-v4'].includes(r.context.costModel)?G.model(r.n0,previousRules).cost(C.paidCount(r,rank(n.gIndex))):G.cost(r.n0,C.paidCount(r,rank(n.gIndex)),previousRules);money=B.max(0,r.funding.sub(paid));if(r.context.pricing==='base')money=money.mul(M.milestoneMultiplier(n.gIndex));}
    if(n.gBudget){money=downQ(Budget.available(n.gBudget));if(n.gBudget.gRules.pricing==='base')money=money.mul(M.milestoneMultiplier(n.gIndex));}
    else if(!r&&n.superResidual?.length){
     const progress=Q.read({terms:[String(n.superProgress),...n.superResidual],denominator:'1'});
@@ -131,7 +131,7 @@
   let crossingSeconds=seconds;
   if(findCrossing&&result.count.gte(64)){
    const target=yield ()=>curve.cost(B.BN(64).sub(initial.n0));
-   const paid=yield ()=>curve.cost(old.sub(initial.n0));
+   const paid=yield ()=>curve.cost(C.paidCount(initial,old));
    // At G63 the capped solver has exactly one new rank it can publish.
    // Use the identical head+compensation or signed-ledger floor comparison.
    // Keep the original solver for multi-rank jumps and flat represented prices.
@@ -393,7 +393,34 @@
   const inner=W.Core.CertifiedRankMath.createWork(()=>prepare(state,operation),{isCurrent:current});
   return Object.freeze({advance(budget={}){check();const result=inner.advance(typeof budget==='number'?{deadline:budget}:budget);if(result.done)value=inner.result();return result;},cancel(){cancelled=true;inner.cancel();value=null;},result(){check();if(!value)throw Error('Closed rank work not completed');return value;}});
  }
- function validate(n){if(n.gBatch){C.read(n.gBatch);if(n.gBudget||!B.parseFinite(n.superProgress)||B.lt(n.superProgress,0)||n.superResidual?.length)throw Error('Mixed closed G state');}if(n.tree.batch){C.read(n.tree.batch);if(n.tree.rankBudget||!B.parseFinite(n.tree.superProgress)||B.lt(n.tree.superProgress,0))throw Error('Mixed closed TREE state');}return n;}
+ function validate(n){
+  const t=n.tree;
+  if(n.gBatch&&(n.gBudget||!B.parseFinite(n.superProgress)||B.lt(n.superProgress,0)||n.superResidual?.length))
+   throw Error('Mixed closed G state');
+  if(t.batch&&(t.rankBudget||!B.parseFinite(t.superProgress)||B.lt(t.superProgress,0)))
+   throw Error('Mixed closed TREE state');
+  function check(stored,current,model,progress,expected){
+   const prior=readFunding(stored);
+   let curve;
+   const r=C.restorePayment(prior,current,m=>{
+    curve??=model(prior);
+    const price=curve.cost(m);
+    const balance=curve.quoteWords?
+     L.value(L.subtract(fundingWords(prior),C.quoteWords(curve,m,price))):
+     prior.funding.sub(price);
+    return progress(balance,prior).cmp(expected);
+   });
+   if(r.version===2)settleFunding(r,curve??model(r),{previous:current,limit:0});
+   return prior===r?stored:r;
+  }
+  const g=n.gBatch&&check(n.gBatch,rank(n.gIndex),r=>G.model(r.n0,r.context),
+   (v,r)=>v.mul(r.context.pricing==='base'?M.milestoneMultiplier(n.gIndex):1),n.superProgress);
+  const tree=t.batch&&check(t.batch,rank(t.rank),treeModel,
+   (v,r)=>v.div(treePrice(rank(t.rank),r.context.boosted)),t.superProgress);
+  if(g!==n.gBatch)n.gBatch=g;
+  if(tree!==t.batch)t.batch=tree;
+  return n;
+ }
  function migrate(state){const n=M.get(state);if(rank(n.gIndex).gt(0)&&!n.gBatch){const r=gRecord(n,state,'raw');n.gBatch=r;delete n.gBudget;n.superResidual=[];n.superProgress=r.funding;}if(!n.tree.batch){const boosted=I.has(state,'D11-3')&&n.tree.phase==='super',r=treeRecord(n.tree,boosted);n.tree.batch=r;delete n.tree.rankBudget;delete n.tree.elapsedBudget;}return n;}
  W.Meta.ClosedRankSettlement=Object.freeze({enabled,readFunding,prepare,prepareWork,advanceGSteps,advanceG,frozenG,advanceTree,advanceTreeSingle,frozenTree,bankTree,resetTree,validate,migrate,treePrice,treeModel,completedTreeWork,downQ});
 }(window.WIS));

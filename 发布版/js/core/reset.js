@@ -57,6 +57,14 @@
       after.immortal.xiuzhen.history = clone(before.immortal.xiuzhen.history);
     Object.assign(after.martial.automation, before.martial?.automation);
   }
+  function preserveChallengeRecords(next, current) {
+    const {reincarnationElapsedSeconds, currentScaleElapsedSeconds} = next.core.runtime;
+    next.core.runtime = {...clone(current.core.runtime), reincarnationElapsedSeconds, currentScaleElapsedSeconds};
+    const {runElapsed, discardedRunElapsed, daluoPath} = current.meta.infinity;
+    Object.assign(next.meta.infinity, {runElapsed, discardedRunElapsed, daluoPath});
+    preservePlayerRecords(next, current);
+  }
+
   function apply(id, currentState, createFreshState, { context = {}, overrides = {} } = {}) {
     const profile = profiles.get(id);
     if (!profile) throw new Error(`未注册重置配置：${id}`);
@@ -209,5 +217,5 @@
     preservePaths: ["meta.infinity", "meta.martialQualifications"]
   });
 
-  WIS.Core.Reset = Object.freeze({ REBIRTH_LEVEL, register, describe, apply, preservePlayerRecords, preservesContent });
+  WIS.Core.Reset = Object.freeze({ REBIRTH_LEVEL, register, describe, apply, preservePlayerRecords, preserveChallengeRecords, preservesContent });
 }(window.WIS));

@@ -681,6 +681,16 @@
         const result={processedSeconds:0,resourceGains:Object.fromEntries(fixedKeys().map(k=>[k,ZERO])),operations:0,gainedPearls:ZERO,clockCommitted:true,compatibilitySubsteps:0};
         let rates={...WIS.tmp.rates},candidateTick=WIS.tmp.tick;
         const transients=()=>[WIS.Core.Registries.getActivePower(candidate)?.snapshotTreasureTransient?.(),WIS.Core.Registries.getSettlementCultivation(candidate)?.snapshotTreasureTransient?.()];
+        // Only completed, retained work moves the watchdog. Phase labels alone
+        // are diagnostic, including when a private proof has to resume.
+        let phase='start',lastCompleted='start',maxSliceMs=0;
+        const onPhase=name=>{phase=name;};
+        const completed=name=>{lastCompleted=phase=name;progress++;};
+        const diagnostics=()=>{
+          const key=phase.startsWith('treasure:')?phase.slice(9):null;
+          const tailLength=key?candidate.meta?.treasureBatch?.[key]?.fundingTail?.length:undefined;
+          return {phase,lastCompleted,progress,maxSliceMs:Math.ceil(maxSliceMs),tailLength};
+        };
         let transient=transients(),sliceDeadline=Infinity,activePreparation=null,activeCommit=null;
         const inputTick=candidateTick,inputRates={...rates},inputTransient=transient,inputSegment={...timeSegment};
         const exportInput=()=>transferInput(original,seconds,inputSegment,inputTick,inputRates,inputTransient);
@@ -701,7 +711,7 @@
               scaleSample={start:result.processedSeconds,rules:null,output:null};
           }
           return C.withFactor(covered?2:1,()=>F.prepareWork(candidate,dt,{
-            borrowSources:true,onlineIncome:timeSegment.source==="online",scaleSample,runAchievementAutomations:defer?undefined:runAchievementAutomations,
+            onPhase,onPreparedProgress:completed,borrowSources:true,onlineIncome:timeSegment.source==="online",scaleSample,runAchievementAutomations:defer?undefined:runAchievementAutomations,
             automationOpportunities:boundary.continuous?Math.max(1,Math.ceil(dt/simulationStepSeconds-1e-9)):1,
             offline:false
           }));
@@ -732,7 +742,7 @@
             const amounts=Object.fromEntries(fixedKeys().map(k=>[k,WIS.Simulation.ResourceGroups.read(candidate,k)]));
             const preparation=prepareCadence(dt,defer,boundary,covered);activePreparation=preparation;
             while(!C.withFactor(covered?2:1,()=>preparation.advance(sliceDeadline)).done)yield;
-            const unit=preparation.result();F.checkUnit(unit);activePreparation=null;progress++;yield;
+            const unit=preparation.result();F.checkUnit(unit);activePreparation=null;completed('prepared');yield;
             // Automation and deferred martial quotes retain the start domain. With no
             // eligible candidates, all remaining inputs are already captured
             // values, so mutate the private outer branch without proxy overhead.
@@ -741,9 +751,9 @@
             if(draft)candidate=draft.state;R.setState(candidate);
             // The start snapshot stays immutable while commits copy only changed containers.
             const powerPeak={};
-            const iterator=F.commitParts(candidate,unit,{projection:true,powerPeak,onCommitProgress:()=>{progress++;},rewardDeadline:()=>sliceDeadline,...(WIS.Core.Amount?.enabled()?{privateResources:callback=>WIS.Core.Resources.withPrivateCandidate(candidate,callback)}:{})});activeCommit=iterator;let part;
+            const iterator=F.commitParts(candidate,unit,{projection:true,powerPeak,onCommitProgress:completed,rewardDeadline:()=>sliceDeadline,...(WIS.Core.Amount?.enabled()?{privateResources:callback=>WIS.Core.Resources.withPrivateCandidate(candidate,callback)}:{})});activeCommit=iterator;let part;
             do {part=C.withFactor(covered?2:1,()=>iterator.next());if(!part.done)yield;}while(!part.done);
-            activeCommit=null;progress++;const value=part.value;
+            activeCommit=null;completed('committed');const value=part.value;
             if(unit.income?.issues.length){
               // Keep only one bounded diagnostic per resource for this candidate.
               if(result.incomeIssues==null)result.incomeIssues={};
@@ -826,7 +836,7 @@
           }
           progress+=WIS.Core.CertifiedRankMath.progressVersion()-proofBefore;
           const end=monotonicNow(),cost=end-began;
-          workMs+=cost;onlineMetrics.workMs+=cost;
+          maxSliceMs=Math.max(maxSliceMs,cost);workMs+=cost;onlineMetrics.workMs+=cost;
           onlineMetrics.maxWorkMs=Math.max(onlineMetrics.maxWorkMs,longestPart,end-lastBoundary);
           if(next.done){
             closed=true;budgetSession?.close();const token=Object.freeze({kind:'online-segment-v1',seconds});
@@ -834,7 +844,7 @@
             return {done:true,token};
           }
           return {done:false};
-        },progress:()=>progress,valid:()=>!closed&&current(),close:closeWork};
+        },diagnostics,progress:()=>progress,valid:()=>!closed&&current(),close:closeWork};
       }
       const fixedKeys=()=>WIS.Simulation.ResourceGroups.keys;
       

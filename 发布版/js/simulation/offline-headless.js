@@ -9,8 +9,9 @@
     if (infinity.daluoPath === undefined) infinity.daluoPath = null;
     if (infinity.daluoVictories === undefined) infinity.daluoVictories = [];
     restored.buttonConfirmationEnabled = restored.buttonConfirmationEnabled === true;
-    // Older IndexedDB checkpoints predate the martial filter. The session
+    // Older IndexedDB checkpoints predate these filters. The session
     // accepts only existing boolean preferences, unlike JSON migration.
+    restored.hideUnlockedImmortalRealms = restored.hideUnlockedImmortalRealms === true;
     restored.hideMaxedMartialAbilities = restored.hideMaxedMartialAbilities === true;
     delete restored.core.preferences.onlineOverloadDiscardEnabled;
     WIS.Cultivation.Xiuzhen.restoreCheckpointResources(restored);

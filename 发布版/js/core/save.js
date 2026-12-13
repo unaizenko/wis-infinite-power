@@ -5,10 +5,27 @@
   // Format 4 also understands exact treasure balances and the newer gameplay state.
   // Check containers only. Funding and inventory words can number in the thousands.
   const newerChallenges = ["martialHeartless", "martialSoulWound", "daluoCultivation"];
+  function needsPaidReader(domain) {
+    const meta=domain?.meta, ranks=meta?.bigNumbers;
+    // WorkerProtocol writes the envelope header first. The active run may
+    // already have spent the last item while the sealed pre-run still owns it.
+    const text=meta?.challenges?.returnPoint?.text;
+    if(typeof text==='string'&&text.slice(0,200).includes('"schemaVersion":80,'))return true;
+    if (ranks?.gBatch?.version===2 || ranks?.tree?.batch?.version===2 ||
+        domain?.cultivation?.systems?.immortal?.progress?.explorationRewards?.naturalBatch?.version===2) return true;
+    const batches=meta?.treasureBatch;
+    if (batches) for (const key of Object.keys(batches)) {
+      const r=batches[key];
+      if (r?.version===2 || r?.sourcePrefix?.record?.version===2) return true;
+    }
+    return false;
+  }
   function readerFormat(domain, recovery) {
+    if (needsPaidReader(domain)) return 8;
     const meta = domain?.meta;
     const infinity = meta?.infinity;
     const challenges = meta?.challenges;
+    if (challenges?.returnPoint) return 7;
     if (infinity?.daluoPath || infinity?.daluoVictories?.length ||
         newerChallenges.some(key => challenges?.activeChallenge === key || challenges?.challengeCompletions?.[key] > 0)) return 4;
     const batches = meta?.treasureBatch;
@@ -37,7 +54,7 @@
     return ordered ? 3 : 2;
   }
   WIS.Core.SaveCompatibility = Object.freeze({
-    readerFormat,
+    readerFormat, needsPaidReader,
     requiresNewReader: (domain, recovery) => readerFormat(domain, recovery) > 2
   });
 }(window.WIS));
@@ -218,8 +235,15 @@
     // Protected envelopes still pass the full schema-76 domain validation.
     // A pending input must survive import without changing already-funded gains.
     if(parsed.imprintPriceVersion!==undefined&&parsed.imprintPriceVersion!==1)throw Error('Unsupported imprint price version');
-    const comboFile = fileVersion === 78;
-    const protectedFile = WIS.Core.Config.saveVersion === 76 && (fileVersion === 77 || comboFile);
+    const paidFile = fileVersion === 80;
+    const paidData = WIS.Core.SaveCompatibility.needsPaidReader(parsed.data??parsed);
+    if(paidData!==paidFile)throw Error('批量付款记录与存档版本不一致');
+    const challengeFile = fileVersion === 79 || (paidFile && parsed.data?.meta?.challenges?.returnPoint !== undefined);
+    const comboFile = fileVersion === 78 || ((challengeFile || paidFile) && parsed.pendingTrainingCombo === true);
+    const protectedFile = WIS.Core.Config.saveVersion === 76 && (fileVersion === 77 || comboFile || challengeFile || paidFile);
+    if (challengeFile !== (parsed.data?.meta?.challenges?.returnPoint !== undefined) ||
+        (!parsed.data && parsed.meta?.challenges?.returnPoint !== undefined))
+      throw Error("挑战恢复记录与存档版本不一致");
     if (protectedFile && (parsed.schemaVersion !== fileVersion || parsed.version !== fileVersion)) throw Error('受保护存档的版本标识不一致');
     if (comboFile ? parsed.pendingTrainingCombo !== true || ![76,77].includes(parsed.baseSchemaVersion) : parsed.pendingTrainingCombo !== undefined)
       throw Error('未结连击存档标识无效');
@@ -252,7 +276,7 @@
       const defaults=yield ()=>schemaVersion<74&&WIS.Meta.BigNumbers?.withLegacyRanks?WIS.Meta.BigNumbers.withLegacyRanks(fresh):fresh();
       // Schema 70 introduced martial automation. Earlier archives receive the same
       // new-system defaults as their equivalent complete-domain saves.
-      if(WIS.Core.Config.saveVersion>=76 && fileVersion>=70)setHistoricalMartialDefaults(defaults,data,comboFile ? parsed.baseSchemaVersion : fileVersion);
+      if(WIS.Core.Config.saveVersion>=76 && fileVersion>=70)setHistoricalMartialDefaults(defaults,data,comboFile ? parsed.baseSchemaVersion : challengeFile ? 77 : fileVersion);
       // The source schema owns whether a precision context existed. Future
       // defaults must not fabricate metadata before legacy validation/migration.
       if(schemaVersion<74&&defaults.meta?.bigNumbers)delete defaults.meta.bigNumbers.rankBasis;
@@ -302,6 +326,7 @@
           throw Error("宝物库存账本无效");
       }
     }));
+    if(preparation)preparation.phase='organizing';
     if(WIS.Meta.ClosedTreasures?.organizeArchives)yield* WIS.Meta.ClosedTreasures.organizeArchives(candidate);
     let legacyBacklogDiscarded=null;
     if(discardLegacyBacklog){
@@ -311,6 +336,7 @@
       rt.lastUpdateAt=loadedAt;
       delete rt.onlineCadenceRemaining;
     }
+    if (challengeFile) yield ()=>WIS.Meta.Challenges.readReturnPoint(candidate);
     const trainingComboPrefix=parsed.trainingComboPrefix;
     if(comboFile && (!Number.isSafeInteger(trainingComboPrefix) || trainingComboPrefix<0 || trainingComboPrefix>candidate.core.runtime.timeLedger.pendingContinuousTime.length))throw Error('无效的连击结算边界');
     return { schemaVersion: fileVersion, state: candidate, data, offlineRecovery, ...(comboFile?{pendingTrainingCombo:true,trainingComboPrefix}:{}), ...(legacyBacklogDiscarded?{legacyBacklogDiscarded}:{}) };
@@ -322,13 +348,20 @@
     // One private immutable-input preparation per work. Mathematical retries
     // retain the expanded prefix; they never rebuild defaults or parse JSON.
     // Nothing is published before migration and all post-checks complete.
-    const Exact=WIS.Core.RankExact,scope=Exact&&WIS.Core.Amount?.enabled()?WIS.Core.State.createLoadNormalizationScope():null,input=scope?scope.seal(JSON.parse(text)):JSON.parse(text),preparation={data:null,scope,loadedAt:Date.now(),migrationContext:Exact?WIS.Core.State.createMigrationContext():null},evaluate=()=>scope?scope.run(()=>prepareInput(input,preparation)):prepareInput(input,preparation);
-    if(Exact){const inner=Exact.createWork(evaluate,{isCurrent}),release=()=>{scope?.close();preparation.data=null;preparation.migrationContext?.close();preparation.migrationContext=null;};return Object.freeze({...inner,
-      advance(options){try{const next=inner.advance(options);if(next.done)release();return next;}catch(error){release();throw error;}},
+    const Exact=WIS.Core.RankExact,scope=Exact&&WIS.Core.Amount?.enabled()?WIS.Core.State.createLoadNormalizationScope():null,input=scope?scope.seal(JSON.parse(text)):JSON.parse(text),preparation={data:null,scope,phase:'validating',loadedAt:Date.now(),migrationContext:Exact?WIS.Core.State.createMigrationContext():null},evaluate=()=>scope?scope.run(()=>prepareInput(input,preparation)):prepareInput(input,preparation);
+    if(Exact){const inner=Exact.createWork(evaluate,{isCurrent}),release=()=>{scope?.close();preparation.data=null;preparation.migrationContext?.close();preparation.migrationContext=null;};return Object.freeze({...inner,phase:()=>preparation.phase,
+      advance(options){
+        // Large challenge files validate two sets of exact ledgers. Re-entering
+        // a suspended proof can consume a short slice before its next operation.
+        // Amortize that prefix while respecting the caller's hard operation cap.
+        if ((input.schemaVersion===79||input.schemaVersion===80) && options?.deadline!==undefined && options.minimumOperations===undefined)
+          options={...options,minimumOperations:Math.min(32,options.maximumOperations??256)};
+        try{const next=inner.advance(options);if(next.done)release();return next;}catch(error){release();throw error;}
+      },
       runSync(){try{return inner.runSync();}finally{release();}},cancel(){release();inner.cancel();}});}
     let value=null,done=false,cancelled=false,error=null;
     const check=()=>{if(cancelled)throw Object.assign(Error('load cancelled'),{code:'rank-work-cancelled'});if(error)throw error;if(!isCurrent()){error=Object.assign(Error('load owner changed'),{code:'rank-work-stale'});throw error;}};
-    return {advance({deadline=Infinity}={}){check();if(performance.now()>=deadline&&!done)return {done:false,operations:0};try{if(!done){value=evaluate();done=true;}return {done:true,operations:0};}catch(e){error=e;throw e;}},result(){check();return done?value:null;},cancel(){cancelled=true;preparation.data=null;preparation.migrationContext?.close();preparation.migrationContext=null;value=null;}};
+    return {phase:()=>preparation.phase,advance({deadline=Infinity}={}){check();if(performance.now()>=deadline&&!done)return {done:false,operations:0};try{if(!done){value=evaluate();done=true;}return {done:true,operations:0};}catch(e){error=e;throw e;}},result(){check();return done?value:null;},cancel(){cancelled=true;preparation.data=null;preparation.migrationContext?.close();preparation.migrationContext=null;value=null;}};
   }
   function readWork() {
     const text=localStorage.getItem(storageKey());let work=null,value=null,done=false,cancelled=false,failure=null;
@@ -519,10 +552,12 @@
       if(WIS.Core.Config.saveVersion>=76 && (key==='martialAbilityAutomationEnabled' ||
           key==='automation' && value===martialAutomation)) return value;
       // Required numerical context must not be reconstructed from fresh defaults.
+      if(key==='returnPoint' && value===meta.challenges.returnPoint)return value;
       if(key==='martialConversionAchievementsVersion')return value;
       if(key==='rankBasis'&&WIS.Core.Config.saveVersion>=74)return value;
       // This version discriminates legacy ledger arrays from finite records.
       // Keep the union intact: shape validation runs before sparse expansion.
+      if(value?.kind==='wis-closed-batch'&&value.version===2)return value;
       if(key==='explorationRewards')return value;
       if(['lastUpdateAt','randomState','joules','power'].includes(key))return value;
       if(value&&typeof value==='object'&&!Array.isArray(value)&&!WIS.Core.BigNum.isDecimal(value)) {
@@ -552,7 +587,10 @@
     const baseSchemaVersion = WIS.Core.Config.saveVersion === 76 && WIS.Core.SaveCompatibility.requiresNewReader(state, offlineRecovery)
       ? 77 : WIS.Core.Config.saveVersion;
     const pending = options.pendingTrainingCombo === true && !WIS.Meta.Achievements.has(state,'lightningFiveWhip');
-    const fileVersion = pending ? 78 : baseSchemaVersion;
+    const point = state.meta.challenges.returnPoint;
+    if (point !== undefined && (!point?.key || point.key !== state.activeChallenge || typeof point.text !== 'string'))
+      throw Error('缺少当前挑战的恢复记录');
+    const fileVersion = WIS.Core.SaveCompatibility.needsPaidReader(state) ? 80 : point ? 79 : pending ? 78 : baseSchemaVersion;
     const trainingComboPrefix = options.trainingComboPrefix ?? state.core.runtime.timeLedger.pendingContinuousTime.length;
     if(pending && (!Number.isSafeInteger(trainingComboPrefix)||trainingComboPrefix<0||trainingComboPrefix>state.core.runtime.timeLedger.pendingContinuousTime.length))throw Error('无效的连击结算边界');
     return {

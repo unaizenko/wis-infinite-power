@@ -13,7 +13,7 @@
     async function rebirth(respec){const v=I.previewRebirth(s,{respec});if(!v.allowed)return;
       const expectedRebirthCount=displayedRun;
       const retained=WIS.Meta.Achievements.has(s,'eternalWitness');
-      if(!window.confirm(`${respec?'重置无限强化并进行一次无限转生':'无限转生'}：本轮获得 ${f(v.points)} 无限点数，将重置行动、普通强化及体系进度，${`每种宝物最多保留 ${f(v.cap)}${retained?'；一证永证保留体系挑战':''}`}${respec?`；清空无限强化，返还 ${f(v.refund)} 实际支付点数`:''}；高阶多元阶位和历史最高记录保留，当前库存清零。确定继续吗？`))return;
+      if(!window.confirm(`${respec?'重置无限强化并进行一次无限转生':'无限转生'}：本轮获得 ${f(v.points)} 无限点数，将重置行动、普通强化及体系进度，${`每种宝物最多保留 ${f(v.cap)}${retained?'；一证永证保留体系挑战':''}`}${respec?`；清空无限强化，返还 ${f(v.refund)} 实际支付点数`:''}；高阶多元阶位和历史最高记录保留，当前库存清零。${s.meta.challenges.returnPoint?'本次转生将结束挑战，之后无法恢复挑战前的进度。':''}确定继续吗？`))return;
       try{await R.call('infinityRebirth',{respec,expectedRebirthCount});repaint();}catch(error){console.error(error);R.call('showNotice',`无限转生未完成：${error.message}`);}
     }
     function renderActions(){
@@ -132,7 +132,7 @@
         : def.achievementKey
         ? earned?'对应成就已获得':`首次完成：${def.rewardDescription}`
         : `奖励：${def.rewardDescription}`);
-      const button=card.querySelector('button');text(button,I.isChallengeActive(s,id)?'退出挑战':((def.achievementKey||def.rewardKey)?earned:s.challengeCompletions[id])?'重复挑战（无额外奖励）':'开启挑战');button.disabled=!I.isChallengeActive(s,id)&&!WIS.Meta.Challenges.challengeStartable(id);}}
+      const button=card.querySelector('button');text(button,I.isChallengeActive(s,id)?WIS.Meta.Challenges.exitLabel(s,id):((def.achievementKey||def.rewardKey)?earned:s.challengeCompletions[id])?'重复挑战（无额外奖励）':'开启挑战');button.disabled=!I.isChallengeActive(s,id)&&!WIS.Meta.Challenges.challengeStartable(id);}}
     function bind(){
       const tab=element('button','','无限');tab.id='infinity-tab';tab.type='button';tab.setAttribute('role','tab');$('big-number-tabs').append(tab);
       tab.setAttribute('aria-controls','infinity-panel');

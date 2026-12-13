@@ -19,6 +19,8 @@ function stateReaderFormat(value){
  if(!checkpoint&&typeof value.initial==='string'){
   try{engine=JSON.parse(value.initial);}catch(_){return 4;} // An opaque initial payload cannot be certified for an older reader.
  }
+ if(g.WIS?.Core?.SaveCompatibility?.needsPaidReader?.(engine?.snapshot?.domain))return 8;
+ if(engine?.snapshot?.domain?.meta?.challenges?.returnPoint)return 7;
  if(engine?.pendingTrainingCombo===true)return 5;
  if(engine?.pendingAction!=null||Object.values(checkpoint?.receipts||{}).some(receipt=>receipt?.status==='pending'))return 4;
  if(engine?.loop?.onlineAccumulator>0.1+1e-12||engine?.reservation?.seconds>0.1+1e-12)return 4;
@@ -28,7 +30,8 @@ function stateReaderFormat(value){
 // Even a plain clock can register more income than an older engine can replay. A
 // command stays guarded until the same transaction publishes its outcome.
 function slotReaderFormat(stateFormat,commands){
- if(commands.journal.some(row=>row.body.type==='trainingCombo'))return 5;
+ if(commands.journal.some(row=>row.body.group==='challenges'&&row.body.method==='startChallenge'))return Math.max(stateFormat,7);
+ if(commands.journal.some(row=>row.body.type==='trainingCombo'))return Math.max(stateFormat,5);
  return Math.max(stateFormat,commands.journal.length?4:2);
 }
 async function open({name,mode='delta',maxRecords=16,maxBytes=262144}={}){
@@ -42,7 +45,7 @@ async function open({name,mode='delta',maxRecords=16,maxBytes=262144}={}){
  async function load(){loaded=false;const rows=await readRows(),root=rows.get('@root');if(!root){if(rows.size)throw Error('orphan records: root manifest missing');version=0;manifest={active:null,epoch:0,slots:[]};cache=new Map();unavailableSlots=new Set();legacyLoaded=false;loaded=true;return empty();}
   // Tap rollback builds used the same verified rows under a channel-specific root.
   const tapRollback=root.format===6&&root.rollbackReader===1;
-  if(!tapRollback&&root.format!==undefined&&root.format!==2&&root.format!==3&&root.format!==4&&root.format!==5)throw Error('store format');const next={active:root.active,epoch:root.epoch,slots:{}},c=new Map();
+  if(!tapRollback&&root.format!==undefined&&root.format!==2&&root.format!==3&&root.format!==4&&root.format!==5&&root.format!==7&&root.format!==8)throw Error('store format');const next={active:root.active,epoch:root.epoch,slots:{}},c=new Map();
   if(root.active!==null&&(!validSlot(root.active)||!root.slots.includes(root.active)))throw Error('active slot missing');
   const unavailable=new Set();
   async function readSlot(slot){const h=rows.get(key(slot,'head')),base=rows.get(key(slot,'base'));if(!h||!base||h.count<0||h.count>maxRecords||h.bytes>maxBytes||h.baseSerial!==base.serial)throw Error('checkpoint/log bounds');let value=D.freeze(base.value),serial=base.serial,size=0,digest=null;

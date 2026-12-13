@@ -150,10 +150,12 @@
    if(!active||held||restarting||controller.error())throw Error('当前会话暂不能执行操作，请先重试保存');
    if(busy||closed||isAway())return false;
    cancelBoundary();busy++;const metadata=manual;
+   const returnId=body.group==='challenges'&&body.method==='exitChallenge'
+    ? view?.snapshot.domain.meta.challenges.returnPoint?.id : undefined;
    try{
     const gate=foregroundInputGate();
     if(gate&&!await gate)return false;
-    const request={...body,...(metadata?{manual:metadata}:{})};
+    const request={...body,...(metadata?{manual:metadata}:{}),...(returnId?{returnId}:{})};
     for(let tries=0;tries<3;tries++){
      try{const receipt=await controller.command({...request,at:Date.now()});return receipt.status==='done'?receipt.value===undefined?true:receipt.value:false;}
      catch(e){if(!e.message.startsWith('SESSION_CONFIRM:'))throw e;const text=e.message.slice(16);if(!window.confirm(text))return false;request.confirmation=text;}

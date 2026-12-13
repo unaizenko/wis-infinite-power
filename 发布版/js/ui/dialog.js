@@ -47,7 +47,7 @@
     overlay.className = "wis-dialog-overlay";
     overlay.style.setProperty("--dialog-depth", depth);
     dialog.style.setProperty("--dialog-depth", depth);
-    overlay.addEventListener("click", () => close(dialog));
+    if (!dialog.hasAttribute("data-keep-backdrop")) overlay.addEventListener("click", () => close(dialog));
     document.body.append(overlay);
     entries.set(dialog, {overlay, focus, depth});
     dialog.classList.add("wis-dialog-fallback");

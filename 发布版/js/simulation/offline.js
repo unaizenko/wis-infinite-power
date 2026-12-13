@@ -13,6 +13,14 @@
     "release-0.3.2.0-20261206", "release-0.3.2.0-apk-20261206",
     "release-0.3.2.0-tap-20261206", "dev-0.3.2.0-20261206-release"
   ]);
+  // A failed batch payment remains payable at the same FIFO cursor, even
+  // when this session itself was restored. Other load-loss rules are unchanged.
+  function batchPaymentPause(diagnostic) {
+    const error=diagnostic?.error;
+    return error?.code==='closed-form-batch' || error?.message==='Closed treasure unpaid inventory' ||
+      (error?.code==='amount-unresolved' && ['Batch purchase proof budget exhausted',
+        'Unrepresentable batch successor','Geometric purchase proof unresolved'].includes(error.message));
+  }
   function isFixedSettlementPause(snapshot) {
     const pause = snapshot.pauseReason, head = snapshot.tasks[0];
     // Only restart the failed unit at its confirmed cursor. A fresh failure on this build remains paused.
@@ -840,7 +848,7 @@
       
 
       function pauseOrDiscardLoadTask(task,diagnostic) {
-        if (!loadedRecoveryTasks.has(task) || !(task.remainingClockSeconds > 0)) {
+        if (batchPaymentPause(diagnostic) || !loadedRecoveryTasks.has(task) || !(task.remainingClockSeconds > 0)) {
           pauseCatchUp(diagnostic);
           return;
         }
@@ -1132,7 +1140,7 @@
             WIS.Meta.TreasureProgress?.importLegacyTransient(getState(), snapshot.transient);
           else context.restoreTransient?.(snapshot.transient);
         }
-        const discardSavedPause=discardPausedOnLoad && snapshot.paused===true;
+        const discardSavedPause=discardPausedOnLoad && snapshot.paused===true && !batchPaymentPause(snapshot.pauseReason);
         const capabilityRecovery=!discardSavedPause&&!processedEvidence&&snapshot.paused===true&&
           snapshot.pauseReason?.eventCommitted!==true&&!(Number(snapshot.pauseReason?.reportedProcessedSeconds)>0)&&
           WIS.Simulation.LegacySettlementCheckpoints.isCapabilityError(snapshot.pauseReason?.error);
@@ -1338,7 +1346,8 @@
         // Ordinary sub-frame time is real debt, but has no runnable frame yet.
         // Do not create a worker, save or notification for every 16ms tail.
         if (!prepareQueueHead()) return Promise.resolve("");
-        const candidateMs=context.candidateTimeoutMs??2000;
+        const limit=WIS.Simulation.SettlementLimit;
+        const candidateMs=context.candidateTimeoutMs??limit?.candidateTimeoutMs??2000;
         // Only the no-progress timer excludes waits for a durable checkpoint ACK.
         const onlineWatchdogNow=context.onlineWatchdogNow||catchUpClockNow;
         let watchedJob=null,progressAt=0,lastProgress;
@@ -1438,7 +1447,9 @@
                   const work=job.advance(frameStartedAt+frameBudgetMs);
                   if(!work.done){
                     const progress=job.progress?.(),now=onlineWatchdogNow();
-                    if(progress!==lastProgress){lastProgress=progress;progressAt=now;}
+                    if(limit?limit.advanced(progress,lastProgress):Number.isSafeInteger(progress)&&progress>(lastProgress||0)){
+                      lastProgress=progress;progressAt=now;
+                    }
                     else if(now-progressAt>=candidateMs){
                       throw Object.assign(Error('在线恢复计算无进展，待结时间已保留'),{code:'online-candidate-timeout'});
                     }
@@ -1446,7 +1457,13 @@
                   }
                   watchedJob=null;
                   task.onlineToken=work.token;task.onlineWork=null;
-                }catch(error){task.onlineWork?.close?.();task.onlineWork=null;task.onlineToken=null;pauseOrDiscardLoadTask(task,catchUpDiagnostic('online-plan-failed',task,bridgeSeconds,null,error));break;}
+                 }catch(error){
+                  const detail=limit?.describe?.(task.onlineWork);
+                  task.onlineWork?.close?.();task.onlineWork=null;task.onlineToken=null;
+                  const diagnostic=catchUpDiagnostic('online-plan-failed',task,bridgeSeconds,null,error);
+                  if(detail&&diagnostic.error)diagnostic.error.candidate=detail;
+                  pauseOrDiscardLoadTask(task,diagnostic);break;
+                }
               }
               if(task.source==='offline'&&typeof context.prepareFixedWork!=='function') {
                 pauseCatchUp(catchUpDiagnostic('fixed-income-unavailable',task,bridgeSeconds,null,

@@ -160,7 +160,7 @@
   }, 500);
 }(window, document));
     </script>
-    <link rel="stylesheet" href="styles.css?v=release-0.3.3.12-20261213" />
+    <link rel="stylesheet" href="styles.css?v=release-0.3.3.13-20261213" />
   </head>
   <body>
     <aside id="boot-status-panel" class="boot-status-panel" role="status" aria-live="polite">
@@ -192,7 +192,7 @@
           <span>无限战力系统</span>
           <small id="mobile-game-version" class="mobile-version"></small>
           <span class="version-actions">
-            <small id="game-version" class="game-version">v0.3.3.12</small>
+            <small id="game-version" class="game-version">v0.3.3.13</small>
             <button id="android-app-open" class="app-download-link" type="button" aria-haspopup="dialog" hidden>下载安卓 App</button>
           </span>
         </div>
@@ -609,7 +609,9 @@
               </div>
 
               <section class="cultivation-subpage active" id="immortal-realms-panel" role="tabpanel">
-                <div class="upgrade-groups">
+                <button id="toggle-immortal-realm-filter" class="secondary-button" type="button" aria-pressed="false">隐藏已解锁境界</button>
+                <p id="immortal-realms-empty" class="big-number-note" hidden>当前可见境界均已解锁。</p>
+                <div class="upgrade-groups" id="qi-path-realms">
                   <details class="upgrade-group">
                     <summary>
                       <span><b>境界</b><small>炼气至道祖</small></span>
@@ -869,7 +871,7 @@
                 <p class="section-label">突破限制</p>
                 <h1>挑战</h1>
               </div>
-              <p>开启挑战视为一次新转生：重置行动、强化、体系进度及本轮计时；成功或退出只解除限制，不会再次重置。已全部完成的挑战可重复游玩，但不再获得完成奖励。</p>
+              <p>开启挑战会重置行动、强化与体系进度。可放弃的挑战在完成后保留当前进度，放弃时恢复原进度。无龙心法和炼气十万年退出时结算，无限挑战退出不恢复。</p>
             </div>
 
             <button id="toggle-challenge-filter" class="secondary-button" type="button" aria-pressed="false">隐藏已完成挑战</button>
@@ -1132,6 +1134,21 @@
       <button id="action-info-close" class="secondary-button" type="button">关闭</button>
     </dialog>
 
+    <dialog id="import-progress-dialog" class="settings-dialog" aria-labelledby="import-progress-title" data-keep-backdrop>
+      <h2 id="import-progress-title">正在导入存档</h2>
+      <ol aria-live="polite">
+        <li>读取存档文件</li>
+        <li>检查存档格式</li>
+        <li>校验资源与宝物数据</li>
+        <li>整理历史数值</li>
+        <li>恢复游戏进度</li>
+      </ol>
+      <div class="import-progress-footer">
+        <span id="import-elapsed" role="timer"></span>
+        <button id="cancel-import" type="button" class="secondary-button">取消导入</button>
+      </div>
+    </dialog>
+
     <dialog id="save-export-dialog" class="settings-dialog save-export-dialog" aria-labelledby="save-export-title">
       <h2 id="save-export-title">导出存档</h2>
       <p id="save-export-status" role="status" aria-live="polite"></p>
@@ -1322,114 +1339,114 @@
     </div>
     <div id="notice" popover="manual" role="status" aria-live="polite"></div>
     <template id="wis-runtime-scripts">
-    <script src="js/core/build-config.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/vendor/break_eternity.min.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/namespace.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/bignum.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/closed-form-batch.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/stable-product-quotient.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/finite-progress.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/signed-ledger.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/rank.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/rank-math.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/rank-certified-math.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/rank-projection.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/rank-exact.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/rank-g-cost.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/rank-budget.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/rank-basis.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/meta/rank-settlement.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/amount-products.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/amount-ledger.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/amount.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/amount-formulas.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/meta/treasure-rules.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/meta/infinity-config.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/meta/infinity.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/cultivation/martial-config.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/config.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/meta/big-numbers.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/meta/closed-rank-cost.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/meta/closed-rank-settlement.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/registry.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/formulas.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/penalties.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/integration.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/runtime.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/cultivation/xiuzhen.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/probability.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/compensation.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/cultivation/martial-amount.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/cultivation/martial.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/meta/high-multiverse.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/amount-migration.js?v=release-0.3.3.12-20261213"></script>
-  <script src="js/core/state.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/save.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/resources.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/cultivation/resources.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/meta/big-number-resources.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/effects.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/sources.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/reset.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/power/scale-logic.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/power/scale.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/cultivation/immortal-logic.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/cultivation/immortal.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/cultivation/martial-system.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/meta/achievements.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/fast-forward.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/meta/treasure-ledger.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/meta/treasures.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/meta/closed-treasures.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/cultivation/exploration-progress.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/cultivation/closed-natural.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/core/closed-batch-migration.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/meta/challenges.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/automation.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/profiler.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/resource-groups.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/fixed-sources.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/predictor-groups.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/strong-feedback-checkpoint.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/legacy-settlement-checkpoints.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/checkpoint-strategy.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/fixed-segment.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/settlement-limit.js?v=release-0.3.3.12-20261213"></script>
-  <script src="js/simulation/discard-effects.js?v=release-0.3.3.12-20261213"></script>
-  <script src="js/simulation/step.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/offline.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/worker-protocol.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/worker-client.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/offline-worker-bundle.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/online-candidate-worker-bundle.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/online-candidate-worker.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/offline-worker.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/loop.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/math-worker-bundle.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/math-worker.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/pure-math-work.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/ui/source-preview.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/ui/format.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/ui/cards.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/ui/big-numbers.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/ui/xiuzhen.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/ui/treasures.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/ui/infinity.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/ui/martial.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/ui/dialog.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/vendor/qrcode-generator.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/ui/app-distribution.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/ui/native-platform.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/ui/training-combo.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/ui/action-view.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/session-delta.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/session-store.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/session-controller.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/session-actions.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/session-worker-bundle.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/simulation/session-client.js?v=release-0.3.3.12-20261213"></script>
-    <script src="js/ui/app.js?v=release-0.3.3.12-20261213"></script>
-    <script src="game.js?v=release-0.3.3.12-20261213"></script>
+    <script src="js/core/build-config.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/vendor/break_eternity.min.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/namespace.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/bignum.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/closed-form-batch.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/stable-product-quotient.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/finite-progress.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/signed-ledger.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/rank.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/rank-math.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/rank-certified-math.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/rank-projection.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/rank-exact.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/rank-g-cost.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/rank-budget.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/rank-basis.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/meta/rank-settlement.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/amount-products.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/amount-ledger.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/amount.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/amount-formulas.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/meta/treasure-rules.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/meta/infinity-config.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/meta/infinity.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/cultivation/martial-config.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/config.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/meta/big-numbers.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/meta/closed-rank-cost.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/meta/closed-rank-settlement.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/registry.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/formulas.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/penalties.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/integration.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/runtime.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/cultivation/xiuzhen.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/probability.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/compensation.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/cultivation/martial-amount.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/cultivation/martial.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/meta/high-multiverse.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/amount-migration.js?v=release-0.3.3.13-20261213"></script>
+  <script src="js/core/state.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/save.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/resources.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/cultivation/resources.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/meta/big-number-resources.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/effects.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/sources.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/reset.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/power/scale-logic.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/power/scale.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/cultivation/immortal-logic.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/cultivation/immortal.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/cultivation/martial-system.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/meta/achievements.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/fast-forward.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/meta/treasure-ledger.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/meta/treasures.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/meta/closed-treasures.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/cultivation/exploration-progress.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/cultivation/closed-natural.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/core/closed-batch-migration.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/meta/challenges.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/automation.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/profiler.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/resource-groups.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/fixed-sources.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/predictor-groups.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/strong-feedback-checkpoint.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/legacy-settlement-checkpoints.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/checkpoint-strategy.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/fixed-segment.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/settlement-limit.js?v=release-0.3.3.13-20261213"></script>
+  <script src="js/simulation/discard-effects.js?v=release-0.3.3.13-20261213"></script>
+  <script src="js/simulation/step.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/offline.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/worker-protocol.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/worker-client.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/offline-worker-bundle.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/online-candidate-worker-bundle.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/online-candidate-worker.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/offline-worker.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/loop.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/math-worker-bundle.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/math-worker.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/pure-math-work.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/ui/source-preview.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/ui/format.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/ui/cards.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/ui/big-numbers.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/ui/xiuzhen.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/ui/treasures.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/ui/infinity.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/ui/martial.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/ui/dialog.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/vendor/qrcode-generator.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/ui/app-distribution.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/ui/native-platform.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/ui/training-combo.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/ui/action-view.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/session-delta.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/session-store.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/session-controller.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/session-actions.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/session-worker-bundle.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/simulation/session-client.js?v=release-0.3.3.13-20261213"></script>
+    <script src="js/ui/app.js?v=release-0.3.3.13-20261213"></script>
+    <script src="game.js?v=release-0.3.3.13-20261213"></script>
     </template>
     <script id="wis-runtime-loader">
       // Parse the same language features required by the runtime before loading it.

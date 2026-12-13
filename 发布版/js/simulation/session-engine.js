@@ -36,6 +36,27 @@
    onCommittedRecovery:(result,identity,source)=>loop.publishCommittedRates(result,identity,source),
    yield(privateCandidate){if(!privateCandidate)publish();return host.yield();}
   });
+  // The simulation and speculative work carry only an attempt ID. Keep the
+  // immutable payload private to this session. Detached saves/checkpoints
+  // reattach the same string, so unchanged deltas never encode it again.
+  let returnPayload = null;
+  function detachReturnPoint(){
+   const point=h.getState().meta.challenges.returnPoint;
+   if(!point){returnPayload=null;return;}
+   if(typeof point.text==='string'){
+    returnPayload={id:point.id,text:point.text};
+    delete point.text;
+   }
+   if(!returnPayload||returnPayload.id!==point.id)throw Error('挑战恢复记录缺失');
+  }
+  function attachReturnPoint(domain){
+   const point=domain.meta.challenges.returnPoint;
+   if(!point)return;
+   if(!returnPayload||point.id!==returnPayload.id)throw Error('挑战恢复记录已失效');
+   point.text=returnPayload.text;
+  }
+  if(initial.loop && h.getState().meta.challenges.returnPoint)W.Meta.Challenges.readReturnPoint(h.getState());
+  detachReturnPoint();
   // A durable session slot bypasses file migration. Reconcile only on cold restore.
   if(initial.loop)S.restoreCheckpointAchievements(h.getState(),initial.snapshot.domain.meta);
   W.tmp.tick=committed.tick;W.tmp.rates=copy(committed.rates);
@@ -132,6 +153,7 @@
   function exportSave(preserveSourceModels=false){
    if(!preserveSourceModels)h.offline.invalidateSourceModels();
    const state=S.cloneForSimulation(h.getState());state.lastUpdateAt=host.now();
+   attachReturnPoint(state);
    const envelope=W.Core.Save.envelope(state,false,{offlineRecoveryOverride:h.offline.getPersistenceSnapshot(),pendingTrainingCombo,trainingComboPrefix:loop.trainingPrefix()});
    const failure=loop.lastOnlineFailure();
    if(failure)envelope.lastOnlineFailure=failure;
@@ -176,7 +198,16 @@
     loop.invalidateOnlineScheduler();
     const before=h.snapshot(),online=loop.snapshot(),recovery=h.offline.getPersistenceSnapshot(),publishedRates=loop.getCommittedRates(),previousConfirm=window.confirm;
     try{window.confirm=text=>{if(m.confirmation===String(text))return true;throw Error('SESSION_CONFIRM:'+String(text));};
-     const result=A.invoke(m);if(m.group==='xiuzhen')W.Meta.Challenges.checkActiveChallengeCompletion();completeAction();return {status:'done',value:result===false?false:true};
+     if(m.group==='challenges' && m.method==='exitChallenge'){
+      // An outer win can expire the displayed recovery while the user confirms.
+      if(m.returnId && m.returnId!==h.getState().meta.challenges.returnPoint?.id)return {status:'cancelled',value:false};
+      attachReturnPoint(h.getState());
+     }
+     const result=A.invoke(m);
+     if(m.group==='xiuzhen')W.Meta.Challenges.checkActiveChallengeCompletion();
+     completeAction();
+     detachReturnPoint();
+     return {status:'done',value:result===false?false:true};
     }catch(error){restore(before);h.offline.restorePersistenceSnapshot(recovery,0,{checkpoint:false});loop.restore(online,null,publishedRates);throw error;}
     finally{window.confirm=previousConfirm;}
    });
@@ -305,6 +336,8 @@
     // The Loop owns registered pending time while an online candidate is in flight.
     // Align detached display/recovery data without changing that candidate's inputs.
     const timing=loop.snapshot(),snapshot=h.snapshot();
+    if(!snapshot.domain.meta.challenges.returnPoint)returnPayload=null;
+    attachReturnPoint(snapshot.domain);
     snapshot.domain.core.runtime.timeLedger.pendingContinuousTime=copy(timing.onlineIntervals);
     return {presentationVersion:rateOwner(h.getState()).id+':'+previewActionRevision,snapshot,tick:committed.tick,rates:copy(committed.rates),publishedRates:copy(loop.getCommittedRates()),loop:timing,reservation:copy(reservation),
      recovery:h.offline.getPersistenceSnapshot(),status:h.offline.getCatchUpStatus(),settlement:loop.settlementStatus(),

@@ -1146,8 +1146,12 @@
     byId("save-export-text").value = text;
     byId("save-export-text-panel").hidden = true;
     // The generated envelope puts its schema before the potentially large game state.
-    const fileVersion = kind === "save" && /"schemaVersion"\s*:\s*(77|78)\s*[,}]/.exec(text.slice(0, 200))?.[1];
-    byId("save-export-status").textContent = fileVersion === "78"
+    const fileVersion = kind === "save" && /"schemaVersion"\s*:\s*(77|78|79|80)\s*[,}]/.exec(text.slice(0, 200))?.[1];
+    byId("save-export-status").textContent = fileVersion === "80"
+      ? "这份存档含大数批量购买记录，请使用支持格式 80 的新版导入。"
+      : fileVersion === "79"
+      ? "这份存档包含挑战前的进度，请用支持格式 79 的新版导入。"
+      : fileVersion === "78"
       ? "闪电五连鞭已达成，将在当前结算结束后入账。请用支持格式 78 的新版导入。结算结束后可重新导出常规格式。"
       : fileVersion === "77" ? "这份存档含旧版无法完整保留的进度。请用当前开发版或支持此格式的新版导入。"
       : "已固定当前备份内容。请选择保存、分享或查看完整文本。";
@@ -1306,7 +1310,7 @@
         renderSaveStatus();
         if (!result.ok&&!released) showNotice("未能开始导入，原存档未切换。"+(result.error?.message||""),6000);
         else if (transaction.rollbackError) showNotice("原进度已恢复，可以重新导入存档。", 3000);
-        else if(reason.startsWith("import-picker-"))showNotice("已取消导入，原进度已恢复。",1800);
+        else if(reason==="import-user-cancel"||reason.startsWith("import-picker-"))showNotice("已取消导入，原进度已恢复。",1800);
       },error=>{
         if (transaction!==importTransaction) return;
         transaction.phase="release-failed";
@@ -1371,6 +1375,55 @@
     }
   }
 
+  function openImportProgress(transaction) {
+    const dialog = rawById("import-progress-dialog");
+    const cancel = rawById("cancel-import");
+    const elapsed = rawById("import-elapsed");
+    const steps = [...dialog.querySelectorAll("li")];
+    const started = performance.now();
+    let current = -1, cancelled = false, closed = false, interrupt;
+    const stopped = new Promise(resolve => { interrupt = resolve; });
+    const updateTime = () => {
+      elapsed.textContent = "已耗时 " + ((performance.now() - started) / 1000).toFixed(1) + " 秒";
+    };
+    function advance(index) {
+      if (index <= current) return;
+      current = index;
+      steps.forEach((step, i) => {
+        step.dataset.status = i < index ? "done" : i === index ? "current" : "waiting";
+        if (i === index) step.setAttribute("aria-current", "step");
+        else step.removeAttribute("aria-current");
+      });
+      // The backup and owner switch are a single non-cancellable operation.
+      cancel.disabled = index === 4;
+      cancel.textContent = cancel.disabled ? "正在写入，请稍候" : "取消导入";
+      updateTime();
+    }
+    function stop() {
+      if (cancel.disabled || transaction !== importTransaction || transaction.committed) return;
+      cancelled = true;
+      cancel.disabled = true;
+      interrupt();
+    }
+    advance(0);
+    WIS.UI.Dialog.open(dialog);
+    cancel.onclick = stop;
+    dialog.oncancel = event => { event.preventDefault(); stop(); };
+    const timer = window.setInterval?.(updateTime, 100);
+    return {
+      advance,
+      wait: promise => Promise.race([promise, stopped]),
+      get cancelled() { return cancelled; },
+      close() {
+        if (closed) return;
+        closed = true;
+        window.clearInterval?.(timer);
+        cancel.onclick = dialog.oncancel = null;
+        WIS.UI.Dialog.close(dialog);
+      }
+    };
+  }
+
   async function importSave(file) {
     if (importSave.pending) { showNotice("正在导入，请等待当前操作完成。"); return; }
     const transaction = importTransaction || beginUIImportTransaction("reading");
@@ -1379,37 +1432,46 @@
     importSave.pending = true;
     let previous = transaction.previous;
     let switched = false, installed = false, mirrorSaved = true;
-    let protectedOwner = null;
+    let protectedOwner = null, progress;
     let stage = session ? "hold" : "read";
     const previousSummary = offlineCompletedSummary;
     const timer = createImportTimer();
     traceImportLifecycle("read-start", { token: transaction.token });
     try {
+      progress = openImportProgress(transaction);
       if (session) {
-        const ready=await transaction.ready;
+        const ready=await progress.wait(transaction.ready);
+        if(progress.cancelled)return;
         if(!ready.ok)throw ready.error;
         if(transaction!==importTransaction||transaction.phase!=="reading")return;
         previous=ready.previous;
       }
       stage = "read";
-      const text = await readSaveFileText(file);
-      if (transaction !== importTransaction || transaction.committed) return;
+      const text = await progress.wait(readSaveFileText(file));
+      if (progress.cancelled || transaction !== importTransaction || transaction.committed) return;
       timer.step("read");
       stage = "parse";
+      progress.advance(1);
+      // Let the dialog paint and accept cancellation before synchronous JSON parsing.
+      await new Promise(resolve => window.setTimeout(resolve, 0));
+      if (progress.cancelled || transaction !== importTransaction || transaction.committed) return;
       let parsed;
       try { parsed = JSON.parse(text); } catch (error) {
         throw Error(`存档不是有效的JSON文本（${error?.message || error}）`);
       }
       timer.step("parse");
       stage = "prepare";
-      const work=WIS.Core.Save.prepareWork(parsed,{isCurrent:()=>importTransaction===transaction&&!transaction.committed});
+      progress.advance(2);
+      const work=WIS.Core.Save.prepareWork(parsed,{isCurrent:()=>importTransaction===transaction&&!transaction.committed&&!progress.cancelled});
       let prepared;
       try{while(!work.advance({maximumOperations:512,deadline:performance.now()+3}).done){
+        if(work.phase?.()==="organizing")progress.advance(3);
         await new Promise(resolve=>window.setTimeout(resolve,0));
-        if(transaction!==importTransaction||transaction.committed)return;
+        if(progress.cancelled||transaction!==importTransaction||transaction.committed)return;
       }prepared=work.result();}
       finally{work.cancel();}
       timer.step("prepare");
+      progress.advance(4);
       if (!session && WIS.Core.Save.getLoadError()) {
         stage = "hold";
         protectedOwner = await context.acquireProtectedImportOwner();
@@ -1436,6 +1498,7 @@
         mirrorSaved=imported.mirrorSaved;
         transaction.committed=true;importTransaction=null;installed=true;
         stage = "present";
+        progress.close();
         if (imported.presentationPending) {
           WIS.UI.Dialog.close(byId("settings-dialog"));
           showNotice("新存档已写入，界面尚未恢复。请重试保存以载入新进度。",6000);
@@ -1482,6 +1545,7 @@
       installed = true;
       window.WIS_BOOT?.ready({mode:WIS.Core.Save.sessionPolicy().mode});
       stage = "present";
+      progress.close();
       // --- import transaction ends here; settlement is its own lifecycle ---
       applyTheme();
       ensureImportedPageUnlocked();
@@ -1508,6 +1572,8 @@
       timer.step("present");
       timer.finish();
     } catch (error) {
+      // Notices are hosted by the active dialog. Close progress before reporting the outcome.
+      progress?.close();
       if (!installed && (transaction !== importTransaction || transaction.committed)) return;
       const detail = error?.message || error;
       timer.step(stage);
@@ -1535,10 +1601,13 @@
         else showNotice(`导入失败，存档格式或内容无效，原进度未改变：${detail}`, 6000);
       }
     } finally {
+      progress?.close();
       if (protectedOwner && !installed) protectedOwner.close();
       if (!importTransaction || importTransaction === transaction) importSave.pending = false;
-      if (importTransaction === transaction && !transaction.committed && transaction.phase !== "release-failed")
-        rollbackUIImportTransaction(transaction, "import-finalize");
+      if (importTransaction === transaction && !transaction.committed && transaction.phase !== "release-failed") {
+        const restored = rollbackUIImportTransaction(transaction, progress?.cancelled ? "import-user-cancel" : "import-finalize");
+        if (restored && progress?.cancelled && !session) showNotice("已取消导入，原进度已恢复。", 1800);
+      }
       handleOfflineCatchUpStatus(getCatchUpStatus());
     }
   }
@@ -2030,7 +2099,7 @@
       setTextIfChanged(byId(`${idPrefix}-reward`), active
         ? `若现在退出，永久吐纳法力倍率 ×${format(qiChallengeReward(projectedBest))}`
         : `退出按最高层结算，永久吐纳法力倍率 ×${format(qiChallengeReward(recordedBest))}`);
-      setTextIfChanged(button, active ? "退出挑战" : finished ? "重复挑战（可刷新最高层）" : "开启挑战");
+      setTextIfChanged(button, active ? WIS.Meta.Challenges.exitLabel(state, challengeKey) : finished ? "重复挑战（可刷新最高层）" : "开启挑战");
       button.disabled = state.activeChallenge !== null && !active;
       return;
     }
@@ -2139,7 +2208,7 @@
           ? `当前奖励：选择体系前J与战力获取 ^${rewardExponent.toFixed(2)}`
           : `当前奖励：${challenge.rewardSourceName}来源 ^${rewardExponent.toFixed(2)}`);
     }
-    setTextIfChanged(button, active ? "退出挑战" : finished ? "重复挑战（无奖励）" : "开启挑战");
+    setTextIfChanged(button, active ? WIS.Meta.Challenges.exitLabel(state, challengeKey) : finished ? "重复挑战（无奖励）" : "开启挑战");
     button.disabled = !active && !WIS.Meta.Challenges.challengeStartable(challengeKey);
   }
 
@@ -2166,6 +2235,7 @@
     setTextIfChanged(byId("challenge-active-state"), state.activeChallenge
       ? `当前挑战：${CHALLENGE_DEFINITIONS[state.activeChallenge].name}`
       : "当前未进行挑战");
+    setTextIfChanged(byId("exit-hidden-challenge"), WIS.Meta.Challenges.exitLabel(state, state.activeChallenge));
     byId("exit-hidden-challenge").hidden = !state.activeChallenge || WIS.Meta.Challenges.challengeVisible(state.activeChallenge);
     renderChallenge("innateDeficiency", "innate-deficiency");
     renderChallenge("powerless", "powerless");
@@ -3145,11 +3215,14 @@
     if (renderRealms) {
     nextFoundationCost = foundationCost();
     nextGoldenCoreCost = goldenCoreCost();
-    setHiddenIfChanged(byId("foundation-stage"), !state.qiRefiningUnlocked);
-    setTextIfChanged(byId("foundation-cost"), qiRefiningChallengeActive()
+    const hideRealms = state.hideUnlockedImmortalRealms === true;
+    const qiChallengeActive = qiRefiningChallengeActive();
+    setHiddenIfChanged(byId("qi-path-realms"), hideRealms && !qiChallengeActive && state.advancedRealmLevel >= ADVANCED_REALMS.length);
+    setHiddenIfChanged(byId("qi-refining-stage"), hideRealms && state.qiRefiningUnlocked);
+    setHiddenIfChanged(byId("foundation-stage"), !state.qiRefiningUnlocked || (hideRealms && state.foundationUnlocked && !qiChallengeActive));
+    setTextIfChanged(byId("foundation-cost"), qiChallengeActive
       ? `下一层要求 ${formatCost(nextFoundationCost)} 法力`
       : `消耗 ${formatCost(nextFoundationCost)} 法力`);
-    const qiChallengeActive = qiRefiningChallengeActive();
     const foundationStage = byId("foundation-stage");
     setTextIfChanged(foundationStage.querySelector("h2"), qiChallengeActive
       ? `炼气${format(state.currentQiLayer + 1, 0)}层`
@@ -3160,7 +3233,7 @@
     setTextIfChanged(foundationStage.querySelector(".purchase-control span"), qiChallengeActive
       ? `当前炼气${format(state.currentQiLayer, 0)}层`
       : "进入筑基境界");
-    setHiddenIfChanged(byId("golden-core-stage"), !state.foundationUnlocked);
+    setHiddenIfChanged(byId("golden-core-stage"), !state.foundationUnlocked || (hideRealms && state.goldenCoreUnlocked));
     setTextIfChanged(byId("golden-core-cost"), `消耗 ${formatCost(nextGoldenCoreCost)} 法力`);
     ADVANCED_REALMS.forEach((realm, index) => {
       const unlocked = state.advancedRealmLevel > index;
@@ -3168,7 +3241,7 @@
       const resourceKey = advancedRealmResource(index);
       const resourceName = resourceKey === "immortalPower" ? "仙灵力" : "法力";
       const resourceAmount = resourceKey === "immortalPower" ? state.immortalPower : state.mana;
-      setHiddenIfChanged(byId(`${realm.slug}-stage`), !state.goldenCoreUnlocked || index > state.advancedRealmLevel);
+      setHiddenIfChanged(byId(`${realm.slug}-stage`), !state.goldenCoreUnlocked || index > state.advancedRealmLevel || (hideRealms && unlocked));
       setTextIfChanged(byId(`${realm.slug}-cost`), `消耗 ${formatCost(advancedRealmCost(index))} ${resourceName}`);
       updateOneTimeUnlock(`${realm.slug}-stage`, `unlock-${realm.slug}`, unlocked, isNextRealm && gteBN(resourceAmount, advancedRealmCost(index)));
       if (index === 9 && !unlocked && challengeCompletionCount("severSelfCorpse") < 1) {
@@ -3739,8 +3812,8 @@
   }
   const infinityPage = WIS.UI.Infinity.create({ ...context, performSavedAction, summary, openInfinity, switchPage, rememberScroll, restorePageScroll });
   const bigNumberPage = WIS.UI.BigNumbers.create({ ...context, performSavedAction, bindHoldButton, isControlVisible: previewVisible, actionTab: () => actionTab, summary });
-  const xiuzhenPage = WIS.UI.Xiuzhen.create({ ...context, setTextIfChanged, performSavedAction });
-  const martialPage = WIS.UI.Martial.create({ ...context, rememberScroll, restorePageScroll, savePreference, performSavedAction, setTextIfChanged, setActionFailure, bindHoldButton, isControlVisible: previewVisible, writeSourcePreview });
+  const xiuzhenPage = WIS.UI.Xiuzhen.create({ ...context, setTextIfChanged, setHiddenIfChanged, savePreference, performSavedAction });
+  const martialPage = WIS.UI.Martial.create({ ...context, showNotice, rememberScroll, restorePageScroll, savePreference, performSavedAction, setTextIfChanged, setActionFailure, bindHoldButton, isControlVisible: previewVisible, writeSourcePreview });
   function selectActionTab(next) {
     if (next === actionTab || rawById(next+"-tab").hidden) return;
     rememberScroll();
@@ -4535,6 +4608,7 @@
       failure: error => showNotice(error.message, 6000)
     });
     const blockInteractionDuringCatchUp = (event, awaitingConfirmation = false) => {
+      if (event.target?.closest?.("#import-progress-dialog")) return;
       // Free practice never settles resources and remains available during a busy action.
       if (event.target?.closest?.("#training-combo-practice") && comboAvailable()) return;
       // Recovery actions bypass ordinary gameplay admission, but must never
@@ -4594,6 +4668,7 @@
       unavailable: () => showNotice("该操作已变化，请重新选择。"),
       captureApproval: (button, event) => trainingCombo.approval(button, event),
       needsConfirmation(button) {
+        if (button.id === "martial-buy-family") return false; // Own confirmation explains the route and exclusions.
         if (button.id === "training-combo-practice") return !trainingCombo.isArmed();
         // Page tabs, filters and detail selectors only change what is displayed.
         if (button.matches('[data-ui-link], [data-selection-mode=stop], .action-info, [role="tab"], [data-page], [data-system-panel], [data-node], [aria-expanded], [id$="-filter"], #ordinary-upgrades-tab, #infinity-upgrades-tab')) return false;

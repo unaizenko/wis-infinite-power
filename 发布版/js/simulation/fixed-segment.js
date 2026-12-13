@@ -227,10 +227,13 @@
       if(!preparation){
         if(whole){if (!sourceWork) sourceWork = math.createWork(()=>math.task('quantity-source-preparation',()=>prepareProfileStages(state,seconds,options,scopes)));const next=sourceWork.advance({deadline,minimumOperations:1,maximumOperations:65536});if(!next.done)return next;preparation=sourceWork.result();if(!preparation?.finish||!preparation.createMathWork)incomplete("sources");release();}
         else preparation=WIS.Simulation.FixedSegment.prepare(state,seconds,{...options,deferRankMath:true});
+        options.onPreparedProgress?.('sources');
         return {done:false};
       }
       if(!work){work=preparation.createMathWork();if(!work){if(whole){if (!finishWork) finishWork = math.createWork(()=>preparation.finish(null));const next=finishWork.advance({deadline,maximumOperations:256});if(next.done)value=finishWork.result();return next;}value=preparation.finish(null);return {done:true};}}
-      const next=work.advance({deadline,maximumOperations:256});if(next.done){if(whole){if (!finishWork) finishWork = math.createWork(()=>preparation.finish(work.result()));const finished=finishWork.advance({deadline,maximumOperations:256});if(finished.done)value=finishWork.result();return finished;}value=preparation.finish(work.result());}return next;
+      const next=work.advance({deadline,maximumOperations:256});
+      if(next.phase==='initialized')options.onPreparedProgress?.('big-numbers-initialized');
+      if(next.done){if(whole){if (!finishWork) finishWork = math.createWork(()=>preparation.finish(work.result()));const finished=finishWork.advance({deadline,maximumOperations:256});if(finished.done)value=finishWork.result();return finished;}value=preparation.finish(work.result());}return next;
     }catch(error){cancel();throw error;}},result:()=>value,cancel};
   }
 
@@ -261,7 +264,7 @@
     }
   }
   function* runQiCooperatively(callback){return callback();}
-  function* runAutomations(state, unit) {
+  function* runAutomations(state, unit, completed) {
     if(unit.options.offline) {
       let count=0;
       // End-state purchases may enable each other, but never recompute this
@@ -323,6 +326,8 @@
         })));
         if(operations) {installChanges(state,before,draft?draft.finish():S.toSerializable(shadow));opportunities-=operations;count+=purchased;}
         const automationMs=clock()-began;statistics.automationMs+=automationMs;recordCost("automation",automationMs);
+        // This candidate has been consumed even when its purchase was unaffordable.
+        completed?.('automation');
         yield;
       }
     }
@@ -412,8 +417,10 @@
     const power=WIS.Core.Registries.getActivePower(state), immortal=WIS.Core.Registries.getSettlementCultivation(state);
     function* commitNumeric(callback){
       const work=options.projection&&typeof options.rewardDeadline==='function'?WIS.Core.Resources.createPrivateOperationWork(callback,state,{numericScope}):null;
-      if(!work){const value=credit(callback);options.onCommitProgress?.();return value;}
-      try{for(;;){const next=work.advance(options.rewardDeadline());if(next.done)break;yield;}const value=credit(()=>work.install());options.onCommitProgress?.();return value;}
+      if(!work){const value=credit(callback);options.onCommitProgress?.('resource');return value;}
+      try{for(;;){const next=work.advance(options.rewardDeadline());if(next.done)break;
+        if(next.completed)options.onCommitProgress?.('treasure:'+next.completed);
+        yield;}const value=credit(()=>work.install());options.onCommitProgress?.('resource');return value;}
       finally{work.cancel();}
     }
     const coreReceipts=new Map();
@@ -423,28 +430,40 @@
     if(WIS.Core.Amount?.enabled()&&typeof power?.commitAutomaticGainsParts==='function'){
       const parts=power.commitAutomaticGainsParts(state,{joules:plan.gains.joules,power:plan.gains.power,quantities:plan.quantities,rates:{joulesPerSecond:sources.rates.joules,powerPerSecond:sources.rates.power}},{writeRates:!options.projection,powerPeak:options.powerPeak,onCoreImprint});
       let next=parts.next();while(!next.done){const value=yield* commitNumeric(next.value);yield;next=parts.next(value);}
-    }else{credit(()=>power?.commitAutomaticGains?.(state,{joules:plan.gains.joules,power:plan.gains.power,quantities:plan.quantities,rates:{joulesPerSecond:sources.rates.joules,powerPerSecond:sources.rates.power}},{writeRates:!options.projection,powerPeak:options.powerPeak}));if(WIS.Core.Amount?.enabled())yield;}
+    }else{credit(()=>power?.commitAutomaticGains?.(state,{joules:plan.gains.joules,power:plan.gains.power,quantities:plan.quantities,rates:{joulesPerSecond:sources.rates.joules,powerPerSecond:sources.rates.power}},{writeRates:!options.projection,powerPeak:options.powerPeak}));if(WIS.Core.Amount?.enabled()){options.onCommitProgress?.('resource');yield;}}
     if(WIS.Core.Amount?.enabled()&&typeof immortal?.commitAutomaticGainParts==='function'){
       const parts=immortal.commitAutomaticGainParts(state,cultivation,{writeRates:!options.projection,skipTreasureRolls:true});
       let next=parts.next();while(!next.done){const value=yield* commitNumeric(next.value);yield;next=parts.next(value);}
-    }else{credit(()=>immortal?.commitAutomaticGain?.(state,cultivation,{writeRates:!options.projection,skipTreasureRolls:true}));if(WIS.Core.Amount?.enabled())yield;}
+    }else{credit(()=>immortal?.commitAutomaticGain?.(state,cultivation,{writeRates:!options.projection,skipTreasureRolls:true}));if(WIS.Core.Amount?.enabled()){options.onCommitProgress?.('resource');yield;}}
     credit(()=>WIS.Simulation.ResourceGroups.commitAdditional(state,plan.gains,plan.quantities));
     WIS.Meta.Infinity.awardSilverSea(state,seconds,sources.silverSeaQuantityRate??sources.silverSeaRate??B.ZERO);
     for(const [key,debit] of Object.entries(plan.debits)) if(WIS.Core.Amount?.enabled()&&plan.debitQuantities?WIS.Core.Amount.compare(plan.debitQuantities[key],0)>0:B.gt(debit,0)) {
       const paid=WIS.Core.Amount?.enabled()&&plan.debitQuantities?WIS.Core.Resources.debitExact(WIS.Simulation.ResourceGroups.resourceIdFor(key),plan.debitQuantities[key],state):["joules","power"].includes(key)?WIS.Core.Resources.spend(key,debit):WIS.Core.Resources.spendSystem("immortal",key,debit);
       if(!paid) throw Error("固定持续消耗无法提交；本段未提交");
     }
+    options.onCommitProgress?.('additional');
     yield;
     unit.options.onPhase?.("progress-settlement");
     let gainedPearls=B.ZERO;
     if(!unit.options.skipTreasureRolls) {
       for(const reward of sources.rewards) if(reward.eligible&&(B.gt(reward.key==="originImprint" ? plan.gains.nieForce||0 : reward.units,0)||!coreReceipts.get(reward.key)?.(reward)&&WIS.Meta.TreasureProgress.hasUnsettled(state,reward.key))) {
+        unit.options.onPhase?.('treasure:'+reward.key);
         const began=clock();
         const A=WIS.Core.Amount,whole=A?.enabled();
         const progress=unit.options.frozenOffline ? undefined : reward.key==="originImprint" ? whole?A.scale(plan.quantities.nieForce,reward.gain):B.mul(plan.gains.nieForce||0,reward.gain) : undefined;
         const units=progress??(whole?A.scale(reward.quantityUnits??reward.units,seconds):B.mul(reward.units,seconds)),input=progress===undefined?reward:{...reward,gain:B.ONE};
         let gained;
-        if(whole&&reward.key==='originImprint'&&R.isProjection()&&typeof options.rewardDeadline==='function'){
+        const privateReward=whole&&R.isProjection()&&typeof options.rewardDeadline==='function';
+        if(privateReward&&!unit.options.offline&&reward.key!=='originImprint'&&WIS.Meta.ClosedTreasures?.longPosting?.(state,reward.key)){
+          const posting=WIS.Meta.ClosedTreasures.createPosting(state,reward.key,units,input);
+          let part,cpuMs=0;
+          do{
+            const t=clock();part=posting.advance(options.rewardDeadline());cpuMs+=clock()-t;
+            if(!part.done){options.onCommitProgress?.('treasure:'+reward.key);yield;}
+          }while(!part.done);
+          state.meta=part.meta;gained=part.gained;
+          statistics.rewardMs+=cpuMs;recordCost('treasure:'+reward.key,cpuMs);WIS.Simulation.Profiler.record('treasure.'+reward.key,cpuMs);
+        }else if(privateReward&&reward.key==='originImprint'){
           let work=null,cpuMs=clock()-began;
           try{
             let t=clock();try{work=createFixedRewardWork(state,reward.key,units,input);}finally{cpuMs+=clock()-t;}
@@ -463,7 +482,7 @@
           const rewardMs=clock()-began;statistics.rewardMs+=rewardMs;recordCost('treasure:'+reward.key,rewardMs);
         }
         // A finished posting is real progress even if the next reward needs another host slice.
-        options.onCommitProgress?.();
+        options.onCommitProgress?.('treasure:'+reward.key);
         if(reward.key==='tianNiPearl') gainedPearls=gained;
         yield;
       }
@@ -474,17 +493,20 @@
         const began=clock();
         diagnostics.measure("naturalTreasure",()=>WIS.Cultivation.ExplorationProgress.natural(state,cultivation.quantities?.explorationAmount??cultivation.explorationAmount,sources.natural));
         statistics.rewardMs+=clock()-began;
+        options.onCommitProgress?.('natural');
         yield;
       }
       if(sources.seizeEligible && !state.unlockedAchievements?.seizeFoundation && (incoming||progress?.seize?.length)) {
         const began=clock();
         diagnostics.measure("seizeFoundation",()=>WIS.Cultivation.ExplorationProgress.seize(state,cultivation.quantities?.explorationAmount??cultivation.explorationAmount));
         statistics.rewardMs+=clock()-began;
+        options.onCommitProgress?.('seize');
         yield;
       }
     }
     if (!unit.options.skipTreasureRolls && sources.sheng?.keys.length) {
       WIS.Cultivation.Xiuzhen.awardSheng(state,seconds,sources.sheng);
+      options.onCommitProgress?.('sheng');
       yield;
     }
     unit.options.onPhase?.("end-events");
@@ -499,9 +521,13 @@
       const A=WIS.Core.Amount,automationTime=A?.enabled()?A.field(WIS.Cultivation.Martial.get(state),'automationTime'):WIS.Cultivation.Martial.get(state).automationTime;
       WIS.Cultivation.Martial.advance(state, seconds);
       if(unit.options.frozenOffline){if(A?.enabled())Object.assign(WIS.Cultivation.Martial.get(state),A.fieldParts(automationTime,'automationTime'));else WIS.Cultivation.Martial.get(state).automationTime=automationTime;}
-      else WIS.Cultivation.Martial.automate(state);
+      else {
+        WIS.Cultivation.Martial.automate(state);
+        options.onCommitProgress?.('martial');
+        if(options.onCommitProgress)yield;
+      }
     }
-    let operations=unit.options.frozenOffline ? 0 : yield* runAutomations(state,unit);
+    let operations=unit.options.frozenOffline ? 0 : yield* runAutomations(state,unit,options.onCommitProgress);
     if(!unit.options.offline&&unit.bigNumbers) state.meta.bigNumbers=unit.bigNumbers;
     // Big-number purchases use this frame's committed coefficients/construction.
     // Running earlier would let the prepared domain overwrite the purchase.

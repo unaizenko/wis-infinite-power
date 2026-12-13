@@ -137,9 +137,18 @@
     const current=()=>!closed&&exactEnabled()&&R.isProjection()&&R.getState()===owner&&spec.owner===owner&&R.getMathPolicy()===policy&&roots.every((k,i)=>owner[k]===inputs[i])&&spec.isCurrent();
     if(!current())throw Object.assign(Error('Private operation owner changed'),{code:'rank-work-stale'});
     const work=C.createWork(spec.prepare,{isCurrent:current,numericScope});
-    return {advance:deadline=>work.advance({deadline,maximumOperations:65536,minimumOperations:1}),
-      install(){const result=work.result();if(work.diagnostics().status!=='done')throw Error('Private operation incomplete');closed=true;return spec.apply(result);},
-      cancel(){closed=true;work.cancel();}};
+    let postingResult=null;
+    return {advance(deadline){
+       const next=work.advance({deadline,maximumOperations:65536,minimumOperations:1});
+       if(!next.done||!spec.posting)return next;
+       const posting=work.result().posting;
+       if(!posting||postingResult)return next;
+       const part=posting.advance(deadline);
+       if(part.done)postingResult=part;
+       return part;
+      },
+      install(){const result=work.result();if(work.diagnostics().status!=='done'||(spec.posting&&result.posting&&!postingResult))throw Error('Private operation incomplete');closed=true;return spec.posting?spec.apply(result,postingResult):spec.apply(result);},
+      cancel(){closed=true;postingResult=null;work.cancel();}};
   }
   function numericInputCurrent(owner,keys){
     const values=keys.map(key=>owner[key]),components=values.map(v=>WIS.Core.BigNum.isDecimal(v)?[v.sign,v.layer,v.mag]:null),tails=values.map(v=>Array.isArray(v)&&!Object.isFrozen(v)?v.slice():null);
@@ -157,13 +166,38 @@
     if(["core.joules","core.power"].includes(id)&&WIS.Cultivation.Martial?.hasCoreGainRewards(owner)){
       if(!onCoreImprint)return perform;
       const imprint=id==='core.power'?'emperorImprint':'sourceStoneImprint';
-      return ()=>{
-        const previous=owner.meta.treasures?.[imprint],result=perform(),posted=owner.meta.treasures?.[imprint];
+      const receipt=previous=>{
+        const posted=owner.meta.treasures?.[imprint];
         // A successful closed publish replaces the count leaf even when its value stays put.
         // A grant, failed/zero credit, or legacy ledger cannot certify a no-op retry.
         if(previous&&posted!==previous&&WIS.Core.BigNum.eq(posted,previous))onCoreImprint(imprint);
-        return result;
       };
+      const sync=()=>{const previous=owner.meta.treasures?.[imprint],result=perform();receipt(previous);return result;};
+      if(!WIS.Meta.ClosedTreasures?.longPosting?.(owner,imprint))return sync;
+      const container=adapter.box(owner),key=adapter.key,previous=owner.meta.treasures?.[imprint];
+      const current=numericInputCurrent(container,[key,key+'GainResidual',key+'GainResidualTail']),valueCurrent=quantityInputCurrent(value);
+      // Prepare both outputs before publishing either one. Use the same exact
+      // terms and the pre-credit domain as storedDefinition.add.
+      privateOperations.set(sync,{owner,posting:true,
+        isCurrent:()=>adapter.box(owner)===container&&current()&&valueCurrent()&&owner.meta.treasures?.[imprint]===previous,
+        prepare(){
+          const A=WIS.Core.Amount,a=requiredAmount(value);
+          if(A.compare(a,0)===0)return {zero:true,value:exactDefinitionValue(definition,owner,id)};
+          const terms=A.words(a),parts=prepareTerms(container,key,terms,{exactBalance:false});
+          const posting=WIS.Core.AmountLedger.sign(terms)>0?
+            WIS.Cultivation.Martial.prepareCoreGainRewards(owner,key,A.fromParts(0,terms),true):null;
+          return {parts,posting,value:A.field(parts,key,key+'GainResidualTail',key+'GainResidual')};
+        },
+        apply(result,posted){
+          WIS.Core.Runtime.assertMutable();
+          if(!result.zero){
+            Object.assign(container,result.parts);
+            if(posted)owner.meta=posted.meta;
+            WIS.Core.Effects?.invalidate?.();receipt(previous);
+          }
+          return result.value;
+        }});
+      return sync;
     }
     const container=adapter.box(owner),key=adapter.key,current=numericInputCurrent(container,[key,key+'GainResidual',key+'GainResidualTail']),valueCurrent=quantityInputCurrent(value);
     return privateOperation(owner,perform,()=>{

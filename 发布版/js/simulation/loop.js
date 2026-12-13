@@ -1,6 +1,6 @@
 (function defineSimulationLoop(WIS) {
   'use strict';
-  const clockAndDisplayKeys=new Set(['timeLedger','lastUpdateAt','discardedElapsedSeconds','discardedRunElapsed','theme','hideUnlockedAchievements','hideCompletedChallenges','hideUnlockedUpgrades','hideUnlockedInfinityUpgrades','hideUnlockedImmortalAbilities','hideMaxedMartialAbilities','autoCloseOfflineDialogEnabled','buttonConfirmationEnabled']);
+  const clockAndDisplayKeys=new Set(['timeLedger','lastUpdateAt','discardedElapsedSeconds','discardedRunElapsed','theme','hideUnlockedAchievements','hideCompletedChallenges','hideUnlockedUpgrades','hideUnlockedInfinityUpgrades','hideUnlockedImmortalAbilities','hideUnlockedImmortalRealms','hideMaxedMartialAbilities','autoCloseOfflineDialogEnabled','buttonConfirmationEnabled']);
   function onlineFailureKey(state){
     const {core,powerSystem,cultivation,meta}=state;
     return JSON.stringify({core,powerSystem,cultivation,meta},(key,value)=>clockAndDisplayKeys.has(key)?undefined:value);
@@ -40,9 +40,11 @@
     let onlineWork=null,onlineFailure=null,publishedSinceRender=false;
     let discardFailure=null,timeoutFailures=0,lastOnlineFailure=null;
     // Diagnostic only. Never restore a pause, a retry timer or candidate inputs.
-    function rememberFailure(stage,error,retryDelayMs=0,noProgressMs=null){
+    function rememberFailure(stage,error,retryDelayMs=0,noProgressMs=null,detail=null){
       lastOnlineFailure={stage,at:lastTickAt,code:String(error?.code||'online-settlement-failed').slice(0,80),
         message:String(error?.message||'').slice(0,240),retryDelayMs,
+        ...detail,
+        ...(error?.capacityReason?{capacityReason:String(error.capacityReason).slice(0,80)}:{}),
         ...(Number.isFinite(noProgressMs)?{noProgressMs:Math.floor(noProgressMs)}:{})};
     }
     const limit=WIS.Simulation.SettlementLimit;
@@ -163,14 +165,15 @@
         return true;
       }catch(error){discardFailure=error;rememberFailure('discard',error);if(queuedAction)cancelDeferredAction('discard-checkpoint-failed');context.onOnlineSettlementError?.(error);return false;}
     }
-    function stopFailedWork(error,noProgressMs=null){
-      cancelOnlineWork(true);
+    function stopFailedWork(error,noProgressMs=null,abort=true){
+      const detail=limit?.describe?.(onlineWork?.job);
+      cancelOnlineWork(abort);
       if(queuedAction)cancelDeferredAction('online-settlement-failed');
       syncPendingLedger();
       onlineFailure={key:onlineInputKey(),code:error?.code||'online-settlement-failed'};
       const retryDelayMs=error?.code==='online-candidate-timeout'?Math.min(30000,1000*2**Math.min(timeoutFailures++,5)):0;
       if(retryDelayMs)onlineFailure.retryAt=monotonicNow()+retryDelayMs;
-      rememberFailure('candidate',error,retryDelayMs,noProgressMs);
+      rememberFailure('candidate',error,retryDelayMs,noProgressMs,detail);
       context.onOnlineSettlementError?.(error,'candidate');
     }
     function retryOnlineSettlement(){
@@ -187,7 +190,7 @@
       // Only persisted arithmetic cursors/phases count. A queued timer or empty
       // poll cannot extend this deadline. Remote workers own their silence watchdog.
       const owner=onlineWork,now=onlineWatchdogNow(),progress=owner.job.progress?.();
-      if(Number.isSafeInteger(progress)&&progress>(owner.progress||0)){owner.progress=progress;owner.lastProgressAt=now;}
+      if(limit.advanced(progress,owner.progress)){owner.progress=progress;owner.lastProgressAt=now;}
       if(owner.job.isReady?.()||owner.job.ownsTimeout?.())return;
       const stalledMs=now-(owner.lastProgressAt??owner.startedAt);
       if(stalledMs>=limit.candidateTimeoutMs)
@@ -538,9 +541,8 @@
               if(!next.done)break;
               result=context.advanceGameStep(owner.seconds,true,{foreground:true,preparedOnlineSegment:next.token});onlineWork=null;detachOnlineReady(owner);
             } catch(error){
-              cancelOnlineWork();
-              if(error?.code==='rank-work-stale')break;
-              stopFailedWork(error);blocked=true;break;
+              if(error?.code==='rank-work-stale'){cancelOnlineWork();break;}
+              stopFailedWork(error,null,false);blocked=true;break;
             }
           }else {
           result=context.advanceGameStep(seconds,true,{

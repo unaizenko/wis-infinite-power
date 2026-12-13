@@ -40,6 +40,10 @@
     }
     function bind() {
       if (mounted) return; mounted = true;
+      $("toggle-immortal-realm-filter").addEventListener("click", async () => {
+        await context.savePreference("hideUnlockedImmortalRealms", !R.getState().hideUnlockedImmortalRealms);
+        R.call("renderImmediately");
+      });
       const oldRealm = $("realm-card-list").closest("details");
       oldRealm.querySelector("b").textContent = "仙道·炼气道";
       const realms = fold("仙道·修真道", "xiuzhen-realms");
@@ -116,7 +120,7 @@
         $("xiuzhen-challenge-" + key).hidden = !WIS.Meta.Challenges.challengeVisible(key);
         context.setTextIfChanged($("xiuzhen-challenge-status-" + key), running ? "挑战进行中" : `完成：${count}/1`);
         const button = $("xiuzhen-challenge-button-" + key);
-        context.setTextIfChanged(button, running ? "退出挑战" : count ? "重复挑战（无额外奖励）" : "开启挑战");
+        context.setTextIfChanged(button, running ? WIS.Meta.Challenges.exitLabel(s, key) : count ? "重复挑战（无额外奖励）" : "开启挑战");
         button.disabled = context.getCatchUpStatus().locked || (!!s.activeChallenge && !running);
       }
       WIS.UI.Cards.updateCatalogGroupCounts($("challenge-list"), "挑战");
@@ -132,7 +136,13 @@
       }
       if (page !== "realms") $("xiuzhen-abilities").hidden = !X.available(s) || n.realm < 1;
       if (page !== "abilities") {
-      $("xiuzhen-realms").hidden = !X.available(s);
+      const hiding = s.hideUnlockedImmortalRealms === true;
+      const filter = $("toggle-immortal-realm-filter");
+      context.setTextIfChanged(filter, hiding ? "显示全部境界" : "隐藏已解锁境界");
+      if (filter.getAttribute("aria-pressed") !== String(hiding)) filter.setAttribute("aria-pressed", String(hiding));
+      const hideXiuzhen = !X.available(s) || (hiding && n.realm >= X.realms.length);
+      context.setHiddenIfChanged($("xiuzhen-realms"), hideXiuzhen);
+      context.setHiddenIfChanged($("immortal-realms-empty"), !(hiding && $("qi-path-realms").hidden && hideXiuzhen));
       $("xiuzhen-unlock-note").hidden = !unlocked;
       $("xiuzhen-unlock-note").textContent = X.sealed(s)
         ? (X.qiPathSealed(s) ? "化凡挑战期间仙道能力封印；结束后按当前已获得状态恢复。"
@@ -143,7 +153,7 @@
         if (page === "realms" && r.type !== "realm" || page === "abilities" && r.type === "realm") return;
         const d = r.definition, innate = r.type === "innate", done = r.type === "realm" ? n.realm >= d.level : innate ? n.realm >= d.realm : !!n.abilities[d.key];
         const available = r.type === "realm" ? n.realm === d.level - 1 && X.canBreakthrough(s) : !innate && X.canBuy(s, d.key);
-        r.item.hidden = r.type === "realm" ? d.level > n.realm + 1 : d.realm > n.realm;
+        r.item.hidden = r.type === "realm" ? d.level > n.realm + 1 || (s.hideUnlockedImmortalRealms && done) : d.realm > n.realm;
         r.item.classList.toggle("purchased", done); r.price.hidden = done;
         r.item.classList.toggle("xiuzhen-locked", !unlocked || (r.type === "ability" && n.realm < d.realm));
         r.button.textContent = innate ? "自动解锁" : done ? r.type === "ability" ? "已强化" : "已突破"

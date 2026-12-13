@@ -16,5 +16,20 @@
     if(!Number.isFinite(discardedClock)||!Number.isFinite(discardedGame))throw Error('舍弃时间累计溢出');
     return {keep,drop,discardedClock,discardedGame};
   }
-  WIS.Simulation.SettlementLimit=Object.freeze({planDiscard,maxForegroundParts:64,waitingClock:0,candidateTimeoutMs:2000,recoveryBudgetMs:100});
+  // Messages, polls, phase names and repeated cursors never extend a lease.
+  function advanced(progress,previous){
+    return Number.isSafeInteger(progress)&&progress>(Number.isSafeInteger(previous)?previous:0);
+  }
+  function describe(job){
+    try{
+      const info=job?.diagnostics?.();
+      if(!info)return null;
+      const detail={};
+      for(const key of ['phase','lastCompleted'])if(typeof info[key]==='string')detail[key]=info[key].slice(0,64);
+      for(const key of ['progress','maxSliceMs','tailLength'])
+        if(Number.isSafeInteger(info[key])&&info[key]>=0)detail[key]=info[key];
+      return detail;
+    }catch(_){return null;}
+  }
+  WIS.Simulation.SettlementLimit=Object.freeze({advanced,describe,planDiscard,maxForegroundParts:64,waitingClock:0,candidateTimeoutMs:2000,recoveryBudgetMs:100});
 }(window.WIS));

@@ -17,8 +17,97 @@
  };
  const positive=(value,label)=>{const n=decimal(value,label);if(n.lt(0))error('Negative '+label);return n;};
  function copy(value){if(B.isDecimal(value))return decimal(value);if(Array.isArray(value))return value.map(copy);if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,copy(v)]));return value;}
- function create({n0=0,context={},funding=0,acc=0}={}){const n=positive(n0,'anchor');if(!n.floor().eq(n))error('Noninteger anchor');return {kind:'wis-closed-batch',version:1,n0:n,context:copy(context),funding:positive(funding,'funding'),acc:decimal(acc,'acc')};}
- function read(record){if(record?.kind!=='wis-closed-batch'||record.version!==1)error('Unknown closed batch record');return create(record);}
+ // Store the exact Decimal coordinate used by the quote. Scientific display
+ // strings and the rounded inventory are both lossy at large magnitudes.
+ function encodePaid(m){return m.layer+'|'+m.mag;}
+ function decodePaid(value){
+  if(typeof value!=='string'||value.length>64)error('Invalid paid batch coordinate');
+  const [layer,mag]=value.split('|').map(Number);
+  if(!Number.isSafeInteger(layer)||layer<0||!Number.isFinite(mag)||mag<=0)error('Invalid paid batch coordinate');
+  const m=B.Decimal.fromComponents(1,layer,mag);
+  if(!m.isFinite()||!m.floor().eq(m)||encodePaid(m)!==value)error('Invalid paid batch coordinate');
+  return m;
+ }
+ function create({n0=0,context={},funding=0,acc=0,paidBatches}={}){
+  const n=positive(n0,'anchor');if(!n.floor().eq(n))error('Noninteger anchor');
+  const record={kind:'wis-closed-batch',version:1,n0:n,context:copy(context),funding:positive(funding,'funding'),acc:decimal(acc,'acc')};
+  if(paidBatches!==undefined){decodePaid(paidBatches);record.version=2;record.paidBatches=paidBatches;}
+  return record;
+ }
+ function read(record){
+  if(record?.kind!=='wis-closed-batch'||![1,2].includes(record.version)||
+     (record.version===2)!==(record.paidBatches!==undefined))error('Unknown closed batch record');
+  return create(record);
+ }
+ function published(r,m){return r.n0.add(B.BN(r.context.award??1).mul(m)).floor();}
+ function paidCount(r,count){
+  const n=B.BN(count),a=B.BN(r.context.award??1);
+  if(!a.gt(0)||n.lt(r.n0))error('External count change requires reanchor');
+  if(r.version===2){
+   const m=decodePaid(r.paidBatches);
+   if(!n.gt(r.n0)||!published(r,m).eq(n))error('Paid batch inventory mismatch');
+   return m;
+  }
+  if(n.eq(r.n0))return B.ZERO;
+  const raw=n.sub(r.n0).div(a),upper=raw.ceil();
+  // Legacy files have no receipt. Accept a corrected inverse only when
+  // exactly one adjacent integer reproduces the published inventory.
+  if(n.layer>0&&!raw.eq(upper)){
+   const lower=raw.floor(),lo=published(r,lower).eq(n),hi=published(r,upper).eq(n);
+   if(lo===hi)error('Ambiguous legacy paid batches');
+   return lo?lower:upper;
+  }
+  return upper;
+ }
+ // Old files lack a receipt. Search in representable batch coordinates
+ // solely on import, then require both neighbours to exclude this stock.
+ // A cap, stop or external grant makes "largest affordable" unsafe here.
+ function restorePayment(r,count,compareProgress){
+  const n=B.BN(count);
+  if(r.version===2||n.layer===0||n.eq(r.n0))return r;
+  const a=B.BN(r.context.award??1);
+  if(!a.gt(0)||n.lt(r.n0))error('Invalid legacy batch inventory');
+  function neighbour(m,up){
+   if(m.layer===0)return m.add(up?1:-1).floor();
+   const bits=new DataView(new ArrayBuffer(8));bits.setFloat64(0,m.mag);
+   bits.setBigUint64(0,bits.getBigUint64(0)+(up?1n:-1n));
+   return B.Decimal.fromComponents(1,m.layer,bits.getFloat64(0)).floor();
+  }
+  let m=n.sub(r.n0).div(a).floor();
+  for(let j=0;j<64;j++){
+   const order=published(r,m).cmp(n);
+   if(!order){
+    if(!m.gt(0))error('Invalid legacy payment');
+    const lo=neighbour(m,false),hi=neighbour(m,true);
+    const lowerTie=!published(r,lo).lt(n),upperTie=!published(r,hi).gt(n);
+    // Multiple batches can project to one rank. Only the historical
+    // remaining progress can disambiguate monotone neighbouring prices.
+    if(lowerTie||upperTie){
+     if(!compareProgress||compareProgress(m)!==0||
+        (lowerTie&&!(compareProgress(lo)>0))||(upperTie&&!(compareProgress(hi)<0)))
+      error('Ambiguous legacy paid batches');
+    }
+    return recordPayment(r,{count:n,batches:m});
+   }
+   const next=neighbour(m,order<0);
+   if(next.lt(0)||next.eq(m))break;
+   m=next;
+  }
+  error('Cannot reconstruct legacy batch payment');
+ }
+ function recordPayment(r,result){
+  if(result.exactRank!==undefined)return r; // TREE already opened a new anchor.
+  const m=result.batches,n=result.count;
+  if(!m.gt(0))return r;
+  if(!m.floor().eq(m)||!published(r,m).eq(n)||!n.gt(r.n0))error('Inconsistent batch payment');
+  // Elide only an exactly reversible small integer receipt. This retains
+  // the historical wire format for ordinary inventory and legacy clients.
+  const a=B.BN(r.context.award??1);
+  if(r.version===1&&n.layer===0&&a.layer===0&&Number.isSafeInteger(a.mag)&&
+     m.layer===0&&n.mag-r.n0.mag===a.mag*m.mag&&n.sub(r.n0).div(a).ceil().eq(m))return r;
+  const paidBatches=encodePaid(m);
+  return r.paidBatches===paidBatches?r:{...r,version:2,paidBatches};
+ }
  // Exact floating expansion for comparison of finite layer-zero operands.
  // It compares the stored binary values, not their original decimal text.
  function twoSum(a,b){const s=a+b,v=s-a;return [s,(a-(s-v))+(b-v)];}
@@ -155,11 +244,17 @@
   record=read(record);
   const prev=positive(options.previous??record.n0,'previous count'),a=positive(record.context.award??1,'award');
   if(!a.gt(0))error('Zero award');
-  const origin=record.n0,old=prev.sub(origin).div(a).ceil();
+  const origin=record.n0,old=paidCount(record,prev);
   const cap=options.limit==null?null:old.add(positive(options.limit,'limit').floor());
   const guess=estimate(record,model,{...options,checkLedger:true});
   const price=m=>positive(model.cost(m),'cost');
-  const affordable=(m,c)=>coversLedger(words,model,m,c);
+  // A resumed archive search replays earlier probes. Bind each completed
+  // comparison to its immutable purse, price curve and exact Decimal inputs.
+  const replay=W.Core.State?.loadNormalizationId?.()&&Object.isFrozen(words)&&Object.isFrozen(model);
+  const affordable=(m,c)=>replay
+   ?W.Core.State.normalizationTask('load-price-proof',[words,model,m.sign,m.layer,m.mag,c.sign,c.layer,c.mag],
+     function*(){return yield ()=>coversLedger(words,model,m,c);})
+   :coversLedger(words,model,m,c);
   const paid=old.eq(guess.batches)?guess.spent:price(old);
   const inherited=options.retainedDebt&&record.acc.sign<0&&(paid.layer>0||record.acc.layer>0)&&record.funding.eq(paid);
   if(!inherited&&!affordable(old,paid))error('Published count exceeds funding');
@@ -168,7 +263,7 @@
   const represent=m=>{
    if(m.lte(old))return old;
    const n=origin.add(a.mul(m)).floor();
-   return n.lte(prev)?old:n.sub(origin).div(a).ceil();
+   return n.lte(prev)?old:m;
   };
   const at=m=>m.eq(guess.batches)?guess.spent:m.eq(old)?paid:
    guess.nextCost&&m.eq(old.add(1))?guess.nextCost:price(m);
@@ -184,7 +279,12 @@
    const prior=represent(hi.sub(1));
    if(prior.gt(lo)&&prior.lt(hi)&&fits(prior))return result(prior,at(hi));
   }
-  for(let i=0;i<128;i++){
+  // Keep the established search unchanged whenever it certifies a result.
+  // With a poor seed, repeated doubling can spend all 128 probes merely
+  // reaching layer two. Rescue that case in layer/magnitude coordinates.
+  // The bounds are hints only: every payment and successor still uses fits.
+  const normalProbes=128,coordinateProbes=192;
+  for(let i=0;i<normalProbes+coordinateProbes;i++){
    if(cap&&lo.gte(cap))return result(lo);
    let next=represent(lo.add(1));
    if(next.lte(lo)){
@@ -220,6 +320,11 @@
     // Repeated doubling can exhaust the proof budget or stall entirely
     // at higher layers. Grow in the stored coordinate for a distant bound.
     if(i>=4 && lo.layer>0)target=B.max(target,B.Decimal.fromComponents(1,lo.layer,lo.mag*2));
+    if(i>=normalProbes&&lo.layer>0){
+     const jump=2**Math.min(52,i-normalProbes);
+     const layer=lo.layer+jump;
+     if(Number.isSafeInteger(layer))target=B.Decimal.fromComponents(1,layer,lo.mag);
+    }
     const upper=represent(cap?B.min(cap,target):target);
     if(upper.lte(lo))continue;
     if(fits(upper)){lo=upper;continue;}
@@ -233,6 +338,11 @@
      lo.layer+1===hi.layer?Math.log10(Math.max(1,lo.mag)):0;
     const probe=B.Decimal.fromComponents(1,hi.layer,lower+(hi.mag-lower)/2).floor();
     if(probe.gt(lo)&&probe.lt(hi))middle=probe;
+   }
+   if(i>=normalProbes&&hi.layer>lo.layer+1){
+    // Halve the remaining layer interval before refining a mantissa.
+    const layer=lo.layer+Math.floor((hi.layer-lo.layer)/2);
+    middle=B.Decimal.fromComponents(1,layer,hi.mag).floor();
    }
    const mid=represent(middle);
    if(mid.lte(lo)||mid.gte(hi)){
@@ -255,13 +365,24 @@
  function* solveSteps(r,model,{previous,limit,checkLedger}){
   const comparePrice=model.compareFunds??compareFunds;
   const a=positive(r.context.award??1,'award'),prev=positive(previous,'previous count');if(!a.gt(0))error('Zero award');
-  const origin=r.n0,old=B.max(0,prev.sub(origin).div(a).ceil());if(prev.lt(origin))error('External count change requires reanchor');
+  const origin=r.n0,old=paidCount(r,prev);if(prev.lt(origin))error('External count change requires reanchor');
   const cap=limit==null?null:old.add(positive(limit,'limit').floor()),funds=r.funding,memo=new Map();let calls=0,newton=0,binary=0,correction=0,fallback=false;
   function* cost(m){const key=String(m);if(memo.has(key))return memo.get(key);calls++;const c=yield ()=>positive(model.cost(m),'cost');memo.set(key,c);return c;}
   const paid=yield* cost(old);
   if(!checkLedger&&!coversPublished(r,paid))error('Published count exceeds funding');
   const adjacent=(v,up)=>{if(v.layer===0&&v.lt(1e12))return v.add(up?1:-1).floor();const bits=new DataView(new ArrayBuffer(8));bits.setFloat64(0,v.mag);bits.setBigUint64(0,bits.getBigUint64(0)+((v.mag>=0)===up?1n:-1n));return B.Decimal.fromComponents(v.sign,v.layer,bits.getFloat64(0)).floor();};
-  const representation=m=>{const count=m.lte(old)?prev:B.max(prev,origin.add(a.mul(m))).floor(),batches=count.eq(prev)?old:B.max(old,count.sub(origin).div(a).ceil());return {count:batches.lte(old)?prev:count,m:batches};};
+  const representation=m=>{
+   const count=m.lte(old)?prev:B.max(prev,origin.add(a.mul(m))).floor();
+   if(count.eq(prev))return {count:prev,m:old};
+   // Legacy scalar callers can replay only the visible level. At layered
+   // unit prices retain their conservative upper quote when it reproduces
+   // this very same level. Never reduce the debit to a rounded inverse.
+   if(!checkLedger&&a.eq(1)&&m.layer>0){
+    const upper=count.sub(origin).ceil();
+    if(upper.gt(m)&&published(r,upper).eq(count))m=upper;
+   }
+   return {count,m};
+  };
   function output(candidate,spent){solveDiagnostics.calls++;solveDiagnostics.costCalls+=calls;solveDiagnostics.maxCostCalls=Math.max(solveDiagnostics.maxCostCalls,calls);solveDiagnostics.newton+=newton;solveDiagnostics.binary+=binary;solveDiagnostics.correction+=correction;if(fallback)solveDiagnostics.fallbacks=(solveDiagnostics.fallbacks||0)+1;
    return {record:r,batches:candidate.m,count:candidate.count,gained:candidate.count.sub(prev),spent,balance:B.max(0,funds.sub(spent)),acc:r.acc,diagnostics:{costCalls:calls,newton,binary,correction,fallback}};
   }
@@ -363,6 +484,7 @@
  // paid its cumulative quote. Keep both coordinates and the price anchor.
  // The archive proof rounds down, so it cannot unlock the next batch.
  function archiveFunding(r,result){
+  if(result.batches!==undefined)r=recordPayment(r,result);
   const tail=r.fundingTail;
   if(!tail?.length||!W.Core.Amount?.enabled()||result.exactRank!==undefined)return r;
   const L=W.Core.AmountLedger;
@@ -410,5 +532,5 @@
   return packFunding(create({n0:result.count,context,funding:result.balance}),result.change);
  }
  function reanchor(record,result,context=record.context){const r=read(record);if(result.batches.eq(0))return r;if(!result.gained.gte(0)||(result.gained.eq(0)?!coversPublished(r,result.spent):compareFunds(r,result.spent)<0))error('Invalid reanchor');return create({n0:result.count,context,funding:B.max(0,r.funding.sub(result.spent)),acc:r.acc});}
- W.Core.ClosedFormBatch=Object.freeze({diagnostics:()=>({...creditDiagnostics,discardedCoordinate:String(creditDiagnostics.discardedCoordinate),solve:{...solveDiagnostics}}),create,read,credit,solve,reanchor,readFunding,withTail,fundingWords,packFunding,creditFunding,archiveFunding,settleLedger,rebase,geometricBounds,quoteWords,coversLedger,ledgerOrder,coversPublished,compareFunds,belowThreshold,coordinateSignificance,twoSum,log1p,expm1,geometric});
+ W.Core.ClosedFormBatch=Object.freeze({diagnostics:()=>({...creditDiagnostics,discardedCoordinate:String(creditDiagnostics.discardedCoordinate),solve:{...solveDiagnostics}}),create,read,paidCount,restorePayment,recordPayment,credit,solve,reanchor,readFunding,withTail,fundingWords,packFunding,creditFunding,archiveFunding,settleLedger,rebase,geometricBounds,quoteWords,coversLedger,ledgerOrder,coversPublished,compareFunds,belowThreshold,coordinateSignificance,twoSum,log1p,expm1,geometric});
 }(window.WIS));

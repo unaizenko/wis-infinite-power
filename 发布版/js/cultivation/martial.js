@@ -321,7 +321,7 @@
     if(A?.enabled()?A.compare(gain,0)<=0:!B.gt(gain,0))return;
     const rows=gainReceipts.get(n)||{};rows[key]=A?.enabled()?A.add(rows[key]||0,gain):B.add(rows[key]||0,gain);gainReceipts.set(n,rows);
   }
-  function prepareTreasureCredits(s,credits) {
+  function prepareTreasureCredits(s,credits,privatePosting=false) {
     const P=WIS.Meta.TreasureProgress,A=WIS.Core.Amount;if(!active(s)||!P)return null;
     let candidate=null, input=null;
     for(const [key,gain] of Object.entries(credits)){
@@ -332,6 +332,8 @@
         // and award use the same pre-reward state for every posting in this call.
         input={eligible:true,gain:P.unitGain(s,key),award:WIS.Meta.Treasures.getTreasureAwardMultiplier(s,key)};
       }
+      // Only single-resource core credits can request this private cursor.
+      if(privatePosting)return WIS.Meta.ClosedTreasures.createPosting(s,key,gain,input);
       P.advanceFixed(candidate,key,gain,input);
     }
     return candidate?.meta||null;
@@ -384,7 +386,9 @@
   }
   const willMultiplier = s => imprintMultiplier(s,'willImprint',.25);
   function hasCoreGainRewards(s){return active(s)&&achievement(s,'martialFourPoles');}
-  function prepareCoreGainRewards(s,key,gain){return hasCoreGainRewards(s)?prepareTreasureCredits(s,{[key==='power'?'emperorImprint':'sourceStoneImprint']:gain}):null;}
+  function prepareCoreGainRewards(s,key,gain,privatePosting=false){
+    return hasCoreGainRewards(s)?prepareTreasureCredits(s,{[key==='power'?'emperorImprint':'sourceStoneImprint']:gain},privatePosting):null;
+  }
   function imprintMultiplier(s,key,power){return WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.power(WIS.Meta.Treasures.affineQuantity(s,key,1,1),power):B.pow(B.add(1,WIS.Meta.Treasures?.count(s,key)??s.meta?.treasures?.[key]??s.treasureImprints?.[key]??0),power);}
   const emperorActive = s => active(s) && challenge(s)==='martialEmperor';
   function emperorGain(value) {
@@ -806,9 +810,11 @@
   const essenceUnlocked = (s,key) => s.meta.martialQualifications?.[key] === true;
   const essenceMultiplier = (s,key) => WIS.Core.Amount?.enabled()
     ? WIS.Meta.Treasures.affineValue(s,key,.1,1) : B.add(1,B.mul(.1,WIS.Meta.Treasures.count(s,key)));
+  // Ownership survives seals. Dragon and phoenix essences also survive resets.
+  const abilityLevel = (s,key) => essenceKeys.includes(key) && essenceUnlocked(s,key) ? 1 : get(s).abilities[key] || 0;
+  const acupointPrice = level => 100+20*level;
   function abilityView(s,key) {
-    const a = byKey.get(key), permanent = essenceKeys.includes(key) && essenceUnlocked(s,key);
-    const level = permanent ? 1 : a ? get(s).abilities[key] || 0 : 0;
+    const a = byKey.get(key), level = a ? abilityLevel(s,key) : 0;
     if (!a) return {key,level:0,maxLevel:0,cost:B.ZERO,requirements:{qi:B.ZERO,body:B.ZERO,heart:B.ZERO},allowed:false,reason:"未知能力",effectText:""};
     const next = level+1, requirements = {qi:B.ZERO,body:B.ZERO,heart:B.ZERO};
     if (key !== "geneEnergy" || level === 0) for (const [k,v] of Object.entries(a.requirements)) requirements[k] = B.BN(v);
@@ -817,7 +823,7 @@
     if (key === "xingYi") requirements.heart = B.mul(15,B.pow(1.25,level));
     if (["qianKun","liuMai"].includes(key)) requirements.qi = B.mul(20,B.pow(2,level));
     let cost = Array.isArray(a.price) ? B.BN(a.price[Math.min(level,a.price.length-1)]) : B.BN(a.price);
-    if(key==='acupoints')cost=B.BN(100+20*level);
+    if(key==='acupoints')cost=B.BN(acupointPrice(level));
     if(key==='dragonTransform')cost=B.BN(2e5*2**level);
     if (key === "xingYi") cost = B.BN(2+Math.floor(level/2));
     if (key === "xiangLong") cost = B.BN(1+Math.floor(level/3));
@@ -863,6 +869,71 @@
     if (view.branch === "inner" && view.level === 0) recordInnerMastery(s);
     if (["stealHeaven","innerHarmony","innate","emperorTribulation","shatterVoid",...essenceKeys].includes(key)) s.meta = {...s.meta,martialQualifications:{...s.meta?.martialQualifications,[key]:true}};
     return true;
+  }
+  // A manual bulk action publishes one candidate. Each ordinary level uses
+  // the same price, prerequisite, debit and unlock effects as a single click.
+  function purchaseDraft(s,run) {
+    WIS.Core.Runtime?.assertMutable?.();
+    if (!active(s)) return false;
+    const draft = WIS.Core.State.createDraft(s);
+    if (!run(draft.state)) return false;
+    const result = draft.finish();
+    s.cultivation = result.cultivation;
+    s.meta = result.meta;
+    return true;
+  }
+  function purchaseLevels(s,key,limit) {
+    const ability = byKey.get(key);
+    if (!ability || !buy(s,key)) return false;
+    const remaining = Math.min(limit-1,ability.maxLevel-abilityLevel(s,key));
+    if (remaining <= 0) return true;
+    // The first level above also checks achievement thresholds before funds
+    // decrease further. Subsequent acupoints have no new gates or effects.
+    if (key === "acupoints") {
+      const level = abilityLevel(s,key), A = WIS.Core.Amount;
+      const available = A?.enabled() ? quantity(s,"soul") : amount(s,"soul");
+      const price = count => count * (acupointPrice(level) + acupointPrice(level+count-1)) / 2;
+      let low=0, high=remaining;
+      while (low < high) {
+        const mid = Math.ceil((low+high)/2), cost = price(mid);
+        if (A?.enabled() ? A.compare(available,cost)>=0 : B.gte(available,cost)) low=mid;
+        else high=mid-1;
+      }
+      if (low) {
+        const n = normalize(get(s));
+        debit(n,"soul",price(low));
+        n.abilities.acupoints=level+low;
+        commit(s,n);
+      }
+    } else {
+      for (let i=0; i<remaining; i++) if (!buy(s,key)) break;
+    }
+    return true;
+  }
+  function buyBatch(s,key,count) {
+    if (!byKey.has(key) || ![1,5,10,"max"].includes(count)) return false;
+    return purchaseDraft(s,trial=>purchaseLevels(trial,key,count==="max"?byKey.get(key).maxLevel:count));
+  }
+  function buyFamily(s,family) {
+    const list = C.abilities.filter(a=>a.family===family && a.key!=="changSheng");
+    if (!list.length) return false;
+    return purchaseDraft(s,trial=>{
+      let changed=false, progress;
+      // Give first unlocks priority. Revisit prerequisites unlocked by an
+      // upgrade in this pass. Every success increases a bounded level.
+      do {
+        progress=false;
+        for (const a of list) {
+          if (!a.slot && !abilityLevel(trial,a.key) && buy(trial,a.key)) progress=true;
+        }
+        for (const a of list) {
+          const level=abilityLevel(trial,a.key);
+          if (level && level<a.maxLevel && purchaseLevels(trial,a.key,a.maxLevel)) progress=true;
+        }
+        if (progress) changed=true;
+      } while (progress);
+      return changed;
+    });
   }
   const curve = (value,coefficient,exponent=1.25) => WIS.Core.Amount?.isAmount(value)?B.mul(coefficient,B.div(WIS.Core.AmountFormulas.powerOnePlusMinusOne(value,exponent),B.sub(B.pow(2,exponent),1))):B.mul(coefficient,B.div(B.sub(B.pow(B.add(value,1),exponent),1),B.sub(B.pow(2,exponent),1)));
   function qiPowerSource(s,level=lv(s,"qianKun")) {
@@ -1061,5 +1132,5 @@
     consumeCadence(n,(start+1)%4);
     commitTiming(s,n,n.abilities.longXiang); return false;
   }
-  WIS.Cultivation.Martial = Object.freeze({middleHumanArts,humanGainRule,humanGain,soulBlocked,dragonlessBestHeart,dragonlessMultiplier,applyDragonlessReward,creditableGain,truncatesSubunit,freeConversion,heartDisabled,gainExponent,powerGain,huntianFactor,huntianValue,essenceKeys,essenceUnlocked,essenceMultiplier,emperorActive,emperorGain,fiveRealmsBaseRate,fiveRealmsRate,resourceRecord,normalizeHistory,archiveStatistics,abilityEnabled,level:lv,soulExponent,limitPositiveRate,imprintMultiplier,willMultiplier,prepareHeartLoss,hasCoreGainRewards,prepareCoreGainRewards,clearGainReceipts,attenuationFactor,prepareGainRewards,capturePassive,passiveGains,awardPassive,lawMultiplier,quantity,harmony,grandHarmony,grandHarmonyMeta,recordInnerMastery,recordEraAchievements,recordHighEra:recordEraAchievements,windCloudRatio,acquisitionMultiplier,applyHeartSpendRewards,innerCount,captureChangSheng,changShengGain,awardChangSheng,resourceKeys,fresh,normalize,get,amount,active,F,abilityMultiplier,qiPowerSource,preview,convert,abilityView,canBuy,buy,slots,slotUsed,sources,effects,heartRequirement,heartReliefEnabled,heartRemovesStage,heartExponent,advance,automate,automaticUnlocked,setAutomation,conversionExponent,efficiency});
+  WIS.Cultivation.Martial = Object.freeze({middleHumanArts,humanGainRule,humanGain,soulBlocked,dragonlessBestHeart,dragonlessMultiplier,applyDragonlessReward,creditableGain,truncatesSubunit,freeConversion,heartDisabled,gainExponent,powerGain,huntianFactor,huntianValue,essenceKeys,essenceUnlocked,essenceMultiplier,emperorActive,emperorGain,fiveRealmsBaseRate,fiveRealmsRate,resourceRecord,normalizeHistory,archiveStatistics,abilityEnabled,level:lv,soulExponent,limitPositiveRate,imprintMultiplier,willMultiplier,prepareHeartLoss,hasCoreGainRewards,prepareCoreGainRewards,clearGainReceipts,attenuationFactor,prepareGainRewards,capturePassive,passiveGains,awardPassive,lawMultiplier,quantity,harmony,grandHarmony,grandHarmonyMeta,recordInnerMastery,recordEraAchievements,recordHighEra:recordEraAchievements,windCloudRatio,acquisitionMultiplier,applyHeartSpendRewards,innerCount,captureChangSheng,changShengGain,awardChangSheng,resourceKeys,fresh,normalize,get,amount,active,F,abilityMultiplier,qiPowerSource,preview,convert,abilityLevel,abilityView,canBuy,buy,buyBatch,buyFamily,slots,slotUsed,sources,effects,heartRequirement,heartReliefEnabled,heartRemovesStage,heartExponent,advance,automate,automaticUnlocked,setAutomation,conversionExponent,efficiency});
 }(window.WIS));
