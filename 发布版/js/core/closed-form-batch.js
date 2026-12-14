@@ -327,6 +327,16 @@
   }
   throw Object.assign(Error('Geometric purchase proof unresolved'),{code:'amount-unresolved',capacityReason:'geometric-proof'});
  }
+ // Both bounds must be checked against the same post-credit signed purse.
+ // Reuse only its decoder and directed bounds, never the pre-credit order.
+ function samePriceInterval(words,model,batches,spent,nextCost){
+  const next=batches.add(1);
+  if(!next.gt(batches))return false;
+  const prepared=priceOrder(words);
+  const tower=spent.layer===2||nextCost.layer===2?W.Core.AmountProducts?.prepareTowerPrice(words):null;
+  return (spent.eq(0)||ledgerOrder(words,model,batches,spent,prepared,tower)>=0)&&
+   !nextCost.eq(0)&&ledgerOrder(words,model,next,nextCost,prepared,tower)<0;
+ }
  function solve(record,model,options={}){
   return solveImpl(record,model,options,null);
  }
@@ -710,5 +720,5 @@
   return packFunding(create({n0:result.count,context,funding:result.balance}),result.change);
  }
  function reanchor(record,result,context=record.context){const r=read(record);if(result.batches.eq(0))return r;if(!result.gained.gte(0)||(result.gained.eq(0)?!coversPublished(r,result.spent):compareFunds(r,result.spent)<0))error('Invalid reanchor');return create({n0:result.count,context,funding:B.max(0,r.funding.sub(result.spent)),acc:r.acc});}
- W.Core.ClosedFormBatch=Object.freeze({diagnostics:()=>({...creditDiagnostics,discardedCoordinate:String(creditDiagnostics.discardedCoordinate),solve:{...solveDiagnostics}}),create,read,paidCount,restorePayment,recordPayment,credit,solve,prepareSolve,reanchor,readFunding,withTail,fundingWords,packFunding,creditFunding,archiveFunding,settleLedger,rebase,geometricBounds,prepareGeometricBounds,quoteWords,coversLedger,ledgerOrder,coversPublished,compareFunds,belowThreshold,coordinateSignificance,twoSum,log1p,expm1,geometric});
+ W.Core.ClosedFormBatch=Object.freeze({diagnostics:()=>({...creditDiagnostics,discardedCoordinate:String(creditDiagnostics.discardedCoordinate),solve:{...solveDiagnostics}}),create,read,paidCount,restorePayment,recordPayment,credit,solve,prepareSolve,reanchor,readFunding,withTail,fundingWords,packFunding,creditFunding,archiveFunding,settleLedger,rebase,geometricBounds,prepareGeometricBounds,quoteWords,coversLedger,ledgerOrder,samePriceInterval,coversPublished,compareFunds,belowThreshold,coordinateSignificance,twoSum,log1p,expm1,geometric});
 }(window.WIS));

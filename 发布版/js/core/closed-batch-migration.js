@@ -1,6 +1,134 @@
 (function(W){
  'use strict';
  const C=W.Core.ClosedFormBatch,B=W.Core.BigNum;
+ // Pre-receipt readers charged ceil((stock - origin) / award). At a
+ // projection tie this is a historical coordinate, not a new buy-max.
+ // Do not expose this fallback to live solves or modern envelopes.
+ function historicalCoordinate(record,count){
+  if(record.version!==1||count.layer!==1||!count.gt(record.n0))return null;
+  try{C.restorePayment(record,count);return null;}
+  catch(error){if(error.reason!=='legacy-batch-tie')throw error;}
+  const award=B.BN(record.context.award??1);
+  if(award.layer||!award.gt(0)||!award.floor().eq(award))return null;
+  const m=count.sub(record.n0).div(award).ceil();
+  return m.gt(0)&&m.floor().eq(m)?m:null;
+ }
+ function* historicalSteps(data,source){
+  const meta=data.meta;
+  if(meta?.closedBatchModel!==2||meta.challenges?.activeChallenge||meta.challenges?.returnPoint)return data;
+  const oldPrice=source.imprintPriceVersion===undefined;
+  if(!oldPrice&&source.schemaVersion!==77)return data;
+  const treasures=meta.treasureBatch;
+  let changed=null;
+  for(const key of W.Meta.Treasures.keys){
+   const raw=treasures?.[key];
+   if(!raw||raw.version!==1||raw.context?.type!=='exponential'||raw.sourcePrefix||
+      meta.treasureProgressPending?.[key]?.length||meta.treasureProgressStatus?.[key]?.code!=='closed-form-batch'||
+      meta.treasureProgressResidualTail?.[key]?.length||meta.treasureProgressFinite?.[key]||
+      meta.treasureCredits?.[key])continue;
+   const count=B.parseFinite(meta.treasures?.[key]);
+   if(!count||count.lt(1e14)||!count.floor().eq(count))continue;
+   const replacement=yield ()=>legacyTreasure(meta,key,raw,count,oldPrice);
+   if(replacement){
+    if(!changed)changed={...treasures};
+    changed[key]=replacement;
+   }
+  }
+  const ranks=oldPrice&&meta.bigNumbers?yield ()=>legacyRanks(meta.bigNumbers):null;
+  const immortal=data.cultivation?.systems?.immortal;
+  const upgraded=oldPrice&&immortal?yield ()=>legacyNatural(immortal):null;
+  if(!changed&&!ranks&&!upgraded)return data;
+  const result={...data,meta:{...meta,...(changed?{treasureBatch:changed}:{}),...(ranks?{bigNumbers:ranks}:{})}};
+  if(upgraded)result.cultivation={...data.cultivation,systems:{...data.cultivation.systems,immortal:upgraded}};
+  return result;
+ }
+ function legacyNatural(owner){
+  const rewards=owner.progress?.explorationRewards,raw=rewards?.naturalBatch,point=rewards?.natural;
+  if(raw?.version!==1||raw.context?.region!==1||raw.context.award!==1||raw.context.naturalPages!==undefined||
+     raw.fundingTail?.length||rewards.levelResidual?.length||point?.version!==1||point.residual?.length)return null;
+  const n=B.parseFinite(owner.abilities?.naturalTreasureLevel);
+  if(!n||n.layer!==1||!n.floor().eq(n))return null;
+  const N=W.Cultivation.ClosedNatural,r=N.readBatch(raw),m=historicalCoordinate(r,n);
+  if(!m||!r.n0.add(m).floor().eq(n)||r.acc.sign)return null;
+  const curve=N.curve(r),price=curve.cost(m),net=r.funding.sub(price);
+  if(net.lt(0)||!C.coversLedger(C.fundingWords(r),curve,m,price))return null;
+  const expected=N.point(n,net);
+  if(!['requirement','remaining','carry'].every(k=>point[k]===expected[k]))return null;
+  const naturalBatch=C.recordPayment(r,{count:n,batches:m});
+  N.validatePayment(naturalBatch,n);
+  return {...owner,progress:{...owner.progress,explorationRewards:{...rewards,naturalBatch}}};
+ }
+ function legacyTreasure(meta,key,raw,n,oldPrice){
+  const r=C.read(raw),spec=r.context,a=B.BN(spec.award),base=W.Meta.TreasureRules[key];
+  if(!base||base.type!=='exponential'||spec.key!==key||!a.gt(0)||a.layer||!a.floor().eq(a)||
+     !n.gt(r.n0)||!r.n0.floor().eq(r.n0)||spec.scale!=null||spec.exponent!=null)return null;
+  const matches=(b,q)=>spec.base===String(b)&&spec.q===String(q);
+  if(!matches(base.base,base.q)&&!(base.immortal&&matches(B.BN(base.base).sqrt(),B.BN(base.q).sqrt())))return null;
+  const small=n.layer===0&&a.eq(2)&&spec.q==='0.5'&&key.endsWith('Imprint');
+  if(!oldPrice&&(!small||!raw.fundingTail?.length))return null;
+  const m=small?n.sub(r.n0).div(a):historicalCoordinate(r,n);
+  if(!m||!m.gt(0)||!m.floor().eq(m))return null;
+  // Use the persisted curve, not the player's current bonuses.
+  const curve=W.Meta.ClosedTreasures.model(null,key,r.n0,a,spec),paid=curve.cost(m);
+  const balance=B.parseFinite(meta.treasureProgress?.[key]??0);
+  if(!balance||balance.lt(0)||!B.max(0,r.funding.sub(paid)).eq(balance))return null;
+  // With an imprint marker, require evidence of an actual scalar debit.
+  // Equal projections alone cannot identify that historical reader.
+  if(!oldPrice&&(!balance.gt(0)||!balance.lt(r.funding)))return null;
+  const record=C.readFunding(raw),words=C.fundingWords(record),L=W.Core.AmountLedger;
+  const published=r.n0.add(a.mul(m)).floor();
+  if(!small&&published.eq(n)){
+   if(!C.coversLedger(words,curve,m,paid))return null;
+   return {...raw,...C.recordPayment(r,{count:n,batches:m})};
+  }
+  if(meta.treasureStockResidual?.[key]?.length||!a.eq(2)||!key.endsWith('Imprint')||
+     !B.BN(meta.treasureProgressResidual?.[key]??0).eq(0))return null;
+  if(small){
+   // Rebase only if exact repricing really rejects the historical order.
+   // Consecutive historical prices can round to the same scalar.
+   if(!published.eq(n)||!curve.quoteBounds||paid.layer!==1||paid.mag<2**32||
+      C.coversLedger(words,curve,m,paid))return null;
+   const next=curve.quoteBounds(m.add(1),64);
+   if(!next||L.compare(words,next.lo)>=0)return null;
+  }else if(spec.q!=='0.1'||!m.layer||!raw.fundingTail?.length||
+           paid.layer!==2||paid.mag!==n.mag||published.layer!==n.layer||
+           Math.abs(published.mag-n.mag)>Number.EPSILON*n.mag)return null;
+  // The old price is debited ONCE from the full signed purse, never from
+  // the display alone. A distinct legacy inverse may fail to reproduce the
+  // rounded stock. In that case start the new curve at the published stock.
+  if(!paid.gt(0)||L.compare(words,[String(paid)])<0)return null;
+  const net=L.subtract(words,[String(paid)]),tail=L.subtract(net,[String(balance)]);
+  const anchor=C.withTail(C.create({n0:n,context:spec,funding:balance}),tail);
+  if(L.compare(C.fundingWords(anchor),net)!==0)return null;
+  return anchor;
+ }
+ function legacyRanks(n){
+  const R=W.Core.Rank,closed=W.Meta.ClosedRankSettlement;
+  let result=null;
+  for(const tree of [false,true]){
+   const owner=tree?n.tree:n,stored=tree?owner?.batch:n.gBatch;
+   if(stored?.version!==1||stored.fundingTail?.length||owner.rankBudget||owner.gBudget||owner.superResidual?.length)continue;
+   const r=C.readFunding(stored);
+   if(r.context.challenge||r.context.award!==1)continue;
+   const count=R.project(R.read(tree?owner.rank:n.gIndex)),m=historicalCoordinate(r,count);
+   if(!m||!r.n0.add(m).floor().eq(count))continue;
+   const model=tree?closed.treeModel(r):W.Meta.ClosedRankCost.model(r.n0,r.context);
+   const price=model.cost(m),net=r.funding.sub(price);
+   const progress=tree?net.div(closed.treePrice(count,r.context.boosted)):
+    r.context.pricing==='raw'?net:null;
+   if(!progress||net.lt(0)||String(progress)!==String(owner.superProgress)||
+      !C.coversLedger(C.fundingWords(r),model,m,price))continue;
+   const receipt=C.recordPayment(r,{count,batches:m});
+   result=tree?{...(result||n),tree:{...owner,batch:receipt}}:{...n,gBatch:receipt};
+  }
+  return result;
+ }
+ function historical(data,source){
+  if(![76,77].includes(source.schemaVersion)||source.version!==source.schemaVersion||
+     source.numericModelVersion!==2||source.numericTailPolicyVersion!==3||source.numericEconomyPolicyVersion!==1||
+     source.settlementRule!==4||source.pricingRuleVersion!==undefined||source.paymentReceiptVersion!==undefined)return data;
+  return W.Core.State.normalizationTask('historical-closed-payments',[data,source],()=>historicalSteps(data,source));
+ }
  function upgrade(target,legacyPricing=false,legacyReceipt=false){
   return W.Core.State.normalizationTask('closed-batch-upgrade',[target,legacyPricing,legacyReceipt],()=>upgradeSteps(target,legacyPricing,legacyReceipt));
  }
@@ -44,5 +172,5 @@
   return state;
  }
  function recovery(recovery){if(recovery?.tasks?.length&&(recovery.numericModelVersion!==2||![3,4].includes(recovery.settlementRule)))throw Object.assign(Error('旧结算任务尚未到可转换提交边界；原存档与剩余时间保留，请先用旧开发构建完成或暂停导入'),{code:'CLOSED_RECOVERY_PROTECTED'});}
- W.Core.ClosedBatchMigration=Object.freeze({version:2,upgrade,validate,recovery});
+ W.Core.ClosedBatchMigration=Object.freeze({version:2,historical,upgrade,validate,recovery});
 }(window.WIS));

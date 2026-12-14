@@ -467,7 +467,11 @@
  function storedFundingWords(record,tail){
   const key=record.context.key;
   if(!W.Core.Amount?.enabled())return tail;
-  if(key==='sourceStoneImprint'||key==='emperorImprint')return W.Core.AmountProducts.ownFundingWords(tail);
+  if(coreImprints.has(key)){
+   const products=W.Core.AmountProducts,owned=products.ownFundingWords(tail);
+   // Mixed histories need a wire-equivalence proof before draft sharing.
+   return owned.length<256||products.isOwnedFundingWords(owned)?owned:products.retainFundingTail(owned)||owned;
+  }
   return P.rules[key]?.immortal||tail.length>=256&&idleKeys.has(key)?W.Core.AmountProducts.retainFundingTail(tail)||tail:tail;
  }
  function storeTail(record,tail){return tail.length?{...record,fundingTail:storedFundingWords(record,tail)}:record;}
@@ -800,9 +804,7 @@
     const sameTier=interval||lastSettlement?.nextCost&&(yield ()=>{
      const {batches,spent,nextCost}=lastSettlement;
      if(!fullFunds)return C.coversPublished(funds,spent)&&(curve.compareFunds??C.compareFunds)(funds,nextCost)<0;
-     const next=batches.add(1);
-     return next.gt(batches)&&C.coversLedger(fullFunds,curve,batches,spent)&&
-      !C.coversLedger(fullFunds,curve,next,nextCost);
+     return C.samePriceInterval(fullFunds,curve,batches,spent,nextCost);
     });
     if(!sameTier){
      const options={previous:n,fullFunds,retainedDebt:!fundingTail.length&&n.eq(start)};

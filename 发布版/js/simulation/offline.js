@@ -23,18 +23,20 @@
   }
   // This is a restore decision, never a second runner. The existing owner
   // persists the unpaused queue before dispatching its first recovery tick.
+  const batchRetryBuild=id=>/^release-0\.3\.3\.10(?:-tap|-apk)?-20261213$/.test(id);
   function canRetryLegacyBatchPause(snapshot) {
     const p=snapshot.pauseReason,h=snapshot.tasks[0],e=p?.error;
     return snapshot.version===2&&snapshot.numericModelVersion===2&&snapshot.settlementRule===4&&
       snapshot.paused===true&&snapshot.awaitingStart===false&&snapshot.awaySuspended===false&&
       !snapshot.workerRecovery&&snapshot.processedGameSeconds===0&&snapshot.processedClockSeconds===0&&
-      p?.type==='offline-catch-up-paused'&&p.occurredBuild==='release-0.3.3.10-20261213'&&
+      p?.type==='offline-catch-up-paused'&&batchRetryBuild(p.occurredBuild)&&
       p.occurredRule===4&&p.reason==='online-plan-failed'&&p.eventCommitted===false&&
       p.reportedProcessedSeconds===0&&!p.legacyBatchRetryFailed&&!p.legacyBatchRetryBlocked&&!h.legacyBatchRetry&&
       e?.name==='Error'&&e.code==='amount-unresolved'&&e.message==='Batch purchase proof budget exhausted'&&
       h.source==='online'&&h.randomMode==='state'&&h.sealed===true&&!h.fastForward&&
-      h.compensationEligible===false&&h.logicalTickRemaining===0&&h.speed===1&&h.clockSeconds===h.gameSeconds&&
-      h.unverifiableBatchPrecision===false&&h.clockCursor===0&&h.id.length>0&&
+      (h.compensationEligible===false||h.compensationEligible===true&&p.task?.legacyRetryUsed===false)&&h.logicalTickRemaining===0&&h.speed===1&&h.clockSeconds===h.gameSeconds&&
+      h.unverifiableBatchPrecision===false&&h.clockCursor===0&&typeof h.id==='string'&&h.id.length>0&&
+      p.task?.id===h.id&&p.task.clockCursor===h.clockCursor&&
       p.requestedStepSeconds===h.gameSeconds&&p.task.remainingGameSeconds===h.gameSeconds&&
       p.task.remainingClockSeconds===h.clockSeconds&&h.clockSeconds>0&&h.gameSeconds===0.1;
   }
@@ -1123,10 +1125,17 @@
           Number(snapshot.totalClockSeconds)>remainingClock+epsilon||snapshot.tasks.some(task=>Number(task.clockCursor)>epsilon);
         if((processedEvidence&&!savedSources)||snapshot.tasks.some(task=>!['online','offline','discard'].includes(task.source)))confirmedSources.unknown=true;
         if(processedEvidence&&!confirmedSources.online&&!confirmedSources.offline)confirmedSources.unknown=true;
+        // An uncommitted retry must retain its original eligibility even
+        // when a normal historical foreground segment would be discarded.
+        const head=snapshot.tasks[0];
+        const retryHead=fromStorage&&allowBatchRetry&&!processedEvidence&&canRetryLegacyBatchPause(snapshot);
+        const protectedHead=head.legacyBatchRetry===true&&head.source==='online'&&head.sealed&&
+          head.randomMode==='state'&&head.speed===1&&head.gameSeconds===0.1&&head.clockSeconds===head.gameSeconds&&
+          !processedEvidence&&head.clockCursor===0&&!head.fastForward&&!head.unverifiableBatchPrecision;
         for (const savedTask of snapshot.tasks) {
           // Historical random snapshots have no gameplay consumer. Preserve the
           // saved state and time metadata; never seed or overwrite state RNG here.
-          if(historicalOnline&&savedTask.source==='online'&&savedTask.compensationEligible===true&&savedTask.clockSeconds>0){
+          if(!(savedTask===head&&(retryHead||protectedHead))&&historicalOnline&&savedTask.source==='online'&&savedTask.compensationEligible===true&&savedTask.clockSeconds>0){
             appendCatchUpTask(savedTask.gameSeconds,savedTask.clockSeconds,{id:savedTask.id,source:'discard',
               speed:savedTask.gameSeconds/savedTask.clockSeconds,clockCursor:savedTask.clockCursor,
               reason:'online-overload',originalCompensationEligible:true,sealed:true,randomMode:'state'});
@@ -1165,10 +1174,7 @@
         }
         // A worker handoff or refresh must keep the very same uncommitted head protected.
         // The marker only restricts loss/conversion. It never authorizes a retry.
-        const head=snapshot.tasks[0];
-        if(head.legacyBatchRetry===true && head.source==='online' && !head.compensationEligible &&
-           head.sealed && head.randomMode==='state' && head.speed===1 && head.gameSeconds<=0.1 &&
-           head.id===catchUpTasks[0].id) retriedBatchHeads.add(catchUpTasks[0]);
+        if(protectedHead&&head.id===catchUpTasks[0].id) retriedBatchHeads.add(catchUpTasks[0]);
         const discardSavedPause=discardPausedOnLoad && snapshot.paused===true && !protectedBatchHead() && !batchPaymentPause(snapshot.pauseReason);
         const capabilityRecovery=!protectedBatchHead()&&!discardSavedPause&&!processedEvidence&&snapshot.paused===true&&
           snapshot.pauseReason?.eventCommitted!==true&&!(Number(snapshot.pauseReason?.reportedProcessedSeconds)>0)&&
@@ -1181,7 +1187,7 @@
         catchUpPaused = snapshot.paused === true && !capabilityRecovery &&
           !(fromStorage && isFixedSettlementPause(snapshot,allowBatchRetry&&!processedEvidence));
         if (!catchUpPaused && fromStorage && !capabilityRecovery && snapshot.paused===true &&
-            snapshot.pauseReason?.occurredBuild==='release-0.3.3.10-20261213')
+            retryHead)
           retriedBatchHeads.add(catchUpTasks[0]);
         if (discardSavedPause) {
           // The load/installation transaction publishes this domain and empty queue together.

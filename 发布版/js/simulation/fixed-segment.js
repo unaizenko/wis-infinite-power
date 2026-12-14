@@ -297,7 +297,9 @@
       for (const candidate of group.candidates) {
         const began=clock();
         if (opportunities<=0) break;
-        const base=unit.options.borrowSources ? S.shallowBranch(unit.snapshot) : S.cloneForSimulation(unit.snapshot);
+        // The borrowed base is only a four-root diff input. createDraft
+        // attaches the legacy aliases to the actual automation state below.
+        const base=unit.options.borrowSources ? {...unit.snapshot} : S.cloneForSimulation(unit.snapshot);
         if(unit.options.borrowSources){base.core={...base.core};base.cultivation={...base.cultivation,systems:{...base.cultivation.systems,immortal:{...base.cultivation.systems.immortal,xiuzhen:{...base.cultivation.systems.immortal.xiuzhen}}}};}
         copySpendable(state,base);
         if (candidate.currentTreasureProgress) {

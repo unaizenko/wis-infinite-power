@@ -58,7 +58,26 @@
  const { rowKeys,packedRows,coefficientKeys,rowProjections,rowLogCertificates,roughRows,negativeRows }=CanonicalRow,{ factorKeys,roughFactors }=CanonicalFactors,{ preparedWords,rowKinds,rowSigns,extendedRows }=FinalizedRows;
  const emptyFactors=new CanonicalFactors(new Map());
  const sumRanges=new WeakMap(),wordRanges=new WeakMap(),normalizedInputs=new WeakMap(),encodedInputs=new WeakMap(),tokenCache=new Map(),atomCache=new Map();let tokenBytes=0,atomBytes=0;
- const gcd=(a,b)=>{if(b===1n)return 1n;a=abs(a);while(b){const t=a%b;a=b;b=t;}return a||1n;};
+ // Repeated rational factors in an inverse solve use the same exact BigInts.
+ // Cache only a bounded set of large, strictly positive operand pairs.
+ const divisors=new Map();
+ function gcd(a,b){
+  if(b===1n)return 1n;
+  a=abs(a);
+  if(a===b)return a||1n;
+  const cache=b>0xffffffffn&&(b>>16384n)===0n&&(a>>16384n)===0n;
+  const left=a,right=b;
+  if(cache){
+   const hit=divisors.get(left);
+   if(hit&&hit.right===right)return hit.value;
+  }
+  while(b){const t=a%b;a=b;b=t;}
+  if(cache){
+   if(divisors.size>=128)divisors.clear();
+   divisors.set(left,{right,value:a});
+  }
+  return a||1n;
+ }
  const digitBounds=new Map();
  const digitBound=limit=>{
   let bound=digitBounds.get(limit);

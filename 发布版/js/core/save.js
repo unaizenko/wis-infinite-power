@@ -188,7 +188,7 @@
     if(WIS.Core.Amount?.enabled())WIS.Core.AmountMigration.assertEnvelope(recovery,schemaVersion);
     const validated = validateRecovery({ ...recovery, segmentBudget,...(WIS.Core.Amount?.enabled()?{numericModelVersion:recovery.numericModelVersion||1}:{}) });
     // Do not turn an ineligible historic pause into a retryable one by normalizing its rule or cursor.
-    const blockRetry = validated.paused && validated.pauseReason?.occurredBuild === 'release-0.3.3.10-20261213' &&
+    const blockRetry = validated.paused && /^release-0\.3\.3\.10(?:-tap|-apk)?-20261213$/.test(validated.pauseReason?.occurredBuild) &&
       (validated.settlementRule !== 4 || validated.fastForwardUsed || validated.fastForwardMetrics != null ||
         validated.tasks[0].fastForward != null);
     return { ...validated, settlementRule: rule.version, offlineSegmentSeconds: rule.offlineSeconds,
@@ -250,6 +250,8 @@
     // Protected envelopes still pass the full schema-76 domain validation.
     // A pending input must survive import without changing already-funded gains.
     if(parsed.imprintPriceVersion!==undefined&&parsed.imprintPriceVersion!==1)throw Error('Unsupported imprint price version');
+    if((parsed.pricingRuleVersion!==undefined||parsed.paymentReceiptVersion!==undefined)&&
+       (parsed.pricingRuleVersion!==2||parsed.paymentReceiptVersion!==2||parsed.imprintPriceVersion!==1))throw Error('不支持的历史计价或付款凭证版本');
     const pageFile = fileVersion === 81;
     if (pageFile !== WIS.Core.SaveCompatibility.needsNaturalPages(parsed.data??parsed))
       throw Error('天材地宝分页账本与存档版本不一致');
@@ -327,6 +329,12 @@
     }
     if(preparation){data=preparation.scope?.seal(data)??data;preparation.data=data;}
     }
+    // Economic validation also runs inside normalizeDomain. Complete the
+    // private payment migration first so that no old order is priced twice.
+    if(WIS.Core.Amount?.enabled()&&WIS.Core.ClosedBatchMigration?.historical){
+      const updated=yield ()=>WIS.Core.ClosedBatchMigration.historical(data,parsed);
+      if(updated!==data)data=preparation?.scope?.seal(updated)??updated;
+    }
     const candidate = yield ()=>WIS.Core.State.migrate(schemaVersion, data,preparation?.migrationContext);
     const offlineRecovery = yield ()=>migrateRecovery(discardLegacyBacklog?null:parsed.offlineRecovery, schemaVersion);
     if(WIS.Core.Config.saveVersion>=75&&WIS.Core.ClosedBatchMigration){
@@ -334,7 +342,7 @@
       if(parsed.numericModelVersion!==2)candidate.meta.closedBatchModel=1;
       const legacyPricing=parsed.numericModelVersion===2&&parsed.imprintPriceVersion===undefined;
       // Use the original protected envelope, before 77 is mapped to domain 76.
-      const legacyReceipt=fileVersion===77&&parsed.version===77&&parsed.schemaVersion===77&&
+      const legacyReceipt=parsed.paymentReceiptVersion===undefined&&fileVersion===77&&parsed.version===77&&parsed.schemaVersion===77&&
         parsed.imprintPriceVersion===1&&parsed.numericModelVersion===2&&parsed.settlementRule===4&&
         parsed.numericTailPolicyVersion===3&&parsed.numericEconomyPolicyVersion===1;
       yield ()=>WIS.Core.ClosedBatchMigration.upgrade(candidate,legacyPricing,legacyReceipt);
@@ -622,7 +630,7 @@
       schemaVersion: fileVersion,
       version: fileVersion,
       ...(pending ? {pendingTrainingCombo:true,trainingComboPrefix,baseSchemaVersion} : {}),
-      ...(WIS.Core.Amount?.enabled()?{numericModelVersion:state.meta.closedBatchModel===2?2:1,numericTailPolicyVersion:WIS.Core.AmountProducts.tailPolicy.version,numericEconomyPolicyVersion:WIS.Core.AmountProducts.economyPolicy.version,...(state.meta.closedBatchModel===2?{settlementRule:WIS.Core.Config.fixedSettlement.version,imprintPriceVersion:1}:{})}:{}),
+      ...(WIS.Core.Amount?.enabled()?{numericModelVersion:state.meta.closedBatchModel===2?2:1,numericTailPolicyVersion:WIS.Core.AmountProducts.tailPolicy.version,numericEconomyPolicyVersion:WIS.Core.AmountProducts.economyPolicy.version,...(state.meta.closedBatchModel===2?{settlementRule:WIS.Core.Config.fixedSettlement.version,imprintPriceVersion:1,pricingRuleVersion:2,paymentReceiptVersion:2}:{})}:{}),
       ...(includeExportMetadata ? { exportedAt: new Date().toISOString() } : {}),
       ...(offlineRecovery ? { offlineRecovery } : {}),
       data: sparseData(state)
