@@ -1289,6 +1289,9 @@
     yield ()=>normalizeStatisticAmounts(domain,source);
     restoreSystemMastery(domain);
     const challenge = domain.activeChallenge;
+    // Promote legacy evidence before a rebirth can clear the run or challenge record.
+    if (WIS.Cultivation.Martial.emperorPurchased(domain))
+      domain.meta.martialQualifications.emperorTribulation = true;
     if (Array.isArray(source?.cultivation?.additional) && domain.meta.achievements.systemMastery &&
         challenge !== "fiveMisfortunes" &&
         !config.challenges[challenge]?.system && WIS.Core.Registries.cultivationSystems.get(domain.cultivation.active)) {

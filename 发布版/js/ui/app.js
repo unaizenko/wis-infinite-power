@@ -649,7 +649,7 @@
 
   function renderOnlineCompensation() {
     const credit = rawById("online-compensation-balance");
-    const balance = Number(WIS.Simulation.Compensation.get(state).balance) || 0;
+    const balance = WIS.Simulation.Compensation.usableSeconds(WIS.Simulation.Compensation.get(state).balance);
     if (credit) {
       setHiddenIfChanged(credit, !(balance > 0));
       setTextIfChanged(credit, `两倍在线收益 · 剩余 ${formatElapsedTime(balance)}`);
@@ -738,9 +738,9 @@
     pausePanel.hidden = status?.phase !== "paused";
     if(status?.phase!=="paused")rawById("offline-pause-reason").textContent="";
     closeButton.hidden = status?.phase !== "completed" || status?.treasureRecovery?.active === true;
-    if (abandonActions) abandonActions.hidden = !awaitingStart && !["running", "paused"].includes(status?.phase);
+    if (abandonActions) abandonActions.hidden = status?.protectedBatchRetry === true || (!awaitingStart && !["running", "paused"].includes(status?.phase));
     if (abandonButton) {
-      abandonButton.disabled = offlineAbandonPending || typeof context.abandonCatchUp !== "function";
+      abandonButton.disabled = status?.protectedBatchRetry === true || offlineAbandonPending || typeof context.abandonCatchUp !== "function";
       abandonButton.textContent = "无补偿直接放弃剩余时间";
     }
 
@@ -1146,8 +1146,10 @@
     byId("save-export-text").value = text;
     byId("save-export-text-panel").hidden = true;
     // The generated envelope puts its schema before the potentially large game state.
-    const fileVersion = kind === "save" && /"schemaVersion"\s*:\s*(77|78|79|80)\s*[,}]/.exec(text.slice(0, 200))?.[1];
-    byId("save-export-status").textContent = fileVersion === "80"
+    const fileVersion = kind === "save" && /"schemaVersion"\s*:\s*(77|78|79|80|81)\s*[,}]/.exec(text.slice(0, 200))?.[1];
+    byId("save-export-status").textContent = fileVersion === "81"
+      ? "这份存档含天材地宝分页账本，请用支持格式 81 的新版导入。"
+      : fileVersion === "80"
       ? "这份存档含大数批量购买记录，请使用支持格式 80 的新版导入。"
       : fileVersion === "79"
       ? "这份存档包含挑战前的进度，请用支持格式 79 的新版导入。"
@@ -1510,7 +1512,10 @@
         markCostGroupsDirty();markGlobalDirty();markPagesDirty();applyTheme();
         ensureImportedPageUnlocked();
         WIS.UI.Dialog.close(byId("settings-dialog"));handleOfflineCatchUpStatus(getCatchUpStatus());render({forceGlobal:true,forcePage:true});
-        showNotice(mirrorSaved?"存档已导入":"存档已导入，兼容副本尚未确认。请重试保存。",mirrorSaved?1400:6000);return;
+        const restoredStatus=getCatchUpStatus();
+        const notice=restoredStatus.phase==="paused"?"存档已导入，剩余时间已保留，可手动重试。":
+          restoredStatus.pendingGameSeconds>0&&prepared.offlineRecovery?.paused?"存档已导入，正在继续上次未完成的结算。":"存档已导入";
+        showNotice(mirrorSaved?notice:"存档已导入，兼容副本尚未确认。请重试保存。",mirrorSaved?1400:6000);return;
       }
       switched = true;
       offlineCompletedSummary = null;
@@ -1593,6 +1598,10 @@
         rollbackUIImportTransaction(transaction, switched ? "import-install-failed" : `import-${stage}-failed`);
         if (!session) achievementPresentation.reset();
         if (transaction.rollbackError) showNotice("导入失败，原进度已恢复到内存，但存档恢复失败，存在未保存进度：" + (transaction.rollbackError.message || transaction.rollbackError), 6000);
+        else if(stage==="prepare"&&error?.code==="legacy-payment-deficit"){
+          const name=WIS.Meta.Treasures.definitions[error.treasureKey]?.name||"宝物";
+          showNotice(`${name}的历史付款与余额不一致，未替换当前进度。请保留原文件。`,8000);
+        }
         else if (switched) showNotice(`导入失败，存档未完成安装，原进度和待结算时间已保留：${detail}`, 6000);
         else if (stage === "install") showNotice(`导入失败，本地活动存档写入失败。原进度已保留，可以重试。详情：${detail}`, 6000);
         else if (stage === "backup") showNotice(`导入失败，原进度的本地备份写入失败。原进度已保留，可以重试。详情：${detail}`, 6000);
@@ -2769,14 +2778,17 @@
     trainingBaseAffordable = affordable;
     return affordable;
   }
+  function sourcePreviewBoosted() {
+    return WIS.Simulation.Compensation.eligibleAtEnqueue(runtime.getState());
+  }
   function sameSourcePreviewRequest(a, b) {
-    return !!a && a.ids.length === b.ids.length && a.ids.every((id, i) => id === b.ids[i]) &&
+    return !!a && a.boosted === b.boosted && a.ids.length === b.ids.length && a.ids.every((id, i) => id === b.ids[i]) &&
       a.options.assumeUnlocked === b.options.assumeUnlocked &&
       Object.keys(a.options.actionFinals || {}).length === Object.keys(b.options.actionFinals || {}).length &&
       Object.entries(a.options.actionFinals || {}).every(([key, value]) => value === b.options.actionFinals?.[key]);
   }
   function scheduleSourcePreview(element, sourceIds, options = {}, publishRecords = WIS.UI.SourcePreview.writeRecords) {
-    const request = { ids: Array.isArray(sourceIds) ? [...sourceIds] : [sourceIds],
+    const request = { boosted:sourcePreviewBoosted(), ids: Array.isArray(sourceIds) ? [...sourceIds] : [sourceIds],
       options: { ...options, actionFinals: options.actionFinals ? { ...options.actionFinals } : null } };
     const existing = sourcePreviewWorks.get(element);
     if (existing) {
@@ -2812,6 +2824,7 @@
     const entry = { original, owner:currentPreviewOwner(), revision, urgent, first, explicit, request, work: null, effects: null };
     sourcePreviewWorks.set(element, entry);
     const current = () => sourcePreviewWorks.get(element) === entry && currentPreviewOwner() === entry.owner &&
+      request.boosted === sourcePreviewBoosted() &&
       structureRevision === revision && !document.hidden && !importTransaction && previewVisible(element) &&
       !explorationHoldActive && !context.isDeferredActionPending?.();
     const cancel = () => { entry.unsubscribe?.(); entry.work?.cancel(); entry.effects?.cancel(); if (sourcePreviewWorks.get(element) === entry) sourcePreviewWorks.delete(element); };
@@ -2863,12 +2876,14 @@
     if (element.dataset && element.dataset.foldSource === undefined) element.dataset.foldSource = "";
     const includeProcess = !!element.firstElementChild?.open;
     let cached = heavyPreviewCache.get(element);
-    if (publishRecords && cached && (cached.owner !== currentPreviewOwner() || cached.generation !== explorationPreviewGeneration)) {
+    const boosted=sourcePreviewBoosted();
+    if (cached && (cached.request?.boosted!==boosted ||
+        (publishRecords && (cached.owner !== currentPreviewOwner() || cached.generation !== explorationPreviewGeneration)))) {
       heavyPreviewCache.delete(element);
       sourcePreviewAttempts.delete(element);
       cached = undefined;
     }
-    const request = { ids: Array.isArray(sourceIds) ? sourceIds : [sourceIds], options: { assumeUnlocked, actionFinals, includeProcess } };
+    const request = { boosted, ids: Array.isArray(sourceIds) ? sourceIds : [sourceIds], options: { assumeUnlocked, actionFinals, includeProcess } };
     // Opening a quote never cancels a running calculation or bypasses the
     // rate limiter. Retry with metadata at the next allowed refresh.
     if ((includeProcess && !cached?.records?.[0]?.process) || heavyPreviewDue(element) || cached?.generation !== explorationPreviewGeneration || !sameSourcePreviewRequest(cached?.request, request)) {
@@ -3176,7 +3191,8 @@
       for (const [name,id] of [["仙道","immortal"],["武道","martial"]]) {
         const card=document.querySelector(`[data-cultivation-card="${name}"]`), button=card.querySelector("button");
         const status=WIS.Cultivation.ImmortalLogic.cultivationSelectionStatus(state,id);
-        toggleClassIfChanged(card,"selected",status==="selected");
+        // A secondary system still offers the stop action on restored saves.
+        toggleClassIfChanged(card,"selected",status==="selected" && !state.cultivation.additional?.includes(id));
         const label={selected:"已选择",challenge:"当前挑战中不可选择",locked:"未解锁"}[status];
         const secondary=state.cultivation.additional?.includes(id);
         setTextIfChanged(button,secondary ? "停止兼修"+name : label || (cultivationSelected?"兼修":"选择")+name);

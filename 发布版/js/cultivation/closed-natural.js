@@ -15,10 +15,138 @@
   return model;
  }
  function point(level,balance){const req=demand(level);return {version:1,requirement:String(req),remaining:String(B.max(0,req.sub(balance))),carry:String(B.max(0,balance.sub(req))),residual:[]};}
+ // A natural batch pays a cumulative price. Its gross deposits are never
+ // consumed individually. After a real sum-capacity refusal, keep positive
+ // deposits in existing SignedLedger pages; the two estimate fields cancel.
+ const pageIndex=new WeakMap(),pageSize=64,maxLeaves=65536;
+ const paged=r=>r?.context?.naturalPages===1;
+ function unresolved(reason){
+  throw Object.assign(Error('Natural funding '+reason),{code:'amount-unresolved',capacityReason:reason});
+ }
+ function page(words,bins=W.Core.AmountProducts.positiveFundingBins(words)){
+  if(!bins||!bins.length||bins.length>pageSize)unresolved('unsupported page');
+  return {words:words.slice(),bins,max:bins.reduce((a,b)=>a>b?a:b),text:'@sum:'+words.map(w=>w.length+':'+w).join('')};
+ }
+ function index(pages){
+  const tail=Object.freeze(pages.map(p=>p.text));
+  pageIndex.set(tail,pages);
+  return tail;
+ }
+ function readPages(tail){
+  if(pageIndex.has(tail))return tail;
+  if(!Array.isArray(tail)||!tail.length||tail.length>maxLeaves/pageSize)unresolved('page count');
+  return W.Core.State.normalizationTask('natural-pages',[tail],function*(){
+   const pages=[];
+   for(const text of tail){
+    if(typeof text!=='string'||!text.startsWith('@sum:'))unresolved('invalid page');
+    const words=W.Core.SignedLedger.archiveChildren(text);
+    if(!words||pages.length<tail.length-1&&words.length!==pageSize)unresolved('short page');
+    const p=yield ()=>page(words);
+    if(p.text!==text)unresolved('invalid page encoding');
+    pages.push(p);
+   }
+   return index(pages);
+  });
+ }
+ function deposit(tail,words){
+  if(tail&&!words.length)return tail;
+  const pages=tail?pageIndex.get(tail).slice():[];
+  const last=pages[pages.length-1],used=last?(pages.length-1)*pageSize+last.words.length:0;
+  if(used+words.length>maxLeaves)unresolved('leaf capacity');
+  // Check the wire spelling while prepared aliases are still attached.
+  let bins=W.Core.AmountProducts.positiveFundingBins(words);
+  if(!bins)unresolved('unsupported deposit');
+  if(last&&last.words.length<pageSize){
+   words=pages.pop().words.concat(words);bins=last.bins.concat(bins);
+  }
+  for(let i=0;i<words.length;i+=pageSize)pages.push(page(words.slice(i,i+pageSize),bins.slice(i,i+pageSize)));
+  return index(pages);
+ }
+ // Choose a strict upper bound for the sum of *all* omitted positive
+ // terms. Two bins above their maximum gives >20000 log10 units of
+ // separation at coordinate 16, covering both 4096 and log10(65536).
+ function upperWord(bin){
+  const n=String(bin+4n),text=String(B.BN('ee'+n.slice(0,-12)+'.'+n.slice(-12)));
+  const check=W.Core.AmountProducts.positiveFundingBins([text]);
+  if(!check||check[0]<bin+2n)unresolved('upper bound');
+  return text;
+ }
+ function pageQuote(r,level,limit){
+  const pages=pageIndex.get(r.fundingTail),L=W.Core.AmountLedger;
+  const max=pages.reduce((b,p)=>p.max>b?p.max:b,0n);
+  const model=curve(r),options={previous:level,limit};
+  let cutoff=max-8n;
+  for(;;){
+   const selected=[];let omitted=null;
+   function skip(bin){if(omitted===null||bin>omitted)omitted=bin;}
+   for(const p of pages){
+    if(p.max<cutoff){skip(p.max);continue;}
+    for(let j=0;j<p.words.length;j++){
+     if(p.bins[j]<cutoff)skip(p.bins[j]);
+     else selected.push(p.words[j]);
+    }
+   }
+   // Equal-factor deposits can still combine exactly after a long plateau.
+   const lower=L.normalize(selected);
+   if(lower.length>4094)unresolved('unseparated funding');
+   function solve(fullFunds){
+    const x=C.solve(r,model,{...options,fullFunds});
+    const change=x.batches.gt(0)?L.subtract(fullFunds,[String(x.spent)]):fullFunds;
+    return {...x,change,balance:B.max(0,L.value(change))};
+   }
+   // The old purchase may need a smaller group than this lower bound.
+   // In that case refine it before asking solve to certify the paid count.
+   if(omitted!==null){
+    const m=C.paidCount(r,level),paid=model.cost(m);
+    if(paid.gt(0)&&C.ledgerOrder(lower,model,m,paid)<0){cutoff=omitted-8n;continue;}
+   }
+   const lo=solve(lower);
+   if(omitted===null)return lo;
+   const bound=upperWord(omitted),hi=solve(L.add(lower,[bound]));
+   // Every actual purse lies between these two. Both solve calls include
+   // the original paid count, cap and first representable successor.
+   if(lo.batches.eq(hi.batches)&&lo.count.eq(hi.count)&&lo.balance.eq(hi.balance)&&
+      lo.balance.layer>=2&&lo.balance.gt(B.BN(bound)))return lo;
+   // Exact cancellation can expose the next group. Never manufacture a
+   // zero balance from a rounded head, or pay from the upper bound.
+   cutoff=omitted-8n;
+  }
+ }
+ function postPages(record,input,level,cap){
+  const A=W.Core.Amount,tail=paged(record)?record.fundingTail:deposit(null,C.fundingWords(record));
+  const next=deposit(tail,A.wordView(input));
+  const estimate=B.max(record.funding,A.project(input));
+  const r=C.withTail(C.create({...record,context:{...record.context,naturalPages:1},
+    funding:estimate,acc:estimate.neg()}),next);
+  const result=pageQuote(r,level,B.max(0,cap.sub(level)));
+  return {record:C.withTail(C.recordPayment(C.read(r),result),next),level:result.count,balance:result.balance,change:result.change};
+ }
+ function validatePayment(r,level){
+  if(paged(r))pageQuote(r,level,0);
+  else if(r.version===2)C.settleLedger(r,curve(r),{previous:level,limit:0,retainedDebt:!r.fundingTail?.length});
+ }
  function readBatch(stored){
-  const r=C.readFunding(stored);
+  if(stored?.context?.naturalPages!==undefined&&!paged(stored))unresolved('unknown page version');
+  const r=paged(stored)?C.withTail(C.read(stored),readPages(stored.fundingTail)):C.readFunding(stored);
+  if(paged(r)&&(r.context.region!==1||!r.funding.eq(r.acc.neg())))unresolved('invalid page header');
   if(![0,1].includes(r.context.region)||!B.eq(r.context.award,1))throw Error('Invalid natural batch');
   return r;
+ }
+ function credit(r,input){
+  const {Amount:A,AmountProducts:products}=W.Core;
+  if(r.context.region===1&&A.enabled()&&r.fundingTail?.length>=256&&r.funding.eq(r.acc.neg())){
+   const head=A.project(input);
+   if(head.layer===2&&head.mag>=16&&head.gt(r.funding)){
+    const tail=products.retainFundingTail(r.fundingTail);
+    const words=tail&&products.fractionalTowerCredit(tail,A.wordView(input),String(head));
+    if(words){
+     const next=C.credit(r,head).record;
+     if(!next.funding.eq(head))unresolved('unexpected funding head');
+     return C.withTail(C.create({...next,acc:head.neg()}),words);
+    }
+   }
+  }
+  return C.creditFunding(r,input,true);
  }
  function natural(s,amount,frozen){const before=s.explorationRewards,oldLevel=s.naturalTreasureLevel;try{
   const p=P.ensure(s),cap=decimal(frozen?.cap||P.capWords(s)),start=decimal(s.naturalTreasureLevel);
@@ -27,31 +155,46 @@
   let r=p.naturalBatch?readBatch(p.naturalBatch):C.creditFunding(
    C.create({n0:start,context:{region:start.lt(10)?0:1,award:1,unitFees:true}}),F.quantity(p.natural),true);
   const input=Array.isArray(amount)?A.fromParts(0,amount):A.from(amount);
-  r=C.creditFunding(r,input,true);
   let level=start,balance=r.funding,change;
-  for(let region=0;region<2;region++){
-   const end=r.context.region===0?B.min(cap,10):cap,x=C.settleLedger(r,curve(r),{previous:level,limit:B.max(0,end.sub(level)),retainedDebt:!r.fundingTail?.length});level=x.count;balance=x.balance;change=x.change;
-   if(level.gte(10)&&r.context.region===0&&cap.gt(10)){
-    // Legacy scalar callers combine two region fees in binary64.
-    // Keep their subtraction contract only at this same-call crossing.
-    const scalar=!p.naturalBatch&&B.isDecimal(amount)&&r.acc.eq(0)&&!r.fundingTail?.length&&x.batches.eq(1);
-    r=scalar?C.reanchor(r,x,{region:1,award:1}):C.rebase(x,{region:1,award:1});continue;}
-   const archived=C.archiveFunding(r,x);
-   if(archived!==r){
+  const prior=r;
+  function postLong(){
+   const result=postPages(prior,input,start,cap);
+   r=result.record;level=result.level;balance=result.balance;change=result.change;
+  }
+  if(paged(prior))postLong();
+  else try{
+   r=credit(r,input);
+   for(let region=0;region<2;region++){
+    const end=r.context.region===0?B.min(cap,10):cap,x=C.settleLedger(r,curve(r),{previous:level,limit:B.max(0,end.sub(level)),retainedDebt:!r.fundingTail?.length});level=x.count;balance=x.balance;change=x.change;
+    if(level.gte(10)&&r.context.region===0&&cap.gt(10)){
+     // Legacy scalar callers combine two region fees in binary64.
+     // Keep their subtraction contract only at this same-call crossing.
+     const scalar=!p.naturalBatch&&B.isDecimal(amount)&&r.acc.eq(0)&&!r.fundingTail?.length&&x.batches.eq(1);
+     r=scalar?C.reanchor(r,x,{region:1,award:1}):C.rebase(x,{region:1,award:1});continue;}
+    const archived=C.archiveFunding(r,x);
+    // A receipt-only update has already computed this exact change.
+    if(archived.fundingTail!==r.fundingTail||archived.funding!==r.funding||archived.acc!==r.acc)
+     change=W.Core.AmountLedger.subtract(C.fundingWords(archived),x.debit);
     r=archived;
-    change=W.Core.AmountLedger.subtract(C.fundingWords(r),x.debit);
+    break;
    }
-   break;
+  }catch(error){
+   if(!error.sumTermCapacity||prior.context.region!==1||!A.enabled()||
+      !prior.fundingTail?.length||error.capacityDiagnostic?.stage!=='result')throw error;
+   postLong();
   }
   // The event scheduler reads the finite point. Preserve sub-ULP deficits
   // there as well, even when the projected balance equals the next price.
   const natural=balance.gt(0)&&balance.layer===0&&demand(level).layer===0?
    F.create(demand(level),A.fromParts(0,change)):point(level,balance);
+  const retained=!paged(r)&&A.enabled()&&W.Core.AmountProducts.retainFundingTail(r.fundingTail);
+  if(retained)r={...r,fundingTail:retained};
   s.naturalTreasureLevel=level;s.explorationRewards={...p,naturalBatch:r,natural,levelResidual:[],approximation:{code:'closed-form-batch',exactRemainder:false}};
   const gain=level.sub(start);if(gain.gt(0))W.Core.Effects?.invalidate?.();return gain;
  }catch(e){s.explorationRewards=before;s.naturalTreasureLevel=oldLevel;W.Core.Effects?.invalidate?.();throw e;}}
  function balance(p,level){if(!p.naturalBatch)return F.value(p.natural);const r=readBatch(p.naturalBatch),L=W.Core.AmountLedger;
+  if(paged(r))return pageQuote(r,decimal(level),0).balance;
   const model=curve(r),m=C.paidCount(r,decimal(level));
   return B.max(0,L.value(L.subtract(C.fundingWords(r),C.quoteWords(model,m,model.cost(m)))));}
- W.Cultivation.ClosedNatural=Object.freeze({natural,balance,demand,curve,point,readBatch});
+ W.Cultivation.ClosedNatural=Object.freeze({natural,balance,demand,curve,point,readBatch,validatePayment,isPageTail:tail=>pageIndex.has(tail)});
 }(window.WIS));

@@ -625,6 +625,13 @@
     }
     return result;
   }
+  function retainRecords(n,previous) {
+    const old=get(previous);
+    n.history = normalize(old).history; n.highestRealm = old.highestRealm; n.lifetimeHighestRealm = lifetimeRealmLevel(old);
+    for (const key of resourceKeys) for (const field of ["total", "totalResidual", "spent", "spentResidual", "peak",...(WIS.Core.Amount?.enabled()?["peakResidual"]:[])])
+      n.resources[key][field] = Array.isArray(resourceEntry(previous,key)[field]) ? resourceEntry(previous,key)[field].slice() : resourceEntry(previous,key)[field]??(field==='peakResidual'?[]:B.ZERO);
+    n.manaSpent = old.manaSpent; n.manaSpentResidual = old.manaSpentResidual.slice();
+  }
   function reset(state, previous, profile, challengeKey) {
     if (profile === "infinity") {
       state.meta.statistics.xiuzhenHistory=archiveStatistics(previous);
@@ -636,10 +643,7 @@
     }
     if (profile === "scatter") return; // same lower-tier retention as other retained abilities
     const old = get(previous), n = fresh();
-    n.history = normalize(old).history; n.highestRealm = old.highestRealm; n.lifetimeHighestRealm = lifetimeRealmLevel(old);
-    for (const key of resourceKeys) for (const field of ["total", "totalResidual", "spent", "spentResidual", "peak",...(WIS.Core.Amount?.enabled()?["peakResidual"]:[])])
-      n.resources[key][field] = Array.isArray(resourceEntry(previous,key)[field]) ? resourceEntry(previous,key)[field].slice() : resourceEntry(previous,key)[field]??(field==='peakResidual'?[]:B.ZERO);
-    n.manaSpent = old.manaSpent; n.manaSpentResidual = old.manaSpentResidual.slice();
+    retainRecords(n,previous);
     if (challengeKey === "yinVoidYangReal" && old.abilities.yuanForce) n.abilities.yuanForce = true;
     installPrepared(state,n);
   }
@@ -665,7 +669,7 @@
     if (next?.run()) changes = 1 + automation(state, kind);
     return changes;
   }
-  WIS.Cultivation.Xiuzhen = Object.freeze({ resourceRecord, normalizeStatistics, incompleteStatistics, lifetimeRealmLevel, resourceEntry,installPrepared,validate, realms, abilities, resourceKeys, labels, fresh, normalize, restoreCheckpointResources, get, statisticsRealmName, statisticsScaleName, reachedInfiniteBox, unlocked, available, active,
+  WIS.Cultivation.Xiuzhen = Object.freeze({ retainRecords, resourceRecord, normalizeStatistics, incompleteStatistics, lifetimeRealmLevel, resourceEntry,installPrepared,validate, realms, abilities, resourceKeys, labels, fresh, normalize, restoreCheckpointResources, get, statisticsRealmName, statisticsScaleName, reachedInfiniteBox, unlocked, available, active,
     sealed, qiPathSealed, yinYang, has, amount, quantity,words, availableWords, canSpend, canBreakthrough, breakthrough,
     canBuy, buy, tenthStepActive, fifthStepActive, highMultiverseRawRate, fourthStepActive, daoWuYaExponent, applyDaoWuYa, multiverseRate, abilityMultiplier, yuanCrystalMultiplier, thirdStepActive, thirdStepRates, originProgressGain, awardOrigin, shengIncome, captureSheng, awardSheng, rawRates, rates, intervalSupport, discreteYuanModel, plan, prepare, prepareOperation, commit, effects, abilityView, softcapRemoved, reset, automation,
     universeGainMultiplier,

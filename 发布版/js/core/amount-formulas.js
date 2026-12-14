@@ -363,11 +363,64 @@
   capacityCounts.calls++;capacityCounts.operations[input.operation]=(capacityCounts.operations[input.operation]||0)+1;
   return B.Decimal.fromComponents_noNormalize(result.sign,result.layer,result.mag);
  }
+ // The same grid and rounding as fromLog, without evaluating logarithms.
+ // Only a single, unambiguous layer-zero result can leave this proof.
+ function scalarResult(c,x){
+  if(x.lo<=1n||x.hi>=9000000000000000n*c.scale)return null;
+  const lo=C.roundFraction(x.lo-1n,c.scale),hi=C.roundFraction(x.hi+1n,c.scale);
+  return lo===hi&&lo>=1/9e15&&lo<9e15?B.Decimal.fromComponents_noNormalize(1,0,lo):null;
+ }
+ function* quarterPower(c,x,k){
+  let result=c.fraction(1n);
+  for(let i=0;i<Math.floor(k/4);i++)result=c.mul(result,x);
+  if(k%4){
+   const half=yield ()=>c.sqrt(x);
+   if(k&2)result=c.mul(result,half);
+   if(k&1)result=c.mul(result,yield ()=>c.sqrt(half));
+  }
+  return result;
+ }
+ function* scalarProof(input,prepared){
+  const bounds=x=>W.Core.AmountProducts.scalarBounds(A.wordView(x));
+  if(input.operation==='powerIncrement'||input.operation==='power'){
+   // Martial segments frequently have a quarter-integer exponent. Prove
+   // both endpoints before subtracting, even for a tiny positive delta.
+   const {n,d}=input.q,quarters=4n*n;
+   if(n<=0n||n>4n*d||quarters%d!==0n)return null;
+   const start=yield ()=>bounds(input.value);
+   if(!start)return null;
+   const c=C.context(64),k=Number(quarters/d);
+   const left=yield* quarterPower(c,start,k);
+   if(input.operation==='power')return scalarResult(c,left);
+   const delta=yield ()=>bounds(input.delta);
+   if(!delta)return null;
+   const right=yield* quarterPower(c,c.add(start,delta),k);
+   return scalarResult(c,c.sub(right,left));
+  }
+  if(input.operation==='productQuotient'){
+   const {numerators,denominators}=prepared;
+   if(numerators.length+denominators.length>4)return null;
+   const c=C.context(64);
+   let value=c.fraction(1n);
+   for(const group of [numerators,denominators])for(const factor of group){
+    const part=yield ()=>bounds(factor);
+    if(!part)return null;
+    value=group===numerators?c.mul(value,part):c.div(value,part);
+   }
+   return scalarResult(c,value);
+  }
+  return null;
+ }
  function* steps(input){
   // Projection and comparison can themselves suspend. Keep them in an ordinary
   // thunk so a child proof never throws through (and closes) this iterator.
   if(input.capacityExponent)return yield ()=>capacityFormula(input);
   const prepared=yield ()=>prepareSteps(input);if(prepared.done)return prepared.value;
+  if(A.enabled()&&!B.coordinateArithmetic.active()&&
+     (input.operation==='powerIncrement'||input.operation==='power'||input.operation==='productQuotient')){
+   const result=yield* scalarProof(input,prepared);
+   if(result)return result;
+  }
   const {numerators,denominators,sum}=prepared;let lastFailure=null;
   for(const places of (W.Core.Amount?.enabled()?[32,80,160,320,512]:[80,160,320,512])){const c=C.context(places);try{let log;
     if(input.operation==='powerWithExponent'){

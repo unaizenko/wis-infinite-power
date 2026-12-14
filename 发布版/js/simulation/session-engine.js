@@ -55,7 +55,7 @@
    if(!returnPayload||point.id!==returnPayload.id)throw Error('挑战恢复记录已失效');
    point.text=returnPayload.text;
   }
-  if(initial.loop && h.getState().meta.challenges.returnPoint)W.Meta.Challenges.readReturnPoint(h.getState());
+  if(initial.loop && h.getState().meta.challenges.returnPoint)W.Meta.Challenges.prepareReturnPoint(h.getState());
   detachReturnPoint();
   // A durable session slot bypasses file migration. Reconcile only on cold restore.
   if(initial.loop)S.restoreCheckpointAchievements(h.getState(),initial.snapshot.domain.meta);
@@ -65,7 +65,7 @@
   const coldOnline=(host.historicalOnline??initial.fromSave)===true&&
    initial.pendingAction==null&&!pendingTrainingCombo&&!initial.importHeld;
   const historicalOnline=coldOnline&&!initial.reservation;
-  if(initial.recovery&&!h.offline.restorePersistenceSnapshot(initial.recovery,0,{checkpoint:false,fromStorage:true,historicalOnline,discardPausedOnLoad:historicalOnline}))throw Error('unsupported recovery snapshot');
+  if(initial.recovery&&!h.offline.restorePersistenceSnapshot(initial.recovery,0,{checkpoint:false,fromStorage:true,historicalOnline,discardPausedOnLoad:historicalOnline,allowBatchRetry:!initial.reservation&&initial.pendingAction==null&&!pendingTrainingCombo&&!initial.importHeld}))throw Error('unsupported recovery snapshot');
   function publish(){committed={tick:W.tmp.tick,rates:copy(W.tmp.rates)};host.changed();}
   function restore(snapshot){
    R.setState(W.Simulation.OfflineHeadless.restoreCheckpointDomain(snapshot.domain));

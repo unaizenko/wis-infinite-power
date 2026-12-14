@@ -305,8 +305,10 @@
     if(C.challenges[options.challengeKey]?.ringReset) {
       // An outer challenge must allow the inner system challenges needed for realm 7.
       const next=WIS.Core.State.fresh();
+      next.core.runtime.compensation=WIS.Simulation.Compensation.copyForRebirth(s);
       next.unlockedAchievements={...s.unlockedAchievements};
       if(s.meta.challenges.dragonlessBestHeart)next.meta.challenges.dragonlessBestHeart=s.meta.challenges.dragonlessBestHeart;
+      if(WIS.Cultivation.Martial.emperorPurchased(s))next.meta.martialQualifications.emperorTribulation=true;
       for(const key of WIS.Cultivation.Martial.essenceKeys)
         if(WIS.Cultivation.Martial.essenceUnlocked(s,key))next.meta.martialQualifications[key]=true;
       next.totalElapsedSeconds=s.totalElapsedSeconds;
@@ -342,7 +344,7 @@
       WIS.Cultivation.ImmortalLogic.applyCultivationSelection(next,next.cultivationAutomationTarget==='immortal'?'仙道':'武道');
     // Old time and pending work belong to the old run. Runtime cancels their generations on install.
     if(!retained){const ledger=s.core.runtime.timeLedger;next.core.runtime.timeLedger={...WIS.Core.State.fresh().core.runtime.timeLedger,discardedClock:ledger.discardedClock,discardedGame:ledger.discardedGame,lastDiscard:ledger.lastDiscard};}
-    if(!retained)next.core.runtime.compensation=WIS.Core.State.fresh().core.runtime.compensation;
+    next.core.runtime.compensation=WIS.Simulation.Compensation.copyForRebirth(s);
     return WIS.Core.State.normalizeDomain(WIS.Core.State.toSerializable(next));
   }
   function commitRebirth(options,host) {

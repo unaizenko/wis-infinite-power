@@ -2691,12 +2691,12 @@
   }
   function fixedAutomaticSources(factor = WIS.Simulation.Compensation.factor(),income=null) {
     if(WIS.Core.Amount?.enabled()){
-      const A=WIS.Core.Amount,scope=WIS.Core.Effects.continuationMemo?.(state),once=(key,compute)=>{if(!scope)return compute();key='immortal-fixed-quantity|'+factor+'|'+key;if(scope.has(key))return scope.get(key);const value=compute();scope.set(key,value);return value;},quote=(key,fn)=>once(key,()=>income?income(key,fn):fn()),context=once('context',()=>automaticExplorationContext({cache:false})),passiveMana=quote('passiveMana',()=>applyGoogolPenalty('mana',stockValue('mana'),A.scale(finalManaQuantityFromSources(automaticBaseManaSources()),factor),state)),explorationMana=quote('explorationMana',()=>A.scale(fixedAutomaticExplorationManaRate(context,1),factor)),immortalPower=quote('immortalPower',()=>A.scale(immortalPowerQuantityPerSecond(),factor)),mana=A.add(passiveMana,explorationMana),quantities={mana,passiveMana,explorationMana,immortalPower};
+      const A=WIS.Core.Amount,scope=WIS.Core.Effects.continuationMemo?.(state),once=(key,compute)=>{if(!scope)return compute();key='immortal-fixed-quantity|'+factor+'|'+key;if(scope.has(key))return scope.get(key);const value=compute();scope.set(key,value);return value;},quote=(key,fn)=>once(key,()=>income?income(key,fn):fn()),context=once('context',()=>automaticExplorationContext({cache:false})),passiveMana=quote('passiveMana',()=>WIS.Simulation.Compensation.scale('passiveMana',applyGoogolPenalty('mana',stockValue('mana'),A.scale(finalManaQuantityFromSources(automaticBaseManaSources()),1),state),factor)),explorationMana=quote('explorationMana',()=>A.scale(fixedAutomaticExplorationManaRate(context,1),factor)),immortalPower=quote('immortalPower',()=>A.scale(immortalPowerQuantityPerSecond(),factor)),mana=A.add(passiveMana,explorationMana),quantities={mana,passiveMana,explorationMana,immortalPower};
       return {...Object.fromEntries(Object.entries(quantities).map(([key,value])=>[key,A.project(value)])),quantities,explorationAmount:context?.explorationAmountPerSecond||ZERO,circulation:gt(circulationManaPerSecond(),ZERO)};
     }
     const context = automaticExplorationContext({ cache: false });
-    const passiveMana = applyGoogolPenalty("mana", state.mana,
-      mul(automaticBaseManaPerSecond(), factor), state);
+    const passiveMana = WIS.Simulation.Compensation.scale('passiveMana',
+      applyGoogolPenalty("mana", state.mana, mul(automaticBaseManaPerSecond(), 1), state),factor);
     const explorationMana = fixedAutomaticExplorationManaRate(context, factor);
     return { passiveMana, explorationMana, mana: add(passiveMana, explorationMana),
       immortalPower: mul(immortalPowerPerSecond(), factor),
@@ -2710,7 +2710,7 @@
     if(WIS.Core.Amount?.enabled()){
       const A=WIS.Core.Amount,context=automaticExplorationContext({cache:false}),factor=WIS.Simulation.Compensation.factor(),mana=stockValue('mana'),ip=stockValue('immortalPower'),integrate=WIS.Power.ScaleLogic.applyResourceSoftcapDynamicRateOverTime;
       const quantities={
-        mana:integrate(amount=>withCoupledResourceState(amount,ip,()=>A.add(applyGoogolPenalty('mana',amount,A.scale(finalManaQuantityFromSources(automaticBaseManaSources(amount),amount),factor),state),A.scale(fixedAutomaticExplorationManaRate(context,1),factor))),mana,seconds,x=>x,{foreground:true,googolResource:'mana'}),
+        mana:integrate(amount=>withCoupledResourceState(amount,ip,()=>A.add(WIS.Simulation.Compensation.scale('passiveMana',applyGoogolPenalty('mana',amount,A.scale(finalManaQuantityFromSources(automaticBaseManaSources(amount),amount),1),state),factor),A.scale(fixedAutomaticExplorationManaRate(context,1),factor))),mana,seconds,x=>x,{foreground:true,googolResource:'mana'}),
         immortalPower:integrate(amount=>withCoupledResourceState(mana,amount,()=>A.scale(immortalPowerQuantityPerSecond(),factor)),ip,seconds,x=>x,{foreground:true,googolResource:'immortalPower'})};
       return {...Object.fromEntries(Object.entries(quantities).map(([k,v])=>[k,A.project(v)])),quantities};
     }
@@ -2720,7 +2720,7 @@
     const integrate = WIS.Power.ScaleLogic.applyResourceSoftcapDynamicRateOverTime;
     return {
       mana: integrate(amount => withCoupledResourceState(amount, immortalPower, () =>
-        add(applyGoogolPenalty("mana", amount, mul(automaticBaseManaPerSecond(amount), factor), state),
+        add(WIS.Simulation.Compensation.scale('passiveMana',applyGoogolPenalty("mana", amount, mul(automaticBaseManaPerSecond(amount), 1), state),factor),
           fixedAutomaticExplorationManaRate(context, factor))), mana, seconds, rate => rate, { foreground: true, googolResource: "mana" }),
       immortalPower: integrate(amount => withCoupledResourceState(mana, amount, () =>
         mul(immortalPowerPerSecond(), factor)), immortalPower, seconds, rate => rate, { foreground: true, googolResource: "immortalPower" })

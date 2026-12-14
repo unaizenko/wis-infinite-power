@@ -5,7 +5,16 @@
   // Format 4 also understands exact treasure balances and the newer gameplay state.
   // Check containers only. Funding and inventory words can number in the thousands.
   const newerChallenges = ["martialHeartless", "martialSoulWound", "daluoCultivation"];
+  // Pages can remain in the sealed return point even when a challenge
+  // resets the active ledger. Older readers must reject both envelopes.
+  function needsNaturalPages(domain) {
+    const batch=domain?.cultivation?.systems?.immortal?.progress?.explorationRewards?.naturalBatch;
+    if (batch?.context?.naturalPages===1) return true;
+    const text=domain?.meta?.challenges?.returnPoint?.text;
+    return typeof text==='string' && text.slice(0,200).includes('"schemaVersion":81,');
+  }
   function needsPaidReader(domain) {
+    if (needsNaturalPages(domain)) return true;
     const meta=domain?.meta, ranks=meta?.bigNumbers;
     // WorkerProtocol writes the envelope header first. The active run may
     // already have spent the last item while the sealed pre-run still owns it.
@@ -21,6 +30,7 @@
     return false;
   }
   function readerFormat(domain, recovery) {
+    if (needsNaturalPages(domain)) return 9;
     if (needsPaidReader(domain)) return 8;
     const meta = domain?.meta;
     const infinity = meta?.infinity;
@@ -54,7 +64,7 @@
     return ordered ? 3 : 2;
   }
   WIS.Core.SaveCompatibility = Object.freeze({
-    readerFormat, needsPaidReader,
+    readerFormat, needsPaidReader, needsNaturalPages,
     requiresNewReader: (domain, recovery) => readerFormat(domain, recovery) > 2
   });
 }(window.WIS));
@@ -177,7 +187,12 @@
         ? { ...recovery.segmentBudget, predictor: null } : recovery.segmentBudget;
     if(WIS.Core.Amount?.enabled())WIS.Core.AmountMigration.assertEnvelope(recovery,schemaVersion);
     const validated = validateRecovery({ ...recovery, segmentBudget,...(WIS.Core.Amount?.enabled()?{numericModelVersion:recovery.numericModelVersion||1}:{}) });
+    // Do not turn an ineligible historic pause into a retryable one by normalizing its rule or cursor.
+    const blockRetry = validated.paused && validated.pauseReason?.occurredBuild === 'release-0.3.3.10-20261213' &&
+      (validated.settlementRule !== 4 || validated.fastForwardUsed || validated.fastForwardMetrics != null ||
+        validated.tasks[0].fastForward != null);
     return { ...validated, settlementRule: rule.version, offlineSegmentSeconds: rule.offlineSeconds,
+      ...(blockRetry ? {pauseReason:{...validated.pauseReason,legacyBatchRetryBlocked:true}} : {}),
       fastForwardUsed: false, fastForwardMetrics: null,
       tasks: validated.tasks.map(({ random, ...task }) => ({ ...task, fastForward: null })) };
   }
@@ -235,7 +250,10 @@
     // Protected envelopes still pass the full schema-76 domain validation.
     // A pending input must survive import without changing already-funded gains.
     if(parsed.imprintPriceVersion!==undefined&&parsed.imprintPriceVersion!==1)throw Error('Unsupported imprint price version');
-    const paidFile = fileVersion === 80;
+    const pageFile = fileVersion === 81;
+    if (pageFile !== WIS.Core.SaveCompatibility.needsNaturalPages(parsed.data??parsed))
+      throw Error('天材地宝分页账本与存档版本不一致');
+    const paidFile = fileVersion === 80 || pageFile;
     const paidData = WIS.Core.SaveCompatibility.needsPaidReader(parsed.data??parsed);
     if(paidData!==paidFile)throw Error('批量付款记录与存档版本不一致');
     const challengeFile = fileVersion === 79 || (paidFile && parsed.data?.meta?.challenges?.returnPoint !== undefined);
@@ -315,13 +333,17 @@
       if(parsed.numericModelVersion===2&&candidate.meta.closedBatchModel!==2)throw Error('数值模型2状态标识不匹配');
       if(parsed.numericModelVersion!==2)candidate.meta.closedBatchModel=1;
       const legacyPricing=parsed.numericModelVersion===2&&parsed.imprintPriceVersion===undefined;
-      yield ()=>WIS.Core.ClosedBatchMigration.upgrade(candidate,legacyPricing);
+      // Use the original protected envelope, before 77 is mapped to domain 76.
+      const legacyReceipt=fileVersion===77&&parsed.version===77&&parsed.schemaVersion===77&&
+        parsed.imprintPriceVersion===1&&parsed.numericModelVersion===2&&parsed.settlementRule===4&&
+        parsed.numericTailPolicyVersion===3&&parsed.numericEconomyPolicyVersion===1;
+      yield ()=>WIS.Core.ClosedBatchMigration.upgrade(candidate,legacyPricing,legacyReceipt);
     }
     yield ()=>WIS.Core.Runtime.withState(candidate, () => WIS.Core.Effects.withIsolatedState(candidate, () => {
       WIS.Meta.TreasureProgress.ensure(candidate);
       WIS.Cultivation.ExplorationProgress?.validate?.(candidate);
       for (const key of WIS.Meta.Treasures.keys) {
-        WIS.Meta.TreasureLedger.progress(candidate,key);
+        WIS.Meta.TreasureLedger.progress(candidate,key,true);
         if (WIS.Meta.TreasureLedger.sign(WIS.Meta.TreasureLedger.stock(candidate, key)) < 0)
           throw Error("宝物库存账本无效");
       }
@@ -336,7 +358,7 @@
       rt.lastUpdateAt=loadedAt;
       delete rt.onlineCadenceRemaining;
     }
-    if (challengeFile) yield ()=>WIS.Meta.Challenges.readReturnPoint(candidate);
+    if (challengeFile) yield ()=>WIS.Meta.Challenges.prepareReturnPoint(candidate);
     const trainingComboPrefix=parsed.trainingComboPrefix;
     if(comboFile && (!Number.isSafeInteger(trainingComboPrefix) || trainingComboPrefix<0 || trainingComboPrefix>candidate.core.runtime.timeLedger.pendingContinuousTime.length))throw Error('无效的连击结算边界');
     return { schemaVersion: fileVersion, state: candidate, data, offlineRecovery, ...(comboFile?{pendingTrainingCombo:true,trainingComboPrefix}:{}), ...(legacyBacklogDiscarded?{legacyBacklogDiscarded}:{}) };
@@ -354,7 +376,7 @@
         // Large challenge files validate two sets of exact ledgers. Re-entering
         // a suspended proof can consume a short slice before its next operation.
         // Amortize that prefix while respecting the caller's hard operation cap.
-        if ((input.schemaVersion===79||input.schemaVersion===80) && options?.deadline!==undefined && options.minimumOperations===undefined)
+        if ((input.schemaVersion===79||input.schemaVersion===80||input.schemaVersion===81) && options?.deadline!==undefined && options.minimumOperations===undefined)
           options={...options,minimumOperations:Math.min(32,options.maximumOperations??256)};
         try{const next=inner.advance(options);if(next.done)release();return next;}catch(error){release();throw error;}
       },
@@ -590,7 +612,8 @@
     const point = state.meta.challenges.returnPoint;
     if (point !== undefined && (!point?.key || point.key !== state.activeChallenge || typeof point.text !== 'string'))
       throw Error('缺少当前挑战的恢复记录');
-    const fileVersion = WIS.Core.SaveCompatibility.needsPaidReader(state) ? 80 : point ? 79 : pending ? 78 : baseSchemaVersion;
+    const fileVersion = WIS.Core.SaveCompatibility.needsNaturalPages(state) ? 81 :
+      WIS.Core.SaveCompatibility.needsPaidReader(state) ? 80 : point ? 79 : pending ? 78 : baseSchemaVersion;
     const trainingComboPrefix = options.trainingComboPrefix ?? state.core.runtime.timeLedger.pendingContinuousTime.length;
     if(pending && (!Number.isSafeInteger(trainingComboPrefix)||trainingComboPrefix<0||trainingComboPrefix>state.core.runtime.timeLedger.pendingContinuousTime.length))throw Error('无效的连击结算边界');
     return {

@@ -7,14 +7,15 @@
   let importRestoreSlot=null,importOwnerSlot=null,releasingImport=null,releaseEdge=null;
   const failures=new Set(),subscribers=new Set(),slotPrefix='main-';
   let firstOnlineNotified=false,pulseMs=0,lastAlert=-1,noticeAt=-Infinity;
-  const incomeLabels={highMultiverseCoefficient:'高阶多元',construction:'树构造点',silverSea:'银海',joules:'J',power:'战力',passiveMana:'被动法力',explorationMana:'探寻法力',immortalPower:'仙力',
-   qi:'气',body:'体',heart:'心',soul:'魂',linkqi:'风联动',linkbody:'云联动',changSheng:'长生诀',fiveRealms:'五大秘境',
-   xianForce:'仙灵力',yuanForce:'元力',nieForce:'涅力',universeCoefficient:'单体宇宙',multiverseCoefficient:'多元宇宙',infiniteBoxCoefficient:'无限盒子'};
+  const incomeLabels=()=>({highMultiverseCoefficient:'高阶多元',construction:'树构造点',silverSea:'银海',joules:'J',power:'战力',passiveMana:'被动法力',explorationMana:'探寻法力',immortalPower:W.Simulation.Compensation.incomeNames.immortalPower,
+   qi:'气',body:'体',heart:'心',soul:'魂',linkqi:'风联动',linkbody:'云联动',changSheng:'长生诀',fiveRealms:W.Cultivation.MartialConfig.abilities.find(a=>a.key==='fiveRealms').name,
+   xianForce:W.Cultivation.Xiuzhen.labels.xianForce,yuanForce:W.Cultivation.Xiuzhen.labels.yuanForce,nieForce:W.Cultivation.Xiuzhen.labels.nieForce,universeCoefficient:'单体宇宙',multiverseCoefficient:'多元宇宙',infiniteBoxCoefficient:'无限盒子'});
   function showIncomeAlert(alert){
    if(!alert||alert.at===lastAlert)return;
    lastAlert=alert.at;
    const now=performance.now();if(now-noticeAt<30000)return;
-   const names=Object.keys(alert.issues).map(key=>key.startsWith('fractal')?'分形'+key[7]:incomeLabels[key.replace(/(Source|Exponent|Duration|Base|Dao)$/,'')]||'自动收益');
+   const labels=incomeLabels();
+   const names=Object.keys(alert.issues).map(key=>key.startsWith('fractal')?'分形'+key[7]:labels[key.replace(/(Source|Exponent|Duration|Base|Dao)$/,'')]||'自动收益');
    noticeAt=now;
    const keys=Object.keys(alert.issues);
    const list=mode=>[...new Set(names.filter((_,i)=>!!alert.issues[keys[i]].conservative===mode))].join('、');

@@ -203,8 +203,7 @@
     if(path && path!=="pending" && forcedSystem && forcedSystem!==path)return false;
     if (state.cultivation.active && !systemRequirementSatisfied(state, challenge)) return false;
     if (challenge.system === "martial") {
-      // A saved qualification survives a reset, but does not replace the current upgrade.
-      // Keep a legacy run accessible until the player finishes or exits it.
+      // Entry upgrades are distinct from one-time purchase requirements.
       if (state.activeChallenge !== challengeKey && challenge.infinityUpgrade &&
           !WIS.Meta.Infinity.has(state, challenge.infinityUpgrade)) return false;
       const prerequisite = challenge.martialPrerequisite;
@@ -269,13 +268,30 @@
     return key + ":" + text.length + ":" + (hash >>> 0).toString(16);
   }
 
+  function creditsEntryHeart(current) {
+    const M=WIS.Cultivation.Martial;
+    return M.active(current)&&WIS.Meta.Achievements.has(current,"martialSoul")&&
+      WIS.Core.Amount.compare(M.quantity(current,"heart"),0)>0;
+  }
   function captureReturnPoint(current, key) {
     if (current.activeChallenge || current.meta.challenges.returnPoint) throw Error("已有挑战恢复记录");
     // Sparse save rules, with lossless Decimal components. Never copy the
     // current offline work queue into the frozen progress.
     const base = WIS.Core.Save.envelope(current, false, {offlineRecoveryOverride:null});
     const text = WIS.Simulation.WorkerProtocol.encode(base);
-    return {key, id:returnId(key, text), text};
+    const point={key, id:returnId(key, text), text};
+    return creditsEntryHeart(current) ? withWill(point,WIS.Meta.ClosedTreasures.willRecord(current.meta)) : point;
+  }
+
+  function withWill(point,record) {
+    const text=WIS.Simulation.WorkerProtocol.encode(record);
+    return {...point,will:{text,id:returnId(point.id,text),
+      pending:!!record.treasureProgressPending?.length,award:String(record.treasureBatch?.context?.award)}};
+  }
+  function readWill(point) {
+    const {will}=point;
+    if(typeof will?.text!=="string"||will.id!==returnId(point.id,will.text))throw Error("意志烙印恢复记录与挑战不符");
+    return WIS.Simulation.WorkerProtocol.decode(will.text);
   }
 
   function readReturnPoint(current) {
@@ -292,25 +308,43 @@
     });
   }
 
+  // Only called on private load/session candidates. A plain read stays pure.
+  function prepareReturnPoint(current) {
+    return WIS.Core.State.normalizationTask("challenge-prepare-return",[current],function*(){
+      const point=current.meta.challenges.returnPoint;
+      const before=yield ()=>readReturnPoint(current);
+      if(point.will===undefined&&(yield ()=>creditsEntryHeart(before))){
+        const record=yield ()=>WIS.Meta.ClosedTreasures.recoverWill(before,current);
+        current.meta.challenges.returnPoint=withWill(point,record);
+      }
+    });
+  }
+
   function decodeReturnPoint(current) {
     const point = current.meta.challenges.returnPoint;
     const key = current.activeChallenge;
     if (!canRestoreChallenge(key) || point?.key !== key || typeof point.text !== "string" ||
         point.id !== returnId(key, point.text)) throw Error("挑战恢复记录与当前挑战不符");
     const base = WIS.Simulation.WorkerProtocol.decode(point.text);
-    if (![76,77,80].includes(base?.schemaVersion) || base.version !== base.schemaVersion ||
+    if (![76,77,80,81].includes(base?.schemaVersion) || base.version !== base.schemaVersion ||
         base.encoding !== "sparse-v1" || base.offlineRecovery !== undefined ||
         base.data?.meta?.challenges?.returnPoint !== undefined || base.data?.meta?.challenges?.activeChallenge)
       throw Error("挑战恢复记录格式无效");
+    // Old snapshots without a separate will account keep their original
+    // will record if heart was refunded. Validate newer accounts through
+    // the ordinary save reader, including the paid inventory proof.
+    if(point.will!==undefined){
+      WIS.Meta.ClosedTreasures.installWill(base.data.meta,readWill(point));
+      if(base.schemaVersion<80&&WIS.Core.SaveCompatibility.needsPaidReader(base.data))
+        base.version=base.schemaVersion=80;
+    }
     return base;
   }
 
   function abandonChallenge(key) {
-    if (!window.confirm(`放弃「${definitions[key].name}」并恢复挑战前的进度？本次获得的资源、强化和新增玩法成就将撤销。消耗的时间不会返还，也不会补发挂机收益。`)) return false;
+    if (!window.confirm(`放弃「${definitions[key].name}」？仅恢复入场时重置的内容，其他进度保留。消耗的时间不返还。`)) return false;
     const current = runtime.getState(), next = readReturnPoint(current);
-    // Keep the live clock, RNG, compensation and ordered debt. Only the two
-    // growth timers belong to the paused run.
-    WIS.Core.Reset.preserveChallengeRecords(next, current);
+    WIS.Core.Reset.restoreChallenge(next, current, definitions[key]);
     const power = WIS.Power.Scale.snapshotTreasureTransient();
     const cultivation = WIS.Cultivation.Immortal.snapshotTreasureTransient();
     try {
@@ -328,7 +362,7 @@
     }
     runtime.call("resetCultivationPage");
     render();
-    showNotice(`已放弃「${definitions[key].name}」，恢复挑战前的进度`);
+    showNotice(`已放弃「${definitions[key].name}」，已恢复入场时重置的内容`);
     return true;
   }
 
@@ -367,7 +401,8 @@
     if (!challenge || !challengeStartable(challengeKey)) return;
     if(challenge.resetLevel==='infinity') {
       const I=WIS.Meta.Infinity,v=I.previewRebirth(state,{challengeKey});if(!v.allowed)return false;
-      if(challenge.ringReset?!window.confirm(`开启无限挑战「${challenge.name}」将保留累计游玩时间、成就、无限点数、无限强化、自动化开关和手动升级记录，清空其他游戏进度（包括宝物和挑战记录）；不获得本次转生点数。可在挑战期间进行其他挑战及转生。退出不恢复原进度。确定开启吗？`):!window.confirm(`开启无限挑战「${challenge.name}」将进行一次无限转生，获得 ${formatInfinityPoints(v.points)} 无限点数，重置行动、强化与体系进度，并按无限转生规则保留宝物和强化。挑战计时从0开始。退出不恢复原进度。确定开启吗？`))return false;
+      const retainedClock=WIS.Simulation.Compensation.eligibleAtEnqueue(state)?'剩余双倍时间保留。':'';
+      if(challenge.ringReset?!window.confirm(`开启无限挑战「${challenge.name}」将保留累计游玩时间、成就、无限点数、无限强化、自动化开关和手动升级记录，清空其他游戏进度（包括宝物和挑战记录）；不获得本次转生点数。可在挑战期间进行其他挑战及转生。退出不恢复原进度。${retainedClock}确定开启吗？`):!window.confirm(`开启无限挑战「${challenge.name}」将进行一次无限转生，获得 ${formatInfinityPoints(v.points)} 无限点数，重置行动、强化与体系进度，并按无限转生规则保留宝物和强化。挑战计时从0开始。退出不恢复原进度。${retainedClock}确定开启吗？`))return false;
       try {runtime.call('infinityRebirth',{challengeKey,expectedRebirthCount:v.rebirthCount});switchPage('challenges');render();showNotice(`已开启无限挑战：${challenge.name}`);return true;}
       catch(error){console.error(`WIS infinite challenge start failed: ${challengeKey}`,error);showNotice('无限挑战启动失败，进度已保留');return false;}
     }
@@ -378,7 +413,7 @@
     const runLabel = challengeKey === 'martialDragonless' ? '（退出时结算心的最高纪录）' : rewardlessRepeat ? "重复挑战（不再获得完成奖励）" : `第${completed + 1}次挑战`;
     const recoverable = canRestoreChallenge(challengeKey);
     const rule = recoverable
-      ? "未完成时可放弃并恢复原进度，完成后保留挑战进度。"
+      ? (challenge.resetBigNumbers?"大数进度也将重置。":"")+"放弃时仅恢复入场重置的内容，完成后保留当前进度。"
       : "退出时直接结算纪录，不恢复原进度。";
     const outerRule = recoverable && (state.meta.infinity.ringChallengeActive || state.meta.infinity.daluoPath)
       ? "外层无限挑战结束后将无法恢复。" : "";
@@ -568,7 +603,7 @@
     blackHoleLogProgress, blackHoleLimitExponent, blackHoleLossOrders,
     blackHoleRequirementMultiplierFromLoss, blackHoleRewardRequirement,
     challengeUnlocked, challengeStartable, challengeRequiredScaleIndex, challengeVisible, isCompletionLimitReached,
-    canRestoreChallenge, exitLabel, readReturnPoint,
+    canRestoreChallenge, exitLabel, readReturnPoint, prepareReturnPoint, creditsEntryHeart, withWill, readWill,
     resetForChallenge, startChallenge, exitChallenge, checkActiveChallengeCompletion
   });
 }(window.WIS));

@@ -9,11 +9,11 @@
   const project=value=>backend().project(value),value=words=>backend().value(words),scale=(words,factor)=>backend().scale(words,factor),safeNormalize=words=>backend().safeNormalize(words),negate=words=>backend().negate(words);
   const normalize=words=>(whole()?backend():S.strict).normalize(words),sign=words=>(whole()?backend():S.strict).sign(words),add=(a,b)=>(whole()?backend():S.strict).add(a,b),subtract=(a,b)=>(whole()?backend():S.strict).subtract(a,b),compare=(a,b)=>(whole()?backend():S.strict).compare(a,b);
   function stock(state,key) { const tail=state.meta.treasureStockResidual?.[key]; return tail?.length ? safeNormalize([state.meta.treasures[key] || ZERO,...tail]) : [String(state.meta.treasures[key] || ZERO)]; }
-  function progress(state,key) {
+  function progress(state,key,loading=false) {
     if(WIS.Meta.ClosedTreasures?.enabled(state)&&state.meta.treasureBatch?.[key]){
       const record=state.meta.treasureBatch[key],balance=String(state.meta.treasureProgress[key]||0);
       if(!record.fundingTail?.length)return [balance];
-      const words=whole()?WIS.Meta.ClosedTreasures.progressWords(state,key):
+      const words=whole()?WIS.Meta.ClosedTreasures.progressWords(state,key,loading):
         safeNormalize([balance,String(record.acc),...record.fundingTail]);
       return sign(words)<0?[]:words;
     }

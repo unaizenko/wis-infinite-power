@@ -63,15 +63,19 @@
   // Preserve the pre-existing operation order for every original ability.
   if(natural||B.lte(exponent,1.15)){const e=B.BN(exponent).toNumber(),p=natural?attenuation+1:2/e+attenuation,r=natural?p:1/e+attenuation;
    const a=A.scale(coefficient,natural?1/(2*p):.5/e/p),b=natural?a:A.scale(coefficient,.75/e/r);
+   // The endpoints move, but each derivative coefficient is immutable
+   // for the lifetime of this segment. Cache only completed products.
+   let pa,rb;
+   const slopeA=()=>pa||(pa=A.scale(a,p)),slopeB=()=>rb||(rb=A.scale(b,r));
    // Natural income has two identical terms. Keep the exact addition and its
    // residual handling, but evaluate their shared power and quotient only once.
    if(natural){
     return {natural:true,start:q(start),p,r,a,b,cost:segmentCost(start,p,r,a,b,true),slope:v=>{
-     const term=product([A.scale(a,p),power(v,p-1)]);
+     const term=product([slopeA(),power(v,p-1)]);
      return A.add(term,term);
     }};
    }
-   return {start:q(start),p,r,a,b,cost:segmentCost(start,p,r,a,b),slope:v=>A.add(p>=1?product([A.scale(a,p),power(v,p-1)]):product([A.scale(a,p)],[power(v,1-p)]),r>=1?product([A.scale(b,r),power(v,r-1)]):product([A.scale(b,r)],[power(v,1-r)]))};
+   return {start:q(start),p,r,a,b,cost:segmentCost(start,p,r,a,b),slope:v=>A.add(p>=1?product([slopeA(),power(v,p-1)]):product([slopeA()],[power(v,1-p)]),r>=1?product([slopeB(),power(v,r-1)]):product([slopeB()],[power(v,1-r)]))};
   }
   const p=natural?B.BN(attenuation+1):B.add(B.div(2,exponent),attenuation), r=natural?p:B.add(B.div(1,exponent),attenuation);
   const a=A.multiply(coefficient,natural?B.div(.5,p):B.div(.5,B.add(2,B.mul(exponent,attenuation)))),b=A.multiply(coefficient,natural?B.div(.5,p):B.div(.75,B.add(1,B.mul(exponent,attenuation))));

@@ -11,9 +11,46 @@ function smallerTextPatch(a,b,path){
  const size=JSON.stringify(patch).length;
  return size<b.length+2||size<JSON.stringify({path,value:b}).length?patch:null;
 }
+// Keep the existing ordered splice protocol even when edits shift a long
+// interior by more than the local search window. A unique word only picks
+// a candidate. Every retained word must match, including duplicates.
+function blockFundingDiff(a,b,path,out,start,suffix){
+ const end=a.length-suffix,stop=b.length-suffix;
+ if(Math.min(a.length,b.length)<256||Math.min(end,stop)-start<64)return false;
+ const positions=new Map();
+ for(let i=start;i<end;i++){
+  if(typeof a[i]!=='string')return false;
+  positions.set(a[i],positions.has(a[i])?-1:i);
+ }
+ const ops=[];let old=start,next=start,retained=0;
+ const emit=(i,j)=>{
+  if(old!==i||next!==j)ops.push({path,splice:{index:next,deleteCount:i-old,items:b.slice(next,j)}});
+ };
+ for(let j=start;j<stop;j++){
+  if(typeof b[j]!=='string')return false;
+  let i=positions.get(b[j]);
+  if(i===undefined||i<old)continue;
+  let n=1;
+  while(i+n<end&&j+n<stop&&a[i+n]===b[j+n])n++;
+  if(n<16)continue;
+  while(i>old&&j>next&&a[i-1]===b[j-1]){i--;j--;n++;}
+  emit(i,j);
+  if(ops.length>=64)return false;
+  for(let k=0;k<n;k++)if(a.length!==b.length||a[j+k]!==b[j+k])retained+=b[j+k].length+3;
+  old=i+n;next=j+n;j=next-1;
+ }
+ emit(end,stop);
+ if(ops.length<2||!retained||retained<=JSON.stringify(ops).length)return false;
+ out.push(...ops);return true;
+}
 function diffFundingWords(a,b,path,out){
  let i=0;while(i<b.length&&Object.is(a[i],b[i]))i++;
  if(i===b.length)return out;
+ if(b.length>=256&&b.length-i>=64){
+  let suffix=0;
+  while(b.length-suffix>i&&a[b.length-1-suffix]===b[b.length-1-suffix])suffix++;
+  if(blockFundingDiff(a,b,path,out,i,suffix))return out;
+ }
  let start=-1;
  function flush(end){
   if(start<0)return;
@@ -39,6 +76,37 @@ function diffFundingWords(a,b,path,out){
  }
  flush(b.length);return out;
 }
+// A posting can replace a carry and insert several distant words. Keep
+// matching interior runs on the acknowledged side of the existing protocol.
+// Indices refer to the array after the preceding splices, in wire order.
+function sparseFundingDiff(a,b,path,out,start,suffix){
+ const end=a.length-suffix,stop=b.length-suffix;
+ if(Math.min(end-start,stop-start)<64||Math.abs(end-stop)>12||
+    !a.every(x=>typeof x==='string')||!b.every(x=>typeof x==='string'))return false;
+ const ops=[];let i=start,j=start,retained=0;
+ while(i<end||j<stop){
+  if(i<end&&j<stop&&a[i]===b[j]){retained+=b[j].length+3;i++;j++;continue;}
+  if(ops.length>=8)return false;
+  let remove=end-i,insert=stop-j;
+  if(Math.max(remove,insert)>12){
+   let match=false;
+   for(let distance=1;distance<=12&&!match;distance++){
+    for(let x=0;x<=distance;x++){
+     const y=distance-x;
+     if(i+x>=end||j+y>=stop||a[i+x]!==b[j+y])continue;
+     remove=x;insert=y;match=true;break;
+    }
+   }
+   if(!match)return false;
+  }
+  ops.push({path,splice:{index:j,deleteCount:remove,items:b.slice(j,j+insert)}});
+  i+=remove;j+=insert;
+ }
+ // Only choose this representation when even a lower bound on the
+ // unchanged text exceeds the whole patch, path overhead included.
+ if(ops.length<2||retained<=JSON.stringify(ops).length)return false;
+ out.push(...ops);return true;
+}
 function compactDiff(a,b,path=[],out=[]){
  if(Object.is(a,b))return out;
  if(Array.isArray(a)&&Array.isArray(b)&&a.length===b.length){
@@ -63,6 +131,7 @@ function compactDiff(a,b,path=[],out=[]){
   let index=0,suffix=0;
   while(index<Math.min(a.length,b.length)&&equal(a[index],b[index]))index++;
   while(suffix<Math.min(a.length,b.length)-index&&equal(a[a.length-1-suffix],b[b.length-1-suffix]))suffix++;
+  if(path[path.length-1]==='fundingTail'&&(sparseFundingDiff(a,b,path,out,index,suffix)||blockFundingDiff(a,b,path,out,index,suffix)))return out;
   const patch={path,splice:{index,deleteCount:a.length-index-suffix,items:clone(b.slice(index,b.length-suffix))}};
   // Even one-character values plus their commas require at least 2*n+1 wire characters.
   const size=JSON.stringify(patch).length;
@@ -79,11 +148,12 @@ function applyShared(base,ops){
   if(Object.prototype.hasOwnProperty.call(op,'value'))return freeze(clone(op.value));
   if(Object.prototype.hasOwnProperty.call(op,'text')){const t=op.text;if(typeof prior!=='string'||!t||!Number.isSafeInteger(t.prefix)||!Number.isSafeInteger(t.suffix)||t.prefix<0||t.suffix<0||t.prefix+t.suffix>prior.length||typeof t.value!=='string')throw Error('invalid text patch');return prior.slice(0,t.prefix)+t.value+prior.slice(prior.length-t.suffix);}
   const a=op.splice;if(!Array.isArray(prior)||!a||!Number.isSafeInteger(a.index)||!Number.isSafeInteger(a.deleteCount)||a.index<0||a.deleteCount<0||a.index+a.deleteCount>prior.length||!Array.isArray(a.items))throw Error('invalid array splice');
-  if(op.path[op.path.length-1]==='fundingTail'&&a.items.length===a.deleteCount&&
+  if(op.path[op.path.length-1]==='fundingTail'&&(a.items.length===a.deleteCount||a.items.length<=64)&&
      a.items.every(item=>typeof item==='string')&&(prior===lastWordArray||prior.every(item=>typeof item==='string'))){
    const result=copy(prior);
    lastWordArray=result;
-   for(let i=0;i<a.items.length;i++)result[a.index+i]=a.items[i];
+   if(a.items.length!==a.deleteCount)result.splice(a.index,a.deleteCount,...a.items);
+   else for(let i=0;i<a.items.length;i++)result[a.index+i]=a.items[i];
    return result;
   }
   return freeze(prior.slice(0,a.index).concat(clone(a.items),prior.slice(a.index+a.deleteCount)));

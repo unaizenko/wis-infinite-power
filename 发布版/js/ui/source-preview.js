@@ -2,7 +2,7 @@
   "use strict";
   const B = WIS.Core.BigNum, R = WIS.Core.Runtime, E = WIS.Core.Effects;
   const S = WIS.Power.ScaleLogic, I = WIS.Cultivation.ImmortalLogic;
-  const labels = { joules: "J", power: "战力", mana: "法力", immortalPower: "仙灵力", xianForce: "仙力", yuanForce: "元力", nieForce: "涅力", universeCoefficient: "单体宇宙系数N", multiverseCoefficient: "多元宇宙系数N²" };
+  const labels = { joules: "J", power: "战力", mana: "法力", immortalPower: WIS.Simulation.Compensation.incomeNames.immortalPower, xianForce: WIS.Cultivation.Xiuzhen.labels.xianForce, yuanForce: WIS.Cultivation.Xiuzhen.labels.yuanForce, nieForce: WIS.Cultivation.Xiuzhen.labels.nieForce, universeCoefficient: "单体宇宙系数N", multiverseCoefficient: "多元宇宙系数N²" };
   const unlocks = {
     focus: "focusPurchased", ghostBrain: "ghostBrainPurchased", killingIntent: "killingIntentPurchased",
     elementalization: "elementalizationPurchased", ultimateIntent: "ultimateIntentPurchased",
@@ -15,7 +15,7 @@
     training: "锻炼", focus: "集中", rock: "打岩", ghostBrain: "鬼脑", ultimateIntent: "极意",
     breathing: "吐纳", circulation: "周天", refineTheVoid: "炼化虚空", exploration: "探寻（合计）",
     explorationNormal: "普通探寻", explorationFuBao: "符宝探寻", automaticExploration: "纵横灵界",
-    immortalPower: "仙灵力", xianForce: "仙力", yuanForce: "元力", nieForce: "涅力", universeCoefficient: "单体宇宙系数N", multiverseCoefficient: "多元宇宙系数N²"
+    immortalPower: WIS.Simulation.Compensation.incomeNames.immortalPower, xianForce: WIS.Cultivation.Xiuzhen.labels.xianForce, yuanForce: WIS.Cultivation.Xiuzhen.labels.yuanForce, nieForce: WIS.Cultivation.Xiuzhen.labels.nieForce, universeCoefficient: "单体宇宙系数N", multiverseCoefficient: "多元宇宙系数N²"
   };
   const primary = Object.keys(names);
   const quantityModel=()=>WIS.Core.Amount?.enabled()?WIS.Core.Amount:null;
@@ -210,9 +210,17 @@
           }
         }
         if (["power", "joules"].includes(resource) && state.powerSystem.active !== "scale") raw = final = B.ZERO;
+        final=final??resourceFinal(resource,raw,id);
+        const boosted=unit==='秒'&&WIS.Simulation.Compensation.eligibleAtEnqueue(state);
+        if(boosted){
+          const source=resource==='mana'?(id==='automaticExploration'?'explorationMana':'passiveMana'):resource;
+          final=WIS.Simulation.Compensation.preview(state,source,final);
+        }
+        const process=includeProcess?processFor(id,resource):null;
+        if(boosted&&process)process.push({label:'在线补偿',op:'multiply',value:B.BN(2)});
         return { id, name: names[id] || externalSources().find(s => s.id === id)?.name || id,
-          resource, raw: display(raw), final: display(final ?? resourceFinal(resource, raw, id)), unit, extra:extra.map(row=>({...row,raw:display(row.raw),final:display(row.final)})),
-          ...(includeProcess ? { process: processFor(id, resource),
+          resource, raw: display(raw), final: display(final), unit, extra:extra.map(row=>({...row,raw:display(row.raw),final:display(row.final)})),
+          ...(includeProcess ? { process,
             effectiveLevel: id === "fitness" ? S.effectiveFitnessLevel() : id === "rock" ? S.effectiveRockLevel() : null,
             extraProcess: extra.length ? [{ label: "探寻量：神识", op: "multiply", value: B.BN(I.divineSenseMultiplier()) }] : [] } : {}) };
       }

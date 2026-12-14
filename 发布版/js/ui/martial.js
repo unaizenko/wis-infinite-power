@@ -262,7 +262,7 @@
         if (WIS.Core.Config.challenges[key]?.unlockAchievementKey === 'martialGrandHarmony') row.content.append(el('p','开启资格：取得武道成就·大三合。'));
         else if(key==='martialDragonless')row.content.append(el('p','开启资格：武道成就·单体。'));
         else if(key==='martialAutumn')row.content.append(el('p','开启资格：成就·打破虚空，见神不坏；资格获得后永久保留。'));
-        else if (key === "martialEmperor") row.content.append(el("p", "开启需持有 C1·体系无限，并在秘境流解锁大帝劫。"));
+        else if (key === "martialEmperor") row.content.append(el("p", "在秘境流购买大帝劫后永久解锁。"));
         else if (prerequisite) row.content.append(el("p", `开启资格：解锁${prerequisite.name}；资格获得后永久保留。`));
         const rewardText = el("p", "奖励：" + reward); row.content.append(rewardText);
         const status = el("span");
@@ -445,7 +445,7 @@
       if(key==='fistIntent')return '战力区域指数 ×'+f(M.abilityMultiplier(s,key,level));
       if(key==='myriadForms')return '体获取指数 ×1.10';
       if(key==='dragonTransform')return "打岩来源倍率 ×"+f(M.abilityMultiplier(s,key,level));
-      if(key==='fiveRealms')return "当前每秒获得的单体宇宙系数 N："+f(M.fiveRealmsRate(s));
+      if(key==='fiveRealms')return "当前每秒获得的单体宇宙系数 N："+f(WIS.Simulation.Compensation.preview(s,'universeCoefficient',M.fiveRealmsRate(s)));
       if(key==='immortalPlatform')return "神魂转换指数 "+f(M.abilityMultiplier(s,key,level));
       if(key==='warGod')return '库存过高或资源失衡时，减速指数减半';
       if(key==='shenJin')return '体产生战力的基础指数由1.25升至1.50，解锁见神不坏成就';
@@ -459,7 +459,7 @@
       if (key === "changSheng") {
         if (!M.get(s).abilities.changSheng) return "清空所有内功与龙象进度；初始自然气为0，内功价格 ×10";
         const p = M.captureChangSheng(s);
-        const gain = M.changShengGain(p, 1, {frozen:true});
+        const gain = WIS.Simulation.Compensation.preview(s,'changSheng',M.changShengGain(p, 1, {frozen:true}));
         const rate = WIS.Core.Amount?.isAmount(gain) ? WIS.Core.Amount.project(gain) : gain;
         return `内功 ${p.kinds} 种；自然气 +${f(rate)}/秒（基础 ${f(p.base)}/秒）；内功价格 ×${10*(M.innerCount(s)+1)}`;
       }

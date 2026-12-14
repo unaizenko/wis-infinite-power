@@ -1,8 +1,42 @@
 (function defineOnlineCompensation(WIS) {
   'use strict';
   WIS.Simulation = WIS.Simulation || {};
-  // Only elapsed automatic production enters this scope. Manual actions,
-  // refunds, asset conversion and treasure progress never read this factor.
+  // One multiplier per independent stream. Never multiply balances, payments,
+  // linked receipts, held samples, automation opportunities or elapsed time.
+  const categories = {
+    production: ['joules','power','passiveMana','explorationMana','immortalPower','xianForce','yuanForce','nieForce',
+      'universeCoefficient','multiverseCoefficient','infiniteBoxCoefficient','highMultiverseCoefficient',
+      'qi','body','heart','soul','changSheng','silverSea','sheng','construction',
+      'fractal1','fractal2','fractal3','fractal4','fractal5'],
+    progress: ['graham','treeSuper','natural','tianNiPearl','mysteriousGreenBottle','fuBao','fitnessMembershipCard',
+      'superLollipop','skyCrystal','fiveSpiritStone','xuTianDing','baLingChi','wanYaoFan','phantomHeavenMirror',
+      'mysticHeavenSacredTree','mysticHeavenSpiritSlayingSword','fiveElementsTreasure','immortalCrystal',
+      'yuanCrystal','cosmicFiber','cosmicWill','dragonEssence','phoenixEssence'],
+    inherited: ['mana','martialQi','martialBody','martialHeart','martialSoul','sequenceWork','linkqi','linkbody',
+      'originImprint','emperorImprint','sourceStoneImprint','sacredBodyImprint','godBodyImprint',
+      'willImprint','skyCrystalImprint','moheImprint','lawImprint'],
+    excluded: ['seize']
+  };
+  const policy = Object.freeze(Object.fromEntries(Object.entries(categories)
+    .flatMap(([kind,keys])=>keys.map(key=>[key,kind]))));
+  function scale(key,value,factor=productionFactor) {
+    const kind=policy[key];
+    if(!Object.prototype.hasOwnProperty.call(policy,key))throw Error('未分类的在线收益来源 '+key);
+    if(factor===1||kind==='inherited'||kind==='excluded')return value;
+    if(factor!==2)throw Error('在线补偿倍率无效');
+    const A=WIS.Core.Amount;
+    return A?.isAmount(value)?A.scale(value,factor):WIS.Core.BigNum.mul(value,factor);
+  }
+  // Match the minimum schedulable online clock interval, including after reservation.
+  function usableSeconds(seconds) {
+    if (!Number.isFinite(seconds) || seconds < 0) throw Error('在线补偿时长无效');
+    return seconds > 1e-10 ? seconds : 0;
+  }
+  const eligibleAtEnqueue = state => usableSeconds(state.core?.runtime?.compensation?.balance ?? 0) > 0;
+  // Presentation only. Settlement always uses the eligible queued segment.
+  function preview(state,key,value) {
+    return eligibleAtEnqueue(state)?scale(key,value,2):value;
+  }
   let productionFactor = 1;
   const fresh = () => ({ version: 1, balance: 0, totalGranted: 0, totalConsumed: 0,
     grantSequence: 0, lastConversion: null });
@@ -16,8 +50,9 @@
       throw Error('在线补偿转换标识无效');
     if (Math.abs(raw.totalGranted - raw.totalConsumed - raw.balance) >
         1e-8 * Math.max(1, raw.totalGranted)) throw Error('在线补偿账目不一致');
-    return { version: 1, balance: raw.balance, totalGranted: raw.totalGranted,
-      totalConsumed: raw.totalConsumed, grantSequence: raw.grantSequence, lastConversion: raw.lastConversion };
+    const balance = usableSeconds(raw.balance);
+    return { version: 1, balance, totalGranted: raw.totalGranted,
+      totalConsumed: raw.totalConsumed + (balance ? 0 : raw.balance), grantSequence: raw.grantSequence, lastConversion: raw.lastConversion };
   }
   const get = state => state.core.runtime.compensation;
   function withFactor(factor, work) {
@@ -30,14 +65,14 @@
     const old = get(state);
     if (!Number.isFinite(seconds) || seconds < 0 || seconds > old.balance + 1e-10)
       throw Error('在线补偿额度不足，结算未提交');
-    const spent = Math.min(seconds, old.balance);
-    const balance = old.balance - spent;
+    const balance = usableSeconds(Math.max(0, old.balance - seconds));
+    const spent = balance ? seconds : old.balance;
     state.core.runtime.compensation = { ...old, balance, totalConsumed: old.totalConsumed + spent };
     return spent;
   }
   function grant(state, seconds) {
     const old = get(state), sequence = old.grantSequence + 1;
-    if (!Number.isFinite(seconds) || !(seconds > 0) || !Number.isSafeInteger(sequence) ||
+    if (!usableSeconds(seconds) || !Number.isSafeInteger(sequence) ||
         !Number.isFinite(old.balance + seconds) || !Number.isFinite(old.totalGranted + seconds))
       throw Error('在线补偿转换时长无效');
     const next = { ...old, balance: old.balance + seconds, totalGranted: old.totalGranted + seconds,
@@ -47,7 +82,7 @@
   }
   WIS.Simulation.Compensation = Object.freeze({ fresh, normalize, get, grant, consume, withFactor,
     factor: () => productionFactor,
-    eligibleAtEnqueue: state => get(state).balance > 0,
-    whitelist: Object.freeze(['automatic-joules', 'automatic-power', 'automatic-base-mana',
-      'automatic-exploration-mana', 'automatic-immortal-power', 'automatic-xian-force', 'automatic-yuan-force']) });
+    eligibleAtEnqueue, usableSeconds, copyForRebirth: state => normalize(get(state)),
+    incomeNames: Object.freeze({immortalPower:"仙灵力"}),
+    policy, scale, preview });
 }(window.WIS));

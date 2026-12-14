@@ -17,17 +17,35 @@
   // when this session itself was restored. Other load-loss rules are unchanged.
   function batchPaymentPause(diagnostic) {
     const error=diagnostic?.error;
-    return error?.code==='closed-form-batch' || error?.message==='Closed treasure unpaid inventory' ||
+    return diagnostic?.legacyBatchRetryFailed===true || error?.code==='closed-form-batch' || error?.message==='Closed treasure unpaid inventory' ||
       (error?.code==='amount-unresolved' && ['Batch purchase proof budget exhausted',
         'Unrepresentable batch successor','Geometric purchase proof unresolved'].includes(error.message));
   }
-  function isFixedSettlementPause(snapshot) {
+  // This is a restore decision, never a second runner. The existing owner
+  // persists the unpaused queue before dispatching its first recovery tick.
+  function canRetryLegacyBatchPause(snapshot) {
+    const p=snapshot.pauseReason,h=snapshot.tasks[0],e=p?.error;
+    return snapshot.version===2&&snapshot.numericModelVersion===2&&snapshot.settlementRule===4&&
+      snapshot.paused===true&&snapshot.awaitingStart===false&&snapshot.awaySuspended===false&&
+      !snapshot.workerRecovery&&snapshot.processedGameSeconds===0&&snapshot.processedClockSeconds===0&&
+      p?.type==='offline-catch-up-paused'&&p.occurredBuild==='release-0.3.3.10-20261213'&&
+      p.occurredRule===4&&p.reason==='online-plan-failed'&&p.eventCommitted===false&&
+      p.reportedProcessedSeconds===0&&!p.legacyBatchRetryFailed&&!p.legacyBatchRetryBlocked&&!h.legacyBatchRetry&&
+      e?.name==='Error'&&e.code==='amount-unresolved'&&e.message==='Batch purchase proof budget exhausted'&&
+      h.source==='online'&&h.randomMode==='state'&&h.sealed===true&&!h.fastForward&&
+      h.compensationEligible===false&&h.logicalTickRemaining===0&&h.speed===1&&h.clockSeconds===h.gameSeconds&&
+      h.unverifiableBatchPrecision===false&&h.clockCursor===0&&h.id.length>0&&
+      p.requestedStepSeconds===h.gameSeconds&&p.task.remainingGameSeconds===h.gameSeconds&&
+      p.task.remainingClockSeconds===h.clockSeconds&&h.clockSeconds>0&&h.gameSeconds===0.1;
+  }
+  function isFixedSettlementPause(snapshot,allowBatchRetry) {
     const pause = snapshot.pauseReason, head = snapshot.tasks[0];
     // Only restart the failed unit at its confirmed cursor. A fresh failure on this build remains paused.
     if (!pause || pause.occurredBuild === WIS.Core.Build.buildId || pause.occurredRule !== 4 ||
         pause.eventCommitted !== false || pause.reportedProcessedSeconds !== 0 ||
         typeof head.id !== "string" || pause.task?.id !== head.id || !Number.isFinite(head.clockCursor) ||
         pause.task.clockCursor !== head.clockCursor) return false;
+    if (allowBatchRetry && canRetryLegacyBatchPause(snapshot)) return true;
     const error = pause.error;
     if (typeof error?.stack !== "string") return false;
     const offlinePlan = head.source === "offline" && pause.reason === "fixed-income-failed";
@@ -96,7 +114,8 @@
       let catchUpAwaitingStart = false;
       let catchUpStartReason = null;
       const pauseNotices = createPauseNotices();
-      const loadedRecoveryTasks = new WeakSet();
+      const loadedRecoveryTasks = new WeakSet(), retriedBatchHeads = new WeakSet();
+      function protectedBatchHead() { return retriedBatchHeads.has(catchUpTasks[0]); }
       function markLoadedRecovery() { for (const task of catchUpTasks) loadedRecoveryTasks.add(task); }
       let pauseRestored = false;
       let catchUpSessionBefore = null;
@@ -339,7 +358,8 @@
           pendingGameSeconds: Math.max(0, pendingCatchUpSeconds),
           pendingClockSeconds: remainingClockSeconds,
           ...sourceView,
-          convertibleClockSeconds: catchUpTasks.filter(t=>t.source==='offline').reduce((sum,t)=>sum+t.remainingClockSeconds,0),
+          ...(protectedBatchHead()?{protectedBatchRetry:true}:{}),
+          convertibleClockSeconds: protectedBatchHead()?0:catchUpTasks.filter(t=>t.source==='offline').reduce((sum,t)=>sum+t.remainingClockSeconds,0),
           compensation: {...getState().core.runtime.compensation},
           processedClockSeconds,
           totalClockSeconds,
@@ -492,6 +512,7 @@
       // Only a deliberate player action may write a new loss. Older aggregate
       // discard requests keep their original debt available to resume.
       function discardCatchUp(reason) {
+        if(protectedBatchHead())return {abandoned:false};
         if(reason!=='player-abandoned'){
           if(pendingCatchUpSeconds>epsilon)pauseCatchUp(catchUpDiagnostic('recovery-time-retained',catchUpTasks[0],0,null));
           return {abandoned:false};
@@ -527,6 +548,7 @@
       }
 
       function convertOfflineToCompensation() {
+        if(protectedBatchHead())return {converted:false,clockSeconds:0};
         if (internalWork) throw Error('必须在确认提交边界转换离线时间');
         const removed = catchUpTasks.filter(task => task.source === 'offline');
         const clockSeconds = removed.reduce((sum, task) => sum + task.remainingClockSeconds, 0);
@@ -699,7 +721,7 @@
             task.remainingGameSeconds<CONFIG.fixedSettlement.historicalOnlineMinSeconds)return 0;
         const state=getState(),infinity=state.meta.infinity;
         if(state.activeChallenge||infinity.ringChallengeActive||infinity.daluoPath||
-            task.compensationEligible&&WIS.Simulation.Compensation.get(state).balance>0)return 0;
+            task.compensationEligible&&WIS.Simulation.Compensation.eligibleAtEnqueue(state))return 0;
         const cadence=task.logicalTickRemaining||state.core.runtime.onlineCadenceRemaining;
         // Finish a partially earned ordinary beat with its original action/roll rules.
         if(cadence>epsilon&&cadence<simulationStepSeconds-epsilon)return 0;
@@ -848,7 +870,7 @@
       
 
       function pauseOrDiscardLoadTask(task,diagnostic) {
-        if (batchPaymentPause(diagnostic) || !loadedRecoveryTasks.has(task) || !(task.remainingClockSeconds > 0)) {
+        if (retriedBatchHeads.has(task) || batchPaymentPause(diagnostic) || !loadedRecoveryTasks.has(task) || !(task.remainingClockSeconds > 0)) {
           pauseCatchUp(diagnostic);
           return;
         }
@@ -863,7 +885,7 @@
       function pauseCatchUp(diagnostic) {
         if (catchUpPaused) return;
         catchUpPaused = true;
-        catchUpPauseReason = diagnostic;
+        catchUpPauseReason = protectedBatchHead()?{...diagnostic,legacyBatchRetryFailed:true}:diagnostic;
         pauseRestored = false;
         if (diagnostic?.reason !== "player-paused") console.error("WIS offline catch-up paused; pending time was retained.", diagnostic);
         publishCatchUpStatus();
@@ -1073,6 +1095,7 @@
           startReason: catchUpAwaitingStart ? catchUpStartReason : null,
           tasks: catchUpTasks.filter((task) => task.remainingGameSeconds > epsilon).map((task) => ({
             id: task.id, source: task.source, compensationEligible: task.compensationEligible,
+            ...(retriedBatchHeads.has(task)?{legacyBatchRetry:true}:{}),
             ...(task.historicalOnline!==undefined?{historicalOnline:task.historicalOnline}:{}),
             ...(task.source==='discard'?{reason:task.reason,...(task.originalCompensationEligible?{originalCompensationEligible:true}:{})}:{}),
             randomMode: task.randomMode, speed: task.speed, sealed: task.sealed,
@@ -1086,7 +1109,7 @@
         };
       }
 
-      function restorePersistenceSnapshot(snapshot, newlyOfflineSeconds = 0, { checkpoint = true, fromStorage = false, historicalOnline = false, discardPausedOnLoad = false } = {}) {
+      function restorePersistenceSnapshot(snapshot, newlyOfflineSeconds = 0, { checkpoint = true, fromStorage = false, historicalOnline = false, discardPausedOnLoad = false, allowBatchRetry = true } = {}) {
         snapshot=WIS.Core.Save.migrateRecovery(snapshot);
         if (![1,2].includes(snapshot?.version) || !Array.isArray(snapshot.tasks) ||
             !snapshot.tasks.length || catchUpTasks.length || catchUpInProgress) return false;
@@ -1140,8 +1163,14 @@
             WIS.Meta.TreasureProgress?.importLegacyTransient(getState(), snapshot.transient);
           else context.restoreTransient?.(snapshot.transient);
         }
-        const discardSavedPause=discardPausedOnLoad && snapshot.paused===true && !batchPaymentPause(snapshot.pauseReason);
-        const capabilityRecovery=!discardSavedPause&&!processedEvidence&&snapshot.paused===true&&
+        // A worker handoff or refresh must keep the very same uncommitted head protected.
+        // The marker only restricts loss/conversion. It never authorizes a retry.
+        const head=snapshot.tasks[0];
+        if(head.legacyBatchRetry===true && head.source==='online' && !head.compensationEligible &&
+           head.sealed && head.randomMode==='state' && head.speed===1 && head.gameSeconds<=0.1 &&
+           head.id===catchUpTasks[0].id) retriedBatchHeads.add(catchUpTasks[0]);
+        const discardSavedPause=discardPausedOnLoad && snapshot.paused===true && !protectedBatchHead() && !batchPaymentPause(snapshot.pauseReason);
+        const capabilityRecovery=!protectedBatchHead()&&!discardSavedPause&&!processedEvidence&&snapshot.paused===true&&
           snapshot.pauseReason?.eventCommitted!==true&&!(Number(snapshot.pauseReason?.reportedProcessedSeconds)>0)&&
           WIS.Simulation.LegacySettlementCheckpoints.isCapabilityError(snapshot.pauseReason?.error);
         if(capabilityRecovery){
@@ -1150,7 +1179,10 @@
           WIS.Simulation.LegacySettlementCheckpoints.recordFallback(snapshot.pauseReason.error.code);
         }
         catchUpPaused = snapshot.paused === true && !capabilityRecovery &&
-          !(fromStorage && isFixedSettlementPause(snapshot));
+          !(fromStorage && isFixedSettlementPause(snapshot,allowBatchRetry&&!processedEvidence));
+        if (!catchUpPaused && fromStorage && !capabilityRecovery && snapshot.paused===true &&
+            snapshot.pauseReason?.occurredBuild==='release-0.3.3.10-20261213')
+          retriedBatchHeads.add(catchUpTasks[0]);
         if (discardSavedPause) {
           // The load/installation transaction publishes this domain and empty queue together.
           // Register any genuinely new absence only after retiring the old paused remainder.
@@ -1760,8 +1792,8 @@
         appendCatchUpTask,
         sealOnlineTail, suspendForAway, returnFromAway,
         invalidateSourceModels, invalidateOnlineRecoveryWork,
-        availableCompensationClockSeconds:()=>Math.max(0,getState().core.runtime.compensation.balance-
-          catchUpTasks.filter(t=>t.source==='online'&&t.compensationEligible).reduce((sum,t)=>sum+t.remainingClockSeconds,0)),
+        availableCompensationClockSeconds:()=>WIS.Simulation.Compensation.usableSeconds(Math.max(0,getState().core.runtime.compensation.balance-
+          catchUpTasks.filter(t=>t.source==='online'&&t.compensationEligible).reduce((sum,t)=>sum+t.remainingClockSeconds,0))),
         isInternalWork:()=>internalWork,
         getPersistenceSnapshot,
         claimPauseNotice: status => pauseNotices.claim(status),

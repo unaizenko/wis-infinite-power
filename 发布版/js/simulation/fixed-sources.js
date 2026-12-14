@@ -30,14 +30,14 @@
     // During catch-up, show an estimate from current confirmed assets, not a cached segment rate.
     if (!["online","offline"].includes(execution.source)) return { label:"当前产出暂不展示", rates:null };
     const compensated = execution.source === "online" && execution.compensationEligible === true &&
-      execution.clockRatio > 0 && snapshot.core.runtime.compensation.balance > 0;
+      execution.clockRatio > 0 && WIS.Simulation.Compensation.eligibleAtEnqueue(snapshot);
     return { compensated, rates:xiuzhenRates(snapshot,compensated?2:1),
       label:execution.recovering ? "当前状态预计产出／秒" : execution.source === "offline" ? "本段产出／秒" : "最终有效产出／秒" };
   }
   // The supplied domain is a single start snapshot. This entry never advances
   // clocks, buys anything, reads tmp.rates, or integrates through new balances.
   let quantityProfileTaskId=0n;
-  function query(snapshot, {resourcesOnly=false,resourceProfile=null,includeFrozenMartialRates=true,scaleSample=null,income=null}={}) {
+  function query(snapshot, {resourcesOnly=false,resourceProfile=null,includeFrozenMartialRates=true,income=null}={}) {
     evaluations++;
     return R.withState(snapshot, () => E.withFrozenState(snapshot, () => {
       const S = WIS.Power.ScaleLogic, I = WIS.Cultivation.ImmortalLogic;
@@ -52,7 +52,7 @@
         throw Error("当前体系尚无固定来源适配；资产和剩余时间保留");
       // Resource-only offline evolution already validated these rates at this
       // exact snapshot. Reuse that profile while sampling progress sources.
-      const evaluated=yield ()=>once('resources',()=>resourceProfile||WIS.Simulation.ResourceGroups.evaluate(snapshot,{factor,scaleSample,income}));
+      const evaluated=yield ()=>once('resources',()=>resourceProfile||WIS.Simulation.ResourceGroups.evaluate(snapshot,{factor,income}));
       const {rates,cultivation}=evaluated;
       const profile={kind:"ContinuousRateProfile",...(WIS.Core.Amount?.enabled()?{numericModelVersion:1}:{}),rates,...(evaluated.quantities?{quantities:evaluated.quantities}:{}),cultivation,groups:evaluated.groups.map(g=>g.keys)};
       if(resourcesOnly)return profile;
@@ -74,6 +74,7 @@
             ["immortalCrystal", "fiveElementsTreasure"].includes(key) && drivers.immortalPower ||
             key === "yuanCrystal" && drivers.xianForce || ["cosmicFiber", "cosmicWill"].includes(key)) units = addUnit(units,1);
         if (key === "originImprint") units = whole?evaluated.quantities.nieForce:rates.nieForce;
+        if(factor!==1)units=WIS.Simulation.Compensation.scale(key,units,factor);
         return { key, eligible, units: finite(whole?A.project(units):units,key),...(whole?{quantityUnits:units}:{}),
           // A capped source is fixed at the START demand; later stock still
           // pays its escalating cumulative demand through TreasureProgress.
@@ -82,16 +83,21 @@
       }));
       const XP=WIS.Cultivation.ExplorationProgress, cap=yield ()=>once('natural-cap',()=>XP.capWords(snapshot));
       const silverSeaQuantityRate=whole?yield ()=>once('silver-sea-quantity',()=>{
-        const quote=()=>WIS.Meta.Infinity.silverSeaQuantityRate(snapshot);
+        const quote=()=>WIS.Simulation.Compensation.scale('silverSea',WIS.Meta.Infinity.silverSeaQuantityRate(snapshot),factor);
         return income?income('silverSea',quote):quote();
       }):null;
-      const silverSeaRate=yield ()=>once('silver-sea-rate',()=>whole?A.project(silverSeaQuantityRate):WIS.Meta.Infinity.silverSeaRate(snapshot));
-      const sheng=yield ()=>once('sheng',()=>X.captureSheng(snapshot)),changSheng=yield ()=>once('chang-sheng',()=>income?income('changShengSource',()=>WIS.Cultivation.Martial.captureChangSheng(snapshot,{includeFrozenRates:false}),()=>({kinds:0})):WIS.Cultivation.Martial.captureChangSheng(snapshot,{includeFrozenRates:includeFrozenMartialRates}));
+      const silverSeaRate=yield ()=>once('silver-sea-rate',()=>whole?A.project(silverSeaQuantityRate):WIS.Simulation.Compensation.scale('silverSea',WIS.Meta.Infinity.silverSeaRate(snapshot),factor));
+      const sheng=yield ()=>once('sheng',()=>{
+        const source=X.captureSheng(snapshot);
+        if(factor===1||!source.keys.length)return source;
+        const value=WIS.Simulation.Compensation.scale('sheng',source.quantityRate??source.rate,factor);
+        return source.quantityRate?{...source,quantityRate:value,rate:A.project(value)}:{...source,rate:value};
+      }),changSheng=yield ()=>once('chang-sheng',()=>income?income('changShengSource',()=>WIS.Cultivation.Martial.captureChangSheng(snapshot,{includeFrozenRates:false}),()=>({kinds:0})):WIS.Cultivation.Martial.captureChangSheng(snapshot,{includeFrozenRates:includeFrozenMartialRates}));
       const martialPassive=yield ()=>once('martial-passive',()=>WIS.Cultivation.Martial.capturePassive(snapshot,{includeFrozenRates:includeFrozenMartialRates,income}));
       return { ...profile, martialPassive, rewards, silverSeaRate,...(whole?{silverSeaQuantityRate}:{}), sheng,changSheng,
         natural: { eligible: immortal && snapshot.goldenCoreUnlocked, cap },
         seizeEligible: immortal && !snapshot.unlockedAchievements?.seizeFoundation,
-        // Current six automatic sources have no continuous asset debit.
+        // Current automatic sources have no continuous asset debit.
         // Breathing, training and manual exploration are actions/conversions,
         // deliberately excluded from time sources and compensation.
         processes: [], caps: {} };

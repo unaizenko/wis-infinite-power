@@ -417,7 +417,11 @@
   const treeConstructionGain = (state, seconds) => B.mul(treeConstructionRate(state), seconds);
   const rankQuantity=value=>WIS.Core.Amount.fromParts(0,WIS.Core.Rank.difference(value,0));
   function treeConstructionQuantityRate(state){const A=WIS.Core.Amount;return cultivationGain(state,A.multiply(A.multiply(A.divide(rankQuantity(get(state).gIndex),64),treeEffect(state,'node')),I.treeGainMultiplier(state)));}
-  function treeConstructionQuantityGain(state,duration){const A=WIS.Core.Amount,Q=WIS.Core.RankBudget.Q;
+  function treeConstructionQuantityGain(state,duration,factor=1){
+    const gain=baseConstructionGain(state,duration);
+    return factor===1?gain:WIS.Simulation.Compensation.scale('construction',gain,factor);
+  }
+  function baseConstructionGain(state,duration){const A=WIS.Core.Amount,Q=WIS.Core.RankBudget.Q;
     if(typeof duration==='number'||typeof duration==='string'||B.isDecimal(duration)||A.isAmount(duration))return A.multiply(treeConstructionQuantityRate(state),A.from(duration));
     const value=Q.multiply(WIS.Core.AmountLedger.toQ(A.words(treeConstructionQuantityRate(state))),duration);
     return WIS.Core.RankExact.is(value)?A.from(Q.project(value)):A.fromParts(0,WIS.Core.AmountLedger.fromQ(value));
@@ -529,8 +533,8 @@
   // Stored progress uses the current target's requirement as one unit. Offline
   // may bank more than one unit; online consumes geometric rank costs with
   // the native integer solver or a bounded BigNum search above its range.
-  function advanceContinuousTree(state, seconds, maximum, stopAtTarget = false) {
-    if(rankSchema())return WIS.Meta.RankSettlement.advanceTreeRaw(state,seconds,maximum,stopAtTarget);
+  function advanceContinuousTree(state, seconds, maximum, stopAtTarget = false, factor=1) {
+    if(rankSchema())return WIS.Meta.RankSettlement.advanceTreeRaw(state,seconds,maximum,stopAtTarget,factor);
     const t=treeState(state),speed=seconds?treeSuperSpeed(state):B.ZERO;
     const target=B.lt(t.rank,3)?3:rankAdd(t.rank,1), limit=stopAtTarget?1:maximum===null?SAFE_RANK:maximum-Number(target)+1;
     const available=nonnegative(B.add(t.superProgress,B.mul(speed,seconds)));
@@ -550,8 +554,8 @@
     // Retain construction, upgrades and raw earned progress for the next target.
     t.phase="explicit";t.superEntryMultiplier=1;t.superElapsedSeconds=B.ZERO;
   }
-  function advanceBoostedTree(state,seconds,stopAtTarget = false) {
-    if(rankSchema())return WIS.Meta.RankSettlement.advanceTreeBoosted(state,seconds,maximumTree(state),stopAtTarget);
+  function advanceBoostedTree(state,seconds,stopAtTarget = false,factor=1) {
+    if(rankSchema())return WIS.Meta.RankSettlement.advanceTreeBoosted(state,seconds,maximumTree(state),stopAtTarget,factor);
     const t=treeState(state),maximum=maximumTree(state);
     // Previously earned work (including frozen offline income) pays raw TREE
     // requirements first. Never multiply it again by newly acquired boosts.
@@ -582,22 +586,22 @@
     t.superProgress=nonnegative(B.div(B.max(0,B.sub(available,cost(lo))),stopAtTarget?IC.treeTimeGrowth:B.mul(nextRatio,B.pow(ratio,safeRank(lo)?lo-1:B.sub(lo,1)))));
     if(stopAtTarget)stopTreeAtTarget(t);
   }
-  function advanceTree(state, seconds) {
+  function advanceTree(state, seconds, factor=1) {
     if (!treeActive(state)) return;
     const t = treeState(state);
     if (t.phase === "explicit") {
-      const gain = WIS.Core.Amount?.enabled()?treeConstructionQuantityGain(state,seconds):treeConstructionGain(state,seconds);
+      const gain = WIS.Core.Amount?.enabled()?treeConstructionQuantityGain(state,seconds,factor):treeConstructionGain(state,seconds);
       addTreeQuantity(t,'construction',gain);
       addTreeQuantity(t,'totalConstruction',gain);
       addTreeQuantity(t,'sequenceWork',WIS.Core.Amount?.enabled()?treeSequenceQuantityGain(state,gain):treeSequenceGain(state,gain));
     } else if (t.phase === "super") {
-      if(rankSchema()&&!I.has(state,'D10'))return WIS.Meta.RankSettlement.advanceTreeSingle(state,seconds,maximumTree(state));
+      if(rankSchema()&&!I.has(state,'D10'))return WIS.Meta.RankSettlement.advanceTreeSingle(state,seconds,maximumTree(state),factor);
       // Continuous super construction earns D8 points for the full interval.
       // Its settlement prices the batch directly in the archived funding units.
       const continuous=I.has(state,'D10');
       const remaining=continuous?seconds:B.toNumber(B.div(B.mul(B.max(0,B.sub(1,t.superProgress)),treeSuperRequirement(state,targetTreeRank(state))),treeTempoEntryMultiplier(state)),Infinity);
       if(I.has(state,"D8")){
-        const duration=Math.min(seconds,remaining),gain=WIS.Core.Amount?.enabled()?treeConstructionQuantityGain(state,duration):treeConstructionGain(state,duration);
+        const duration=Math.min(seconds,remaining),gain=WIS.Core.Amount?.enabled()?treeConstructionQuantityGain(state,duration,factor):treeConstructionGain(state,duration);
         addTreeQuantity(t,'construction',gain);
         addTreeQuantity(t,'totalConstruction',gain);
       }
@@ -607,8 +611,8 @@
           advanceContinuousTree(state,0,maximumTree(state),true);
           if(t.phase!=='super'||seconds===0||!WIS.Meta.ClosedRankSettlement?.enabled(state))return;
         }
-        if(['D11-1','D11-2','D11-3'].some(id=>I.has(state,id)))advanceBoostedTree(state,seconds,stopAtTarget);
-        else {advanceContinuousTree(state,seconds,maximumTree(state),stopAtTarget);if(!rankSchema()&&(!stopAtTarget||t.phase==="super"))t.superElapsedSeconds=nonnegative(B.add(t.superElapsedSeconds,seconds));}
+        if(['D11-1','D11-2','D11-3'].some(id=>I.has(state,id)))advanceBoostedTree(state,seconds,stopAtTarget,factor);
+        else {advanceContinuousTree(state,seconds,maximumTree(state),stopAtTarget,factor);if(!rankSchema()&&(!stopAtTarget||t.phase==="super"))t.superElapsedSeconds=nonnegative(B.add(t.superElapsedSeconds,seconds));}
         return;
       }
       t.superElapsedSeconds=nonnegative(B.add(t.superElapsedSeconds,Math.min(seconds,remaining)));
@@ -632,7 +636,7 @@
     const nextDecayIndex = treeSequenceIndex(nextDecayWork, nextDecayWork);
     const labelActive = B.gte(t.sequenceWork, decayWork);
     const requirement=treeSuperRequirement(state,target);
-    return { ...t, upgrades:{...t.upgrades}, unlocked, target, labels: target, available: maximumTree(state)===null || rankCompare(target,maximumTree(state))<=0,
+    return { ...t, unlocked, target, labels: target, available: maximumTree(state)===null || rankCompare(target,maximumTree(state))<=0,
       sequenceIndex, currentIndex, nextIndex: B.add(currentIndex, 1), sequenceProgress: B.toNumber(B.sub(sequenceIndex, currentIndex), 0),
       thresholdIndex, decayIndex, nextDecayIndex, unlockProgress: B.toNumber(B.min(1, B.max(0, B.div(sequenceIndex, thresholdIndex))), 0),
       constructionRate: unlocked && (t.phase === "explicit" || t.phase === "super" && I.has(state,"D8")) && (maximumTree(state)===null || rankCompare(target,maximumTree(state))<=0) ? treeConstructionRate(state) : B.ZERO,
@@ -825,7 +829,10 @@
       const oldIndex = n.gIndex;
       const startingRates = options.fixedSources && !WIS.Core.Amount?.enabled() ? rates(state) : null;
       // Tempo changes the time of a G64 crossing, independently of the price schedule.
-      const modified = gModifiersActive(state) || I.lateTempoMultiplier(state,4)!==1;
+      const factor=options.productionFactor??1;
+      // Compensated G64 crossings need the same priced search as other speed
+      // changes. Only the actual remainder belongs to the new TREE phase.
+      const modified = factor!==1 || gModifiersActive(state) || I.lateTempoMultiplier(state,4)!==1;
       const earlyTree=I.has(state,'D5') && rankCompare(oldIndex,1)>=0;
       const findCrossing=modified&&!earlyTree&&rankCompare(oldIndex,0)>0&&rankCompare(oldIndex,64)<0;
       let crossingSeconds=seconds,milestoneCrossings;
@@ -861,14 +868,14 @@
       if(WIS.Core.Amount?.enabled()&&treeActive(state)&&treeState(state).phase==='explicit'){
         // This work already owns a detached TREE. Retain each completed pure
         // field preparation instead of replaying the whole meta transaction.
-        const construction=()=>treeConstructionQuantityGain(state,treeSeconds);
+        const construction=()=>treeConstructionQuantityGain(state,treeSeconds,factor);
         const gain=yield ()=>options.income?options.income('construction',construction):construction();
         for(const key of ['construction','totalConstruction','sequenceWork']){
           const income=key==='sequenceWork'?yield ()=>treeSequenceQuantityGain(state,gain):gain;
           const next=yield ()=>{const copy={...treeState(state)};addTreeQuantity(copy,key,income);return copy;};
           get(state).tree=next;
         }
-      }else yield ()=>atomic(()=>advanceTree(state, treeSeconds));
+      }else yield ()=>atomic(()=>advanceTree(state, treeSeconds,factor));
       n=get(state);
       const A=WIS.Core.Amount;
       if(A?.enabled()){
@@ -889,7 +896,10 @@
         for(let i=0;i<5;i++)resources.push(yield ()=>{
           const entry={...get(state).resources[i]};
           const scale=()=>A.scale(fullRates[i],seconds);
-          credit(entry,i===0?sampled.gain:options.income?options.income('fractal'+(i+1)+'Duration',scale):scale());
+          const gain=i===0?sampled.gain:options.income?options.income('fractal'+(i+1)+'Duration',scale):scale();
+          // The held Y sample is a base rate. Its remaining duration may
+          // outlive this segment's credit, so scale only the settled gain.
+          credit(entry,factor===1?gain:WIS.Simulation.Compensation.scale('fractal'+(i+1),gain,factor));
           return entry;
         });
         return yield ()=>{n=get(state);n.ySample=sampled.ySample;n.resources=resources;n.elapsedSeconds+=seconds;return {milestoneCrossings};};

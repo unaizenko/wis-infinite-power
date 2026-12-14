@@ -86,7 +86,12 @@
   const completed = (s,key) => B.gt(s?.meta?.challenges?.challengeCompletions?.[key] ?? s?.challengeCompletions?.[key] ?? 0,0);
   const achievement = (s,key) => s?.meta?.achievements?.[key] === true || s?.unlockedAchievements?.[key] === true;
   const abilityEnabled=(s,key)=>active(s)&&(challenge(s)!=='martialDragon'||byKey.get(key)?.branch==='shroud');
-  const lv = (s,key) => abilityEnabled(s,key) ? get(s).abilities[key] || 0 : 0;
+  // The qualification is permanent. Older saves may only have the local
+  // purchase, the ongoing challenge, or its completion as evidence.
+  const emperorPurchased = s => s.meta?.martialQualifications?.emperorTribulation === true ||
+    get(s).abilities.emperorTribulation === 1 || challenge(s) === 'martialEmperor' || completed(s,'martialEmperor');
+  const ownedLevel = (s,key) => key === 'emperorTribulation' ? Number(emperorPurchased(s)) : get(s).abilities[key] || 0;
+  const lv = (s,key) => abilityEnabled(s,key) ? ownedLevel(s,key) : 0;
   const coreAmount = (s,key) => nonnegative(s?.core?.resources?.[key] ?? s?.[key]);
   const quantity=(s,key)=>WIS.Core.Amount.field(get(s).resources[key]);
   const complete=(s,key)=>WIS.Core.Amount?.enabled()?quantity(s,key):amount(s,key);
@@ -303,13 +308,15 @@
     }
     return B.add(gained,solveSegment(naturalSegment(stock,power,coefficient),stock,budget));
   }
-  function awardChangSheng(s,gain,frozenStart=null,income=null) {
+  function awardChangSheng(s,gain,frozenStart=null,income=null,onCredit=null) {
     WIS.Core.Runtime?.assertMutable?.();
     if(WIS.Core.Amount?.enabled()){gain=WIS.Core.Amount.from(gain);if(WIS.Core.Amount.compare(gain,0)<=0)return false;}
     else {gain = nonnegative(gain);if (!B.gt(gain,0)) return false;}
     const n = normalize(get(s)),credited=grant(n,"qi",gain);
     if(WIS.Core.Amount?.enabled()?WIS.Core.Amount.compare(credited,0)===0:B.eq(credited,0))return false;
-    commit(s,n,null,null,frozenStart,WIS.Core.Amount?.enabled(),income); return true;
+    commit(s,n,null,null,frozenStart,WIS.Core.Amount?.enabled(),income);
+    onCredit?.('qi',credited,'changSheng');
+    return true;
   }
   function attenuationFactor(s) { return lv(s,'warGod') ? .5 : 1; }
   // Receipts belong to a private action candidate, never to historical totals.
@@ -412,10 +419,23 @@
   function limitPositiveRate(s,value){if(!active(s)||challenge(s)!=='martialSeverDao')return value;const A=WIS.Core.Amount;if(A?.isAmount(value))return A.from(WIS.Core.AmountFormulas.powerOnePlusMinusOne(value,.5));const v=B.BN(value),root=B.sqrt(B.add(1,v));return B.gt(v,1)&&B.eq(root,v)?B.sub(root,1):B.div(v,B.add(1,root));}
   const capturePassive=(s,options)=>rememberIncome(WIS.Cultivation.MartialAmount.capturePassive(s,options),s);
   const passiveGains=(profile,seconds,options)=>WIS.Cultivation.MartialAmount.passiveGains(profile,seconds,{state:incomeOwners.get(profile)??WIS.Core.Runtime.getState(),...options});
-  function awardPassive(s,gains,frozenStart=null,income=null) {
-    WIS.Core.Runtime.assertMutable();if(!gains)return false;const n=normalize(get(s));let changed=false;
-    for(const key of resourceKeys){if(key==='soul' && soulBlocked(s))continue;const value=gains[key];if(value!=null&&(WIS.Core.Amount?.enabled()?WIS.Core.Amount.compare(value,0)>0:B.gt(value,0))){const credited=grant(n,key,value);if(WIS.Core.Amount?.enabled()?WIS.Core.Amount.compare(credited,0)>0:B.gt(credited,0))changed=true;}}
-    if(changed)commit(s,n,null,null,frozenStart,WIS.Core.Amount?.enabled(),income);return changed;
+  function awardPassive(s,gains,frozenStart=null,income=null,onCredit=null) {
+    WIS.Core.Runtime.assertMutable();
+    if(!gains)return false;
+    const n=normalize(get(s)),A=WIS.Core.Amount;
+    const positive=value=>A?.enabled()?A.compare(value,0)>0:B.gt(value,0);
+    const receipts=[];
+    for(const key of resourceKeys){
+      if(key==='soul'&&soulBlocked(s))continue;
+      const value=gains[key];
+      if(value==null||!positive(value))continue;
+      const credited=grant(n,key,value);
+      if(positive(credited))receipts.push([key,credited]);
+    }
+    if(!receipts.length)return false;
+    commit(s,n,null,null,frozenStart,A?.enabled(),income);
+    if(onCredit)for(const [key,amount] of receipts)onCredit(key,amount,'passive');
+    return true;
   }
   function commit(s,n,core=null,conversionKey=null,frozenStart=null,validatedIncome=false,income=null) {
     const milestone = conversionKey === 'heart' ? 'martialHeart' : conversionKey === 'soul' ? 'martialSoul' : null;
@@ -811,7 +831,7 @@
   const essenceMultiplier = (s,key) => WIS.Core.Amount?.enabled()
     ? WIS.Meta.Treasures.affineValue(s,key,.1,1) : B.add(1,B.mul(.1,WIS.Meta.Treasures.count(s,key)));
   // Ownership survives seals. Dragon and phoenix essences also survive resets.
-  const abilityLevel = (s,key) => essenceKeys.includes(key) && essenceUnlocked(s,key) ? 1 : get(s).abilities[key] || 0;
+  const abilityLevel = (s,key) => essenceKeys.includes(key) && essenceUnlocked(s,key) ? 1 : ownedLevel(s,key);
   const acupointPrice = level => 100+20*level;
   function abilityView(s,key) {
     const a = byKey.get(key), level = a ? abilityLevel(s,key) : 0;
@@ -839,10 +859,9 @@
     let reason = !active(s) ? "当前未选择武道" : level >= a.maxLevel ? "已达上限" : key === "longXiang" && level ? "龙象通过修炼进度升级" : "";
     if(!reason&&!abilityEnabled(s,key))reason='化龙挑战仅允许秘境流能力';
     if (!reason && (key === 'wind' || key === 'cloud' || a.branch === 'huntian' || essenceKeys.includes(key) || middleHumanArts.includes(key)) && !achievement(s,'martialMiddleEra')) reason='需获得中武时代成就';
-    if (key === 'emperorTribulation' && active(s)) {
-      const upgrade = WIS.Core.Config.challenges.martialEmperor.infinityUpgrade;
+    if (!reason && key === 'emperorTribulation') {
+      const upgrade = WIS.Core.Config.challenges.martialEmperor.purchaseInfinityUpgrade;
       if (!WIS.Meta.Infinity.has(s, upgrade)) reason = '需无限强化·' + WIS.Meta.InfinityConfig.nodes[upgrade].name;
-      else if (!reason && (s.meta.martialQualifications?.[key] || completed(s,'martialEmperor'))) reason = '已获得大帝劫资格';
     }
     if(!reason&&key==='fiveRealms'&&!completed(s,'martialEmperor'))reason='需完成大帝劫';
     if(!reason&&key==='immortalPlatform'&&lv(s,'dragonTransform')<9)reason='需化龙九变9级';
@@ -1132,5 +1151,5 @@
     consumeCadence(n,(start+1)%4);
     commitTiming(s,n,n.abilities.longXiang); return false;
   }
-  WIS.Cultivation.Martial = Object.freeze({middleHumanArts,humanGainRule,humanGain,soulBlocked,dragonlessBestHeart,dragonlessMultiplier,applyDragonlessReward,creditableGain,truncatesSubunit,freeConversion,heartDisabled,gainExponent,powerGain,huntianFactor,huntianValue,essenceKeys,essenceUnlocked,essenceMultiplier,emperorActive,emperorGain,fiveRealmsBaseRate,fiveRealmsRate,resourceRecord,normalizeHistory,archiveStatistics,abilityEnabled,level:lv,soulExponent,limitPositiveRate,imprintMultiplier,willMultiplier,prepareHeartLoss,hasCoreGainRewards,prepareCoreGainRewards,clearGainReceipts,attenuationFactor,prepareGainRewards,capturePassive,passiveGains,awardPassive,lawMultiplier,quantity,harmony,grandHarmony,grandHarmonyMeta,recordInnerMastery,recordEraAchievements,recordHighEra:recordEraAchievements,windCloudRatio,acquisitionMultiplier,applyHeartSpendRewards,innerCount,captureChangSheng,changShengGain,awardChangSheng,resourceKeys,fresh,normalize,get,amount,active,F,abilityMultiplier,qiPowerSource,preview,convert,abilityLevel,abilityView,canBuy,buy,buyBatch,buyFamily,slots,slotUsed,sources,effects,heartRequirement,heartReliefEnabled,heartRemovesStage,heartExponent,advance,automate,automaticUnlocked,setAutomation,conversionExponent,efficiency});
+  WIS.Cultivation.Martial = Object.freeze({middleHumanArts,humanGainRule,humanGain,soulBlocked,dragonlessBestHeart,dragonlessMultiplier,applyDragonlessReward,creditableGain,truncatesSubunit,freeConversion,heartDisabled,gainExponent,powerGain,huntianFactor,huntianValue,essenceKeys,essenceUnlocked,essenceMultiplier,emperorPurchased,emperorActive,emperorGain,fiveRealmsBaseRate,fiveRealmsRate,resourceRecord,normalizeHistory,archiveStatistics,abilityEnabled,level:lv,soulExponent,limitPositiveRate,imprintMultiplier,willMultiplier,prepareHeartLoss,hasCoreGainRewards,prepareCoreGainRewards,clearGainReceipts,attenuationFactor,prepareGainRewards,capturePassive,passiveGains,awardPassive,lawMultiplier,quantity,harmony,grandHarmony,grandHarmonyMeta,recordInnerMastery,recordEraAchievements,recordHighEra:recordEraAchievements,windCloudRatio,acquisitionMultiplier,applyHeartSpendRewards,innerCount,captureChangSheng,changShengGain,awardChangSheng,resourceKeys,fresh,normalize,get,amount,active,F,abilityMultiplier,qiPowerSource,preview,convert,abilityLevel,abilityView,canBuy,buy,buyBatch,buyFamily,slots,slotUsed,sources,effects,heartRequirement,heartReliefEnabled,heartRemovesStage,heartExponent,advance,automate,automaticUnlocked,setAutomation,conversionExponent,efficiency});
 }(window.WIS));

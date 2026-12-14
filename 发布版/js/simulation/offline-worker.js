@@ -155,7 +155,7 @@
         if(!active)return local.availableCompensationClockSeconds();
         const tasks=latest.recovery?.tasks||[];
         const reserved=tasks.reduce((total,task)=>total+(task.source==='online'&&task.compensationEligible?task.clockSeconds:0),0);
-        return Math.max(0,context.getState().core.runtime.compensation.balance-reserved);
+        return WIS.Simulation.Compensation.usableSeconds(Math.max(0,context.getState().core.runtime.compensation.balance-reserved));
       },
       isInternalWork:()=>internal||active||local.isInternalWork(),getPersistenceSnapshot:snapshot,
       claimPauseNotice:view=>notices.claim(view),

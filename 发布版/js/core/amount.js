@@ -67,6 +67,12 @@
   function normalized(values,knownKey){
     if(!Array.isArray(values)||values.length>4096)fail('quantity words exceed capacity','amount-unresolved');
     const prepared=WIS.Core.AmountProducts.preparedView(values);if(prepared)return prepared;
+    // Tiny plain operands are completely validated by the bounded grammar.
+    // Use the same carry as SignedLedger, without a second Decimal parse.
+    if(knownKey===undefined&&values.length<=2&&enabled()){
+      const short=L.shortDecimalSum(values);
+      if(short)return Object.freeze(short);
+    }
     const key=knownKey===undefined?WIS.Core.AmountProducts.inputKey(values):knownKey,memo=key===null?null:WIS.Core.AmountProducts.workMemo('amount-normalized-words');
     if(memo?.has(key))return memo.get(key);
     let paged=false;const text=values.map(v=>{if(typeof v==='string'&&/^-?@sum:/.test(v)){paged=true;if(v.length>1048576)fail('quantity page exceeds capacity','amount-unresolved');return v;}return atom(v);});
@@ -328,5 +334,5 @@
   let legacyDepth=0;
   const enabled=()=>WIS.Core.Config?.saveVersion>=75&&legacyDepth===0;
   function withLegacy(work){legacyDepth++;try{return work();}finally{legacyDepth--;}}
-  WIS.Core.Amount=Object.freeze({recordCredit,creditFieldParts,price,boundContinuousGain,compact,boundedFieldParts,isCanonicalTail:tail=>storedPairs.has(tail)||WIS.Core.AmountProducts.isOwnedFundingWords(tail),isCanonicalAmount:value=>known.has(value),enabled,withLegacy,field,fieldParts,from:(value=0)=>from(value),fromParts,read,serialize,wordView,words,add,addWords,subtract,compare,compareProof,project,normalize,splitInteger,integerPart,floor,scale,multiply,divide,isAmount:v=>known.has(v)||!!v&&typeof v==='object'&&v.kind==='wis-amount'});
+  WIS.Core.Amount=Object.freeze({recordCredit,creditFieldParts,price,boundContinuousGain,compact,boundedFieldParts,isCanonicalTail:tail=>storedPairs.has(tail)||WIS.Cultivation?.ClosedNatural?.isPageTail?.(tail)||WIS.Core.AmountProducts.isOwnedFundingWords(tail)||WIS.Core.AmountProducts.isIndexedTail(tail),isCanonicalAmount:value=>known.has(value),enabled,withLegacy,field,fieldParts,from:(value=0)=>from(value),fromParts,read,serialize,wordView,words,add,addWords,subtract,compare,compareProof,project,normalize,splitInteger,integerPart,floor,scale,multiply,divide,isAmount:v=>known.has(v)||!!v&&typeof v==='object'&&v.kind==='wis-amount'});
 }(window.WIS));

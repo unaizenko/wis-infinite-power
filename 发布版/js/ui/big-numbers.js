@@ -9,6 +9,7 @@
     const rankText = WIS.UI.Format.rank;
     const quantity = (value, order) => `${f(value, 2)} ${M.SYMBOLS[order]}`;
     const rows = [], milestones = [], treeRows = [];
+    const preview=(key,value)=>WIS.Simulation.Compensation.preview(state,key,value);
     function renderTree() {
       const v = M.treeView(state), locked = context.getCatchUpStatus().locked === true;
       text("tree-target", v.phase === "complete" ? `TREE(${rankText(v.rank)})` : M.rankCompare(v.rank,3)<0
@@ -21,7 +22,7 @@
       if (!$("tree-construction-panel").hidden) {
         const decayText = `T${context.format(v.decayIndex, 0)}`;
         text("tree-construction", context.format(v.construction, 4));
-        text("tree-rate", `+${context.format(v.constructionRate, 4)} /秒`);
+        text("tree-rate", `+${context.format(preview('construction',v.constructionRate), 4)} /秒`);
         context.summary("树构造点", $("tree-construction").textContent, $("tree-rate").textContent);
         treeRows.forEach(({ key, el, level, effect, cost, button }) => {
           const u = v.upgrades[key]; el.hidden = !u.unlocked; if (!u.unlocked) return; level.textContent = `Lv.${u.level}`; cost.textContent = `费用：${f(u.cost)}`;
@@ -46,7 +47,7 @@
         $("tree-unlock-bar").value = v.unlockProgress;
         text("tree-unlock-progress", `${context.format(v.unlockProgress * 100, 2)}%`);
         $("tree-entry").hidden = false;
-        text("tree-entry-base", `若现在进入超构造：进度倍率 ×${context.format(v.superMultiplier, 2)}`);
+        text("tree-entry-base", `若现在进入超构造：进度倍率 ×${context.format(preview("treeSuper",v.superMultiplier), 2)}`);
         $("tree-enter").disabled = locked || !v.canEnter;
         $("tree-enter").hidden = !v.canEnter;
         text("tree-entry-note", v.continuousSuper && B.gt(v.superProgress,0)
@@ -58,10 +59,11 @@
         text("tree-super-progress", `TREE(${rankText(v.rank)}) → TREE(${rankText(v.target)})：${f(v.superCompleted)} / ${f(v.superRequirement)}（${f(B.mul(v.superProgress,100))}%）`);
         $("tree-super-time").hidden = !WIS.Meta.Infinity.has(state,"D11-1");
         text("tree-super-time", `本次超构造时间：${f(v.superElapsedSeconds)} 游戏秒（跨TREE保留）`);
-        text("tree-super-base", `实际总进度倍率 ×${context.format(v.superMultiplier, 3)}`);
-        text("tree-super-sources", `来源：${v.superSources.map(source => `${source.name} ×${f(source.multiplier)}`).join(" · ")}`);
+        const boost=WIS.Simulation.Compensation.eligibleAtEnqueue(state)?2:1;
+        text("tree-super-base", `实际总进度倍率 ×${context.format(preview("treeSuper",v.superMultiplier), 3)}`);
+        text("tree-super-sources", `来源：${v.superSources.map(source => `${source.name} ×${f(source.multiplier)}`).join(" · ")}${boost===2?" · 在线补偿 ×2":""}`);
         text("tree-super-eta", Number.isFinite(v.remainingSeconds)
-          ? `按当前倍率预计：${WIS.UI.Format.elapsedTime(Math.ceil(v.remainingSeconds))}` : "预计：极长（以进度需求为准）");
+          ? `按当前倍率预计：${WIS.UI.Format.elapsedTime(Math.ceil(v.remainingSeconds/boost))}` : "预计：极长（以进度需求为准）");
       } else {
         text("tree-complete-rank", `TREE(${rankText(v.rank)})`);
         text("tree-next-note", v.available ? `下一目标：TREE(${rankText(v.target)})` : "后续 TREE 阶位暂未开放");
@@ -84,9 +86,9 @@
         const done = i < v.fractalLevel, next = i === v.fractalLevel;
         const holdings = `当前资源：${quantity(v.amounts[i], i)}`;
         if (stock.textContent !== holdings) stock.textContent = holdings;
-        const preview = `当前获取：+${quantity(v.rates[i], i)}/秒` + (done ? ""
+        const rateText = `当前获取：+${quantity(preview('fractal'+(i+1),v.rates[i]), i)}/秒` + (done ? ""
           : `\n强化后新增来源：+${quantity(WIS.Meta.Infinity.fractalGainMultiplier(state, i), i)}/秒${i === 4 ? "；解锁 G1" : ""}`);
-        if (effect.textContent !== preview) effect.textContent = preview;
+        if (effect.textContent !== rateText) effect.textContent = rateText;
         el.hidden = !done && !next;
         el.classList.toggle("fractal-complete", done);
         el.classList.toggle("fractal-future", !done && !next);
@@ -102,7 +104,7 @@
         text("super-fractal-progress", complete ? "本阶段已完成" : over ? "累计进度点 " + f(v.progress) + " · 每阶需求 " + f(v.requirement) : `${f(v.progress)} / ${f(v.requirement)}`);
         $("super-fractal-bar").hidden = over;
         $("super-fractal-bar").value = complete ? 100 : Math.min(100, B.toNumber(B.mul(B.div(v.progress,v.requirement),100), 0));
-        text("super-fractal-sources", `当前进度速度：${f(v.speed)}%/秒 · 基础：${M.BASE_SUPER_SPEED}%/秒 · Graham里程碑：×${v.milestoneMultiplier} · 超越分形：×${f(v.fractalMultiplier)}`);
+        text("super-fractal-sources", `当前进度速度：${f(preview("graham",v.speed))}%/秒 · 基础：${M.BASE_SUPER_SPEED}%/秒 · Graham里程碑：×${v.milestoneMultiplier} · 超越分形：×${f(v.fractalMultiplier)}`);
         const nextTarget = M.MILESTONES.find(g => M.rankCompare(g,v.gIndex)>0);
         milestones.forEach(({ el, rank }) => {
           el.classList.toggle("complete", M.rankCompare(v.gIndex,rank)>=0); el.classList.toggle("next", nextTarget === rank);

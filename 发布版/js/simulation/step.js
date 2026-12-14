@@ -679,6 +679,10 @@
           candidate.core.runtime.onlineCadenceRemaining>epsilon?candidate.core.runtime.onlineCadenceRemaining:simulationStepSeconds;
         if(!Number.isFinite(cadence)||cadence>simulationStepSeconds+epsilon)throw Error('在线自动化时钟无效，输入保留');
         const result={processedSeconds:0,resourceGains:Object.fromEntries(fixedKeys().map(k=>[k,ZERO])),operations:0,gainedPearls:ZERO,clockCommitted:true,compatibilitySubsteps:0};
+        const natural={},amounts=WIS.Core.Amount;
+        function onNaturalCredit(field,value){
+          if(amounts?.enabled())natural[field]=amounts.add(natural[field]||0,value);
+        }
         let rates={...WIS.tmp.rates},candidateTick=WIS.tmp.tick;
         const transients=()=>[WIS.Core.Registries.getActivePower(candidate)?.snapshotTreasureTransient?.(),WIS.Core.Registries.getSettlementCultivation(candidate)?.snapshotTreasureTransient?.()];
         // Only completed, retained work moves the watchdog. Phase labels alone
@@ -699,19 +703,12 @@
 
 
         
-        // This sample belongs to this candidate only. Source evaluation still runs for each
-        // phase, but stable scale rates can be sampled less often during admitted backlog.
-        const sampleScaleRates=timeSegment.sampleScaleRates===true && timeSegment.atomicCadence===false &&
+        // The legacy flag selects backlog time accounting only. Each cadence prices its own snapshot.
+        const batchedTime=timeSegment.sampleScaleRates===true && timeSegment.atomicCadence===false &&
           WIS.Core.Amount?.enabled() && seconds>simulationStepSeconds+epsilon;
-        let scaleSample=null;
         function prepareCadence(dt,defer,boundary,covered){
-          if(sampleScaleRates){
-            if(boundary.continuous||candidate.activeChallenge||dt>0.5+epsilon)scaleSample=null;
-            else if(!scaleSample||result.processedSeconds+dt-scaleSample.start>0.5+epsilon)
-              scaleSample={start:result.processedSeconds,rules:null,output:null};
-          }
           return C.withFactor(covered?2:1,()=>F.prepareWork(candidate,dt,{
-            onPhase,onPreparedProgress:completed,borrowSources:true,onlineIncome:timeSegment.source==="online",scaleSample,runAchievementAutomations:defer?undefined:runAchievementAutomations,
+            onPhase,onPreparedProgress:completed,borrowSources:true,onlineIncome:timeSegment.source==="online",runAchievementAutomations:defer?undefined:runAchievementAutomations,
             automationOpportunities:boundary.continuous?Math.max(1,Math.ceil(dt/simulationStepSeconds-1e-9)):1,
             offline:false
           }));
@@ -724,7 +721,7 @@
             // real queue end, challenge and compensation boundaries still cap dt.
             const horizon=queueSpeed?Math.min(queueClockRemaining*queueSpeed,
               cadenceEnd?Math.max(remaining,cadence):Infinity):remaining;
-            const covered=timeSegment.compensationEligible&&timeSegment.clockRatio>0&&C.get(candidate).balance>0;
+            const covered=timeSegment.compensationEligible&&timeSegment.clockRatio>0&&C.eligibleAtEnqueue(candidate);
             const compensationLimit=covered?C.get(candidate).balance/timeSegment.clockRatio:Infinity;
             // Match advanceProfiledStep: compensation caps the requested span
             // before the shared formal Step challenge-boundary calculation.
@@ -751,16 +748,14 @@
             if(draft)candidate=draft.state;R.setState(candidate);
             // The start snapshot stays immutable while commits copy only changed containers.
             const powerPeak={};
-            const iterator=F.commitParts(candidate,unit,{projection:true,powerPeak,onCommitProgress:completed,rewardDeadline:()=>sliceDeadline,...(WIS.Core.Amount?.enabled()?{privateResources:callback=>WIS.Core.Resources.withPrivateCandidate(candidate,callback)}:{})});activeCommit=iterator;let part;
+            const iterator=F.commitParts(candidate,unit,{projection:true,powerPeak,onNaturalCredit,onCommitProgress:completed,rewardDeadline:()=>sliceDeadline,...(WIS.Core.Amount?.enabled()?{privateResources:callback=>WIS.Core.Resources.withPrivateCandidate(candidate,callback)}:{})});activeCommit=iterator;let part;
             do {part=C.withFactor(covered?2:1,()=>iterator.next());if(!part.done)yield;}while(!part.done);
             activeCommit=null;completed('committed');const value=part.value;
             if(unit.income?.issues.length){
               // Keep only one bounded diagnostic per resource for this candidate.
               if(result.incomeIssues==null)result.incomeIssues={};
               for(const issue of unit.income.issues)result.incomeIssues[issue.key]=issue;
-              scaleSample=null;
             }
-            if(value.operations>0)scaleSample=null;
             projectStepTimes(candidate,dt);
             WIS.Core.Registries.getActivePower(candidate)?.afterStep?.(candidate,dt,powerPeak);
             updateLifetimeStatistics();recordCurrentAchievements();WIS.Meta.BigNumbers?.syncUnlock(candidate);checkActiveChallengeCompletion();
@@ -789,7 +784,8 @@
             yield;
             if(timeSegment.atomicCadence===true)break;
           }
-          if(timeSegment.atomicCadence!==true&&!sampleScaleRates)result.processedSeconds=seconds;
+          for(const [field,value] of Object.entries(natural))result.resourceGains[field]=amounts.project(value);
+          if(timeSegment.atomicCadence!==true&&!batchedTime)result.processedSeconds=seconds;
           result.remainingSeconds=Math.max(0,seconds-result.processedSeconds);
           if(queueSpeed)result.queueRemainingClockSeconds=queueClockRemaining;
           result.logicalTickRemaining=cadence===simulationStepSeconds?0:cadence;
@@ -844,7 +840,7 @@
             return {done:true,token};
           }
           return {done:false};
-        },diagnostics,progress:()=>progress,valid:()=>!closed&&current(),close:closeWork};
+        },diagnostics,elapsedWorkMs:()=>workMs,progress:()=>progress,valid:()=>!closed&&current(),close:closeWork};
       }
       const fixedKeys=()=>WIS.Simulation.ResourceGroups.keys;
       
@@ -895,7 +891,7 @@
         const clockRatio = segment?.source === 'online' && segment.compensationEligible === true
           ? Number(segment.clockRatio) : 0;
         if (!Number.isFinite(clockRatio) || clockRatio < 0) throw Error('在线补偿时间比例无效');
-        const covered = clockRatio > 0 && C.get(getState()).balance > 0;
+        const covered = clockRatio > 0 && C.eligibleAtEnqueue(getState());
         const seconds = covered ? Math.min(elapsedSeconds, C.get(getState()).balance / clockRatio) : elapsedSeconds;
         const run = () => advanceAtomicStep(seconds, silentTreasureRolls, {
           ...options, compensationClockRatio: covered ? clockRatio : 0,

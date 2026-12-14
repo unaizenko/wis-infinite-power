@@ -114,7 +114,11 @@
   // survives later proof suspensions, and cancellation drops the entire plan.
   const initial=yield ()=>gRecord(n,state,pricing);
   const curve=yield ()=>G.model(initial.n0,initial.context);
-  const qRate=seconds>0&&!options.fixedSources?yield ()=>W.Core.Penalties.cultivationGain(state,I.fractalGainMultiplier(state,4)):B.ONE;
+  const factor=options.productionFactor??1;
+  const qRate=seconds>0&&!options.fixedSources?yield ()=>{
+   const rate=W.Core.Penalties.cultivationGain(state,I.fractalGainMultiplier(state,4));
+   return factor===1?rate:W.Simulation.Compensation.scale('fractal5',rate,factor);
+  }:B.ONE;
   const fixed=seconds>0&&options.fixedSources?yield ()=>M.fractalMultiplier(q,n.beyondFractal):null;
   const speed=seconds>0?yield ()=>I.gSpeedMultiplier(state):B.ONE;
   function at(time){
@@ -124,6 +128,7 @@
     B.eq(qRate,1)?M.exposureQuantity(q,t,n.beyondFractal):A.divide(M.exposureQuantity(q,A.multiply(t,qRate),n.beyondFractal),qRate);
    let earned=A.multiply(exposure,speed);
    if(pricing==='raw')earned=A.multiply(earned,M.milestoneMultiplier(n.gIndex));
+   if(factor!==1)earned=W.Simulation.Compensation.scale('graham',earned,factor);
    return creditFunding(initial,earned,!!initial.context.unitFees);
   }
   const final=yield ()=>at(seconds);
@@ -235,11 +240,12 @@
   const fresh=C.create({n0:current,context:treeContext(current,boosted),funding:p.mul(price)});
   return unitTree(current)&&p.gt(0)?packFunding(fresh,A.words(treeFunds(p,current,boosted))):fresh;
  }
- function treeIncome(state,seconds,exactCredit=false){
+ function treeIncome(state,seconds,exactCredit=false,factor=1){
   const t=M.get(state).tree,exposure=M.treeTimeExposure(t.superElapsedSeconds,seconds,I.has(state,'D11-1'));
   const amplify=I.has(state,'D11-2')?M.treeEffect(state,'amplify'):1;
   const entry=M.treeTempoEntryMultiplier(state);
-  return exactCredit?A.multiply(entry,A.multiply(amplify,exposure)):B.mul(entry,B.mul(amplify,exposure));
+  const gain=exactCredit?A.multiply(entry,A.multiply(amplify,exposure)):B.mul(entry,B.mul(amplify,exposure));
+  return factor===1?gain:W.Simulation.Compensation.scale('treeSuper',gain,factor);
  }
  function completedTreeWork(t){
   const r=readFunding(t.batch),prior=settleFunding(r,treeModel(r),{previous:rank(t.rank),limit:0});
@@ -306,16 +312,16 @@
   writeTree(n,r,x,maximum,stop);
   return x;
  }
- function advanceTree(state,seconds,maximum,stop=false,boosted=false,frozenIncome=null){
+ function advanceTree(state,seconds,maximum,stop=false,boosted=false,frozenIncome=null,factor=1){
   const n=M.get(state),t=n.tree;
   let r=treeRecord(t,boosted);
   if(seconds>0){
    const current=rank(t.rank),single=stop&&current.add(1).eq(current);
-   r=creditFunding(r,frozenIncome===null?treeIncome(state,seconds,single||!!r.context.unitFees):frozenIncome,single||!!r.context.unitFees);
+   r=creditFunding(r,frozenIncome===null?treeIncome(state,seconds,single||!!r.context.unitFees,factor):frozenIncome,single||!!r.context.unitFees);
   }
   return settleTree(n,r,maximum,stop,null,seconds);
  }
- function advanceTreeSingle(state,seconds,maximum){
+ function advanceTreeSingle(state,seconds,maximum,factor=1){
   const n=M.get(state),t=n.tree,old=rank(t.rank);
   let r=treeRecord(t,false),x=solveTreeBatch(t,r,B.ONE),used=0,remaining=seconds;
   if(x.gained.eq(0)){
@@ -326,7 +332,7 @@
    const target=single?treePrice(old,false):treeModel(r).cost(x.batches.add(1));
    const debit=single?[String(target)]:C.quoteWords(treeModel(r),x.batches.add(1),target);
    const need=A.fromParts(0,L.subtract(debit,fundingWords(r)));
-   const income=treeIncome(state,seconds,single||!!r.context.unitFees);
+   const income=treeIncome(state,seconds,single||!!r.context.unitFees,factor);
    if(A.compare(income,need)<0){
     used=seconds;remaining=0;
     x=settleTree(n,creditFunding(r,income,single||!!r.context.unitFees),maximum,true,1,used);
@@ -344,8 +350,8 @@
     x=settleTree(n,paid,maximum,true,1,used);
    }
   }else writeTree(n,x.record,x,maximum,true);
-  if(I.has(state,'D8')){const gain=M.treeConstructionQuantityGain(state,used);M.addTreeQuantity(t,'construction',gain);M.addTreeQuantity(t,'totalConstruction',gain);}
-  if(t.phase==='explicit'){M.setTreeQuantity(t,'sequenceWork',A.from(0));if(!I.has(state,'D8'))M.setTreeQuantity(t,'construction',A.from(0));const gain=M.treeConstructionQuantityGain(state,remaining);M.addTreeQuantity(t,'construction',gain);M.addTreeQuantity(t,'totalConstruction',gain);M.addTreeQuantity(t,'sequenceWork',M.treeSequenceQuantityGain(state,gain));}return x;
+  if(I.has(state,'D8')){const gain=M.treeConstructionQuantityGain(state,used,factor);M.addTreeQuantity(t,'construction',gain);M.addTreeQuantity(t,'totalConstruction',gain);}
+  if(t.phase==='explicit'){M.setTreeQuantity(t,'sequenceWork',A.from(0));if(!I.has(state,'D8'))M.setTreeQuantity(t,'construction',A.from(0));const gain=M.treeConstructionQuantityGain(state,remaining,factor);M.addTreeQuantity(t,'construction',gain);M.addTreeQuantity(t,'totalConstruction',gain);M.addTreeQuantity(t,'sequenceWork',M.treeSequenceQuantityGain(state,gain));}return x;
  }
  function frozenTree(n,state,seconds,profile){
   const branch=W.Core.State.shallowBranch(state);branch.meta={...state.meta,bigNumbers:n};
@@ -403,7 +409,7 @@
    const prior=readFunding(stored);
    let curve;
    const r=C.restorePayment(prior,current,m=>{
-    curve??=model(prior);
+    if(curve==null)curve=model(prior);
     const price=curve.cost(m);
     const balance=curve.quoteWords?
      L.value(L.subtract(fundingWords(prior),C.quoteWords(curve,m,price))):

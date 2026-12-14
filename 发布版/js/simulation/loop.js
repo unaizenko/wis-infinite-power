@@ -189,10 +189,23 @@
       if(typeof onlineWork.job.isReady!=='function'&&onlineWork.job.waiting?.()===false)return;
       // Only persisted arithmetic cursors/phases count. A queued timer or empty
       // poll cannot extend this deadline. Remote workers own their silence watchdog.
-      const owner=onlineWork,now=onlineWatchdogNow(),progress=owner.job.progress?.();
-      if(limit.advanced(progress,owner.progress)){owner.progress=progress;owner.lastProgressAt=now;}
+      // A local Step can only progress inside advance(). Host turns between
+      // slices (paint, scheduling or journal waits) are not stalled arithmetic.
+      const owner=onlineWork,elapsed=owner.job.elapsedWorkMs?.();
+      const now=onlineWatchdogNow(),progress=owner.job.progress?.();
+      if(limit.advanced(progress,owner.progress)){
+        owner.progress=progress;owner.lastProgressAt=now;owner.workAtProgress=elapsed;
+      }
       if(owner.job.isReady?.()||owner.job.ownsTimeout?.())return;
-      const stalledMs=now-(owner.lastProgressAt??owner.startedAt);
+      const work=elapsed-(owner.workAtProgress??0);
+      // Sampling work never resets the arithmetic budget. If the local
+      // clock itself stops, also enforce the original silence deadline.
+      const sinceProgress=owner.lastProgressAt??owner.startedAt;
+      let stalledMs=now-sinceProgress;
+      if(Number.isFinite(work)&&work>0){
+        if(elapsed>(owner.lastSample??0)){owner.lastSample=elapsed;owner.lastSampleAt=now;}
+        stalledMs=Math.max(work,now-Math.max(sinceProgress,owner.lastSampleAt??sinceProgress));
+      }
       if(stalledMs>=limit.candidateTimeoutMs)
         stopFailedWork(Object.assign(Error('在线计算暂时无进展，将自动重试'),{code:'online-candidate-timeout'}),stalledMs);
     }
@@ -364,7 +377,7 @@
     }
     // Only newly captured time is subject to the admission limit. Existing FIFO
     // entries, including a protected action prefix, retain their original claim.
-    function admittedForegroundClock(seconds,speed,reserveFirst){
+    function admittedForegroundClock(seconds,speed,reserveFirst,heartbeat){
       let reservedClock=0;
       if(onlineWork)reservedClock=onlineWork.seconds/onlineWork.part.speed;
       else if(reserveFirst&&typeof context.prepareOnlineWork==='function'&&!hasDiscardBarrier()){
@@ -377,6 +390,14 @@
           if(remainingGame===0)break;
         }
         reservedClock+=Math.min(seconds,remainingGame/speed);
+        // An early heartbeat can leave nearly a whole cadence outstanding.
+        // Keep at most one extra cadence of actual input on a normal pulse.
+        // Busy jobs, discard barriers, explicit captures and long gaps retain
+        // their original limit. Never borrow time from the next heartbeat.
+        if(heartbeat&&seconds*speed<=stepSeconds*1.5+epsilon&&
+           onlineIntervals.every(part=>part.source==='online'&&part.speed===speed)){
+          reservedClock+=stepSeconds/speed;
+        }
       }
       const free=Math.max(0,reservedClock+limit.waitingClock-onlineAccumulator);
       return seconds-free<=epsilon?seconds:free<=epsilon?0:free;
@@ -398,14 +419,14 @@
       // Runtime intervals retain speed and original compensation qualification.
       // They are never recovery tasks or prepared work, and do not lock the UI.
       const reserved=onlineIntervals.reduce((sum,part)=>sum+(part.source==='online'&&part.compensationEligible?part.clock:0),0);
-      const available=eligible()?Math.min(seconds,Math.max(0,offline.availableCompensationClockSeconds()-reserved)):0;
+      const available=eligible()?Math.min(seconds,WIS.Simulation.Compensation.usableSeconds(Math.max(0,offline.availableCompensationClockSeconds()-reserved))):0;
       const covered=available>epsilon?available:0;
       const reserveFirst=!recovering&&!status.treasureRecovery?.active&&!onlineFailure&&!discardFailure&&
         !queuedAction&&!deferredAction&&!manualQi&&trainingPrefix===null&&!onlineIntervals.some(part=>part.source==='offline');
       // Explicit captures seal ordinary input at its boundary. Their compensated
-      // prefix has the same limit as a heartbeat, so place its loss before any ordinary suffix.
+      // prefix retains the strict limit. Record loss before any ordinary suffix.
       const limited=heartbeat?seconds:covered;
-      const admitted=bounded&&limited>0?admittedForegroundClock(limited,speed,reserveFirst):limited;
+      const admitted=bounded&&limited>0?admittedForegroundClock(limited,speed,reserveFirst,heartbeat):limited;
       const paid=Math.min(covered,admitted),lost=limited-admitted;
       function appendOnline(clock,compensationEligible){
         if(!(clock>0))return;

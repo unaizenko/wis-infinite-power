@@ -58,7 +58,7 @@
  const { rowKeys,packedRows,coefficientKeys,rowProjections,rowLogCertificates,roughRows,negativeRows }=CanonicalRow,{ factorKeys,roughFactors }=CanonicalFactors,{ preparedWords,rowKinds,rowSigns,extendedRows }=FinalizedRows;
  const emptyFactors=new CanonicalFactors(new Map());
  const sumRanges=new WeakMap(),wordRanges=new WeakMap(),normalizedInputs=new WeakMap(),encodedInputs=new WeakMap(),tokenCache=new Map(),atomCache=new Map();let tokenBytes=0,atomBytes=0;
- const gcd=(a,b)=>{a=abs(a);while(b){const t=a%b;a=b;b=t;}return a||1n;};
+ const gcd=(a,b)=>{if(b===1n)return 1n;a=abs(a);while(b){const t=a%b;a=b;b=t;}return a||1n;};
  const digitBounds=new Map();
  const digitBound=limit=>{
   let bound=digitBounds.get(limit);
@@ -160,12 +160,17 @@
  function largeSumInput(values){
   return values.length>4096||values.some(word=>typeof word==='string'&&/^-?@sum:/.test(word));
  }
- function rows(values){
-  const result=[];let chunks=null,total=0;
-  for(const raw of L.expand(values)){const text=String(raw),m=/^(.*?)(?:\*([1-9]\d*))?$/.exec(text);if(m[2]?.length>2048)fail('Quantity product repetition capacity','amount-unresolved');const count=BigInt(m[2]||1);let parsed;
+ function decodeLeaf(raw){
+  const text=String(raw),m=/^(.*?)(?:\*([1-9]\d*))?$/.exec(text);if(m[2]?.length>2048)fail('Quantity product repetition capacity','amount-unresolved');const count=BigInt(m[2]||1);let parsed;
    if(isProduct(text))parsed=[token(text)];
    else if(/^-?@ratio:/.test(text))parsed=ratioRows(text);
    else {parsed=splitDecimalRows(m[1],count);if(!parsed){const value=atom(m[1]);parsed=[count===1n?value:canonical({...value,n:value.n*count})];}}
+  return parsed;
+ }
+ function rows(values){
+  const result=[];let chunks=null,total=0;
+  for(const raw of L.expand(values)){
+   const parsed=decodeLeaf(raw);
    total+=parsed.length;
    if(total>65536)fail('quantity leaves exceed capacity','amount-unresolved');
    result.push(...parsed);
@@ -193,7 +198,13 @@
   const merged=[];index=0;
   for(const word of words){const last=merged[merged.length-1],gap=last?word.e-last.e:0n;
    if(last&&gap<=2048n&&BigInt(String(word.c).length)+gap<=4096n){last.c+=word.c*10n**gap;if(!last.c)merged.pop();}
-   else merged.push(word);
+   else{
+    // No subsequent exponent can reach this block. If canonical reduction
+    // still exceeds the wire width, the full optional pass would fail.
+    if(last&&gap>2048n&&abs(last.c)>=coefficientLimit&&last.c%10n!==0n&&
+       abs(last.c)/gcd(abs(last.c),denominator)>=coefficientLimit)return null;
+    merged.push(word);
+   }
    if(++index%8===0)yield;
   }
   if(merged.length>=group.length)return null;
@@ -204,11 +215,17 @@
  // close opposite terms first. All rows here have the same factor map.
  // Align only the *gap*, never an absolute exponent. Two 2048-digit
  // coefficients and a <=4095 digit shift fit the 8192-digit work budget.
+ const coefficientOrders=new WeakMap();
+ function coefficientOrderOf(row){
+  let order=coefficientOrders.get(row);
+  if(order===undefined){order=row.e+rationalOrder(row.n,row.d);if(Object.isFrozen(row))coefficientOrders.set(row,order);}
+  return order;
+ }
  function* cancelWidePairs(group){
   if(!group.some(row=>row.n<0n)||!group.some(row=>row.n>0n))return null;
   const ranked=[];
   for(const row of group){
-   ranked.push({row,order:row.e+rationalOrder(row.n,row.d)});
+   ranked.push({row,order:coefficientOrderOf(row)});
    if(ranked.length%16===0)yield;
   }
   ranked.sort((a,b)=>a.order>b.order?-1:a.order<b.order?1:0);
@@ -360,7 +377,28 @@
  function workMemo(name){return numericMemo(W.Core.RankExact?.memo(name));}
  function mathWorkMemo(name){return numericMemo(C.memo(name));}
  function releaseWorkMemo(owner){owner?.get(numericMemoKey)?.clear();}
- function inputKey(values){if(!Array.isArray(values)||values.length>4096)return null;const frozen=Object.isFrozen(values);if(frozen&&encodedInputs.has(values))return encodedInputs.get(values);const copy=[];let characters=0,cacheable=frozen;for(let i=0;i<values.length;i++){const value=values[i];if(typeof value!=='string'||(characters+=value.length)>1048576)return null;if(cacheable){const descriptor=Object.getOwnPropertyDescriptor(values,String(i));if(!descriptor||!('value' in descriptor)||descriptor.value!==value)cacheable=false;}copy.push(value);}const key=JSON.stringify(copy);if(key.length>1048576)return null;if(cacheable)encodedInputs.set(values,key);return key;}
+ function inputKey(values){if(!Array.isArray(values)||values.length>4096)return null;const frozen=Object.isFrozen(values);if(frozen&&encodedInputs.has(values))return encodedInputs.get(values);
+  // Only internally registered dense immutable strings have no observable
+  // accessors. Other frozen arrays still require the descriptor checks.
+  if(frozen&&normalizedInputs.get(values)?.words===values){
+   const blocks=fundingBlocks.get(normalizedInputs.get(values).rows);
+   if(blocks){
+    // Same byte-for-byte key as JSON.stringify(values), including escaping.
+    let size=1;const parts=[];
+    for(const block of blocks){
+     if(block.encoded===undefined)block.encoded=JSON.stringify(block.words).slice(1,-1);
+     size+=block.encoded.length+1;if(size>1048576)return null;
+     parts.push(block.encoded);
+    }
+    const result='['+parts.join(',')+']';encodedInputs.set(values,result);return result;
+   }
+   let length=0;
+   for(const text of values)if((length+=text.length)>1048576)return null;
+   const key=JSON.stringify(values);
+   if(key.length>1048576)return null;
+   encodedInputs.set(values,key);return key;
+  }
+  const copy=[];let characters=0,cacheable=frozen;for(let i=0;i<values.length;i++){const value=values[i];if(typeof value!=='string'||(characters+=value.length)>1048576)return null;if(cacheable){const descriptor=Object.getOwnPropertyDescriptor(values,String(i));if(!descriptor||!('value' in descriptor)||descriptor.value!==value)cacheable=false;}copy.push(value);}const key=JSON.stringify(copy);if(key.length>1048576)return null;if(cacheable)encodedInputs.set(values,key);return key;}
  function preparedInput(values){const entry=normalizedInputs.get(values);return entry&&(values===entry.words||values.length===entry.words.length&&entry.words.every((word,i)=>values[i]===word))?entry.rows:null;}
  function samePreparedSum(values,known){
   const rows=preparedInput(values),other=preparedInput(known);
@@ -445,6 +483,22 @@
  function normalizedCopy(result){const words=preparedWords.get(result),copy=words.slice();normalizedInputs.set(copy,{rows:result,words});return copy;}
  const normalize=values=>normalizedCopy(prepare(values));
  // This single operation retains its decoded input while its collector is suspended.
+ // A sealed load candidate owns this cursor. Decode in wire order, without
+ // collecting slices independently. Oversize expansions must retain the
+ // original 4096-row consolidation boundaries and error diagnostics.
+ function* loadNormalizationSteps(values){
+  if(preparedInput(values))return yield ()=>normalize(values);
+  const input=values.slice(),key=inputKey(input),scope=key===null?null:workMemo('amount-product-nodes');
+  if(scope?.has(key))return normalizedCopy(scope.get(key));
+  const decoded=[];
+  for(const raw of L.expand(input)){
+   const parsed=yield ()=>decodeLeaf(raw);
+   if(decoded.length+parsed.length>4096)return yield ()=>normalize(input);
+   decoded.push(...parsed);
+  }
+  const share=input.length>=64&&key!==null&&W.Core.Amount?.enabled();
+  return yield ()=>normalizedCopy(finishPreparation(key,scope,decoded,share));
+ }
  function prepareNormalization(values){const finish=prepare(values,true);return ()=>normalizedCopy(finish());}
  // Canonical carry and coefficient compaction cannot cross a factor group.
  // Retain untouched, already sorted rows; run the original collector on every
@@ -473,6 +527,260 @@
   }
   stableFundingRows.set(row,stable);return stable;
  }
+ // Index only canonical immutable rows. This never changes the wire
+ // representation, nor does it authorize a directed archive write.
+ // Only internally registered arrays contain solely packed, unpaged words.
+ function fundingKinds(input){
+  const entry=normalizedInputs.get(input);
+  return entry&&entry.words===input&&fundingBlocks.has(entry.rows)?rowKinds.get(entry.rows):null;
+ }
+ function prepareFundingView(input){
+  if(!W.Core.Amount?.enabled()||!input||input.length<32)return null;
+  const rows=preparedInput(input);
+  if(!rows||!extendedRows.get(rows))return null;
+  if(!fundingBlocks.has(rows)){
+   const blocks=[];appendFundingBlocks(blocks,rows);fundingBlocks.set(rows,blocks);
+  }
+  return preparedWords.get(rows);
+ }
+ // A draft normally re-decodes the wire spelling. Share a frozen tail
+ // only when every decoded singleton and the full decimal group survive
+ // that operation exactly. This does NOT certify any purchase or idle tick.
+ const indexedTails=new WeakSet(),wireAgreement=new WeakMap();
+ function sameRow(a,b){return a===b||a.n===b.n&&a.d===b.d&&rowKey(a)===rowKey(b);}
+ function stableWireRow(row){
+  if(wireAgreement.has(row))return wireAgreement.get(row);
+  const word=pack(row);
+  if(row.f.size&&word.length>256)return false;
+  const decoded=rows([word]),ok=decoded.length===1&&sameRow(decoded[0],row);
+  wireAgreement.set(row,ok);return ok;
+ }
+ // Once a list has unique non-decimal factors, replacing *all* rows in
+ // touched groups preserves uniqueness iff the updates are also unique.
+ const uniqueFactors=new WeakSet();
+ function singletonProducts(rows){
+  const seen=new Set();
+  for(const row of rows)if(row.f.size){
+   const group=factorKey(row);
+   if(seen.has(group))return false;
+   seen.add(group);
+  }
+  return true;
+ }
+ function retainFundingTail(input){
+  if(!input||input.length<64||input.length>4094)return null;
+  if(indexedTails.has(input))return input;
+  const view=prepareFundingView(input);
+  if(!view)return null;
+  const list=preparedInput(view),plain=[];
+  try{
+   if(list.length>=256&&rowKinds.get(list)===2&&stablePlainPages(list)){
+    indexedTails.add(view);return view;
+   }
+   if(!uniqueFactors.has(list)){
+    if(!singletonProducts(list))return null;
+    uniqueFactors.add(list);
+   }
+   for(const block of fundingBlocks.get(list)){
+    if(!block.plain){
+     if(!block.rows.every(stableWireRow))return null;
+     block.plain=block.rows.filter(row=>!row.f.size);
+    }
+    plain.push(...block.plain);
+    if(plain.length>160)return null;
+   }
+   if(plain.length>1){
+    const check=collect(plain);
+    if(check.length!==plain.length||check.some((r,i)=>!sameRow(r,plain[i])))return null;
+   }
+  }catch(error){
+   if(error instanceof L.LedgerError||['amount-invalid','amount-unresolved','rank-cost-unresolved'].includes(error.code))return null;
+   throw error;
+  }
+  indexedTails.add(view);return view;
+ }
+ const blockTowers=new WeakMap(),towerCoordinates=new WeakMap();
+ function towerCoordinate(row){
+  if(towerCoordinates.has(row))return towerCoordinates.get(row);
+  let result=null;
+  // Exact integer tower coordinates may decode to decimal exponents
+  // (a coefficient such as 1.5 also shifts that exponent by one).
+  if(!row.f.size&&row.e>9000000000000000n&&abs(row.n)<coefficientLimit&&row.d<coefficientLimit){
+   const digits=String(row.e).length;
+   for(const m of [digits-1,digits]){
+    if(m<16||m>2048)continue;
+    const offset=row.e-10n**BigInt(m);
+    if(abs(offset)<=2048n){
+     result={row:{...row,e:offset},word:'ee'+m,bin:BigInt(m)*1000000000000n};break;
+    }
+   }
+  }
+  if(row.f.size===1&&abs(row.e)<=2048n&&abs(row.n)<coefficientLimit&&row.d<coefficientLimit){
+   const [[word,power]]=row.f;
+   if(power===1n&&/^ee\d+(?:\.\d+)?$/.test(word)){
+    const x=B.BN(word);
+    if(x.layer===2&&x.mag>=16&&x.mag<=2048&&String(x)===word){
+     const [whole,part='']=String(x.mag).split('.');
+     result={row,word,bin:BigInt(whole+part.padEnd(12,'0').slice(0,12))};
+    }
+   }
+  }
+  towerCoordinates.set(row,result);return result;
+ }
+ function addTop(pair,item){
+  if(!item)return;
+  if(!pair[0]||item.bin>pair[0].bin){pair[1]=pair[0];pair[0]=item;}
+  else if(!pair[1]||item.bin>pair[1].bin)pair[1]=item;
+ }
+ // A small noncanonical tower (or another bounded product) can be
+ // represented by an upper bound, never by a candidate leader. The extra
+ // 4096 matches the allowed coefficient shift at coordinate 16. The same
+ // two-bin exclusion below therefore also separates every such row.
+ const lowTowerBound=Object.freeze({bin:16000000000000n});
+ // For an indexed positive purse with distinct tower factors, a new
+ // strictly higher single tower cannot cancel any old factor. Verify the
+ // signed head correction on that one factor, including the reverse carry.
+ function fractionalTowerCredit(tail,income,head){
+  if(!indexedTails.has(tail)||tail.length<256||tail.length>4093||income.length!==1)return null;
+  const old=preparedInput(tail),one=prepare(income);
+  if(!old||rowSigns.get(old)!==1||one.length!==1||one[0].n<=0n||!one[0].f.size)return null;
+  const item=towerCoordinate(one[0]);
+  if(!item||item.word!==head||!stableWireRow(one[0]))return null;
+  for(const block of fundingBlocks.get(old)){
+   const top=blockTop(block);
+   if(!top||top[0]&&item.bin-top[0].bin<2n)return null;
+  }
+  const correction=sumView(income,[head],true),rows=preparedInput(correction);
+  if(rows.length!==1||rows[0].n>=0n||towerCoordinate(rows[0])?.word!==head||
+     !projectRow(rows[0]).eq(B.BN(head).neg()))return null;
+  const restored=sumView(correction,['-'+head],true);
+  if(!samePreparedSum(restored,preparedWords.get(one)))return null;
+  // Both signs of the correction dominate the old rows by the two-bin
+  // proof. The old aligned decimal group and its order are unchanged.
+  return sumView(tail,income);
+ }
+ // A positive wire leaf is bounded by 10^4096 times the tower at
+ // the end of its bin. No display projection or page metadata certifies it.
+ function positiveFundingBins(words){
+  const prepared=preparedInput(words),bins=[];
+  for(let i=0;i<words.length;i++){
+   const word=words[i];
+   if(typeof word!=='string'||/^-?@sum:/.test(word))return null;
+   // Reuse an exact singleton round trip already verified by the funding
+   // index. A different spelling or prepared alias needs its own proof.
+   let row=prepared?.[i];
+   if(!row||wireAgreement.get(row)!==true||pack(row)!==word){
+    const decoded=rows([word]);
+    if(decoded.length!==1||prepared&&(!row||!sameRow(row,decoded[0])))return null;
+    row=decoded[0];
+   }
+   if(row.n<=0n)return null;
+   const item=towerCoordinate(row);
+   if(item)bins.push(item.bin);
+   else{
+    const b=roughRowLog(row);
+    if(!b||b.hi>10000000000004096n)return null;
+    bins.push(lowTowerBound.bin);
+   }
+  }
+  return bins;
+ }
+ function blockTop(block){
+  if(blockTowers.has(block))return blockTowers.get(block);
+  let pair=[];
+  for(const row of block.rows){
+   if(!row.f.size&&row.e<=9000000000000000n)continue;
+   const item=towerCoordinate(row);
+   if(!item){
+    const bounds=roughRowLog(row);
+    if(!bounds||bounds.hi>10000000000004096n){pair=null;break;}
+    addTop(pair,lowTowerBound);
+   }else addTop(pair,item);
+  }
+  blockTowers.set(block,pair);return pair;
+ }
+ // A gap of two bins implies a coordinate gap > 1e-12. For x >= 16,
+ // d(10^x)/dx > 2e16, so the log10 gap exceeds 20000. Each coefficient
+ // lies inside 10^(+/-4096). Even after subtracting one unit of the
+ // leading tower, a nonzero rational differs by >= 10^-4096.
+ // The remaining <=4096 signed rows cannot change that comparison.
+ function fineTowerBin(text){
+  const [whole,fraction='']=text.slice(2).split('.');
+  return BigInt(whole+fraction.padEnd(15,'0').slice(0,15));
+ }
+ function separatedLeader(blocks,refineSign=false){
+  const pair=[];
+  for(const block of blocks){
+   const top=blockTop(block);if(!top)return null;
+   addTop(pair,top[0]);addTop(pair,top[1]);
+  }
+  const [best,next]=pair;
+  if(!best||best===lowTowerBound)return null;
+  if(!next||best.bin-next.bin>=2n)return best;
+  if(!refineSign||next.bin<19000000000000n)return null;
+  // The debit and its funding can share a coarse bin. At coordinates
+  // >= 19 the same separation proof holds at 1e-15. Block summaries
+  // contain only two coarse leaders, so revisit ALL rows in tied bins.
+  const fine=[];
+  for(const block of blocks){
+   const top=blockTop(block)[0];
+   if(!top||best.bin-top.bin>=2n)continue;
+   for(const row of block.rows){
+    const item=towerCoordinate(row);
+    if(item&&best.bin-item.bin<2n)addTop(fine,{original:item,bin:fineTowerBin(item.word)});
+   }
+  }
+  return fine.length===2&&fine[0].bin-fine[1].bin>=2n?fine[0].original:null;
+ }
+ // Reject distant scalar quotes without materializing a new Amount. At
+ // magnitudes >=19, a gap of 1e-15 in the *decimal wire text* changes the
+ // exponent by >23025. The leader's coefficient shifts it by at most 4096.
+ // Keep the original search and exact comparison for overlapping prices.
+ function prepareTowerPrice(words){
+  const list=preparedInput(words);
+  if(!list||!list.length||list.length>4096||!extendedRows.get(list)||!W.Core.Amount?.enabled())return null;
+  const leader=separatedLeader(fundingBlocks.get(list)||[{rows:list}]);
+  if(!leader||leader.row.n<=0n)return null;
+  const top=fineTowerBin(leader.word);
+  const coarse=leader.bin;
+  return cost=>{
+   if(cost.sign!==1||cost.layer!==2||!(cost.mag>=16&&cost.mag<=2048))return null;
+   const word=String(cost);
+   if(!/^ee\d+(?:\.\d+)?$/.test(word))return null;
+   const price=fineTowerBin(word);
+   if(coarse>=19000000000000n&&price>=19000000000000000n){
+    if(abs(top-price)>=2n)return top>price?1:-1;
+   }else if(abs(coarse-price/1000n)>=2n)return coarse>price/1000n?1:-1;
+   return null;
+  };
+ }
+ function fundingOrder(words,price){return compareFundingPrice(words,price,false);}
+ function compareFundingPrice(words,price,refine){
+  if(!price||price.length!==1||!W.Core.Amount?.enabled())return null;
+  const rows=preparedInput(words),blocks=rows&&fundingBlocks.get(rows);
+  if(!blocks||rows.length>4096)return null;
+  const decoded=preparedInput(price);
+  if(decoded&&decoded.length!==1)return null;
+  if(!decoded&&!/^ee\d+(?:\.\d+)?$/.test(price[0]))return null;
+  const q=(decoded||prepare(price))[0];
+  if(!q||q.n!==1n||q.d!==1n)return null;
+  const cost=towerCoordinate(q);if(!cost||cost.row.e!==0n)return null;
+  // Refinement certifies the leader against every rival in the tied bins.
+  // Keep its original coarse coordinate for the comparison with the quote.
+  const best=separatedLeader(blocks,refine);
+  if(!best||best.row.n<=0n)return null;
+  if(best.word===cost.word){
+   const {n,d,e}=best.row,delta=e<0n?n-d*10n**(-e):n*10n**e-d;
+   return delta>0n?1:delta<0n?-1:null;
+  }
+  if(abs(best.bin-cost.bin)>=2n)return best.bin>cost.bin?1:-1;
+  // The same fine grid and separation proof as prepareTowerPrice.
+  if(refine&&best.bin>=19000000000000n&&cost.bin>=19000000000000n){
+   const gap=fineTowerBin(best.word)-fineTowerBin(cost.word);
+   if(abs(gap)>=2n)return gap>0n?1:-1;
+  }
+  return null;
+ }
  function fundingBlock(rows){
   const factors=new Set(),words=[];let signs=0,kinds=0,stable=true;
   for(const row of rows){
@@ -500,13 +808,25 @@
   const leftBlocks=fundingBlocks.get(left),small=leftBlocks?right:left,blocks=leftBlocks||(!inverse&&fundingBlocks.get(right));
   if(!blocks||small.length>8)return null;
   const incoming=inverse?small.map(negateRow):small,touched=new Set(incoming.map(factorKey));
-  const affected=blocks.map(block=>[...touched].some(key=>block.factors.has(key)));
-  // With the small operand first, leave overlapping carries to the original
-  // ordered collector. Disjoint groups are independent in both operand orders.
-  if(!leftBlocks&&affected.some(Boolean))return null;
+  // A small left header originally recollects the whole right operand.
+  // Preserve the ordering of every multi-row factor group, including
+  // decimal carry groups. Only disjoint singleton factors can be skipped.
+  const distinct=uniqueFactors.has(leftBlocks?left:right);
+  if(!leftBlocks&&distinct)touched.add('[]');
+  else if(!leftBlocks){
+   const seen=new Set();
+   for(const block of blocks)for(const row of block.rows){
+    const k=factorKey(row);
+    if(seen.has(k))touched.add(k);
+    seen.add(k);
+   }
+  }
+  const changedKeys=[...touched];
+  const affected=blocks.map(block=>changedKeys.some(key=>block.factors.has(key)));
   const changed=[];
   for(let i=0;i<blocks.length;i++)if(affected[i])for(const row of blocks[i].rows)if(touched.has(factorKey(row)))changed.push(row);
-  const updates=collect([...changed,...incoming]),next=[];let cursor=0;
+  if(changed.length+incoming.length>256)return null;
+  const updates=leftBlocks?collect([...changed,...incoming]):collectAddition(incoming,changed),next=[];let cursor=0;
   for(let i=0;i<blocks.length;i++){
    const block=blocks[i],start=cursor;
    while(cursor<updates.length&&(i===blocks.length-1||rowKey(updates[cursor])<=block.lastKey))cursor++;
@@ -515,10 +835,71 @@
    const merged=rows.concat(updates.slice(start,cursor)).sort((a,b)=>rowKey(a)<rowKey(b)?-1:rowKey(a)>rowKey(b)?1:0);
    appendFundingBlocks(next,merged);
   }
+  const length=next.reduce((n,b)=>n+b.rows.length,0);
+  if(length>productRowsLimit)return null;
+  const view={next,length,distinct:distinct&&singletonProducts(updates),
+   kinds:next.reduce((flags,b)=>flags|b.kinds,0),words:null};
+  if(length<256)return materializeFunding(view);
+  fundingBlocks.set(view,next);
+  if(view.distinct)uniqueFactors.add(view);
+  return view;
+ }
+ // Private sums keep their canonical block sequence until an array consumer
+ // needs it. A public sum and its mutable copies always remain real arrays.
+ // Intern only exact, immutable block sequences. A weak key is the
+ // original first block, never a save, a candidate or a payment decision.
+ const flatByFirst=new WeakMap();
+ function sameBlocks(a,b){
+  if(a.length!==b.length)return false;
+  for(let i=1;i<a.length;i++){
+   const x=a[i],y=b[i];
+   if(x===y)continue;
+   if(x.rows.length!==y.rows.length||x.lastKey!==y.lastKey)return false;
+   for(let j=0;j<x.rows.length;j++){
+    const r=x.rows[j],s=y.rows[j];
+    if(r!==s&&(!sameRow(r,s)||x.words[j]!==y.words[j]||
+       rowLogCertificates.get(r)!==rowLogCertificates.get(s)))return false;
+   }
+  }
+  return true;
+ }
+ function materializeFunding(view){
+  if(view.words)return view.words;
+  const next=view.next;
+  let entries;
+  if(view.length>=256){
+   entries=flatByFirst.get(next[0]);
+   if(!entries){entries=[];flatByFirst.set(next[0],entries);}
+   for(const item of entries)if(item.length===view.length&&item.distinct===view.distinct&&sameBlocks(next,item.next))
+    return view.words=item.words;
+  }
   const rows=registerRows([].concat(...next.map(b=>b.rows)),[].concat(...next.map(b=>b.words)),
-   next.reduce((flags,b)=>flags|b.signs,0),next.reduce((flags,b)=>flags|b.kinds,0));
-  if(rows.length>=32)fundingBlocks.set(rows,next);
-  return preparedWords.get(rows);
+   next.reduce((flags,b)=>flags|b.signs,0),view.kinds);
+  if(rows.length>=32){
+   fundingBlocks.set(rows,next);
+   if(view.distinct)uniqueFactors.add(rows);
+  }
+  view.words=preparedWords.get(rows);
+  if(entries){
+   if(entries.length>=6)entries.shift();
+   entries.push(view);
+  }
+  return view.words;
+ }
+ function viewIdentity(view){
+  // Charge exactly the same identity as the flat JSON, including punctuation.
+  return numericIdentity('product-inputs',view,()=>'sum|['+view.next.map(block=>{
+   if(block.encoded===undefined)block.encoded=JSON.stringify(block.words).slice(1,-1);
+   return block.encoded;
+  }).join(',')+']');
+ }
+ function creditFundingTail(words,income,header){
+  const rows=preparedInput(words);
+  if(!rows||rows.length<256||!extendedRows.get(rows)||!fundingBlocks.has(rows))return null;
+  const funded=computeSum(words,income,false,null,true);
+  if(Array.isArray(funded))return W.Core.AmountLedger.subtract(funded,header);
+  if(!funded.kinds)return W.Core.AmountLedger.subtract(materializeFunding(funded),header);
+  return copyPrepared(computeSum(null,header,true,null,false,funded));
  }
  function collectAddition(left,right,limit=productRowsLimit){
   return finishSteps(collectAdditionSteps(left,right,limit,false,false));
@@ -635,26 +1016,183 @@
   }
   return preparedWords.get(expected);
  }
+ // A large plain funding tail with a few denominators may be impossible
+ // to fold into one shared-denominator representation. Index its immutable
+ // rows in the two orders used by compactGroupSteps and cancelWidePairs.
+ const plainIndices=new WeakMap();
+ function plainIndex(list){
+  if(plainIndices.has(list))return plainIndices.get(list);
+  let index=null;
+  if(list.every((r,i)=>!r.f.size&&(!i||rowKey(list[i-1])<rowKey(r)))){
+   const byExponent=list.slice().sort((a,b)=>a.e<b.e?-1:a.e>b.e?1:0);
+   const ranked=list.map(row=>({row,order:coefficientOrderOf(row)})).sort((a,b)=>a.order>b.order?-1:a.order<b.order?1:0);
+   index={byExponent,ranked};
+  }
+  plainIndices.set(list,index);
+  return index;
+ }
+ // Prove the existing compactor must decline. A closed group cannot be
+ // reached by any later exponent. Never publish a prefix as the result.
+ function cannotFold(sorted,index){
+  if(index.stop!==undefined)return true;
+  let d=index.denominator;
+  if(d===undefined){
+   d=1n;
+   for(const r of sorted)if(r.d!==1n&&d%r.d){
+    d=d/gcd(d,r.d)*r.d;
+    if(d>=coefficientLimit)return true;
+   }
+   index.denominator=d;
+  }
+  let value=0n,anchor=0n;
+  for(let i=0;i<Math.min(sorted.length,256);i++){
+   const r=sorted[i],n=r.n*(d/r.d),gap=r.e-anchor;
+   if(abs(n)>=coefficientLimit){index.stop=i;return true;}
+   if(!value||gap>2048n){
+    if(value&&abs(value)>=coefficientLimit&&value%10n&&abs(value)/gcd(abs(value),d)>=coefficientLimit){index.stop=i;return true;}
+    anchor=r.e;value=n;
+   }else{
+    if(BigInt(String(n).length)+gap>4096n)return false;
+    value+=n*10n**gap;
+   }
+  }
+  return false;
+ }
+ function insertion(list,before){
+  let l=0,h=list.length;
+  while(l<h){const m=(l+h)>>1;if(before(list[m]))h=m;else l=m+1;}
+  return l;
+ }
+ // A page is owned by its immutable numeric rows. Replace only pages
+ // touched by a wire edit. The flat arrays remain the public/save format.
+ function editPlainPages(base,edits){
+  let blocks=fundingBlocks.get(base);
+  if(!blocks){blocks=[];appendFundingBlocks(blocks,base);fundingBlocks.set(base,blocks);}
+  const next=[];let at=0;
+  for(let i=0;i<blocks.length;i++){
+   const b=blocks[i];
+   if(at===edits.length||i+1<blocks.length&&edits[at].key>b.lastKey){next.push(b);continue;}
+   const rows=b.rows.slice();
+   while(at<edits.length&&(i+1===blocks.length||edits[at].key<=b.lastKey)){
+    const {key,row,remove}=edits[at++];
+    const offset=insertion(rows,x=>rowKey(x)>=key);
+    rows.splice(offset,remove?1:0,...(row?[row]:[]));
+   }
+   appendFundingBlocks(next,rows);
+  }
+  const result=registerRows([].concat(...next.map(b=>b.rows)),[].concat(...next.map(b=>b.words)),
+   next.reduce((s,b)=>s|b.signs,0),next.reduce((s,b)=>s|b.kinds,0));
+  fundingBlocks.set(result,next);
+  return result;
+ }
+ function mayCancel(a,b){
+  return a&&b&&a.order-b.order<=1n&&(a.row.n<0n)!==(b.row.n<0n)&&finishSteps(cancelWidePairs([a.row,b.row]));
+ }
+ // Equal orders can change the stable sort when terms are prepended.
+ // Certify all possible neighbours, independent of input order. Dense
+ // bands fall back to the full collector instead of quadratic pair work.
+ function isolatedEntry(ranked,pos,entry,after){
+  for(let i=pos-1;i>=0&&ranked[i].order-entry.order<=1n;i--){
+   if(pos-i>16||mayCancel(ranked[i],entry))return false;
+  }
+  if(after)for(let i=pos;i<ranked.length&&entry.order-ranked[i].order<=1n;i++){
+   if(i-pos>=16||mayCancel(entry,ranked[i]))return false;
+  }
+  return true;
+ }
+ function noCancellation(index){
+  if(index.separated!==undefined)return index.separated;
+  const ranked=index.ranked;
+  for(let i=1;i<ranked.length;i++)if(!isolatedEntry(ranked,i,ranked[i],false))return index.separated=false;
+  return index.separated=true;
+ }
+ function stablePlainPages(list){
+  const index=plainIndex(list);
+  if(!index||!cannotFold(index.byExponent,index)||!noCancellation(index))return false;
+  for(const block of fundingBlocks.get(list)){
+   if(block.wireStable===undefined)block.wireStable=block.rows.every(stableWireRow);
+   if(!block.wireStable)return false;
+  }
+  return true;
+ }
+ function sparsePlainSum(left,right,inverse){
+  const prepend=right.length>left.length,base=prepend?right:left,delta=prepend?left:right;
+  if(base.length<256||delta.length>8||prepend&&inverse||!extendedRows.get(base)||delta.some((r,i)=>r.f.size||i&&r.e===delta[i-1].e))return null;
+  const index=plainIndex(base);
+  if(!index||!noCancellation(index))return null;
+  // Removing a row preserves pair separation. Only new rows need checks.
+  const sorted=index.byExponent.slice(),ranked=index.ranked.slice(),edits=[];
+  let first=base.length,sameDenominators=true;
+  for(const item of delta){
+   let r=inverse?negateRow(item):item;
+   const key=rowKey(r),at=insertion(sorted,v=>v.e>=r.e);
+   first=Math.min(first,at);
+   const existing=sorted[at],remove=existing?.e===r.e;
+   if(remove){
+    const n=existing.n*r.d+r.n*existing.d,d=existing.d*r.d;
+    sorted.splice(at,1);
+    const order=coefficientOrderOf(existing);
+    let pos=insertion(ranked,v=>v.order<=order);
+    while(ranked[pos]?.order===order&&ranked[pos].row!==existing)pos++;
+    if(ranked[pos]?.row!==existing)return null;
+    ranked.splice(pos,1);
+    if(!n){edits.push({key,remove});if(existing.d!==1n)sameDenominators=false;continue;}
+    const g=gcd(abs(n),d);
+    if(abs(n/g)>=coefficientLimit||d/g>=coefficientLimit||n/g%10n===0n)return null;
+    r=canonical({n:n/g,d:d/g,e:r.e,f:emptyFactors});
+    if(rowKey(r)!==key)return null;
+   }
+   if(r.d!==(remove?existing.d:1n))sameDenominators=false;
+   edits.push({key,row:r,remove});
+   sorted.splice(at,0,r);
+   const order=coefficientOrderOf(r),rank=insertion(ranked,v=>v.order<=order);
+   const entry={row:r,order};
+   if(!isolatedEntry(ranked,rank,entry,true))return null;
+   ranked.splice(rank,0,entry);
+  }
+  const updated={byExponent:sorted,ranked,separated:true};
+  if(sameDenominators){
+   updated.denominator=index.denominator;
+   if(index.stop!==undefined&&first>index.stop)updated.stop=index.stop;
+  }
+  if(!cannotFold(sorted,updated))return null;
+  edits.sort((a,b)=>a.key<b.key?-1:a.key>b.key?1:0);
+  const result=editPlainPages(base,edits);
+  plainIndices.set(result,updated);
+  return preparedWords.get(result);
+ }
  function sumView(a,b,inverse=false,known=null){
+  return computeSum(a,b,inverse,known,false);
+ }
+ function computeSum(a,b,inverse,known,defer,view=null){
   let left,right;
   try{
-   left=prepare(a);right=prepare(b);
+   left=view||prepare(a);right=prepare(b);
+   // A cancelled head contributes no rows. Keep the certified page and
+   // its index intact. Public mutable results are still copied by callers.
+   if(!view&&!inverse&&!left.length&&indexedTails.has(b)&&W.Core.Amount?.enabled())return b;
    if(left.length+right.length>4096){
-    if(inverse)return largeDifference(left,right);
+    if(inverse)return largeDifference(view?preparedInput(materializeFunding(view)):left,right);
     const rows=finalRows(collectAddition(left,right,workingRowsLimit),'Quantity sum term capacity','add');
     return preparedWords.get(finalizedRows(rows));
    }
-   const memo=mathWorkMemo('amount-product-sum-views'),key=inverse+'|'+proofIdentity(left)+'|'+proofIdentity(right);
-   if(memo?.has(key))return memo.get(key);
-   let words=fundingSum(left,right,inverse)||known&&!inverse&&confirmedFundingSum(left,right,known);
+   const memo=mathWorkMemo('amount-product-sum-views'),key=inverse+'|'+(view?viewIdentity(view):proofIdentity(left))+'|'+proofIdentity(right);
+   if(memo?.has(key)){
+    const hit=memo.get(key);
+    return defer||Array.isArray(hit)?hit:materializeFunding(hit);
+   }
+   let words=!view&&W.Core.Amount?.enabled()&&sparsePlainSum(left,right,inverse)||
+    fundingSum(left,right,inverse)||known&&!inverse&&confirmedFundingSum(left,right,known);
    if(!words){
+    if(view)left=preparedInput(materializeFunding(view));
     if(C.isWorkActive()&&left.length+right.length>=256){
      const rows=C.task('amount-sum-collect|'+key,()=>collectAdditionSteps(left,right,productRowsLimit,inverse));
      words=preparedWords.get(finalizedRows(rows.slice()));
     }else words=preparedWords.get(finalizedRows(collectAddition(left,inverse?right.map(negateRow):right)));
    }
-   if(memo)memo.set(key,words);return words;
-  }catch(error){describeCapacity(error,inverse?'subtract':'add',left,right);throw error;}
+   if(memo)memo.set(key,words);
+   return defer||Array.isArray(words)?words:materializeFunding(words);
+  }catch(error){describeCapacity(error,inverse?'subtract':'add',view&&error.capacityReason?preparedInput(materializeFunding(view)):left,right);throw error;}
  }
  function appendArithmeticRow(result,row,limit=productRowsLimit){
   const value=canonical(row,true);
@@ -755,7 +1293,7 @@
   }return data.values.get(value);
  }
  function proofIdentity(value){return numericIdentity('product-inputs',value,()=>{if(!Array.isArray(value))return 'row|'+pack(value);const words=preparedWords.get(value)||value.map(pack);return 'sum|'+(inputKey(words)??JSON.stringify(words));});}
- function rowLog(row,c){const old=W.Core.Amount?.enabled()?rowLogCertificates.get(row):null;if(old?.context===c)return old.value;const value=numericLog(c,'monomial|'+pack(row),function*(){let out=c.fraction(row.e);const coefficient=yield ()=>c.logFraction(abs(row.n),row.d),ln10=yield ()=>c.logFraction(10n,1n);out=c.add(out,c.div(coefficient,ln10));for(const [text,count]of row.f){const part=yield ()=>atomLog(text,c);out=c.add(out,c.times(part,count));}return out;});if(W.Core.Amount?.enabled()){const floor=n=>n>=0n?n/c.scale:-((-n+c.scale-1n)/c.scale),ceil=n=>-floor(-n);rowLogCertificates.set(row,Object.freeze({context:c,value,bounds:Object.freeze({lo:floor(value.lo),hi:ceil(value.hi)})}));}return value;}
+ function rowLog(row,c){const old=W.Core.Amount?.enabled()?rowLogCertificates.get(row):null;if(old?.context===c)return old.value;const value=numericLog(c,'monomial|'+pack(row),function*(){let out=c.fraction(row.e);const coefficient=yield ()=>c.logFraction(abs(row.n),row.d),ln10=yield ()=>c.logFraction(10n,1n);out=c.add(out,c.div(coefficient,ln10));for(const [text,count]of row.f){const part=yield ()=>atomLog(text,c);out=c.add(out,c.times(part,count));}return out;});if(W.Core.Amount?.enabled()){const floor=n=>n>=0n?n/c.scale:-((-n+c.scale-1n)/c.scale),ceil=n=>-floor(-n);invalidateProofBlocks(row);rowLogCertificates.set(row,Object.freeze({context:c,value,bounds:Object.freeze({lo:floor(value.lo),hi:ceil(value.hi)})}));}return value;}
  // Certified constants enclosing10^(j/16), with integer six-decimal
  // numerators. Binary search and exact sixteenth powers prove every endpoint;
  // no floating transcendental estimate enters these discard bounds.
@@ -813,6 +1351,28 @@
  // inverse probe must not first construct a thousands-digit difference.
  // No stored value is rounded: overlap always returns to the exact comparator.
  const rationalRanges=new WeakMap();
+ // Bound a short, ordinary ledger on the 64-place grid used by the
+ // scalar proofs. Keep signed rows and denominators, including remainders.
+ function scalarBounds(values){
+  if(!values.length||values.length>8)return null;
+  if(values.length===1&&values[0].length<=64){
+   const m=/^([1-9]\d*)e(-?\d{1,2})$/.exec(values[0]);
+   if(m){
+    const shift=64+Number(m[2]);
+    if(shift>=0&&shift+m[1].length<=97){
+     const v=BigInt(m[1])*10n**BigInt(shift);
+     return {lo:v,hi:v};
+    }
+   }
+  }
+  const rows=prepare(values);
+  if(!rows.length||rows.length>8||rows.some(row=>row.f.size||row.e>128n||row.e< -128n))return null;
+  const orders=rows.map(row=>row.e+BigInt(String(abs(row.n)).length-String(row.d).length));
+  const order=orders.reduce((a,b)=>a>b?a:b);
+  if(order< -32n||order>32n)return null;
+  const {lo,hi}=finishSteps(rationalBoundSteps(rows,64n+order,orders));
+  return lo>0n?{lo,hi}:null;
+ }
  function rationalRange(values){
   const rows=prepare(values);if(rationalRanges.has(rows))return rationalRanges.get(rows);
   const remember=value=>{const result=value&&Object.freeze(value);rationalRanges.set(rows,result);return result;};
@@ -823,10 +1383,12 @@
  // All rows are plain fractions with <=2048-digit coefficients. Working
  // relative to the largest order keeps non-remote shifts in [-2047,6143]
  // even at 4096 places, independent of the absolute resource exponent.
- function signedRationalBounds(rows,places){
-  const orders=rows.map(row=>row.e+BigInt(String(abs(row.n)).length-String(row.d).length));
+ function signedRationalBounds(rows,places){return finishSteps(rationalBoundSteps(rows,places));}
+ function* rationalBoundSteps(rows,places,knownOrders=null){
+  const orders=knownOrders||rows.map(row=>row.e+BigInt(String(abs(row.n)).length-String(row.d).length));
   const order=orders.reduce((a,b)=>a>b?a:b);let lo=0n,hi=0n;
   for(let i=0;i<rows.length;i++){
+   if(i&&i%32===0)yield;
    const row=rows[i];
    // |row| < 10^(orders[i]+1). Remote terms remain enclosed,
    // including their signs; they are never deleted from the balance.
@@ -883,6 +1445,14 @@
   return sum===0n?0:sum>0n?1:-1;
  }
  function compareRanges(a,b){
+  // A reanchor may probe multiple adjacent lower coordinates. Only the
+  // prepared ledger has certified block leaders. A tie still goes through
+  // the full signed payment comparison.
+  if(a.length>=256&&b.length===1){
+   const side=compareFundingPrice(a,b,true);if(side!==null)return side;
+  }else if(b.length>=256&&a.length===1){
+   const side=compareFundingPrice(b,a,true);if(side!==null)return -side;
+  }
   const left=positiveRange(a),right=positiveRange(b);
   if(left&&right){if(left.lo>right.hi)return 1;if(right.lo>left.hi)return -1;}
   if(!W.Core.Amount?.enabled())return null;
@@ -900,12 +1470,83 @@
    if(maximum-minimum>65536n)separated=true;
   }}catch(error){if(error.code==='amount-unresolved')return false;throw error;}return separated;
  }
- function proof(prepared,c,withLog){return C.task('product-proof|'+c.places+'|'+withLog+'|'+proofIdentity(prepared),function*(){let remotePositive=0n,remoteNegative=0n;const entries=[],bounds=prepared.map(row=>{const known=rowLogCertificates.get(row);return known?.context===c?known.bounds:roughRowLog(row);});let anchor=0;
-  for(let i=1;i<bounds.length;i++)if(bounds[i]&&(!bounds[anchor]||bounds[i].lo>bounds[anchor].lo))anchor=i;
-  const anchorLog=prepared.length?yield ()=>rowLog(prepared[anchor],c):null;
-  for(let i=0;i<prepared.length;i++){const row=prepared[i],rough=bounds[i];
-   if(rough&&anchorLog&&(rough.hi+BigInt(c.places+4))*c.scale<anchorLog.lo){if(row.n<0n)remoteNegative++;else remotePositive++;continue;}
-   const log=i===anchor?anchorLog:yield ()=>rowLog(row,c);entries.push({log,negative:row.n<0n});} 
+ // Only cache a snapshot of the same bounds the flat scan would use. A row
+ // may be shared between blocks or recertified at another precision. Guards
+ // have no links back to blocks or owners, and their fanout is bounded.
+ const boundReaders=new WeakMap(),proofBlocks=new WeakMap();
+ function invalidateProofBlocks(row){
+  const readers=boundReaders.get(row);
+  if(readers){for(const guard of readers)guard.valid=false;boundReaders.delete(row);}
+ }
+ function proofRowBound(row,c){
+  const known=rowLogCertificates.get(row);
+  return known?.context===c?known.bounds:roughRowLog(row);
+ }
+ function readProofBlock(block,c){
+  const prior=proofBlocks.get(block);
+  if(prior?.guard.valid&&prior.context===c)return prior;
+  if(prior)prior.guard.valid=false;
+  const guard={valid:true},bounds=[];
+  let best=-1,maxHi=null,complete=true,positive=0n;
+  for(const row of block.rows){
+   const b=proofRowBound(row,c);
+   if(!b)complete=false;
+   else{
+    if(best<0||b.lo>bounds[best].lo)best=bounds.length;
+    if(maxHi===null||b.hi>maxHi)maxHi=b.hi;
+   }
+   bounds.push(b);
+   if(row.n>=0n)positive++;
+   let readers=boundReaders.get(row);
+   if(!readers){readers=[];boundReaders.set(row,readers);}
+   if(readers.length>=4)readers.shift().valid=false;
+   readers.push(guard);
+  }
+  const result={context:c,guard,bounds,best,maxHi:complete?maxHi:null,positive,negative:BigInt(bounds.length)-positive};
+  proofBlocks.set(block,result);
+  return result;
+ }
+ function proof(prepared,c,withLog){return C.task('product-proof|'+c.places+'|'+withLog+'|'+proofIdentity(prepared),function*(){let remotePositive=0n,remoteNegative=0n;
+  let anchor=0;
+  const entries=[],blocks=prepared.length>=256&&fundingBlocks.get(prepared);
+  if(blocks){
+   // Snapshot before rowLog can update a row. Ties retain the first row.
+   const parts=blocks.map(block=>readProofBlock(block,c));
+   let offset=0,largest=null;
+   for(const part of parts){
+    if(part.best>=0){
+     const lo=part.bounds[part.best].lo;
+     if(largest===null||lo>largest){largest=lo;anchor=offset+part.best;}
+    }
+    offset+=part.bounds.length;
+   }
+   const anchorLog=yield ()=>rowLog(prepared[anchor],c);
+   const padding=BigInt(c.places+4);
+   let i=0;
+   for(const part of parts){
+    const end=i+part.bounds.length;
+    if((anchor<i||anchor>=end)&&part.maxHi!==null&&(part.maxHi+padding)*c.scale<anchorLog.lo){
+     remoteNegative+=part.negative;remotePositive+=part.positive;
+     i=end;continue;
+    }
+    for(let j=0;i<end;j++,i++){
+     const row=prepared[i],rough=part.bounds[j];
+     if(rough&&(rough.hi+padding)*c.scale<anchorLog.lo){if(row.n<0n)remoteNegative++;else remotePositive++;continue;}
+     const log=i===anchor?anchorLog:yield ()=>rowLog(row,c);
+     entries.push({log,negative:row.n<0n});
+    }
+   }
+  }else{
+   const bounds=prepared.map(row=>proofRowBound(row,c));
+   for(let i=1;i<bounds.length;i++)if(bounds[i]&&(!bounds[anchor]||bounds[i].lo>bounds[anchor].lo))anchor=i;
+   const anchorLog=prepared.length?yield ()=>rowLog(prepared[anchor],c):null;
+   for(let i=0;i<prepared.length;i++){
+    const row=prepared[i],rough=bounds[i];
+    if(rough&&anchorLog&&(rough.hi+BigInt(c.places+4))*c.scale<anchorLog.lo){if(row.n<0n)remoteNegative++;else remotePositive++;continue;}
+    const log=i===anchor?anchorLog:yield ()=>rowLog(row,c);
+    entries.push({log,negative:row.n<0n});
+   }
+  }
   if(!entries.length)return {sign:0,log:null};
   const anchorValue=entries.reduce((best,row)=>!best||row.log.lo>best.log.lo?row:best,null),origin=anchorValue.log,cutoff=-BigInt(c.places+2)*c.scale;
   // Directed interval addition is exact integer arithmetic. All remote
@@ -1084,6 +1725,10 @@
    return proven;
   }
   if(!r.length)return 0;const signs=rowSigns.get(r);if(signs===1)return 1;if(signs===2)return -1;
+  if(r.length<=4096&&fundingBlocks.has(r)&&W.Core.Amount?.enabled()){
+   const leader=separatedLeader(fundingBlocks.get(r),true);
+   if(leader)return leader.row.n>0n?1:-1;
+  }
   // Resume only a completed proof for the exact frozen rows of this load.
   // prepare() must run first: mutable inputs can acquire different rows.
   const loadId=r.length>=64 && C.isWorkActive() && W.Core.State?.loadNormalizationId?.();
@@ -1111,6 +1756,14 @@
   }
   if(bounds.some(b=>!b)){const remote=remoteSeparatedSign(r);if(remote!==null)return remote;}
   if(r.every(t=>!t.f.size)){
+   // roughRowLog for a rational is [e + digits - 1, e + digits + 1].
+   // Reuse its orders for one directed proof before building a second
+   // string ledger. Overlap (including possible zero) keeps the old path.
+   if(r.length>=32&&r.length<=4096&&W.Core.Amount?.enabled()){
+    const bound=finishSteps(rationalBoundSteps(r,48n,bounds.map(x=>x.hi-1n)));
+    if(bound.lo>0n)return 1;
+    if(bound.hi<0n)return -1;
+   }
    let denominator=1n;
    for(const row of r){
     if(denominator%row.d)denominator=denominator/gcd(denominator,row.d)*row.d;
@@ -1181,22 +1834,53 @@
  // of remote positive fractions therefore has the same fold as its maximum,
  // even when the incoming accumulator is an ordinary positive number. Only
  // reuse internal immutable blocks, and leave mixed-sign cancellation alone.
+ // The ordered Decimal fold can cancel equal opposite towers. A unique
+ // layer-two maximum above 16 cannot have such a partner. The sum of
+ // <=4096 layer-zero/one operands stays strictly below that threshold.
+ // This is a display shortcut only. sign() uses a separate integer proof.
+ const signedMaxima=new WeakMap();
+ function dominantSignedRow(blocks){
+  let top=null,tied=false;
+  for(const block of blocks){
+   let item=signedMaxima.get(block);
+   if(item===undefined){
+    item={mag:16,row:null,tied:false};
+    for(const row of block.rows){
+     const p=projectionParts(row);
+     if(!Number.isFinite(p.mag)||!Number.isFinite(p.layer)||p.layer>2){item=null;break;}
+     if(p.layer!==2||p.mag<=16)continue;
+     if(p.mag>item.mag)item={mag:p.mag,row,tied:false};
+     else if(p.mag===item.mag)item.tied=true;
+    }
+    signedMaxima.set(block,item);
+   }
+   if(!item)return null;
+   if(!item.row)continue;
+   if(!top||item.mag>top.mag){top=item;tied=item.tied;}
+   else if(item.mag===top.mag)tied=true;
+  }
+  return !tied&&top?top.row:null;
+ }
  const remoteMaxima=new WeakMap();
  function projectionRows(rows){
   const blocks=fundingBlocks.get(rows);
-  if(!blocks||rowSigns.get(rows)!==1||!W.Core.Amount?.enabled())return rows;
+  if(!blocks||!W.Core.Amount?.enabled())return rows;
+  if(rowSigns.get(rows)!==1){
+   const best=rows.length<=4096&&dominantSignedRow(blocks);
+   return best?[best]:rows;
+  }
   const selected=[];
   for(const block of blocks){
    let maximum=remoteMaxima.get(block);
    if(maximum===undefined){
     maximum=null;
-    if(block.stable){
+    if(block.signs===1){
      let best=null;
      for(const row of block.rows){
       const p=projectionParts(row);
-      if(p.sign!==1||p.layer<2||p.mag>=0||!Number.isFinite(p.layer)||!Number.isFinite(p.mag)){maximum=null;break;}
-      // A higher reciprocal tower layer has smaller absolute value.
-      if(!best||p.layer<best.layer||p.layer===best.layer&&p.mag>best.mag){best=p;maximum=row;}
+      if(p.sign!==1||p.layer<2||!Number.isFinite(p.layer)||!Number.isFinite(p.mag)){maximum=null;break;}
+      // Larger positive layers dominate; reciprocal towers run in reverse.
+      if(!best||Math.sign(p.mag)*p.layer>Math.sign(best.mag)*best.layer||p.layer===best.layer&&p.mag>best.mag){best=p;maximum=row;}
      }
     }
     remoteMaxima.set(block,maximum);
@@ -1204,6 +1888,33 @@
    if(maximum)selected.push(maximum);else selected.push(...block.rows);
   }
   return selected;
+ }
+ // The ordinary fold and logarithmic proof can both lose the leading
+ // digits to cancellation. Enclose the signed coefficient at a common
+ // decimal scale before taking a logarithm. No persisted row is rounded.
+ function tryResidualProjection(rows,sign){
+  if(!sign||rows.some(row=>row.f.size))return null;
+  return C.task('residual-coordinate|'+sign+'|'+proofIdentity(rows),function*(){
+   for(const places of [96n,384n,1536n,4096n]){
+    const x=yield* rationalBoundSteps(rows,places);
+    const low=sign>0?x.lo:-x.hi,high=sign>0?x.hi:-x.lo;
+    if(low<=0n)continue;
+    const shift=BigInt(String(low).length-1),unit=10n**shift;
+    for(const precision of [80,160,320,512]){
+     const c=C.context(precision);
+     try{
+      const mantissa={lo:c.fraction(low,unit).lo,hi:c.fraction(high,unit).hi};
+      const log=c.add(c.fraction(x.order-places+shift),yield ()=>c.log10(mantissa));
+      const magnitude=c.roundLayerOneExponent(log);
+      if(Number.isFinite(magnitude))return B.Decimal.fromComponents(sign,1,magnitude);
+      const negative=log.hi<0n,positive=negative?{lo:-log.hi,hi:-log.lo}:log;
+      const coordinate=c.round(yield ()=>c.log10(positive));
+      return B.Decimal.fromComponents(sign,2,negative?-coordinate:coordinate);
+     }catch(error){if(error.code!=='rank-cost-unresolved')throw error;}
+    }
+   }
+   return null;
+  });
  }
  function value(values,captureDirect){const r=prepare(values);if(!r.length)return B.ZERO;const display=projectionRows(r);let out=dominantProjection(display);if(!out){out=B.ZERO;for(const row of display)out=B.add(out,projectRow(row));}const s=sign(values);if(B.isFiniteBN(out)&&out.sign===s){
    if(typeof captureDirect==='function'){
@@ -1217,13 +1928,15 @@
    if(e.capacity){const tower=commonTowerProjection(r,s);if(tower)return tower;}
    if(e.code!=='rank-cost-unresolved')throw e;
   }}
+  const residual=W.Core.Amount?.enabled()&&tryResidualProjection(r,s);
+  if(residual)return residual;
   fail('Product quantity projection unresolved','amount-unresolved');
  }
 
  // Bounded storage is an explicit owner policy. Generic exact arithmetic and
  // integer/paid-price ledgers do not call this function.
  const tailPolicy=Object.freeze({id:'directed-tail-32-8-24-v3',version:3,coefficientPlaces:32,capacity:24,target:8,retainedFullRows:5,coefficientDigits:96});
- function rationalOrder(n,d){n=abs(n);let k=String(n).length-String(d).length;if(k>=0?n<d*10n**BigInt(k):n*10n**BigInt(-k)<d)k--;return BigInt(k);}
+ function rationalOrder(n,d){n=abs(n);if(d===1n&&n)return BigInt(String(n).length-1);let k=String(n).length-String(d).length;if(k>=0?n<d*10n**BigInt(k):n*10n**BigInt(-k)<d)k--;return BigInt(k);}
  function compactGroupDirected(group,negative,signed=false,continuous=false){
   if(group.length===1){const row=group[0];if(!oversizedCoefficient(row)&&!continuous)return Object.freeze({row,error:canonical({n:0n,d:1n,e:0n,f:emptyFactors})});
    // Exact integer division gives a directed32-place coefficient certificate;
@@ -1581,5 +2294,5 @@
  const economyPolicy=Object.freeze({version:1,priceDigits:18,incomeDigits:32,relativeErrorTarget:'1e-9'});
  const continuousPolicy=Object.freeze({id:'final-continuous-32-v1',version:1,coefficientDigits:96,terms:8,relativeErrorLimit:'1e-9'});
  const needsContinuousCompaction=values=>{const rows=prepare(values);return rows.length>continuousPolicy.terms||rows.some(row=>String(abs(row.n)).length>continuousPolicy.coefficientDigits||String(row.d).length>continuousPolicy.coefficientDigits);};
- W.Core.AmountProducts=Object.freeze({samePreparedSum,positivePreparedView,ownFundingWords,isOwnedFundingWords:words=>ownedFundingWords.has(words),economyPolicy,finiteEconomic,continuousPolicy,needsContinuousCompaction,splitInteger,compact,boundFundingArchive,tailPolicy,needsCompaction,termCount:values=>prepare(values).length,wordKinds,compareRanges,numericIdentity,preparedView:values=>{const rows=preparedInput(values);return rows?preparedWords.get(rows):null;},extended:values=>{const rows=preparedInput(values);return rows?extendedRows.get(rows):null;},wordView:values=>preparedWords.get(prepare(values)),copyPrepared,sumView,isPrepared:values=>preparedInput(values)!==null,separatedPositiveProduct,mathWorkMemo,workMemo,inputKey,releaseWorkMemo,numericLog,coordinatePower10,isProduct,hasProduct,validate:raw=>{token(raw);return String(raw);},normalize,prepareNormalization,multiply,divide,sign,value,logarithm});
+ W.Core.AmountProducts=Object.freeze({fractionalTowerCredit,positiveFundingBins,loadNormalizationSteps,fundingKinds,creditFundingTail,retainFundingTail,isIndexedTail:words=>indexedTails.has(words),prepareFundingView,prepareTowerPrice,fundingOrder,samePreparedSum,positivePreparedView,ownFundingWords,isOwnedFundingWords:words=>ownedFundingWords.has(words),economyPolicy,finiteEconomic,continuousPolicy,needsContinuousCompaction,splitInteger,compact,boundFundingArchive,tailPolicy,needsCompaction,termCount:values=>prepare(values).length,wordKinds,compareRanges,scalarBounds,numericIdentity,preparedView:values=>{const rows=preparedInput(values);return rows?preparedWords.get(rows):null;},extended:values=>{const rows=preparedInput(values);return rows?extendedRows.get(rows):null;},wordView:values=>preparedWords.get(prepare(values)),copyPrepared,sumView,isPrepared:values=>preparedInput(values)!==null,separatedPositiveProduct,mathWorkMemo,workMemo,inputKey,releaseWorkMemo,numericLog,coordinatePower10,isProduct,hasProduct,validate:raw=>{token(raw);return String(raw);},normalize,prepareNormalization,multiply,divide,sign,value,logarithm});
 }(window.WIS));

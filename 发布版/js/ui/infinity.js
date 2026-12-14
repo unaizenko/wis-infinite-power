@@ -13,7 +13,7 @@
     async function rebirth(respec){const v=I.previewRebirth(s,{respec});if(!v.allowed)return;
       const expectedRebirthCount=displayedRun;
       const retained=WIS.Meta.Achievements.has(s,'eternalWitness');
-      if(!window.confirm(`${respec?'重置无限强化并进行一次无限转生':'无限转生'}：本轮获得 ${f(v.points)} 无限点数，将重置行动、普通强化及体系进度，${`每种宝物最多保留 ${f(v.cap)}${retained?'；一证永证保留体系挑战':''}`}${respec?`；清空无限强化，返还 ${f(v.refund)} 实际支付点数`:''}；高阶多元阶位和历史最高记录保留，当前库存清零。${s.meta.challenges.returnPoint?'本次转生将结束挑战，之后无法恢复挑战前的进度。':''}确定继续吗？`))return;
+      if(!window.confirm(`${respec?'重置无限强化并进行一次无限转生':'无限转生'}：本轮获得 ${f(v.points)} 无限点数，将重置行动、普通强化及体系进度，${`每种宝物最多保留 ${f(v.cap)}${retained?'；一证永证保留体系挑战':''}`}${respec?`；清空无限强化，返还 ${f(v.refund)} 实际支付点数`:''}；高阶多元阶位和历史最高记录保留，当前库存清零。${WIS.Simulation.Compensation.eligibleAtEnqueue(s)?'剩余双倍时间保留。':''}${s.meta.challenges.returnPoint?'本次转生将结束挑战，之后无法恢复挑战前的进度。':''}确定继续吗？`))return;
       try{await R.call('infinityRebirth',{respec,expectedRebirthCount});repaint();}catch(error){console.error(error);R.call('showNotice',`无限转生未完成：${error.message}`);}
     }
     function renderActions(){
@@ -48,7 +48,7 @@
       text($('infinity-balance'),'累计获得 '+f(n.totalPointsEarned)+' 无限点数');
       text($('infinity-gain'),'本次转生 +'+f(v.points)+' 无限点数');
       $('infinity-silver-sea').hidden=!WIS.Meta.Achievements.has(s,'silverSea');
-      if(!$('infinity-silver-sea').hidden)text($('infinity-silver-sea'),'银海：+'+context.format(I.silverSeaRate(s),2)+' 无限点数/秒');
+      if(!$('infinity-silver-sea').hidden)text($('infinity-silver-sea'),'银海：+'+context.format(WIS.Simulation.Compensation.preview(s,'silverSea',I.silverSeaRate(s)),2)+' 无限点数/秒');
       text($('infinity-preview'),'重置行动、普通强化与体系进度。保留高阶多元阶位和历史最高，清空当前高阶库存。每种宝物最多保留 '+f(v.cap)+(WIS.Meta.Achievements.has(s,'eternalWitness')?'。':'，挑战按无限强化规则重置。'));
       $('infinity-rebirth').disabled=!v.allowed;
       $('infinity-requirement').hidden=v.allowed;

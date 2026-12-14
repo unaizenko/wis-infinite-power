@@ -416,17 +416,39 @@
   // both ends with the exact existing comparator; unsupported inputs retain
   // the full search. All scratch state belongs to this suspended inverse.
   function* narrowQuantityInverseBounds(lo,hi,amount,prepared,below){
-    if(lo.layer!==0||hi.layer!==0||!gte(lo,40)||!lte(hi,'1e12'))return null;
+    if(lo.layer!==0||hi.layer!==0||!gte(lo,1)||!lte(hi,'1e12'))return null;
     const I=WIS.Meta.Infinity,C=WIS.Meta.InfinityConfig;
     const early=I.softcapWeakening(state,C.earlyLastStage),late=I.softcapWeakening(state,'宇宙结构');
     const shared=Math.min(early,late),strongest=Math.max(early,late),w=shared<1?(strongest-shared)/(1-shared):0;
     const base=toNumber(prepared.get('baseExponent')),scoped=strongest>shared?toNumber(prepared.get('scopedExponent')):base;
     if(!(base>=1e-7&&base<=1&&scoped>=1e-7&&scoped<=1))return null;
     const effective=(base*(1-w)+scoped*w)*(1-shared)+shared;
-    const estimate=toNumber(lo)/effective;
+    let estimate=toNumber(lo)/effective;
+    // Near the early caps the -1 in (1+gain)^exponent - 1 still matters.
+    // Estimate a bracket only. Neither these logs nor their interpolation
+    // can decide a debit. Every accepted endpoint is verified by below().
+    const localCurve=estimate*Math.min(base,scoped)<40&&estimate<=2048;
+    if(localCurve){
+      const target=toNumber(lo);
+      const local=(x,e)=>{
+        const a=e*(x+Math.log1p(10**(-x))/Math.LN10);
+        return a+Math.log(-Math.expm1(-a*Math.LN10))/Math.LN10;
+      };
+      let left=target,right=toNumber(hi);
+      for(let i=0;i<72;i++){
+        const x=(left+right)/2;
+        if(x===left||x===right)break;
+        const partial=local(x,base)*(1-w)+local(x,scoped)*w;
+        if(!Number.isFinite(partial))return null;
+        if(partial*(1-shared)+x*shared<target)left=x;else right=x;
+      }
+      estimate=right;
+    }
     // These radii only propose search bounds. Both ends must pass the unchanged
     // rounded forward comparator; failed tight bounds retain the wider fallback.
-    const radii=[Math.max(1e-12,Math.abs(estimate)*Number.EPSILON*8),Math.max(1e-10,Math.abs(estimate)*1e-12)];
+    const unit=Math.abs(estimate)*Number.EPSILON;
+    const radii=[Math.max(1e-12,unit*8),Math.max(1e-10,Math.abs(estimate)*1e-12)];
+    if(localCurve)radii.unshift(unit*1.5);
     for(const radius of radii){
       const lower=maxBN(lo,BN(estimate-radius)),upper=minBN(hi,BN(estimate+radius));
       if(!lt(lower,upper)||eq(lower,lo)&&eq(upper,hi))continue;

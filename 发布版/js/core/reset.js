@@ -65,6 +65,68 @@
     preservePlayerRecords(next, current);
   }
 
+  // Entering a challenge archives the entire martial run. When that same
+  // run is reinstated, only later closed runs and the challenge run are new.
+  function historyAfterReturn(before, live) {
+    const M=WIS.Cultivation.Martial, A=WIS.Core.Amount;
+    const original=before.meta.statistics.martialHistory || {};
+    const atEntry=M.archiveStatistics(before) || {};
+    const closed=live.meta.statistics.martialHistory || {};
+    const result={};
+    for(const key of M.resourceKeys){
+      const read=(rows,field)=>rows[key]?A.field(rows[key],field):A.from(0);
+      const run=M.resourceRecord(live,key);
+      const extra=A.subtract(read(closed,"total"),read(atEntry,"total"));
+      if(A.compare(extra,0)<0)throw Error("武道历史统计与挑战恢复记录不符");
+      const total=A.add(A.add(read(original,"total"),extra),run.total);
+      if(A.compare(total,0)<=0)continue;
+      const archivedPeak=A.compare(extra,0)>0?read(closed,"peak"):read(original,"peak");
+      const peak=A.compare(archivedPeak,run.peak)>0?archivedPeak:run.peak;
+      // The archived peak may be the restored run's own peak.
+      result[key]={...A.boundedFieldParts(A.compare(peak,total)>0?total:peak,"peak"),...A.boundedFieldParts(total,"total")};
+    }
+    return result;
+  }
+
+  // The challenge profile starts fresh and preserves meta. Reverse just
+  // the reset-owned fields on a private return point, never on live state.
+  function restoreChallenge(next,current,definition) {
+    const S=WIS.Core.State, H=WIS.Meta.HighMultiverse;
+    const old=next.meta, live=S.cloneForSimulation(current);
+    const history=historyAfterReturn(next,live);
+    const will=WIS.Meta.Challenges.creditsEntryHeart(next)?WIS.Meta.ClosedTreasures.willRecord(old):null;
+    const meta=live.meta;
+    // Restore both the head and its exact tail. Power statistics outside
+    // meta live on the saved scale, while lifetime statistics stay live.
+    const tails=meta.statistics.amountTails;
+    for(const key of currentRebirthStatistics)meta.statistics[key]=old.statistics[key];
+    for(const key of S.statisticKeys){
+      if(!currentRebirthStatistics.includes(key)&&S.fieldGroups["meta.statistics"].includes(key))continue;
+      const tail=old.statistics.amountTails[key];
+      if(tail)tails[key]=tail;else delete tails[key];
+    }
+    if(Object.keys(history).length)meta.statistics.martialHistory=history;
+    else delete meta.statistics.martialHistory;
+    delete meta.challenges.returnPoint;
+    for(const key of ["activeChallenge","activeChallengeElapsedSeconds","discardedElapsedSeconds"])
+      meta.challenges[key]=old.challenges[key];
+    if(definition.resetBigNumbers)meta.bigNumbers=old.bigNumbers;
+    // Stock has a dimension. Never relabel an old N^k balance as N^(k+1).
+    const high=H.rebirthState(live);
+    meta.highMultiverse=high.order===old.highMultiverse.order?
+      {...old.highMultiverse,highest:high.highest}:high;
+    if(will)WIS.Meta.ClosedTreasures.installWill(meta,will);
+    // Xiuzhen retains counters across system resets, including the shared
+    // coefficients. Their balances and the two growth timers belong to the
+    // original run. Do not overwrite the legacy coefficient accessors.
+    meta.universeCoefficients=old.universeCoefficients;
+    next.meta=meta;
+    WIS.Cultivation.Xiuzhen.retainRecords(WIS.Cultivation.Xiuzhen.get(next),current);
+    next.permanentRootLevel=current.permanentRootLevel;
+    preserveChallengeRecords(next,current);
+    return next;
+  }
+
   function apply(id, currentState, createFreshState, { context = {}, overrides = {} } = {}) {
     const profile = profiles.get(id);
     if (!profile) throw new Error(`未注册重置配置：${id}`);
@@ -217,5 +279,5 @@
     preservePaths: ["meta.infinity", "meta.martialQualifications"]
   });
 
-  WIS.Core.Reset = Object.freeze({ REBIRTH_LEVEL, register, describe, apply, preservePlayerRecords, preserveChallengeRecords, preservesContent });
+  WIS.Core.Reset = Object.freeze({ REBIRTH_LEVEL, register, describe, apply, preservePlayerRecords, preserveChallengeRecords, restoreChallenge, preservesContent });
 }(window.WIS));

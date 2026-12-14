@@ -465,7 +465,7 @@
   const setLastTickAt = (value) => simulationLoop?.setLastTickAt(value);
   function restoreOfflineRecovery(snapshot, historicalOnline = false) {
     invalidateOnlineScheduler();
-    const restored = offlineSimulation.restorePersistenceSnapshot(snapshot, 0, { checkpoint: false, fromStorage: true, historicalOnline, discardPausedOnLoad: historicalOnline });
+    const restored = offlineSimulation.restorePersistenceSnapshot(snapshot, 0, { checkpoint: false, fromStorage: true, historicalOnline, discardPausedOnLoad: historicalOnline, allowBatchRetry: historicalOnline });
     const newlyAway = simulationLoop.restoreClosedTime(snapshot,{historicalOnline});
     if(historicalOnline)offlineSimulation.markLoadedRecovery();
     return restored || newlyAway > 0;

@@ -10,7 +10,7 @@
     ['B5-1','regular','挑战-2',8,['B4'],null,null,'retainPowerChallenges',4,0,'无限转生保留完全境界、无月、星球压制挑战的完成次数与奖励。'],
     ['B5-2','regular','挑战-3',8,['B4'],null,null,'retainCosmicChallenges',4,1,'无限转生保留太阳之力、银河、黑洞挑战的完成次数与奖励。'],
     ['B6','regular','古戈尔延迟',32,['B5-1','B5-2'],null,null,'googolDelay',5,0,'古戈尔惩罚改为每10个数量级增加一次。'],
-    ['C1','systems','体系无限',5,[],null,null,'systems',0,0,'修真突破第三步、武道购买及开启大帝劫均需此强化。'],
+    ['C1','systems','体系无限',5,[],null,null,'systems',0,0,'修真突破第三步、武道首次购买大帝劫需此强化。'],
     ['C2','systems','自律体系',10,['C1'],null,null,'autoCultivation',1,0,'在设置的自动化管理中选择体系；转生后自动选择，默认关闭。'],
     ['C3','systems','无限大数',50,['C2'],null,null,'universeY',2,0,'根据当前单体宇宙系数N提升Y获取。'],
     ['C4','systems','圆环之理',100,['C3'],null,null,'ringChallenge',3,0,'解锁无限挑战·圆环之理。'],

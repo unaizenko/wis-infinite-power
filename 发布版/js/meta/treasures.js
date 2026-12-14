@@ -716,6 +716,9 @@
       if (["immortalCrystal", "fiveElementsTreasure"].includes(key)) addSource("实际产生仙灵力", WIS.Core.Effects.memoFrozen("treasure.view.immortalPower", () => I.immortalPowerPerSecond(),state).gt(0) ? 1 : 0);
       if (["cosmicFiber", "cosmicWill"].includes(key)) addSource("当前量级有效时间", 1);
     }
+    // The view starts from raw nieForce. Actual settlement already inherits
+    // the compensated credit for originImprint.
+    rate=WIS.Simulation.Compensation.preview(state,key==='originImprint'?'nieForce':key,rate);
     const progress = L.value(L.progress(state,key));
     const demand = requirement(key, held(state, key), state);
     let precision=state.meta.treasureProgressStatus?.[key]||null;
@@ -743,7 +746,7 @@
     const remainingSeconds=certainty==='exact'?displayRemainingSeconds:null;
     const divisor=requirementDivisor(state,key);
     const shengRate=!reason && key!=="originImprint" && rules[key].immortal
-      ? WIS.Cultivation.Xiuzhen.shengIncome(state).rate : ZERO;
+      ? WIS.Simulation.Compensation.preview(state,'sheng',WIS.Cultivation.Xiuzhen.shengIncome(state).rate) : ZERO;
     const heartProgress=key==="willImprint" && !reason ? unitGain(state,key) : ZERO;
     return { closedHigh:WIS.Meta.ClosedTreasures?.enabled(state)&&(demand.layer>=2||BN(T.count(state,key)).layer>=2), progress:progress.div(divisor), demand:demand.div(divisor), rate:rate.div(divisor), shengRate, heartProgress, sources, precision, pendingInputs:pending.length,
       remainingPositive:remainingSign>0, award: T.getTreasureAwardMultiplier(state, key),

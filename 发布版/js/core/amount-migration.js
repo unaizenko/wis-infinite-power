@@ -33,7 +33,7 @@
     for(const key of W.Meta.Treasures.keys){
       yield ()=>{
         W.Meta.Treasures.quantity(state,key);
-        W.Meta.TreasureLedger.progress(state,key);
+        W.Meta.TreasureLedger.progress(state,key,true);
       };
     }
   });

@@ -143,19 +143,23 @@
   const elapsed=Q.project(t.elapsedBudget||Q.decimal(String(t.superElapsedSeconds))),exposure=M().treeTimeExposure(elapsed,seconds,true);
   return Q.decimal(String(B.mul(ratio,exposure)));
  }
- function fundedTree(state,record,seconds){const t=M().get(state).tree,key=JSON.stringify([record,seconds,M().treeTempoEntryMultiplier(state),t.superElapsedSeconds,t.elapsedBudget,t.upgrades.amplify,I().has(state,'D11-1'),I().has(state,'D11-2')]);
-  return W.Core.CertifiedRankMath.task('tree-funding|'+key,function*(){const earned=yield ()=>income(state,record,seconds);return yield ()=>Budget.credit(record,earned);});
+ function productionIncome(state,record,seconds,factor){
+  const base=income(state,record,seconds);
+  return factor===1?base:Q.multiply(base,Q.decimal(factor));
  }
- function advanceTreeRaw(state,seconds,maximum,stopAtTarget=false){
-  if(W.Meta.ClosedRankSettlement?.enabled(state))return W.Meta.ClosedRankSettlement.advanceTree(state,seconds,maximum,stopAtTarget,false);
+ function fundedTree(state,record,seconds,factor){const t=M().get(state).tree,key=JSON.stringify([record,seconds,factor,M().treeTempoEntryMultiplier(state),t.superElapsedSeconds,t.elapsedBudget,t.upgrades.amplify,I().has(state,'D11-1'),I().has(state,'D11-2')]);
+  return W.Core.CertifiedRankMath.task('tree-funding|'+key,function*(){const earned=yield ()=>productionIncome(state,record,seconds,factor);return yield ()=>Budget.credit(record,earned);});
+ }
+ function advanceTreeRaw(state,seconds,maximum,stopAtTarget=false,factor=1){
+  if(W.Meta.ClosedRankSettlement?.enabled(state))return W.Meta.ClosedRankSettlement.advanceTree(state,seconds,maximum,stopAtTarget,false,null,factor);
   const n=M().get(state),t=n.tree,record=rationalTree(rawTree(t)),rank=t.rank;
-  const funded=seconds?fundedTree(state,record,seconds):record;
+  const funded=seconds?fundedTree(state,record,seconds,factor):record;
   const result=Budget.settle(funded,{limit:limit(t.rank,maximum,stopAtTarget)});
   if(seconds)advanceElapsed(t,seconds,I().has(state,'D11-1')||own(t,'elapsedBudget'));
   syncTree(n,result,maximum,stopAtTarget,rank);return result;
  }
- function advanceTreeBoosted(state,seconds,maximum,stopAtTarget=false){
-  if(W.Meta.ClosedRankSettlement?.enabled(state))return W.Meta.ClosedRankSettlement.advanceTree(state,seconds,maximum,stopAtTarget,I().has(state,'D11-3'));
+ function advanceTreeBoosted(state,seconds,maximum,stopAtTarget=false,factor=1){
+  if(W.Meta.ClosedRankSettlement?.enabled(state))return W.Meta.ClosedRankSettlement.advanceTree(state,seconds,maximum,stopAtTarget,I().has(state,'D11-3'),null,factor);
   const n=M().get(state),t=n.tree;
   if(!t.rankBudget||t.rankBudget.mode==='raw')advanceTreeRaw(state,0,maximum,stopAtTarget);
   if(t.phase!=='super')return;
@@ -163,21 +167,21 @@
   if(I().has(state,'D11-3')){
    if(record.mode==='raw'&&seconds>0)record=Budget.create({rank:t.rank,mode:'boosted',initialFraction:partial(record),funding:0});
   }else if(record.mode==='boosted')fail('boosted rule changed without a domain reset');
-  const rank=t.rank,funded=seconds?fundedTree(state,record,seconds):record;
+  const rank=t.rank,funded=seconds?fundedTree(state,record,seconds,factor):record;
   const result=Budget.settle(funded,{limit:limit(t.rank,maximum,stopAtTarget)});
   if(seconds)advanceElapsed(t,seconds,I().has(state,'D11-1')||own(t,'elapsedBudget'));
   syncTree(n,result,maximum,stopAtTarget,rank);return result;
  }
- function advanceTreeSingle(state,seconds,maximum){
-  if(W.Meta.ClosedRankSettlement?.enabled(state))return W.Meta.ClosedRankSettlement.advanceTreeSingle(state,seconds,maximum);
+ function advanceTreeSingle(state,seconds,maximum,factor=1){
+  if(W.Meta.ClosedRankSettlement?.enabled(state))return W.Meta.ClosedRankSettlement.advanceTreeSingle(state,seconds,maximum,factor);
   const n=M().get(state),t=n.tree,record=rationalTree(rawTree(t)),rank=t.rank;
   if(['D11-1','D11-2','D11-3'].some(id=>I().has(state,id)))fail('noncontinuous boost ownership is not certified');
   const initial=Budget.settle(record,{limit:limit(rank,maximum,true)});
   let result=initial,used=Q.decimal(0);
   if(initial.count==='0'){
-   const full=income(state,record,seconds),funded=Budget.credit(record,full),probe=Budget.settle(funded,{limit:limit(rank,maximum,true)});
+   const full=productionIncome(state,record,seconds,factor),funded=Budget.credit(record,full),probe=Budget.settle(funded,{limit:limit(rank,maximum,true)});
    if(probe.count==='0'){
-    if(I().has(state,'D8')){const gain=W.Core.Amount?.enabled()?M().treeConstructionQuantityGain(state,seconds):M().treeConstructionGain(state,seconds);M().addTreeQuantity(t,'construction',gain);M().addTreeQuantity(t,'totalConstruction',gain);}
+    if(I().has(state,'D8')){const gain=W.Core.Amount?.enabled()?M().treeConstructionQuantityGain(state,seconds,factor):M().treeConstructionGain(state,seconds);M().addTreeQuantity(t,'construction',gain);M().addTreeQuantity(t,'totalConstruction',gain);}
     if(seconds)advanceElapsed(t,seconds,I().has(state,'D11-1')||own(t,'elapsedBudget'));
     syncTree(n,probe,maximum,false,rank);return probe;
    }
@@ -185,10 +189,10 @@
    used=Q.divide(Q.multiply(required,Q.decimal(String(seconds))),full);
    result=Budget.settle(Budget.credit(record,required),{limit:limit(rank,maximum,true)});
   }
-  if(I().has(state,'D8')){const gain=W.Core.Amount?.enabled()?M().treeConstructionQuantityGain(state,used):M().treeConstructionGain(state,Q.project(used));M().addTreeQuantity(t,'construction',gain);M().addTreeQuantity(t,'totalConstruction',gain);}
+  if(I().has(state,'D8')){const gain=W.Core.Amount?.enabled()?M().treeConstructionQuantityGain(state,used,factor):M().treeConstructionGain(state,Q.project(used));M().addTreeQuantity(t,'construction',gain);M().addTreeQuantity(t,'totalConstruction',gain);}
   if(W.Core.Amount?.enabled())advanceElapsed(t,used,true);else t.superElapsedSeconds=B.add(t.superElapsedSeconds,Q.project(used));finishSingle(state,n,result,maximum,rank);
   if(t.phase==='explicit'){
-   const remainder=Q.subtract(Q.decimal(String(seconds)),used),gain=W.Core.Amount?.enabled()?M().treeConstructionQuantityGain(state,remainder):M().treeConstructionGain(state,Q.project(remainder));
+   const remainder=Q.subtract(Q.decimal(String(seconds)),used),gain=W.Core.Amount?.enabled()?M().treeConstructionQuantityGain(state,remainder,factor):M().treeConstructionGain(state,Q.project(remainder));
    M().addTreeQuantity(t,'construction',gain);M().addTreeQuantity(t,'totalConstruction',gain);M().addTreeQuantity(t,'sequenceWork',W.Core.Amount?.enabled()?M().treeSequenceQuantityGain(state,gain):M().treeSequenceGain(state,gain));
   }
   return result;
@@ -223,10 +227,12 @@
    record=Budget.create({rank:current(record),funding,...spec});
   }
   if(seconds>0){
-   const qRate=W.Core.Penalties.cultivationGain(state,I().fractalGainMultiplier(state,4)),speed=I().gSpeedMultiplier(state);
+   const factor=options.productionFactor??1,baseRate=W.Core.Penalties.cultivationGain(state,I().fractalGainMultiplier(state,4)),speed=I().gSpeedMultiplier(state);
+   const qRate=factor===1?baseRate:W.Simulation.Compensation.scale('fractal5',baseRate,factor);
    if(W.Core.Amount?.enabled()){
     const A=W.Core.Amount,time=A.from(seconds),exposure=options.fixedSources?A.multiply(A.scale(time,M().BASE_SUPER_SPEED),M().fractalMultiplier(q,n.beyondFractal)):B.eq(qRate,1)?M().exposureQuantity(q,time,n.beyondFractal):A.divide(M().exposureQuantity(q,A.multiply(time,qRate),n.beyondFractal),qRate);
     let earned=A.multiply(exposure,speed);if(record.gRules.pricing==='raw')earned=A.multiply(earned,M().milestoneMultiplier(current(record)));
+    if(factor!==1)earned=W.Simulation.Compensation.scale('graham',earned,factor);
     record=Budget.credit(record,W.Core.AmountLedger.toQ(A.words(earned)));
    }else {
     const exposure=options.fixedSources?B.mul(seconds,B.mul(M().BASE_SUPER_SPEED,M().fractalMultiplier(q,n.beyondFractal))):B.eq(qRate,1)?M().exposure(q,seconds,n.beyondFractal):B.div(M().exposure(q,B.mul(seconds,qRate),n.beyondFractal),qRate);
@@ -238,7 +244,7 @@
  }
  function advanceG(n,seconds,q,state,options={},maximum=M().maximumG(state)){
   if(W.Meta.ClosedRankSettlement?.enabled(state))return W.Meta.ClosedRankSettlement.advanceG(n,seconds,q,state,options,maximum);
-  const desired=options.fixedSources&&!M().gModifiersActive(state)?'raw':'base',key=JSON.stringify([n.gIndex,n.gBudget,n.superProgress,n.superResidual,n.beyondFractal,seconds,W.Core.Amount?.isAmount(q)?W.Core.Amount.serialize(q):String(q),options.fixedSources===true,maximum,rules(state,desired),String(W.Core.Penalties.cultivationGain(state,I().fractalGainMultiplier(state,4))),String(I().gSpeedMultiplier(state))]);
+  const desired=options.fixedSources&&!M().gModifiersActive(state)?'raw':'base',key=JSON.stringify([n.gIndex,n.gBudget,n.superProgress,n.superResidual,n.beyondFractal,seconds,W.Core.Amount?.isAmount(q)?W.Core.Amount.serialize(q):String(q),options.fixedSources===true,options.productionFactor??1,maximum,rules(state,desired),String(W.Core.Penalties.cultivationGain(state,I().fractalGainMultiplier(state,4))),String(I().gSpeedMultiplier(state))]);
   const value=W.Core.CertifiedRankMath.task('advance-g|'+key,function*(){
     const input=yield ()=>prepareGInput(n,seconds,q,state,options,maximum);if(!input)return null;
     const result=yield ()=>settleG(input.record,input.limit);
