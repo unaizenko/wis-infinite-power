@@ -28,7 +28,7 @@
           const u = v.upgrades[key]; el.hidden = !u.unlocked; if (!u.unlocked) return; level.textContent = `Lv.${u.level}`; cost.textContent = `费用：${f(u.cost)}`;
           const multiplier = context.format(u.multiplier, 2);
           effect.textContent = key === "label"
-            ? `实际衰减阈值 ×${u.effect}/级\n当前：${decayText}\n下一等级：T${context.format(v.nextDecayIndex, 0)}${u.active ? "" : `\n达到当前阈值后可升级`}`
+            ? `实际衰减阈值 ×${u.effect}/级\n当前：${decayText}\n下一等级：T${context.format(v.nextDecayIndex, 0)}${v.phase === "super" && v.superUpgrades ? "\n超构造中可直接升级，进入倍率保持不变" : u.active ? "" : `\n达到当前阈值后可升级`}`
             : key === "amplify" ? `超构造倍率 ×${u.effect}/级 · 当前 ×${multiplier}\n本次升级后，下一费用 ×${f(B.mul(u.growth,B.pow(u.growthStep,u.level)))}`
             : `${key === "node" ? "树构造点获取" : "坏序列推进"} ×${u.effect}/级 · 当前 ×${multiplier}`;
           button.textContent = key === "label" && !u.active ? "升级：锁定" : "升级";

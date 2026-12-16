@@ -100,7 +100,7 @@
           // same payload carries assets, RNG, clocks, remaining debt and budget.
           internal=true;
           try{
-            WIS.Core.Save.writePrepared(next.saveText);
+            WIS.Core.Save.writePrepared(next.saveText,true);
             (context.installWorkerSnapshot||context.restoreState)(prepared);
             if(next.rates)Object.assign(WIS.tmp.rates,next.rates);
             if(next.tick!=null)WIS.tmp.tick=next.tick;

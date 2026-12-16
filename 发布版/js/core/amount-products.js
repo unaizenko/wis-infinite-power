@@ -1249,16 +1249,42 @@
    return copyPrepared(preparedWords.get(finalizedRows(collect(result))));
   }catch(error){describeCapacity(error,'multiply',left,right);throw error;}
  }
+ function quotientRows(left,denominator){
+  const result=[];
+  for(const x of left)appendArithmeticRow(result,combine(x,denominator,true));
+  return collect(result);
+ }
+ // A non-terminating monomial cannot equal its projected decimal. Multiple
+ // rows also require the full logarithm. Keep terminating and scalar cases
+ // on the ordinary Amount path, including all of its rounding decisions.
+ function prepareFormulaQuotient(a,b){
+  if(!a.length||a.length>64||b.length!==1||b[0].length>1536||
+     !/^[1-9]\d*e-?\d{1,32}$/.test(b[0]))return null;
+  // The single-row proof skips decimal projection, so restrict its input.
+  // A sum with multiple surviving rows never projects before logSteps.
+  // Use exactly the ledger's decoder, collection and sign proof for mixtures
+  // of ratios, decimal terms and signed towers, including cancellation.
+  if(a.length===1&&(a[0].length>1536||!/^[1-9]\d*e-?\d{1,12}$/.test(a[0])))return null;
+  const right=prepare(b),left=prepare(a);
+  if(right.length!==1||right[0].n<=0n||!left.length)return null;
+  const rows=quotientRows(left,right[0]);
+  if(!rows.length||rows.length>64)return null;
+  if(rows.length===1){
+   const r=rows[0];
+   if(a.length!==1||r.d===1n||r.f.size||abs(r.n)>=digitBound(1536)||abs(r.e)>1000000000000n)return null;
+  }
+  const words=preparedWords.get(finalizedRows(rows));
+  if(scalarBounds(words)!==null||sign(words)!==1)return null;
+  return words;
+ }
  function divide(a,b){
   let left,right;
   try{
    right=prepare(b);
-   const result=[];
    if(right.length!==1||!right[0].n)fail('Quantity quotient requires a single confirmed monomial','amount-unresolved');
    if(right[0].n<0n)fail('Quantity quotient denominator negative');
    left=prepare(a);
-   for(const x of left)appendArithmeticRow(result,combine(x,right[0],true));
-   return copyPrepared(preparedWords.get(finalizedRows(collect(result))));
+   return copyPrepared(preparedWords.get(finalizedRows(quotientRows(left,right[0]))));
   }catch(error){describeCapacity(error,'divide',left,right);throw error;}
  }
  // Completed proofs of numeric atoms contain only immutable integer bounds.
@@ -1361,7 +1387,7 @@
   if(wordRanges.has(values))return wordRanges.get(values);
   const r=prepare(values);
   if(!sumRanges.has(r))sumRanges.set(r,positiveRowRange(r));
-  const out=sumRanges.get(r);
+  const out={rows:r,bounds:sumRanges.get(r)};
   // Encoded inputs are immutable own string data, validated before reaching
   // here. Frozen accessors and detached mutable copies never inherit trust.
   if(encodedInputs.has(values)||values===preparedWords.get(r))wordRanges.set(values,out);return out;
@@ -1373,6 +1399,10 @@
  // Bound a short, ordinary ledger on the 64-place grid used by the
  // scalar proofs. Keep signed rows and denominators, including remainders.
  function scalarBounds(values){
+  if(values.length===1&&values[0].length>64&&!preparedInput(values)){
+   const decimal=/^([1-9]\d*)e(-?\d{1,12})$/.exec(values[0]);
+   if(decimal&&Math.abs(Number(decimal[2])+decimal[1].length-1)>32)return null;
+  }
   if(!values.length||values.length>8)return null;
   if(values.length===1&&values[0].length<=64){
    const m=/^([1-9]\d*)e(-?\d{1,2})$/.exec(values[0]);
@@ -1386,14 +1416,20 @@
   }
   const rows=prepare(values);
   if(!rows.length||rows.length>8||rows.some(row=>row.f.size||row.e>128n||row.e< -128n))return null;
-  const orders=rows.map(row=>row.e+BigInt(String(abs(row.n)).length-String(row.d).length));
+  const orders=rows.map(rationalMagnitude);
   const order=orders.reduce((a,b)=>a>b?a:b);
   if(order< -32n||order>32n)return null;
   const {lo,hi}=finishSteps(rationalBoundSteps(rows,64n+order,orders));
   return lo>0n?{lo,hi}:null;
  }
- function rationalRange(values){
-  const rows=prepare(values);if(rationalRanges.has(rows))return rationalRanges.get(rows);
+ // A factor-free row already visited by positiveRowRange has the
+ // decimal order used by rationalBoundSteps exactly at rough.lo + 1.
+ function rationalMagnitude(row){
+  const rough=roughRows.get(row);
+  return rough&&!row.f.size?rough.lo+1n:row.e+BigInt(String(abs(row.n)).length-String(row.d).length);
+ }
+ function rationalRange(rows){
+  if(rationalRanges.has(rows))return rationalRanges.get(rows);
   const remember=value=>{const result=value&&Object.freeze(value);rationalRanges.set(rows,result);return result;};
   if(!rows.length||rows.some(row=>row.f.size))return remember(null);
   const range=signedRationalBounds(rows,24n);
@@ -1404,7 +1440,7 @@
  // even at 4096 places, independent of the absolute resource exponent.
  function signedRationalBounds(rows,places){return finishSteps(rationalBoundSteps(rows,places));}
  function* rationalBoundSteps(rows,places,knownOrders=null){
-  const orders=knownOrders||rows.map(row=>row.e+BigInt(String(abs(row.n)).length-String(row.d).length));
+  const orders=knownOrders||rows.map(rationalMagnitude);
   const order=orders.reduce((a,b)=>a>b?a:b);let lo=0n,hi=0n;
   for(let i=0;i<rows.length;i++){
    if(i&&i%32===0)yield;
@@ -1472,10 +1508,13 @@
   }else if(b.length>=256&&a.length===1){
    const side=compareFundingPrice(b,a,true);if(side!==null)return -side;
   }
-  const left=positiveRange(a),right=positiveRange(b);
+  // Retain the exact prepared rows across the coarse and rational tests.
+  // A mutable input is decoded anew on its next comparison.
+  const xRange=positiveRange(a),yRange=positiveRange(b);
+  const left=xRange.bounds,right=yRange.bounds;
   if(left&&right){if(left.lo>right.hi)return 1;if(right.lo>left.hi)return -1;}
   if(!W.Core.Amount?.enabled())return null;
-  const x=rationalRange(a),y=rationalRange(b);if(!x||!y)return null;
+  const x=rationalRange(xRange.rows),y=rationalRange(yRange.rows);if(!x||!y)return null;
   const delta=x.order-y.order;if(delta>128n||delta< -128n)return null;
   const sx=delta>=0n?10n**delta:1n,sy=delta<0n?10n**(-delta):1n;
   return x.lo*sx>y.hi*sy?1:x.hi*sx<y.lo*sy?-1:null;
@@ -2313,5 +2352,5 @@
  const economyPolicy=Object.freeze({version:1,priceDigits:18,incomeDigits:32,relativeErrorTarget:'1e-9'});
  const continuousPolicy=Object.freeze({id:'final-continuous-32-v1',version:1,coefficientDigits:96,terms:8,relativeErrorLimit:'1e-9'});
  const needsContinuousCompaction=values=>{const rows=prepare(values);return rows.length>continuousPolicy.terms||rows.some(row=>String(abs(row.n)).length>continuousPolicy.coefficientDigits||String(row.d).length>continuousPolicy.coefficientDigits);};
- W.Core.AmountProducts=Object.freeze({fractionalTowerCredit,positiveFundingBins,loadNormalizationSteps,fundingKinds,creditFundingTail,retainFundingTail,isIndexedTail:words=>indexedTails.has(words),prepareFundingView,prepareTowerPrice,fundingOrder,samePreparedSum,positivePreparedView,ownFundingWords,isOwnedFundingWords:words=>ownedFundingWords.has(words),economyPolicy,finiteEconomic,continuousPolicy,needsContinuousCompaction,splitInteger,compact,boundFundingArchive,tailPolicy,needsCompaction,termCount:values=>prepare(values).length,wordKinds,compareRanges,scalarBounds,numericIdentity,preparedView:values=>{const rows=preparedInput(values);return rows?preparedWords.get(rows):null;},extended:values=>{const rows=preparedInput(values);return rows?extendedRows.get(rows):null;},wordView:values=>preparedWords.get(prepare(values)),copyPrepared,sumView,isPrepared:values=>preparedInput(values)!==null,separatedPositiveProduct,mathWorkMemo,workMemo,inputKey,releaseWorkMemo,numericLog,coordinatePower10,isProduct,hasProduct,validate:raw=>{token(raw);return String(raw);},normalize,prepareNormalization,multiply,divide,sign,value,logarithm});
+ W.Core.AmountProducts=Object.freeze({fractionalTowerCredit,positiveFundingBins,loadNormalizationSteps,fundingKinds,creditFundingTail,retainFundingTail,isIndexedTail:words=>indexedTails.has(words),prepareFundingView,prepareTowerPrice,fundingOrder,samePreparedSum,positivePreparedView,ownFundingWords,isOwnedFundingWords:words=>ownedFundingWords.has(words),economyPolicy,finiteEconomic,continuousPolicy,needsContinuousCompaction,splitInteger,compact,boundFundingArchive,tailPolicy,needsCompaction,termCount:values=>prepare(values).length,wordKinds,compareRanges,scalarBounds,prepareFormulaQuotient,numericIdentity,preparedView:values=>{const rows=preparedInput(values);return rows?preparedWords.get(rows):null;},extended:values=>{const rows=preparedInput(values);return rows?extendedRows.get(rows):null;},wordView:values=>preparedWords.get(prepare(values)),copyPrepared,sumView,isPrepared:values=>preparedInput(values)!==null,separatedPositiveProduct,mathWorkMemo,workMemo,inputKey,releaseWorkMemo,numericLog,coordinatePower10,isProduct,hasProduct,validate:raw=>{token(raw);return String(raw);},normalize,prepareNormalization,multiply,divide,sign,value,logarithm});
 }(window.WIS));

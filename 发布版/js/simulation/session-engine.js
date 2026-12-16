@@ -18,8 +18,12 @@
   function rateOwner(state){if(!rateOwners.has(state))rateOwners.set(state,{id:++ownerSerial});return rateOwners.get(state);}
   let committed={tick:initial.tick||0,rates:copy(initial.rates||{})};
   host.setNow(initial.now);
-  const savedLedger=initial.snapshot?.domain?.core?.runtime?.timeLedger;
+  if(initial.snapshot?.towerBindings!==undefined)
+   W.Core.Save.verifyBindings({data:initial.snapshot.domain,towerBindings:initial.snapshot.towerBindings});
+  const rawLedger=initial.snapshot?.domain?.core?.runtime?.timeLedger;
+  const savedLedger=S.recoverResetLedger(rawLedger);
   const savedParts=initial.loop?.onlineIntervals;
+  if(savedLedger!==rawLedger && !Array.isArray(savedParts))throw Error('缺少重置后的时间队列');
   if((savedLedger&&savedLedger.version!==1)||savedParts?.some(part=>part.source==='discard')||savedLedger?.pendingContinuousTime?.some(part=>part.source==='discard')){
    const normalized=S.normalizeTimeLedger(savedLedger);
    if(savedParts){
@@ -30,12 +34,18 @@
    }
   }
   const h=W.Simulation.OfflineHeadless.create(initial.snapshot,{
+   // Clock-only clones already share this private run identity. Reading it
+   // must not allocate a presentation serial or change a checkpoint.
+   onlineProofOwner:state=>rateOwners.get(state)||state,
    checkpoint(){host.changed();return true;},
    onlineWatchdogNow:host.onlineWatchdogNow,
    getRateIdentity:()=>loop.rateIdentity(),
    onCommittedRecovery:(result,identity,source)=>loop.publishCommittedRates(result,identity,source),
    yield(privateCandidate){if(!privateCandidate)publish();return host.yield();}
   });
+  // Install only on the private restored domain after the FIFO and total
+  // have matched. Leave the original checkpoint intact on any failure.
+  if(savedLedger!==rawLedger)h.getState().core.runtime.timeLedger.version=savedLedger.version;
   // The simulation and speculative work carry only an attempt ID. Keep the
   // immutable payload private to this session. Detached saves/checkpoints
   // reattach the same string, so unchanged deltas never encode it again.
@@ -157,7 +167,7 @@
    const envelope=W.Core.Save.envelope(state,false,{offlineRecoveryOverride:h.offline.getPersistenceSnapshot(),pendingTrainingCombo,trainingComboPrefix:loop.trainingPrefix()});
    const failure=loop.lastOnlineFailure();
    if(failure)envelope.lastOnlineFailure=failure;
-   saveText=JSON.stringify(envelope);return saveText;
+   saveText=W.Core.Save.checkedText(envelope);return saveText;
   }
   function finish(id,status,value){if(activeAction===id)activeAction=null;flushTrainingCombo();host.completed(id,status,value);publish();}
   function captureActionTime(m){
@@ -338,6 +348,8 @@
     const timing=loop.snapshot(),snapshot=h.snapshot();
     if(!snapshot.domain.meta.challenges.returnPoint)returnPayload=null;
     attachReturnPoint(snapshot.domain);
+    const bindings=W.Core.Save.towerBindings(snapshot.domain);
+    if(Object.keys(bindings).length)snapshot.towerBindings=bindings;
     snapshot.domain.core.runtime.timeLedger.pendingContinuousTime=copy(timing.onlineIntervals);
     return {presentationVersion:rateOwner(h.getState()).id+':'+previewActionRevision,snapshot,tick:committed.tick,rates:copy(committed.rates),publishedRates:copy(loop.getCommittedRates()),loop:timing,reservation:copy(reservation),
      recovery:h.offline.getPersistenceSnapshot(),status:h.offline.getCatchUpStatus(),settlement:loop.settlementStatus(),

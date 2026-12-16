@@ -4,7 +4,7 @@
     "scripts": "index.html",
     "buildId": "js/core/build-config.js:WIS_BUILD.id"
   },
-  "buildId": "release-0.3.3.15-20261215",
+  "buildId": "release-0.3.4.0-20261216",
   "scripts": [
     "js/core/build-config.js",
     "js/vendor/break_eternity.min.js",
@@ -42,6 +42,7 @@
     "js/core/runtime.js",
     "js/cultivation/xiuzhen.js",
     "js/core/probability.js",
+    "js/simulation/settlement-clock.js",
     "js/simulation/compensation.js",
     "js/cultivation/martial-amount.js",
     "js/cultivation/martial.js",

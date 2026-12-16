@@ -7,6 +7,10 @@
     const setText = context.setTextIfChanged;
     const labels = Object.freeze({ qi: "气", body: "体", heart: "心", soul: "神魂", joules: "J", power: "战力" });
     const actionNames = Object.freeze({ qi: "凝气", body: "锻体", heart: "炼心", soul: "神魂" });
+    const lateEffects=Object.freeze({
+      divineBody:'气、体获取',lawFusion:'烙印·法则进度',trueGodHeart:'全局 J、战力',thoughtUniverse:'N 获取',
+      undying:'气、体及其 J、战力来源',leafHeaven:'全局 J、战力',selfTransformation:'N、N²、N^k 获取',sacrificeDao:'N^k 获取'
+    });
     const families = [["golden", "金古黄梁"], ["human", "国术—人仙"], ["devour", "宇宙流"], ["shroud", "秘境流"]];
     const rows = [], abilities = [], challengeRows = [], summaryValues = [], heartRows = [], tabs = [], panels = [];
     let heartGroup;
@@ -241,19 +245,19 @@
       const note = el("p", "开启挑战会重置资源与能力。无龙心法退出时直接结算心的纪录。", "martial-note"); challenges.append(note);
       const list = challenges.querySelector(".item-list") || el("div", "", "item-list"); challenges.append(list);
       for (const [key, name, description, reward] of [
-        ['martialDragon','化龙','仅秘境流能力生效且可购买；基础资源转换保留。目标：挑战内解锁化龙九变1级。','体越多，化龙九变对打岩的加成越强。'],
-        ['martialHeartless','无心','心的加成和支撑失效。目标：达到爆城量级。','炼心不再消耗气、体。'],
-        ['martialSoulWound','神伤','神魂获取指数为 0.5。目标：达到爆国量级。','神魂兑换不再消耗气、体、心。'],
-        ['martialEmperor','大帝劫','气、体、心、神魂获取指数为0.75。目标：战力达到宇宙结构。','解锁秘境流·5境合一。'],
-        ['martialSeverDao','仙三斩道','J和战力获取减慢，原本的收益越高，削弱越明显。目标：战力达到地表（'+f(WIS.Core.Config.challenges.martialSeverDao.targetMartialPower)+'）。','心对登仙台炼化神魂的加成增强。'],
-        ['martialSunMoon',WIS.Core.Config.challenges.martialSunMoon.name,'气、体、心、神魂各自按本项库存减产，除数为 1 + log10(1 + 库存)/4。目标：本轮达到爆星量级。',WIS.Core.Config.challenges.martialSunMoon.rewardDescription],
-        ['martialDragonless',WIS.Core.Config.challenges.martialDragonless.name,'挑战期间无法获得神魂。主动退出时，按当时持有的心刷新最高纪录。',WIS.Core.Config.challenges.martialDragonless.rewardDescription],
-        ['martialAutumn','秋风未动蝉先觉','心不再弱化或解除普通J/战力软上限。目标：体≥20000、心≥2000、J≥3.033e16、战力≥3.033e15。','心获取×50。'],
         ["martialStealHeaven", "盗天机", "挑战中关闭心对正常量级软上限的解除与弱化。目标：当前心达到30。", "按当前心提升气、体获取指数，解锁自动炼心。"],
         ["martialIntentQi", "意与气合", "气提供的J来源停用。目标：当前气≥100，且J≥1e9。", "气的J来源×3。三合挑战全部完成后解锁自动神魂。"],
         ["martialHeartIntent", "心与意合", "炼心效率减半。目标：当前心≥40。", "炼心效率×2。三合挑战全部完成后解锁自动神魂。"],
         ["martialQiPower", "气与力合", "J与战力失衡时降低领先侧的兑换效率。目标：气、体各≥200，J≥4.184e9，战力≥4.184e8。", "完成三合之一；三合全部完成解锁自动神魂。"],
-        ["martialMeridians", "任督二脉", "占名额内功只允许一项。目标：当前气≥500、体≥500、心≥120。", "内功名额+2，获得先天成就提升气获取。"]
+        ["martialMeridians", "任督二脉", "占名额内功只允许一项。目标：当前气≥500、体≥500、心≥120。", "内功名额+2，获得先天成就提升气获取。"],
+        ['martialHeartless','无心','心的加成和支撑失效。目标：达到爆城量级。','炼心不再消耗气、体。'],
+        ['martialSoulWound','神伤','神魂获取指数为 0.5。目标：达到爆国量级。','神魂兑换不再消耗气、体、心。'],
+        ['martialAutumn','秋风未动蝉先觉','心不再弱化或解除普通J/战力软上限。目标：体≥20000、心≥2000、J≥3.033e16、战力≥3.033e15。','心获取×50。'],
+        ['martialSunMoon',WIS.Core.Config.challenges.martialSunMoon.name,'气、体、心、神魂各自按本项库存减产，除数为 1 + log10(1 + 库存)/4。目标：本轮达到爆星量级。',WIS.Core.Config.challenges.martialSunMoon.rewardDescription],
+        ['martialDragon','化龙','仅秘境流能力生效且可购买；基础资源转换保留。目标：挑战内解锁化龙九变1级。','体越多，化龙九变对打岩的加成越强。'],
+        ['martialSeverDao','仙三斩道','J和战力获取减慢，原本的收益越高，削弱越明显。目标：战力达到地表（'+f(WIS.Core.Config.challenges.martialSeverDao.targetMartialPower)+'）。','心对登仙台炼化神魂的加成增强。'],
+        ['martialEmperor','大帝劫','气、体、心、神魂获取指数为0.75。目标：战力达到宇宙结构。','解锁秘境流·5境合一。'],
+        ['martialDragonless',WIS.Core.Config.challenges.martialDragonless.name,'挑战期间无法获得神魂。主动退出时，按当时持有的心刷新最高纪录。',WIS.Core.Config.challenges.martialDragonless.rewardDescription]
       ]) {
         const row = item(list, "挑战·" + name, description); row.article.dataset.challengeKey = key; row.article.dataset.catalogSystem = "武道";
         row.article.id = "martial-challenge-" + key;
@@ -445,6 +449,19 @@
       if(key==='fistIntent')return '战力区域指数 ×'+f(M.abilityMultiplier(s,key,level));
       if(key==='myriadForms')return '体获取指数 ×1.10';
       if(key==='dragonTransform')return "打岩来源倍率 ×"+f(M.abilityMultiplier(s,key,level));
+      if(!M.level(s,key)&&['daoAncestor','roadEnd','beyondDao'].includes(key))
+        return {daoAncestor:'解锁武道多元宇宙产出',roadEnd:'解锁高阶多元升阶与产出',beyondDao:'抵达无限盒子量级'}[key];
+      if(key==='daoAncestor')return '武道 N² 每秒 +'+f(WIS.Simulation.Compensation.preview(s,'multiverseCoefficient',M.multiverseRate(s)));
+      if(key==='roadEnd'){
+        const H=WIS.Meta.HighMultiverse;
+        return H.active(s)?'合计 '+H.symbol(H.get(s).order)+' 每秒 +'+f(WIS.Simulation.Compensation.preview(s,H.key,H.rate(s))):'前往无限页升阶至 N³';
+      }
+      if(key==='beyondDao')return '武道 N^N 每秒 +'+f(WIS.Simulation.Compensation.preview(s,'infiniteBoxCoefficient',M.infiniteBoxRate(s)));
+      if(key==='redDustImmortal')return '古戈尔惩罚强度 ×'+f(M.abilityMultiplier(s,key,level));
+      if(lateEffects[key]){
+        const order=key==='selfTransformation'?'（k = '+WIS.Meta.HighMultiverse.get(s).order+'）':'';
+        return lateEffects[key]+' ×'+f(M.abilityMultiplier(s,key,level))+order;
+      }
       if(key==='fiveRealms')return "当前每秒获得的单体宇宙系数 N："+f(WIS.Simulation.Compensation.preview(s,'universeCoefficient',M.fiveRealmsRate(s)));
       if(key==='immortalPlatform')return "神魂转换指数 "+f(M.abilityMultiplier(s,key,level));
       if(key==='warGod')return '库存过高或资源失衡时，减速指数减半';
@@ -540,7 +557,8 @@
         const bulk = row.multi && purchaseCount !== 1 && v.maxLevel-v.level > 1;
         const caption = purchaseCount === "max" ? "买到最大" : "最多买" + purchaseCount + "级";
         setText(row.price, `${bulk ? "下一级" : ""}${labels[v.costResource] || "神魂"}价格：${f(v.cost)}`);
-        setText(row.reason, v.reason || ""); setText(row.buy, v.level >= v.maxLevel ? "已满级" : bulk ? caption : v.level ? "升级" : "解锁");
+        const firstUnlock=!v.level && !M.get(s).history?.unlockedAbilities[key];
+        setText(row.reason, v.reason || (firstUnlock && s.unlockedAchievements.martialHighEra ? "首次需手动解锁" : "")); setText(row.buy, v.level >= v.maxLevel ? "已满级" : bulk ? caption : v.level ? "升级" : "解锁");
         row.article.classList.toggle("at-cap", v.level >= v.maxLevel);
         row.buy.disabled = locked() || !v.allowed; row.article.classList.toggle("purchased", v.level > 0);
       }

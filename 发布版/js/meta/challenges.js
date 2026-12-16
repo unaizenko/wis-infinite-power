@@ -503,7 +503,7 @@
   function checkActiveChallengeCompletion({ offlineIncome } = {}) {
     let ringCompleted=false;
     const infinity=state.meta.infinity, path=infinity.daluoPath;
-    if(path && path===state.cultivation.active && WIS.Cultivation.Xiuzhen.tenthStepActive(state)){
+    if(path && path===state.cultivation.active && WIS.Meta.UniverseCoefficients.infiniteBoxActive(state)){
       const first=!infinity.daluoVictories.includes(path);
       if(first)infinity.daluoVictories.push(path);
       infinity.daluoPath=null;

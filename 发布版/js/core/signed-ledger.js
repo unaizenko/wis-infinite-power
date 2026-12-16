@@ -142,7 +142,7 @@
       // The complete significand is < 10, regardless of the coefficient length.
       safe=`${m[1]}${digits[0]}.${digits.slice(1)||"0"}e${exponent}`;
     }
-    const result=new Decimal(safe);
+    const result=WIS.Core.BigNum.decodeDecimal(safe);
     if(!result.isFinite() || result.isNan()) throw new LedgerError("宝物账本词项无法安全投影");
     return result;
   }
@@ -223,17 +223,27 @@
     }
     return result;
   }
-  // One or two nearby ordinary decimals always form a single carry group.
-  // Preserve the smaller exponent, including trailing zeros and exact cancellation.
-  function shortDecimalSum(values){
+  // Two short coefficients fit in one carry group through MAX_DIGITS.
+  // Beyond it they cannot overlap. With <=12 exponent digits, Decimal
+  // projection preserves their magnitude order even at the largest gap.
+  function shortDecimalSum(values){return decimalSum(values,false);}
+  // The projection residual has two known decimal operands. Limit the
+  // aligned coefficient to 2048 digits and delegate wider inputs as usual.
+  function projectionDifference(values){
+    return values.length===2?decimalSum(values,true):null;
+  }
+  function decimalSum(values,projection){
     if(values.length<1||values.length>2)return null;
     let c=0n,e=0n;
     for(const text of values){
-      if(typeof text!=='string'||text.length>64||!/^-?\d+(?:\.\d*)?(?:e[+-]?\d{1,2})?$/i.test(text))return null;
+      if(typeof text!=='string'||text.length>(projection?1024:64)||!/^-?\d+(?:\.\d*)?(?:e[+-]?\d{1,12})?$/i.test(text))return null;
       const w=exactWord(text);
       if(!w.c)continue;
       if(!c){c=w.c;e=w.e;continue;}
-      if(e>w.e){c=c*10n**(e-w.e)+w.c;e=w.e;}
+      const gap=e-w.e;if(projection&&(gap>1023n||gap< -1023n))return null;
+      if(gap>BigInt(MAX_DIGITS))return [String(c)+'e'+String(e),w._canonical];
+      if(gap< -BigInt(MAX_DIGITS))return [w._canonical,String(c)+'e'+String(e)];
+      if(e>w.e){c=c*10n**gap+w.c;e=w.e;}
       else c+=w.c*10n**(w.e-e);
     }
     return c?[String(c)+'e'+String(e)]:[];
@@ -241,7 +251,7 @@
   function uncached_normalize(values, limit = MAX_TERMS) {
     if(limit>=1&&Array.isArray(values)&&WIS.Core.Amount?.enabled()){
       const short=shortDecimalSum(values);
-      if(short)return short;
+      if(short&&short.length<=limit)return short;
     }
     const words = [], opaque = new Map();
     for (const raw of values) {
@@ -687,7 +697,7 @@
     if(word && word.c!==0n && word.e<0) throw new LedgerError("宝物数量不能包含小数");
     return parsed;
   }
-  WIS.Core.SignedLedger=Object.freeze({...bounded(MAX_TERMS),setCache,parseScalar,shortDecimalSum,trailingZeroCount,integerTrailingZeros,LedgerError,Credit,bounded,scale,integer,safeNormalize,negate,
+  WIS.Core.SignedLedger=Object.freeze({...bounded(MAX_TERMS),setCache,parseScalar,shortDecimalSum,projectionDifference,trailingZeroCount,integerTrailingZeros,LedgerError,Credit,bounded,scale,integer,safeNormalize,negate,
     strict:Object.freeze({normalize,sign,add,subtract,compare}),exactSign,expand,archiveChildren:page,MAX_TERMS,
     retryPrecision:()=>{retryGuardDigits=Math.min(65536,retryGuardDigits*2);}});
 }(window.WIS));

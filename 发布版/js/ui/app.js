@@ -431,7 +431,7 @@
         isDisabled:()=>Boolean(getCatchUpStatus().locked)}),
       ...[
         ['numbers-fractal','自动升级分形','D7-1','fractalAutomationEnabled','在线时依次购买满足条件的分形。'],
-        ['numbers-tree-upgrades','自动升级树构造','D7-2','treeUpgradeAutomationEnabled','在线时按节点、分枝、标签、已解锁的超构造增幅顺序持续升级；拥有D9后超构造中也生效，标签仍需满足衰减阈值。'],
+        ['numbers-tree-upgrades','自动升级树构造','D7-2','treeUpgradeAutomationEnabled','在线时按节点、分枝、标签、已解锁的超构造增幅顺序持续升级；普通构造时标签需达到当前衰减阈值。拥有D9后，超构造期间可按构造点升级标签，无需推进坏序列。'],
         ['numbers-tree-super','自动进入超构造','D7-3','treeSuperAutomationEnabled','在线时满足超构造解锁条件，且当前进入倍率达到设定值时自动进入。拥有D8后超构造期间也产出树构造点。拥有D10时，此开关同时控制连续推进；关闭后完成当前TREE目标便停止，保留剩余进度。']
       ].map(([id,name,node,key,description])=>Object.freeze({id,name,group:'numbers',description,
         isUnlocked:()=>WIS.Meta.Infinity.has(state,node),isEnabled:()=>state[key]===true,
@@ -441,7 +441,7 @@
         id: "martial-abilities",
         name: "武道能力自动升级",
         group: "martial",
-        description: "在线时自动解锁或升级买得起的武道能力，费用低的优先。自动解锁长生诀也会清空已有内功和龙象修炼进度。",
+        description: "首次解锁由你选择。在线时只自动复购或升级已解锁过的武道能力，费用低的优先。解锁记录跨转生保留。复购长生诀也会清空已有内功和龙象修炼进度。",
         unlockAchievement: "martialHighEra",
         stateKey: "martialAbilityAutomationEnabled"
       }),
@@ -1134,7 +1134,7 @@
     const snapshot = WIS.Core.State.cloneForSimulation(state);
     snapshot.lastUpdateAt = capturedAt;
     const payload = WIS.Core.Save.envelope(snapshot);
-    return JSON.stringify(payload, null, 2);
+    return WIS.Core.Save.checkedText(payload,2);
   }
 
   let exportSnapshot = null;
@@ -1631,7 +1631,7 @@
     }
     offlineCompletedSummary = null;
     if(session){
-      try{await session.beginImport();await session.importPrepared({state:freshDefaultState(),offlineRecovery:null});pageScroll.clear();activePage="actions";activeCultivationPage="realms";markGlobalDirty();markPagesDirty();applyTheme();switchPage("actions");
+      try{await session.beginImport();await session.importPrepared({state:freshDefaultState(),offlineRecovery:null});WIS.Core.Save.clearVerifiedBackups();pageScroll.clear();activePage="actions";activeCultivationPage="realms";markGlobalDirty();markPagesDirty();applyTheme();switchPage("actions");
         WIS.UI.Dialog.close(byId("settings-dialog"));
         showNotice(WIS.Core.Save.status().unsaved?"游戏已重置，存档副本尚未确认。":"游戏已重置");}
       catch(error){showNotice(error.message,6000);}return;
@@ -2299,7 +2299,7 @@
     const paused = status.phase === "paused";
     const H=WIS.Meta.HighMultiverse;
     const universeKeys=["infiniteBoxCoefficient",H.key,"multiverseCoefficient","universeCoefficient"];
-    const eligibleUniverse=X.tenthStepActive(state) ? "infiniteBoxCoefficient" : H.highestVisible(state);
+    const eligibleUniverse=WIS.Meta.UniverseCoefficients.infiniteBoxActive(state) ? "infiniteBoxCoefficient" : H.highestVisible(state);
     const highestUniverse=universeKeys.find(key => key===eligibleUniverse ||
       gtBN(key===H.key ? H.amount(state) : X.amount(state,key),ZERO));
     for (const key of [...X.resourceKeys,H.key]) {
@@ -2398,9 +2398,9 @@
     setTextIfChanged(byId("joules"), format(state.joules));
     setTextIfChanged(byId("power"), format(state.power));
     const singleUniverseScale = WIS.Meta.UniverseCoefficients.singleUniverseActive(state);
-    const fourthStepScale = WIS.Cultivation.Xiuzhen.fourthStepActive(state);
+    const fourthStepScale = WIS.Meta.UniverseCoefficients.multiverseActive(state);
     const highMultiverseScale = WIS.Meta.HighMultiverse.active(state);
-    const infiniteBoxScale = WIS.Cultivation.Xiuzhen.tenthStepActive(state);
+    const infiniteBoxScale = WIS.Meta.UniverseCoefficients.infiniteBoxActive(state);
     setTextIfChanged(byId("current-scale"), infiniteBoxScale ? "无限盒子" : highMultiverseScale ? "高阶多元" : fourthStepScale ? "多元宇宙" : singleUniverseScale ? "单体宇宙" : SCALE_THRESHOLDS[state.highestScaleIndex].name);
     const nextScale = SCALE_THRESHOLDS[state.highestScaleIndex + 1];
     let target;
@@ -3203,10 +3203,11 @@
     if(activePage==='cultivation'){
       const I=WIS.Meta.Infinity,unlocked=I.has(state,'C7-1')||I.has(state,'C7-2'),locked=getCatchUpStatus().locked;
       setHiddenIfChanged(byId('cultivation-management'),!unlocked||!cultivationSelected);
+      if(unlocked&&cultivationSelected)renderResetAuto(locked);
       const primaryName = state.cultivation.active === "immortal" ? "仙道" : "武道";
       setTextIfChanged(byId('cultivation-reset'),state.cultivation.additional?.length ? "重置主修"+primaryName : "重置当前体系");
       for(const [id,target,upgrade] of [['cultivation-reset',null,'C7-1'],['cultivation-switch-immortal','immortal','C7-2'],['cultivation-switch-martial','martial','C7-2']]){
-        setHiddenIfChanged(byId(id),!I.has(state,upgrade));setDisabledIfChanged(byId(id),locked||I.cultivationActionStatus(state,target)!=='ready');
+        setHiddenIfChanged(byId(id),!I.has(state,upgrade));setDisabledIfChanged(byId(id),locked||savingResetAuto||I.cultivationActionStatus(state,target)!=='ready');
       }
     }
     const selectedIds = WIS.Core.Registries.activeCultivationIds(state);
@@ -4566,6 +4567,17 @@
       const title=card.querySelector("h2").firstChild.textContent.trim();
       showActionText(field,title,field.textContent.trim());
     }
+    let savingResetAuto=false;
+    function renderResetAuto(locked){
+      const resetAutoToggle=rawById('cultivation-auto-toggle');
+      const close=state.disableAutoOnCultivationReset!==false;
+      if(resetAutoToggle.getAttribute('aria-checked')!==String(close))resetAutoToggle.setAttribute('aria-checked',String(close));
+      setTextIfChanged(resetAutoToggle,close?'已开启':'已关闭');
+      setDisabledIfChanged(resetAutoToggle,locked||savingResetAuto);
+      setTextIfChanged(byId('cultivation-auto-help'),close
+        ?'关闭被重置体系的自动升级、突破或兑换。其他自动化不变。'
+        :'保留各项开关。条件满足后，自动化会继续消耗资源。');
+    }
     function bindEvents() {
       document.addEventListener("wis-dialog-opening",cancelActiveHolds);
       window.addEventListener("pointerdown",event=>{
@@ -4635,7 +4647,7 @@
         if (canChangeRecovery()) return;
         event.preventDefault(); event.stopImmediatePropagation(); return;
       }
-      const readOnlyControl = event.target?.closest?.(".action-info, #action-info-dialog, #button-confirmation-dialog, #boot-status-panel, #save-export-dialog, #app-download-dialog, #dismiss-paused-catch-up, #show-paused-catch-up, #export-save, #export-unsaved-progress, #offline-export-confirmed, #export-protected-save, #app-download-export, #open-settings, #close-settings, #offline-open-settings");
+      const readOnlyControl = event.target?.closest?.("#open-announcements, #announcements-dialog, .action-info, #action-info-dialog, #button-confirmation-dialog, #boot-status-panel, #save-export-dialog, #app-download-dialog, #dismiss-paused-catch-up, #show-paused-catch-up, #export-save, #export-unsaved-progress, #offline-export-confirmed, #export-protected-save, #app-download-export, #open-settings, #close-settings, #offline-open-settings");
       if (readOnlyControl) return;
       // Only these presentation settings may drift while settlement owns a
       // candidate. Import owns the entire session, including its preferences.
@@ -4957,18 +4969,32 @@
       else startChallenge("blackHole");
     });
     const cultivationControls=document.createElement('section');cultivationControls.id='cultivation-management';cultivationControls.className='infinity-details';cultivationControls.hidden=true;
-    cultivationControls.innerHTML='<h3>体系管理</h3><p>清空体系当前资源、境界、能力及自动化进度；保留J、战力、大数、宝物、成就、挑战奖励、历史统计与永久重修奖励、宝物资格。挑战或离线结算进行中不可操作。</p><button type="button" id="cultivation-reset">重置当前体系</button> <button type="button" id="cultivation-switch-immortal">切换到仙道</button> <button type="button" id="cultivation-switch-martial">切换到武道</button>';
+    cultivationControls.innerHTML='<h3>体系管理</h3><p>重置会清空本体系的资源、境界、能力和自动化进度。切换时两个体系都会重置。J、战力、大数、宝物、成就、挑战奖励、历史统计和永久奖励保留。</p><div class="reset-auto-row"><span id="cultivation-auto-label">重置或切换后关闭自动化</span><button id="cultivation-auto-toggle" type="button" class="secondary-button settings-toggle" role="switch" aria-labelledby="cultivation-auto-label" aria-describedby="cultivation-auto-help" aria-checked="true">已开启</button></div><p id="cultivation-auto-help"></p><button type="button" id="cultivation-reset">重置当前体系</button> <button type="button" id="cultivation-switch-immortal">切换到仙道</button> <button type="button" id="cultivation-switch-martial">切换到武道</button>';
     rawById('cultivation-choices').after(cultivationControls);
+    const resetAutoToggle=rawById('cultivation-auto-toggle');
+    resetAutoToggle.addEventListener('click',async()=>{
+      if(savingResetAuto||!canChangePreferences()||getCatchUpStatus().locked)return;
+      savingResetAuto=true;
+      renderResetAuto(false);
+      try{await savePreference('disableAutoOnCultivationReset',state.disableAutoOnCultivationReset===false);}
+      finally{
+        savingResetAuto=false;
+        renderResetAuto(getCatchUpStatus().locked);
+        runtime.call("renderImmediately","cultivation");
+      }
+    });
     rawById("system-tools").addEventListener("toggle", () => {
       if (activePage === "cultivation" && rawById("system-tools").open) runtime.call("renderImmediately","cultivation");
     });
     for(const [id,target] of [['cultivation-reset',null],['cultivation-switch-immortal','immortal'],['cultivation-switch-martial','martial']])rawById(id).addEventListener('click',()=>{
-      const I=actionFacade('infinity',WIS.Meta.Infinity);if(getCatchUpStatus().locked||I.cultivationActionStatus(state,target)!=='ready')return;
+      const I=actionFacade('infinity',WIS.Meta.Infinity);if(savingResetAuto||getCatchUpStatus().locked||I.cultivationActionStatus(state,target)!=='ready')return;
       const name=target==='immortal'?'仙道':target==='martial'?'武道':'当前体系';
       const resetTarget = state.cultivation.additional?.length ? "主修"+(state.cultivation.active==="immortal"?"仙道":"武道") : "当前体系";
-      if(!window.confirm((target?'重置体系进度并切换到'+name:'重置'+resetTarget+'进度')+'？资源、境界、能力及自动化进度将清空；共享进度、历史、永久奖励及宝物资格保留。'))return;
+      const disableAuto=state.disableAutoOnCultivationReset!==false;
+      const switches=disableAuto?'被重置体系的自动化开关将关闭。':'保留现有自动化开关，条件满足后将继续消耗资源。';
+      if(!window.confirm((target?'重置两个体系并切换到'+name:'重置'+resetTarget+'进度')+'？资源、境界、能力及自动化进度将清空。'+switches+'共享进度、历史、永久奖励及宝物资格保留。'))return;
       runtime.call('cancelDeferredAction','cultivation-reset');cancelExplorationHold();cancelExplorationPreviewWorks();
-      performSavedAction(()=>I.changeCultivation(state,target),()=>{resetCultivationPage();structuralPages.add('cultivation');markCostGroupsDirty();showNotice(target?'已切换到'+name:'当前体系进度已重置');});
+      performSavedAction(()=>I.changeCultivation(state,target,disableAuto),()=>{resetCultivationPage();structuralPages.add('cultivation');markCostGroupsDirty();showNotice(target?'已切换到'+name:'当前体系进度已重置');});
     });
     document.querySelectorAll("[data-system-panel]").forEach(button => button.addEventListener("click", () => {
       const selected = button.dataset.systemPanel;
@@ -5146,6 +5172,17 @@
       syncResourceMode();
       runtime.call("renderImmediately",activePage);
     });
+    const announcements=byId("announcements-dialog");
+    const entries=announcements.querySelectorAll("details");
+    for(const entry of entries)entry.addEventListener("toggle",()=>{
+      if(entry.open)for(const other of entries)if(other!==entry)other.open=false;
+    });
+    byId("open-announcements").addEventListener("click",()=>{
+      for(const entry of entries)entry.open=false;
+      WIS.UI.Dialog.open(announcements);
+      announcements.querySelector(".announcement-list").scrollTop=0;
+    });
+    byId("close-announcements").addEventListener("click",()=>WIS.UI.Dialog.close(announcements));
     byId("open-settings").addEventListener("click", openSettings);
     byId("offline-open-settings").addEventListener("click", openSettings);
     byId("auto-close-offline-toggle").addEventListener("click", async () => {
@@ -5300,6 +5337,12 @@
       const text=localStorage.getItem(WIS.Core.Save.backupKey());
       if (!text) { showNotice("还没有导入前备份。"); return; }
       void importSave({ text: async () => text, preserveBackup: true });
+    });
+    byId("export-verified-save").addEventListener("click", () => {
+      const index=Number(byId("verified-save-index").value);
+      const text=WIS.Core.Save.verifiedBackups()[index];
+      if(!text){showNotice("暂时没有这份校验备份。");return;}
+      openSaveExport(text,"WIS-校验备份-"+(index+1)+".json","raw");
     });
     byId("export-protected-save").addEventListener("click", () => {
       const text=WIS.Core.Save.storageSnapshot().text;

@@ -329,13 +329,24 @@
  }
  // Both bounds must be checked against the same post-credit signed purse.
  // Reuse only its decoder and directed bounds, never the pre-credit order.
+ const probeKey=(m,c)=>[m.sign,m.layer,m.mag,c.sign,c.layer,c.mag].join('|');
  function samePriceInterval(words,model,batches,spent,nextCost){
+  return proveInterval(words,model,batches,spent,nextCost,null);
+ }
+ function proveInterval(words,model,batches,spent,nextCost,probes){
   const next=batches.add(1);
   if(!next.gt(batches))return false;
   const prepared=priceOrder(words);
   const tower=spent.layer===2||nextCost.layer===2?W.Core.AmountProducts?.prepareTowerPrice(words):null;
-  return (spent.eq(0)||ledgerOrder(words,model,batches,spent,prepared,tower)>=0)&&
-   !nextCost.eq(0)&&ledgerOrder(words,model,next,nextCost,prepared,tower)<0;
+  function covers(m,c){
+   if(c.eq(0))return true;
+   const key=probes&&probeKey(m,c);
+   if(probes?.has(key))return probes.get(key);
+   const result=ledgerOrder(words,model,m,c,prepared,tower)>=0;
+   if(probes&&probes.size<1024)probes.set(key,result);
+   return result;
+  }
+  return covers(batches,spent)&&!covers(next,nextCost);
  }
  function solve(record,model,options={}){
   return solveImpl(record,model,options,null);
@@ -344,7 +355,7 @@
  // always re-enters the same suspended solve with the same captured inputs.
  function prepareSolve(record,model,options){
   const probes=new Map();
-  return ()=>{
+  const solveCurrent=()=>{
    try{
     const result=solveImpl(record,model,options,probes);
     probes.clear();
@@ -354,6 +365,11 @@
     throw error;
    }
   };
+  // One private credit owns this curve and purse. A failed interval test
+  // has already proved one or both prices needed by the ensuing search.
+  const purse=options.fullFunds;
+  solveCurrent.samePriceInterval=(m,c,next)=>proveInterval(purse,model,m,c,next,probes);
+  return solveCurrent;
  }
  function solveImpl(record,model,options,probes){
   const words=options.fullFunds;
@@ -363,8 +379,18 @@
   if(!a.gt(0))error('Zero award');
   const origin=record.n0,old=paidCount(record,prev);
   const cap=options.limit==null?null:old.add(positive(options.limit,'limit').floor());
-  const guess=estimate(record,model,{...options,checkLedger:true});
-  const price=m=>positive(model.cost(m),'cost');
+  // Reuse only prices of this invocation's curve. The exact funding
+  // comparisons below stay independent of the scalar estimate. A resumed
+  // or memoized estimate may leave this local map empty, which is safe.
+  const prices=new Map();
+  function price(m){
+   const key=m.sign+'|'+m.layer+'|'+m.mag;
+   if(prices.has(key))return prices.get(key);
+   const value=positive(model.cost(m),'cost');
+   prices.set(key,value);
+   return value;
+  }
+  const guess=estimate(record,model,{...options,checkLedger:true},price);
   // A resumed archive search replays earlier probes. Bind each completed
   // comparison to its immutable purse, price curve and exact Decimal inputs.
   const replay=W.Core.State?.loadNormalizationId?.()&&Object.isFrozen(words)&&Object.isFrozen(model);
@@ -376,7 +402,7 @@
      function*(){return yield ()=>coversLedger(words,model,m,c);})
    :c.eq(0)||ledgerOrder(words,model,m,c,prepared,towerPrice)>=0;
   const affordable=probes?(m,c)=>{
-   const key=[m.sign,m.layer,m.mag,c.sign,c.layer,c.mag].join('|');
+   const key=probeKey(m,c);
    if(probes.has(key))return probes.get(key);
    const covered=verify(m,c);
    if(probes.size<1024)probes.set(key,covered);
@@ -536,20 +562,21 @@
    search:{lower:String(lo),upper:hi&&String(hi),previous:String(prev),probes:normalProbes+coordinateProbes}
   });
  }
- function estimate(record,model,options={}){
-  const r=read(record),previous=options.previous??r.n0,limit=options.limit??null;
+ function estimate(record,model,options={},price=null){
+  const r=price?record:read(record),previous=options.previous??r.n0,limit=options.limit??null;
   const key=JSON.stringify([r,String(previous),limit==null?null:String(limit),model.key??null,!!options.checkLedger]);
   // Only private arithmetic is suspended. Domain adapters publish after this
   // task returns; candidate cancellation owns the task and all memo entries.
-  if(model.key)return W.Core.CertifiedRankMath.task('closed-solve|'+key,()=>solveSteps(r,model,{previous,limit,checkLedger:options.checkLedger}));
-  const it=solveSteps(r,model,{previous,limit,checkLedger:options.checkLedger});let n=it.next();while(!n.done)n=it.next(typeof n.value==='function'?n.value():undefined);return n.value;
+  const start=()=>solveSteps(r,model,{previous,limit,price,checkLedger:options.checkLedger});
+  if(model.key)return W.Core.CertifiedRankMath.task('closed-solve|'+key,start);
+  const it=start();let n=it.next();while(!n.done)n=it.next(typeof n.value==='function'?n.value():undefined);return n.value;
  }
- function* solveSteps(r,model,{previous,limit,checkLedger}){
+ function* solveSteps(r,model,{previous,limit,checkLedger,price}){
   const comparePrice=model.compareFunds??compareFunds;
   const a=positive(r.context.award??1,'award'),prev=positive(previous,'previous count');if(!a.gt(0))error('Zero award');
   const origin=r.n0,old=paidCount(r,prev);if(prev.lt(origin))error('External count change requires reanchor');
   const cap=limit==null?null:old.add(positive(limit,'limit').floor()),funds=r.funding,memo=new Map();let calls=0,newton=0,binary=0,correction=0,fallback=false;
-  function* cost(m){const key=String(m);if(memo.has(key))return memo.get(key);calls++;const c=yield ()=>positive(model.cost(m),'cost');memo.set(key,c);return c;}
+  function* cost(m){const key=String(m);if(memo.has(key))return memo.get(key);calls++;const c=yield ()=>price?price(m):positive(model.cost(m),'cost');memo.set(key,c);return c;}
   const paid=yield* cost(old);
   if(!checkLedger&&!coversPublished(r,paid))error('Published count exceeds funding');
   const adjacent=(v,up)=>{if(v.layer===0&&v.lt(1e12))return v.add(up?1:-1).floor();const bits=new DataView(new ArrayBuffer(8));bits.setFloat64(0,v.mag);bits.setBigUint64(0,bits.getBigUint64(0)+((v.mag>=0)===up?1n:-1n));return B.Decimal.fromComponents(v.sign,v.layer,bits.getFloat64(0)).floor();};

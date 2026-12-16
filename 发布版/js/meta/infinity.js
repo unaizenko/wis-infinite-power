@@ -89,7 +89,10 @@
     if(target!==null && WIS.Core.Registries.isCultivationActive(s,target))return 'same-system';
     return has(s,target===null?'C7-1':'C7-2')?'ready':'locked';
   }
-  function prepareCultivationAction(s,target=null){
+  // New commands seal the displayed choice alongside the target. Old journals
+  // omitted it and must replay their original per-system switch policy.
+  function prepareCultivationAction(s,target=null,disableAuto){
+    if(disableAuto!==undefined && typeof disableAuto!=='boolean')throw Error('体系自动化选项无效');
     if(cultivationActionStatus(s,target)!=='ready')return null;
     const S=WIS.Core.State,copy=S.cloneForSimulation(s),fresh=S.normalizeDomain(S.toSerializable(S.fresh())),current=s.cultivation.active;
     WIS.Cultivation.ExplorationProgress.ensure(fresh);
@@ -105,10 +108,16 @@
         n.history=x.history;n.lifetimeHighestRealm=Math.max(x.lifetimeHighestRealm||0,x.highestRealm||0,x.realm||0,x.history?.realm||0);
         n.manaSpent=x.manaSpent;n.manaSpentResidual=x.manaSpentResidual;
         retainResourceHistory(n.resources,x.resources);
-        copy.core.preferences.immortalAbilityAutomationEnabled=false;
-        copy.core.preferences.immortalRealmAutomationEnabled=false;
+        if(disableAuto!==false){
+          copy.core.preferences.immortalAbilityAutomationEnabled=false;
+          copy.core.preferences.immortalRealmAutomationEnabled=false;
+        }
       }
-      if(id==='martial')for(const key of WIS.Cultivation.Martial.resourceKeys)next.automation[key]=false;
+      if(id==='martial'){
+        if(disableAuto===true)copy.core.preferences.martialAbilityAutomationEnabled=false;
+        for(const key of WIS.Cultivation.Martial.resourceKeys)
+          next.automation[key]=disableAuto===false ? old.automation[key] : false;
+      }
       copy.cultivation.systems[id]=next;
     }
     copy.cultivation.active=target??current;
@@ -119,9 +128,9 @@
     const meta=target==='immortal'?{...carriedMeta,statistics:{...carriedMeta.statistics,immortalSelectionCount:s.immortalSelectionCount+1}}:carriedMeta;
     return {cultivation,preferences:copy.core.preferences,meta};
   }
-  function changeCultivation(s,target=null){
+  function changeCultivation(s,target=null,disableAuto){
     WIS.Core.Runtime.assertMutable();
-    const prepared=prepareCultivationAction(s,target);if(!prepared)return false;
+    const prepared=prepareCultivationAction(s,target,disableAuto);if(!prepared)return false;
     // All potentially failing work finishes before either domain root is installed.
     s.cultivation=prepared.cultivation;s.core={...s.core,preferences:prepared.preferences};s.meta=prepared.meta;
     WIS.Meta.UniverseCoefficients.bindLegacyView(s);

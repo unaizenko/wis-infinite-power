@@ -55,6 +55,7 @@
     after.immortal.history = clone(before.immortal.history);
     if (before.immortal.xiuzhen?.history)
       after.immortal.xiuzhen.history = clone(before.immortal.xiuzhen.history);
+    if(before.martial?.history)after.martial.history=clone(before.martial.history);
     Object.assign(after.martial.automation, before.martial?.automation);
   }
   function preserveChallengeRecords(next, current) {

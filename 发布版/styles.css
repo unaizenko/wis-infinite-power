@@ -1397,7 +1397,23 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
 .main-panel button[role=tab], #infinity-upgrade-tabs button, #cultivation-panel-switch button { scroll-margin-top:0; }
 .game-bar { position:sticky; top:0; z-index:calc(var(--layer-sticky) + 2); background:var(--surface); }
 .game-bar .brand-title > span { color:var(--text); font-weight:700; }
-.game-bar .mobile-version { display:none; }
+.brand-release { display:inline-flex; gap:7px; align-items:center; white-space:nowrap; }
+.game-bar .mobile-version { color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
+#open-announcements {
+  padding:4px 9px; font-size:12px; font-weight:700; line-height:1.25;
+  color:var(--accent); background:var(--subtle); border:1px solid var(--border); border-radius:6px; cursor:pointer;
+}
+#open-announcements:hover, #open-announcements:focus-visible { border-color:var(--accent); }
+.announcement-list { overflow-y:auto; overscroll-behavior:contain; }
+.announcement-list details + details { border-top:1px solid var(--border); }
+.announcement-list summary { padding:16px 20px; font-weight:700; font-size:15px; cursor:pointer; }
+.announcement-list summary::marker, .announcement-list details[open] summary { color:var(--accent); }
+.announcement-body { padding:0 20px 20px; line-height:1.7; font-size:14px; }
+.announcement-body h3 { margin:0; font-size:16px; }
+.announcement-body h4 { margin:14px 0 2px; }
+.announcement-body p { margin:0; color:var(--muted); }
+.announcement-body h3:last-child { border-top:1px solid var(--border); padding-top:12px; margin-top:16px; }
+.feedback-group { user-select:all; -webkit-user-select:all; font-size:21px; font-weight:700; letter-spacing:.04em; }
 .game-bar #current-scale { color:var(--accent); }
 .game-bar #next-scale-progress { font-size:13px; line-height:1.4; white-space:normal; overflow-wrap:anywhere; }
 #portrait-settings-info { display:flex; flex-wrap:wrap; align-items:center; gap:5px 12px; }
@@ -1406,6 +1422,9 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
 .main-panel .page { min-width:0; overflow-wrap:anywhere; }
 #ordinary-upgrades-panel .filtered-out { display:none; }
 #system-tools { margin:0 0 10px; }
+#cultivation-management .reset-auto-row { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:14px; font-weight:600; }
+#cultivation-auto-toggle { flex:none; min-height:44px; }
+#cultivation-auto-help { color:var(--muted); font-size:0.9em; margin:4px 0 14px; }
 #system-tools > summary, #infinity-panel summary { min-height:44px; cursor:pointer; font-weight:600; padding:10px 12px; }
 #system-tools .cultivation-card { padding:12px; min-height:0; }
 #system-tools .cultivation-card p { margin:4px 0 8px; }
@@ -1447,7 +1466,9 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
   }
   .tap-overlay .game-bar .app-header { grid-template-columns:minmax(0,1fr) auto 44px 88px; }
   .game-bar .brand-title { grid-row:1; grid-column:1; flex-wrap:wrap; gap:0 3px; }
-  .game-bar .mobile-version { display:block; flex:0 0 100%; color:var(--muted); font-size:11px; line-height:1.25; }
+  .game-bar .brand-release { flex:0 0 100%; gap:4px; }
+  .game-bar .mobile-version { font-size:11px; line-height:1.25; }
+  #open-announcements { min-width:44px; padding:4px 5px; font-size:11px; }
   .game-bar .brand-title strong { font-size:16px; }
   .game-bar .brand-title > span { display:block; font-size:14px; line-height:1.3; }
   .game-bar .header-actions,.game-bar .header-status,.game-bar .scale-progress { display:contents; }

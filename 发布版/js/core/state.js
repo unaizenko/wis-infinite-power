@@ -87,6 +87,18 @@
     return { treasureProgress: progress, treasureProgressResidual: residual, treasureProgressResidualTail: tails };
   }
 
+  // A pre-fix rebirth could copy a sealed foreground suffix into a fresh v1
+  // ledger. Only repair the overload markers produced by that writer. The v2
+  // reader still validates amounts, speed, eligibility and all allowed keys.
+  function recoverResetLedger(raw) {
+    if (raw?.version !== 1 || raw.nextId !== 1 || raw.pendingDiscard != null ||
+        !Array.isArray(raw.pendingContinuousTime)) return raw;
+    const markers = raw.pendingContinuousTime.filter(part => part?.source === "discard");
+    if (!markers.length || !markers.every(part => part.reason === "online-overload" &&
+        part.speed !== undefined && part.compensationEligible !== true)) return raw;
+    return normalizeTimeLedger({...raw, version: 2});
+  }
+
   function normalizeTimeLedger(raw) {
     if(raw==null)return {version:1,nextId:1,boundaryAt:0,awaySince:null,registeredUntil:0,pendingContinuousTime:[],discardedClock:0,discardedGame:0,lastDiscard:null,pendingDiscard:null};
     if(!isRecord(raw)||![1,2].includes(raw.version))throw Error("时间账本版本无效");
@@ -206,7 +218,7 @@
     fiveElementsTreasureRollProgress: 0, immortalCrystalRollProgress: 0, minorTribulationExplorationLoad: ZERO,
     activeChallenge: null, activeChallengeElapsedSeconds: 0, discardedElapsedSeconds: 0, threeCorpseChallengesUnlocked: false,
     currentQiLayer: 1, bestQiLayer: 0,
-    hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, hideUnlockedImmortalRealms: false, hideMaxedMartialAbilities: false, offlineFastForwardEnabled: true, autoCloseOfflineDialogEnabled: true, buttonConfirmationEnabled: false,
+    hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, hideUnlockedImmortalRealms: false, hideMaxedMartialAbilities: false, offlineFastForwardEnabled: true, autoCloseOfflineDialogEnabled: true, buttonConfirmationEnabled: false, disableAutoOnCultivationReset: true,
     martialAbilityAutomationEnabled: true,
     immortalAbilityAutomationEnabled: true, immortalRealmAutomationEnabled: true,
     scaleUpgradeAutomationEnabled: true, scaleActionAutomationEnabled: true,
@@ -758,6 +770,7 @@
       offlineFastForwardEnabled: true,
       autoCloseOfflineDialogEnabled: source.autoCloseOfflineDialogEnabled !== false,
       buttonConfirmationEnabled: source.buttonConfirmationEnabled === true,
+      disableAutoOnCultivationReset: source.disableAutoOnCultivationReset !== false,
       martialAbilityAutomationEnabled: source.martialAbilityAutomationEnabled !== false,
       immortalAbilityAutomationEnabled: source.immortalAbilityAutomationEnabled !== false,
       immortalRealmAutomationEnabled: source.immortalRealmAutomationEnabled !== false,
@@ -785,7 +798,7 @@
     "core.runtime": ["totalElapsedSeconds", "reincarnationElapsedSeconds", "currentScaleElapsedSeconds", "lastUpdateAt", "randomState", "timeLedger", "compensation"],
     "core.preferences": [
       "hideUnlockedAchievements", "hideCompletedChallenges", "hideUnlockedUpgrades", "hideUnlockedInfinityUpgrades", "hideUnlockedImmortalAbilities", "hideUnlockedImmortalRealms", "hideMaxedMartialAbilities", "martialAbilityAutomationEnabled", "immortalAbilityAutomationEnabled", "immortalRealmAutomationEnabled",
-      "scaleUpgradeAutomationEnabled", "scaleActionAutomationEnabled", "scaleFitnessAutomationEnabled", "scaleRockAutomationEnabled", "fractalAutomationEnabled", "treeUpgradeAutomationEnabled", "treeSuperAutomationEnabled", "treeSuperAutomationMultiplier", "cultivationAutomationTarget", "theme", "offlineFastForwardEnabled", "autoCloseOfflineDialogEnabled", "buttonConfirmationEnabled"
+      "scaleUpgradeAutomationEnabled", "scaleActionAutomationEnabled", "scaleFitnessAutomationEnabled", "scaleRockAutomationEnabled", "fractalAutomationEnabled", "treeUpgradeAutomationEnabled", "treeSuperAutomationEnabled", "treeSuperAutomationMultiplier", "cultivationAutomationTarget", "theme", "offlineFastForwardEnabled", "autoCloseOfflineDialogEnabled", "buttonConfirmationEnabled", "disableAutoOnCultivationReset"
     ],
     "powerSystem.systems.scale.progress": ["highestPower", "totalPower", "maxSinglePowerGain", "brickUnlocked", "wallUnlocked", "highestScaleIndex", "superLollipopRollProgress", "fiveSpiritStoneRollProgress"],
     "powerSystem.systems.scale.actions": ["runningLevel", "rockLevel", "ghostBackActive"],
@@ -928,8 +941,14 @@
     const normalized={};
     for(const [key,value]of entries){
       const serialized=yield ()=>A.serialize(value);
-      state[key]=BN(serialized.main);
-      if(serialized.tail.length)normalized[key]=serialized.tail.slice();
+      if(serialized.main.startsWith('ee')||serialized.main.startsWith('(e^')){
+        const parts=A.fieldParts(value,key);
+        state[key]=parts[key];
+        if(parts[key+'Residual'].length)normalized[key]=parts[key+'Residual'];
+      }else{
+        state[key]=BN(serialized.main);
+        if(serialized.tail.length)normalized[key]=serialized.tail.slice();
+      }
     }
     state.meta.statistics.amountTails=normalized;
     const originalStats=raw?.core?raw.meta?.statistics:raw,sourceStats=originalStats&&(originalStats.explorationTotal!=null||originalStats.explorationTotalResidual!=null)?originalStats:state.meta.statistics;
@@ -1719,7 +1738,9 @@
 
   // A statistic's existing head and this owned tail are one quantity. Neither
   // imports nor evaluation scopes may mutate the map through these helpers.
-  function readStatistic(state,key){const A=WIS.Core.Amount;if(!A)throw Error('Exact statistic module unavailable');if(!statisticKeySet.has(key)||!WIS.Core.BigNum.parseFinite(state[key]))throw Error('Unknown numeric statistic: '+key);return A.enabled()?A.fromParts(state[key],state.meta.statistics.amountTails?.[key]||[]):A.from(state[key]);}
+  function readStatistic(state,key){const A=WIS.Core.Amount;if(!A)throw Error('Exact statistic module unavailable');if(!statisticKeySet.has(key)||!WIS.Core.BigNum.parseFinite(state[key]))throw Error('Unknown numeric statistic: '+key);const tail=state.meta.statistics.amountTails?.[key]||[];
+    if(A.enabled())A.checkBinding(state[key],tail,key);
+    return A.enabled()?A.fromParts(state[key],tail):A.from(state[key]);}
   function installStatisticParts(state,key,parts){
     WIS.Core.Runtime.assertMutable();
     state[key]=parts[key];
@@ -1803,6 +1824,6 @@
   }
 
   const shallowBranch = state => attachLegacyAliases({...state});
-  const presentationPreferenceKeys = Object.freeze(['theme', 'autoCloseOfflineDialogEnabled', 'buttonConfirmationEnabled']);
-  WIS.Core.State = Object.freeze({ presentationPreferenceKeys,restoreCheckpointAchievements,normalizeTimeLedger,createLoadNormalizationScope,loadNormalizationId:()=>loadNormalizationScope?.id,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
+  const presentationPreferenceKeys = Object.freeze(['theme', 'autoCloseOfflineDialogEnabled', 'buttonConfirmationEnabled','disableAutoOnCultivationReset']);
+  WIS.Core.State = Object.freeze({ presentationPreferenceKeys,restoreCheckpointAchievements,recoverResetLedger,normalizeTimeLedger,createLoadNormalizationScope,loadNormalizationId:()=>loadNormalizationScope?.id,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
 }(window.WIS));

@@ -158,7 +158,7 @@
     const snapshotRead=scope?read:callback=>R.withState(snapshot,()=>E.withFrozenState(snapshot,callback));
     const sources=yield ()=>read(()=>{options.onPhase?.('rates');return options.sourceProfile||WIS.Simulation.FixedSources.query(snapshot,{includeFrozenMartialRates:options.frozenOffline===true,income});}),groups=[];
     const plan=yield ()=>read(()=>{options.onPhase?.('gains');return WIS.Simulation.FixedSources.calculate(snapshot,sources.rates,seconds,sources.processes,sources.caps,sources.quantities,income);});
-    yield ()=>snapshotRead(()=>{const previous=collecting;collecting=groups;try{if(!options.offline)options.runAchievementAutomations?.();}finally{collecting=previous;}});
+    if(!options.offline&&options.runAchievementAutomations)yield ()=>snapshotRead(()=>{const previous=collecting;collecting=groups;try{options.runAchievementAutomations();}finally{collecting=previous;}});
     const cultivation=yield ()=>read(()=>{
       const cultivation = {...sources.cultivation};
     for (const key of ["passiveMana","explorationMana","explorationAmount"]) cultivation[key]=B.mul(cultivation[key],seconds);
@@ -191,6 +191,7 @@
     // This candidate owns one Chang Sheng award until its price completes or it is cancelled.
     if(scopes && !gainOptions.frozen){
       gainOptions.penaltyStrengthGroup={};
+      if(income)gainOptions.incomeScope=options.incomeScope;
       if(sources.changSheng?.kinds)gainOptions.changShengProgress={};
     }
     const quote=()=>WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,gainOptions);
@@ -198,8 +199,10 @@
       ()=>WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,{state:snapshot}),
       ()=>WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,{state:snapshot,conservative:true})):quote();
     const changShengGain=factor===1?normalChangSheng:yield ()=>C.scale('changSheng',normalChangSheng,factor);
-    // A deferred credit proven negligible at 1x can become material at 2x.
-    if(factor===1&&!options.offline&&!gainOptions.frozen&&(options.onlineIncome||options.foregroundSource)&&seconds===.1)
+    // The proof bounds raw gain by dt. A doubled credit still stays
+    // below one. Re-price from the retained snapshot if posting needs it.
+    if(!options.offline&&!gainOptions.frozen&&(options.onlineIncome||options.foregroundSource)&&
+       seconds>0&&seconds<=.1&&seconds*factor<1)
       gainOptions.deferred=[];
     const martialPassiveGains=yield* WIS.Cultivation.MartialAmount.passiveGainStages(sources.martialPassive,seconds,gainOptions);
     if(factor!==1)for(const key of Object.keys(martialPassiveGains)){
@@ -226,21 +229,45 @@
     const bigNumbers=yield ()=>options.frozenOffline?WIS.Meta.BigNumbers.prepareFrozen(snapshot,seconds,WIS.Meta.BigNumbers.captureFrozen(snapshot)):bigNumbersUnlocked?R.withState(bigNumbersState,()=>E.withFrozenState(bigNumbersState,()=>WIS.Meta.BigNumbers.prepare(bigNumbersState,seconds,bigOptions))):null;
     return yield ()=>finish(bigNumbers);
   }
+  // Per proof, never per player. A busy slice resets the cap. The math
+  // owner still checks the original deadline on every operation.
+  function proofSlice(work){
+    let maximumOperations=256;
+    return deadline=>{
+      const result=work.advance({deadline,minimumOperations:1,maximumOperations});
+      if(!result.done){
+        const spare=result.operations>=maximumOperations&&Number.isFinite(deadline)&&deadline-clock()>1;
+        maximumOperations=spare?Math.min(maximumOperations*2,2048):256;
+      }
+      return result;
+    };
+  }
   function prepareWork(state,seconds,options={}) {
-    let preparation=null,work=null,value=null,closed=false,sourceWork=null,finishWork=null;const scopes=[],whole=WIS.Core.Amount?.enabled(),math=WIS.Core.CertifiedRankMath;
+    let preparation=null,work=null,value=null,closed=false,sourceWork=null,finishWork=null,advanceFinish=null;const scopes=[],whole=WIS.Core.Amount?.enabled(),math=WIS.Core.CertifiedRankMath;
     const release=()=>{for(const scope of scopes)scope.cancel();scopes.length=0;};
     const cancel=()=>{closed=true;work?.cancel();sourceWork?.cancel();finishWork?.cancel();release();preparation=null;value=null;};
     return {advance(deadline=Infinity){if(closed)throw Error('preparation work closed');try{
       if(!preparation){
-        if(whole){if (!sourceWork) sourceWork = math.createWork(()=>math.task('quantity-source-preparation',()=>prepareProfileStages(state,seconds,options,scopes)));const next=sourceWork.advance({deadline,minimumOperations:1,maximumOperations:65536});if(!next.done)return next;preparation=sourceWork.result();if(!preparation?.finish||!preparation.createMathWork)incomplete("sources");release();}
+        if(whole){if (!sourceWork) sourceWork = math.createWork(()=>math.task('quantity-source-preparation',()=>prepareProfileStages(state,seconds,options,scopes)),{numericScope:options.numericScope});const next=sourceWork.advance({deadline,minimumOperations:1,maximumOperations:65536});if(!next.done)return next;preparation=sourceWork.result();if(!preparation?.finish||!preparation.createMathWork)incomplete("sources");release();}
         else preparation=WIS.Simulation.FixedSegment.prepare(state,seconds,{...options,deferRankMath:true});
         options.onPreparedProgress?.('sources');
         return {done:false};
       }
-      if(!work){work=preparation.createMathWork();if(!work){if(whole){if (!finishWork) finishWork = math.createWork(()=>preparation.finish(null));const next=finishWork.advance({deadline,maximumOperations:256});if(next.done)value=finishWork.result();return next;}value=preparation.finish(null);return {done:true};}}
-      const next=work.advance({deadline,maximumOperations:256});
-      if(next.phase==='initialized')options.onPreparedProgress?.('big-numbers-initialized');
-      if(next.done){if(whole){if (!finishWork) finishWork = math.createWork(()=>preparation.finish(work.result()));const finished=finishWork.advance({deadline,maximumOperations:256});if(finished.done)value=finishWork.result();return finished;}value=preparation.finish(work.result());}return next;
+      if(!finishWork){
+        if(!work)work=preparation.createMathWork();
+        if(work){
+          const next=work.advance({deadline,maximumOperations:256});
+          if(next.phase==='initialized')options.onPreparedProgress?.('big-numbers-initialized');
+          if(!next.done)return next;
+        }
+        const result=work?work.result():null;
+        if(!whole){value=preparation.finish(result);return {done:true};}
+        finishWork=math.createWork(()=>preparation.finish(result),{numericScope:options.numericScope});
+        advanceFinish=proofSlice(finishWork);
+      }
+      const finished=advanceFinish(deadline);
+      if(finished.done)value=finishWork.result();
+      return finished;
     }catch(error){cancel();throw error;}},result:()=>value,cancel};
   }
 
@@ -418,11 +445,19 @@
       return r.fundingTail===tail&&(!blocked||checkQueue(pending));
     };
   }
-  function* commitParts(state, unit, options = {}) {
-    const {seconds,sources,plan,cultivation}=unit,credit=options.privateResources||((callback)=>callback());
+  // All three phases share one private candidate and one atomic receipt.
+  // In particular, martial credits cannot fund a purchase in this unit.
+  function* commitParts(state,unit,options={}) {
     const policy=R.getMathPolicy(),schema=WIS.Core.Config.saveVersion;
-    const numericScope=WIS.Core.Amount?.enabled()&&options.projection&&typeof options.rewardDeadline==='function'?WIS.Core.CertifiedRankMath.createNumericScope({isCurrent:()=>R.getState()===state&&R.isProjection()&&R.getMathPolicy()===policy&&WIS.Core.Config.saveVersion===schema}):null;
+    const numericScope=options.numericScope??(WIS.Core.Amount?.enabled()&&options.projection&&typeof options.rewardDeadline==='function'?WIS.Core.CertifiedRankMath.createNumericScope({isCurrent:()=>R.getState()===state&&R.isProjection()&&R.getMathPolicy()===policy&&WIS.Core.Config.saveVersion===schema}):null);
     try{
+      const gainedPearls=yield* commitContinuous(state,unit,options,numericScope);
+      const operations=yield* settleEndEvents(state,unit,options,numericScope);
+      return yield* postNaturalIncome(state,unit,options,numericScope,gainedPearls,operations);
+    }finally{if(!options.numericScope)numericScope?.close();}
+  }
+  function* commitContinuous(state,unit,options,numericScope) {
+    const {seconds,sources,plan,cultivation}=unit,credit=options.privateResources||((callback)=>callback());
     const power=WIS.Core.Registries.getActivePower(state), immortal=WIS.Core.Registries.getSettlementCultivation(state);
     function* commitNumeric(callback){
       const work=options.projection&&typeof options.rewardDeadline==='function'?WIS.Core.Resources.createPrivateOperationWork(callback,state,{numericScope}):null;
@@ -455,12 +490,21 @@
     unit.options.onPhase?.("progress-settlement");
     let gainedPearls=B.ZERO;
     if(!unit.options.skipTreasureRolls) {
+      // Several treasures share the same immutable exact source. Scale it
+      // once for this duration. Pricing, pending rows and RNG stay per reward.
+      const scaledUnits=new Map();
+      function rewardUnits(A,reward){
+        const rate=reward.quantityUnits??reward.units;
+        if(!A.isCanonicalAmount(rate))return A.scale(rate,seconds);
+        if(!scaledUnits.has(rate))scaledUnits.set(rate,A.scale(rate,seconds));
+        return scaledUnits.get(rate);
+      }
       for(const reward of sources.rewards) if(reward.eligible&&(B.gt(reward.key==="originImprint" ? plan.gains.nieForce||0 : reward.units,0)||!coreReceipts.get(reward.key)?.(reward)&&WIS.Meta.TreasureProgress.hasUnsettled(state,reward.key))) {
         unit.options.onPhase?.('treasure:'+reward.key);
         const began=clock();
         const A=WIS.Core.Amount,whole=A?.enabled();
         const progress=unit.options.frozenOffline ? undefined : reward.key==="originImprint" ? whole?A.scale(plan.quantities.nieForce,reward.gain):B.mul(plan.gains.nieForce||0,reward.gain) : undefined;
-        const units=progress??(whole?A.scale(reward.quantityUnits??reward.units,seconds):B.mul(reward.units,seconds)),input=progress===undefined?reward:{...reward,gain:B.ONE};
+        const units=progress??(whole?rewardUnits(A,reward):B.mul(reward.units,seconds)),input=progress===undefined?reward:{...reward,gain:B.ONE};
         let gained;
         const privateReward=whole&&R.isProjection()&&typeof options.rewardDeadline==='function';
         if(privateReward&&!unit.options.offline&&reward.key!=='originImprint'&&WIS.Meta.ClosedTreasures?.longPosting?.(state,reward.key)){
@@ -518,6 +562,10 @@
       options.onCommitProgress?.('sheng');
       yield;
     }
+    return gainedPearls;
+  }
+  function* settleEndEvents(state,unit,options,numericScope) {
+    const {seconds}=unit;
     unit.options.onPhase?.("end-events");
     if(unit.options.offline) {
       if(unit.bigNumbers)state.meta.bigNumbers=unit.bigNumbers;
@@ -527,11 +575,15 @@
     // Martial progression belongs to the private fixed-step candidate.
     // Its conversions get at most one real 0.1s opportunity, never an offline purchase loop.
     if (WIS.Cultivation.Martial?.active(state)) {
-      const A=WIS.Core.Amount,automationTime=A?.enabled()?A.field(WIS.Cultivation.Martial.get(state),'automationTime'):WIS.Cultivation.Martial.get(state).automationTime;
-      WIS.Cultivation.Martial.advance(state, seconds);
+      const M=WIS.Cultivation.Martial,A=WIS.Core.Amount;
+      const automationTime=unit.options.frozenOffline?
+        (A?.enabled()?A.field(M.get(state),'automationTime'):M.get(state).automationTime):null;
+      M.advance(state,seconds);
       if(unit.options.frozenOffline){if(A?.enabled())Object.assign(WIS.Cultivation.Martial.get(state),A.fieldParts(automationTime,'automationTime'));else WIS.Cultivation.Martial.get(state).automationTime=automationTime;}
-      else {
-        WIS.Cultivation.Martial.automate(state);
+      // A reset may have moved this clock independently of the logical beat.
+      else if(M.automationReady(state)) {
+        if(numericScope)yield* M.automateParts(state,{numericScope,rewardDeadline:options.rewardDeadline,onCommitProgress:options.onCommitProgress});
+        else M.automate(state);
         options.onCommitProgress?.('martial');
         if(options.onCommitProgress)yield;
       }
@@ -542,6 +594,10 @@
     // Running earlier would let the prepared domain overwrite the purchase.
     if(!unit.options.offline && typeof unit.options.runAchievementAutomations==='function')
       operations+=R.withState(state,()=>WIS.Meta.BigNumbers.automate(state));
+    return operations;
+  }
+  function* postNaturalIncome(state,unit,options,numericScope,gainedPearls,operations) {
+    const {seconds,sources,plan}=unit;
     // Receipts are private to this candidate. Keep plan.gains untouched:
     // its martial slots must never feed natural production back into grants.
     const natural={},amounts=WIS.Core.Amount;
@@ -556,11 +612,12 @@
     let passive=unit.martialPassiveGains;
     if(unit.deferredMartial){
       const resolve=()=>WIS.Cultivation.MartialAmount.resolvePassive(unit.martialPassiveGains,
-        unit.deferredMartial,unit.sources.martialPassive,seconds,unit.snapshot,state,unit.income);
+        unit.deferredMartial,unit.sources.martialPassive,seconds,unit.snapshot,state,unit.income,unit.productionFactor);
       if(numericScope){
-        const work=WIS.Core.CertifiedRankMath.createWork(resolve);
+        const work=WIS.Core.CertifiedRankMath.createWork(resolve,{numericScope});
         try{
-          while(!work.advance({deadline:options.rewardDeadline(),minimumOperations:1,maximumOperations:256}).done)yield;
+          const advance=proofSlice(work);
+          while(!advance(options.rewardDeadline()).done)yield;
           passive=work.result();
         }finally{work.cancel();}
       }else passive=resolve();
@@ -575,7 +632,6 @@
     }
     unit.options.onPhase?.("next-state");
     return {gainedPearls,resourceGains,operations};
-    }finally{numericScope?.close();}
   }
   function confirm(unit,result,workMs) {
     if(unit.options.offline&&!unit.options.historicalOnline) {statistics.segments++;statistics.offlineGameSeconds+=unit.seconds;}

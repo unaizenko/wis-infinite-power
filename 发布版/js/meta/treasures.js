@@ -264,7 +264,13 @@
     const gift = state.stellarSeaGiftPurchased ? M.huntianFactor(state,12) : 1;
     return stone * gift;
   }
-  function unitGain(state, key) {
+  function unitGain(state,key) {
+    const gain=baseUnitGain(state,key);
+    const common=WIS.Meta.Achievements.otherShoreMultiplier(state);
+    const factor=key==='lawImprint'?B.mul(common,WIS.Cultivation.Martial.abilityMultiplier(state,'lawFusion')):common;
+    return factor.eq(ONE)?gain:B.mul(gain,factor);
+  }
+  function baseUnitGain(state, key) {
     if(["dragonEssence","phoenixEssence","willImprint","skyCrystalImprint","moheImprint","lawImprint","emperorImprint","sacredBodyImprint","godBodyImprint","sourceStoneImprint"].includes(key))return WIS.Core.Effects.memoFrozen('martial.treasureUnitGain',()=>WIS.Core.Penalties.cultivationGain(state,ONE),state);
     if (key === "originImprint") return WIS.Cultivation.Xiuzhen.originProgressGain(state);
     const r = rules[key];
@@ -779,12 +785,8 @@
       if(['cosmicFiber','cosmicWill'].includes(key))units=units.add(ONE);
       if(!units.gt(0)||state.meta.treasureProgressStatus?.[key]?.state==='blocked')
         return {key,pausedReason:'inactive-or-protected',remainingSeconds:null};
-      const r=rules[key],demand=requirement(key,held(state,key),state);
-      let gain=once(r.immortal?'immortalMultiplier':'ordinaryMultiplier',()=>BN(r.immortal?
-        I.immortalTreasureChanceMultiplier():T.getTreasureChanceMultiplier(state))).mul(r.coefficient).mul(requirementDivisor(state,key));
-      if(key==='dragonEssence'||key==='phoenixEssence')gain=unitGain(state,key);
-      else gain=gain.mul(huntianProgressMultiplier(state,key));
-      if(key==='skyCrystal')gain=gain.mul(ONE.add(ONE.add(BN(S.effectiveRockLevel()).div(1000)).log10()));
+      const demand=requirement(key,held(state,key),state);
+      const gain=unitGain(state,key);
       const rate=nonnegative(units).mul(B.min(gain,demand));
       let remaining;
       try {

@@ -2,6 +2,7 @@
   "use strict";
 
   WIS.Simulation = WIS.Simulation || {};
+  const clockMath=WIS.Simulation.SettlementClock;
   function validateConfirmedSources(value) {
     if(value==null)return null;
     if(typeof value!=="object"||Array.isArray(value)||value.version!==1||
@@ -100,6 +101,7 @@
       const frameBudgetMs = CONFIG.fixedSettlement.workBudgetMs;
       const ORIGINAL_TASK = "original";
       const catchUpTasks = [];
+      const restoredSegmentIds=new Set();
       let pendingCatchUpSeconds = 0;
       let pendingCatchUpClockSeconds = 0;
       let catchUpInProgress = false;
@@ -426,6 +428,7 @@
       }
 
       function resetCatchUpSession() {
+        restoredSegmentIds.clear();
         pauseNotices.reset();
         // The clearing point for the handoff/paint gate: session reset
         // covers cancel (new save / new recovery session), abandon, completion
@@ -612,8 +615,13 @@
       function newTimeSegmentId() {
         const old=getState().core.runtime.timeLedger;
         if(!old||![1,2].includes(old.version)||!Number.isSafeInteger(old.nextId+1))throw Error("时间片段序号不可用");
-        getState().core.runtime.timeLedger={...old,nextId:old.nextId+1};
-        return 'segment-'+old.nextId;
+        // A restored queue can predate the saved counter. Preserve existing
+        // IDs (including pause evidence), and only advance on allocation.
+        let id=old.nextId;
+        while(id<Number.MAX_SAFE_INTEGER&&restoredSegmentIds.has('segment-'+id))id++;
+        if(!Number.isSafeInteger(id+1))throw Error("时间片段序号不可用");
+        getState().core.runtime.timeLedger={...old,nextId:id+1};
+        return 'segment-'+id;
       }
 
       function makeCatchUpTask(safeElapsed,safeClock,options={}) {
@@ -761,13 +769,13 @@
             getState().core.runtime.onlineCadenceRemaining||simulationStepSeconds;
           const frames=1+Math.floor((task.remainingGameSeconds-first+epsilon)/simulationStepSeconds);
           if(frames===0)return false;
-          const whole=Math.min(task.remainingGameSeconds,first+(frames-1)*simulationStepSeconds),ratio=task.remainingClockSeconds/task.remainingGameSeconds;
-          const rest=task.remainingGameSeconds-whole;
+          const whole=Math.min(task.remainingGameSeconds,clockMath.add(first,clockMath.multiply(simulationStepSeconds,frames-1))),ratio=task.remainingClockSeconds/task.remainingGameSeconds;
+          const rest=clockMath.subtract(task.remainingGameSeconds,whole);
           if(rest>epsilon){
-            const tail=makeCatchUpTask(rest,rest*ratio,{...task,id:undefined,clockCursor:task.clockCursor+whole*ratio});
+            const tail=makeCatchUpTask(rest,clockMath.multiply(rest,ratio),{...task,id:undefined,clockCursor:task.clockCursor+whole*ratio});
             catchUpTasks.splice(1,0,tail);
             task.gameSeconds=task.remainingGameSeconds=whole;
-            task.clockSeconds=task.remainingClockSeconds=whole*ratio;
+            task.clockSeconds=task.remainingClockSeconds=clockMath.multiply(whole,ratio);
           }
           task.sealed=true;
         }
@@ -962,7 +970,7 @@
         if (Number.isSafeInteger(a)&&Number.isSafeInteger(b)&&
             Math.abs(remaining-a/10)<1e-9&&Math.abs(processed-b/10)<1e-9)
           return Math.max(0,a-b)/10;
-        return Math.max(0,remaining-processed);
+        return Math.max(0,clockMath.subtract(remaining,processed));
       }
 
       
@@ -1119,6 +1127,7 @@
             task.gameSeconds <= 0 || !Number.isFinite(task.clockSeconds) || task.clockSeconds < 0)) return false;
         const savedSources=validateConfirmedSources(snapshot.confirmedSources);
         resetCatchUpSession();
+        for(const task of snapshot.tasks)if(task.id)restoredSegmentIds.add(task.id);
         confirmedSources=savedSources||freshConfirmedSources();
         const remainingClock=snapshot.tasks.reduce((sum,task)=>sum+task.clockSeconds,0);
         const processedEvidence=Number(snapshot.processedClockSeconds)>epsilon||Number(snapshot.processedGameSeconds)>epsilon||
@@ -1569,7 +1578,7 @@
                   {
                     const originalTick = result?.clockCommitted ? acceptedSeconds : task.source === "offline" ? acceptedSeconds
                       : task.logicalTickRemaining > epsilon ? task.logicalTickRemaining : simulationStepSeconds;
-                    task.logicalTickRemaining = Math.max(0, originalTick - acceptedSeconds);
+                    task.logicalTickRemaining = Math.max(0, clockMath.subtract(originalTick,acceptedSeconds));
                     if (task.logicalTickRemaining <= epsilon) {
                       discreteMetrics.logicalTicks += 1;
                       if (task.source === "online"&&!frozenHistorical) discreteMetrics.exactTicks += result.compatibilitySubsteps||1;
@@ -1597,7 +1606,7 @@
                     ? task.currentOuterStepClockSeconds / task.currentOuterStepGameSeconds
                     : 0;
                   const queuedClock=result.queueRemainingClockSeconds;
-                  const acceptedClockSeconds = queuedClock!==undefined?task.remainingClockSeconds-queuedClock:
+                  const acceptedClockSeconds = queuedClock!==undefined?clockMath.subtract(task.remainingClockSeconds,queuedClock):
                     Math.min(task.currentClockRemaining, acceptedSeconds * clockRatio);
                   if(!result.clockCommitted)getState().totalElapsedSeconds += acceptedClockSeconds;
                   if (!getState().unlockedAchievements?.trainingUp &&
@@ -1607,7 +1616,7 @@
                   }
                   task.currentStepRemaining = Math.max(0, task.currentStepRemaining - acceptedSeconds);
                   task.currentClockRemaining = Math.max(0, task.currentClockRemaining - acceptedClockSeconds);
-                  task.remainingGameSeconds = queuedClock!==undefined?queuedClock*task.speed:subtractFixedTime(task.remainingGameSeconds, acceptedSeconds);
+                  task.remainingGameSeconds = queuedClock!==undefined?clockMath.multiply(queuedClock,task.speed):subtractFixedTime(task.remainingGameSeconds, acceptedSeconds);
                   task.remainingClockSeconds = queuedClock!==undefined?queuedClock:subtractFixedTime(task.remainingClockSeconds, acceptedClockSeconds);
                   pendingCatchUpSeconds = subtractFixedTime(pendingCatchUpSeconds, acceptedSeconds);
                   pendingCatchUpClockSeconds = subtractFixedTime(pendingCatchUpClockSeconds, acceptedClockSeconds);

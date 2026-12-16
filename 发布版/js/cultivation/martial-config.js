@@ -73,7 +73,19 @@
     ,['dragonTransform','化龙九变','shroud',9,200000,{body:2000000},['fourPoles'],'每升一级，打岩的基础加成变为上一级的5倍，所需的体和神魂费用也会翻倍。完成化龙挑战后，体还能进一步增强打岩。'],
     ['immortalPlatform','登仙台','shroud',1,200000000,{body:1000000000,heart:100000},['dragonTransform'],'需化龙九变9级。心越多，炼化神魂时的加成越强。完成仙三斩道挑战可进一步增强这项效果。']
     ,['emperorTribulation','大帝劫','shroud',1,400000000,{},['immortalPlatform'],'首次购买需 C1·体系无限。购买后永久解锁大帝劫挑战。'],
-    ['fiveRealms','5境合一','shroud',1,500000000,{},[],'完成大帝劫后可购买。购买后达到单体宇宙量级，根据气、体、心、魂的当前库存每秒获得单体宇宙系数 N。']
+    ['fiveRealms','5境合一','shroud',1,500000000,{},[],'完成大帝劫后可购买。购买后达到单体宇宙量级，根据气、体、心、魂的当前库存每秒获得单体宇宙系数 N。'],
+    ['divineBody','神体','devour',1,'1e9',{},['divineKingdom'],'根据当前 N 提升气、体获取。'],
+    ['lawFusion','法则融合','devour',1,'1e10',{},['divineBody'],'根据当前 N 提升烙印·法则获取进度。'],
+    ['trueGodHeart','真神之心','devour',1,'1e11',{},['lawFusion'],'根据当前 N 提升全局 J 和战力获取。'],
+    ['thoughtUniverse','一念宇宙','devour',1,'1e12',{},['trueGodHeart'],'根据烙印·法则数量提升 N 获取。'],
+    ['redDustImmortal','红尘中仙','shroud',1,'1e9',{},['fiveRealms'],'古戈尔惩罚强度降低 10%。'],
+    ['undying','不朽不灭','shroud',1,'1e10',{},['redDustImmortal'],'气、体获取 ×2，气提供的 J 和体提供的战力 ×2。'],
+    ['daoAncestor','一道之祖','shroud',1,'1e12',{},['undying'],'需 C5·体系多元。按5境合一的基础产出每秒获得 N²，解锁武道成就·彼岸。'],
+    ['leafHeaven','一叶遮天','shroud',1,'1e14',{},['daoAncestor'],'根据当前 N² 提升全局 J 和战力获取。'],
+    ['roadEnd','路尽','shroud',1,'1e16',{},['leafHeaven'],'需 C6·体系高阶多元。在无限页升至 N³ 后，按5境合一的基础产出每秒获得 N^k。'],
+    ['selfTransformation','他化自在','shroud',1,'1e24',{},['roadEnd'],'按当前高阶多元阶数 k 提升 N、N²、N^k 获取，倍率为 1 + 0.15 × k。'],
+    ['sacrificeDao','祭道','shroud',1,'1e60',{},['selfTransformation'],'根据当前 N 和 N² 提升 N^k 获取。'],
+    ['beyondDao','祭道之上','shroud',1,'1e270',{},['sacrificeDao'],'需 C8·无限盒子。根据气、体、心、神魂库存每秒获得 N^N。']
   ].map(([key,name,branch,maxLevel,price,requirements,prerequisites,description,group]) => Object.freeze({ key,name,branch,family:branch === "neijia" ? "human" : ["devour","shroud"].includes(branch) ? branch : "golden",maxLevel,price,upgradeResource:upgradeResources[key] || "soul",requirements:Object.freeze(requirements),prerequisites:Object.freeze(prerequisites),description,group,slot:branch === "inner" && key !== "taiXuan" }));
   const balance = Object.freeze({
     absolute:Object.freeze({qi:Object.freeze({threshold:1000,power:.25}),body:Object.freeze({threshold:1000,power:.25}),heart:Object.freeze({threshold:120,power:.25}),soul:Object.freeze({threshold:100,power:.15})}),

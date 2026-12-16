@@ -9,6 +9,7 @@
     if (infinity.daluoPath === undefined) infinity.daluoPath = null;
     if (infinity.daluoVictories === undefined) infinity.daluoVictories = [];
     restored.buttonConfirmationEnabled = restored.buttonConfirmationEnabled === true;
+    restored.disableAutoOnCultivationReset = restored.disableAutoOnCultivationReset !== false;
     // Older IndexedDB checkpoints predate these filters. The session
     // accepts only existing boolean preferences, unlike JSON migration.
     restored.hideUnlockedImmortalRealms = restored.hideUnlockedImmortalRealms === true;
@@ -48,7 +49,7 @@
     const automation=WIS.Simulation.Automation.create({autoBreakthroughImmortalRealms:I.autoBreakthroughImmortalRealms,
       autoUpgradeImmortalAbilities:I.autoUpgradeImmortalAbilities,autoUpgradeEnhancements:Scale.autoUpgradeEnhancements});
     const common={getState:()=>state,epsilon:1e-10,simulationStepSeconds:WIS.Core.Config.fixedSettlement.discreteCadenceSeconds,boundaryBisections:16};
-    const step=WIS.Simulation.Step.create({...common,persistStateNow:()=>host.checkpoint(),updateLifetimeStatistics:statistics,
+    const step=WIS.Simulation.Step.create({...common,onlineProofOwner:host.onlineProofOwner,persistStateNow:()=>host.checkpoint(),updateLifetimeStatistics:statistics,
       recordCurrentAchievements:A.recordCurrent,markAchievementsDirty:noop,markCostGroupsDirty:noop,
       checkActiveChallengeCompletion:WIS.Meta.Challenges.checkActiveChallengeCompletion,autoBreakthroughImmortalRealms:I.autoBreakthroughImmortalRealms,
       runAchievementAutomations:automation.runAchievementAutomations,showScaleNotice:noop,scaleRequirement:Scale.scaleRequirement});

@@ -20,11 +20,11 @@
       const n=I.get(s);
       context.summary('无限点数', f(n.points), '已转生 ' + n.rebirthCount + ' 次');
       $('go-infinity-upgrades').hidden=!n.upgradesUnlocked;
-      const X=WIS.Cultivation.Xiuzhen,H=WIS.Meta.HighMultiverse,single=WIS.Meta.UniverseCoefficients.singleUniverseActive(s),fourth=X.fourthStepActive(s);
+      const X=WIS.Cultivation.Xiuzhen,H=WIS.Meta.HighMultiverse,single=WIS.Meta.UniverseCoefficients.singleUniverseActive(s),fourth=WIS.Meta.UniverseCoefficients.multiverseActive(s);
       const record=H.highest(s),hasHistory=record.order!=='0',retainedTier=H.unlocked(s);
       const U=WIS.Meta.UniverseCoefficients,stocks=[
         ['universeCoefficient',single],
-        ['multiverseCoefficient',fourth],['infiniteBoxCoefficient',X.tenthStepActive(s)]
+        ['multiverseCoefficient',fourth],['infiniteBoxCoefficient',U.infiniteBoxActive(s)]
       ].map(([key,enabled])=>[key,enabled||WIS.Core.BigNum.gt(U.amount(s,key),0)]);
       $('infinity-universe-resources').hidden=!stocks.some(([,visible])=>visible)&&!retainedTier&&!hasHistory;
       $('infinity-universe-resources').parentElement.hidden=$('infinity-universe-resources').hidden;

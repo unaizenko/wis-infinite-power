@@ -8,7 +8,7 @@
   const failures=new Set(),subscribers=new Set(),slotPrefix='main-';
   let firstOnlineNotified=false,pulseMs=0,lastAlert=-1,noticeAt=-Infinity;
   const incomeLabels=()=>({highMultiverseCoefficient:'高阶多元',construction:'树构造点',silverSea:'银海',joules:'J',power:'战力',passiveMana:'被动法力',explorationMana:'探寻法力',immortalPower:W.Simulation.Compensation.incomeNames.immortalPower,
-   qi:'气',body:'体',heart:'心',soul:'魂',linkqi:'风联动',linkbody:'云联动',changSheng:'长生诀',fiveRealms:W.Cultivation.MartialConfig.abilities.find(a=>a.key==='fiveRealms').name,
+   qi:'气',body:'体',heart:'心',soul:'魂',linkqi:'风联动',linkbody:'云联动',changSheng:'长生诀',daoAncestor:'一道之祖',beyondDao:'祭道之上',fiveRealms:W.Cultivation.MartialConfig.abilities.find(a=>a.key==='fiveRealms').name,
    xianForce:W.Cultivation.Xiuzhen.labels.xianForce,yuanForce:W.Cultivation.Xiuzhen.labels.yuanForce,nieForce:W.Cultivation.Xiuzhen.labels.nieForce,universeCoefficient:'单体宇宙',multiverseCoefficient:'多元宇宙',infiniteBoxCoefficient:'无限盒子'});
   function showIncomeAlert(alert){
    if(!alert||alert.at===lastAlert)return;
@@ -272,7 +272,7 @@
    const text=await controller.exportSave();
    // Compatibility export remains readable by the previous version. The session
    // checkpoint is authoritative; failure here is surfaced, never called success.
-   try{W.Core.Save.writePrepared(text);mirrorError=null;}catch(e){mirrorError=e;if(options.closing&&!departure&&generation===lifecycleGeneration)resumeAfterFailedClose=true;throw e;}
+   try{W.Core.Save.writePrepared(text,true);mirrorError=null;}catch(e){mirrorError=e;if(options.closing&&!departure&&generation===lifecycleGeneration)resumeAfterFailedClose=true;throw e;}
    // An admission failure never froze the owner. A successful explicit retry
    // may release its local pause, unless a newer departure now owns the gate.
    if(!options.closing&&generation===lifecycleGeneration&&!closed&&!held&&!nativeInactive&&!document.hidden&&!view?.frozen){wakePaused=false;scheduleBoundary();}
@@ -290,7 +290,7 @@
       displayKey!==JSON.stringify([frame.slot,frame.epoch]))throw Error('尚无已确认进度');
    const backup=confirmedBackup(checkpoint);
    backup.state.lastUpdateAt=checkpoint.now;
-   return JSON.stringify(W.Core.Save.envelope(backup.state,false,{offlineRecoveryOverride:backup.recovery,pendingTrainingCombo:backup.pendingTrainingCombo,trainingComboPrefix:backup.trainingComboPrefix}));
+   return W.Core.Save.checkedText(W.Core.Save.envelope(backup.state,false,{offlineRecoveryOverride:backup.recovery,pendingTrainingCombo:backup.pendingTrainingCombo,trainingComboPrefix:backup.trainingComboPrefix}));
   }
   async function beginImport(){
    if(held||releasingImport)throw Error('导入事务尚未结束');

@@ -21,12 +21,29 @@
 
   const unprojected=value=>value&&typeof value==='object'&&['wis-amount','wis-rank','wis-rank-exact-value'].includes(value.kind);
   function requireProjection(value){if(!unprojected(value))return;throw Object.assign(new Error(value.kind==='wis-amount'?'精确余额必须显式投影或使用Amount运算':'精确阶位必须显式投影或使用Rank运算'),{code:value.kind==='wis-amount'?'amount-projection-required':'rank-projection-required'});}
+  // Layer >= 2 coordinates are already in Decimal's native representation.
+  // Decode canonical towers directly. A mutable vendor cache entry must not
+  // silently move the head while its exact correction retains the wire text.
+  function decodeDecimal(value) {
+    if(typeof value==='string' && (value.startsWith('ee') || value.startsWith('-ee') ||
+        value.startsWith('(e^') || value.startsWith('-(e^'))){
+      const match=/^(-?)(?:(e{2,5})|\(e\^(\d+)\))(-?\d+(?:\.\d+)?)$/.exec(value);
+      if(match){
+        const layer=match[2]?.length??Number(match[3]),mag=Number(match[4]);
+        if(Number.isSafeInteger(layer)&&layer>=2&&Number.isFinite(mag)){
+          const result=Decimal.fromComponents(match[1]?-1:1,layer,mag);
+          if(String(result)===value)return result;
+        }
+      }
+    }
+    return new Decimal(value);
+  }
   function BN(value = 0) {
     requireProjection(value);
     if (value instanceof Decimal) return value;
     if (value === null || value === undefined || value === "") return new Decimal(0);
     try {
-      const result = new Decimal(value);
+      const result = decodeDecimal(value);
       return result.isFinite() && !result.isNan() ? result : new Decimal(0);
     } catch {
       return new Decimal(0);
@@ -42,7 +59,7 @@
   function parseFinite(value) {
     if (!(value instanceof Decimal) && typeof value !== "number" && !isNumericText(value)) return null;
     try {
-      const result = value instanceof Decimal ? value : new Decimal(typeof value === "string" ? value.trim() : value);
+      const result = value instanceof Decimal ? value : decodeDecimal(typeof value === "string" ? value.trim() : value);
       return result.isFinite() && !result.isNan() ? result : null;
     } catch { return null; }
   }
@@ -207,7 +224,7 @@
 
   WIS.Core.BigNum = Object.freeze({
     Decimal, ZERO, ONE, TEN, microStepMemo, operationMetrics, coordinateArithmetic,
-    BN, isDecimal, add, sub, mul, div, pow, pow10, sqrt, log10,
+    BN, decodeDecimal, isDecimal, add, sub, mul, div, pow, pow10, sqrt, log10,
     max, min, abs, gt, gte, lt, lte, eq,
     isFiniteBN, isNaNBN, parseFinite, isNumericText, clamp, clampMin, clampMax, sum, product,
     toNumber, toString, serialize

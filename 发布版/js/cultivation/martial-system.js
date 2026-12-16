@@ -25,7 +25,7 @@
   // Martial raw sources depend on current balances and purchased levels only;
   // they never read highestPower or a collection-specific context.
   WIS.Core.Sources.register("martial",sources,{highestPowerIndependent:true,descriptorContextIndependent:true});
-  WIS.Core.Effects.register("martial",effects,{highestPowerEffects:[],excludedTargets:["googolPenalty","fitnessLevelCap","rockLevelCap"]});
+  WIS.Core.Effects.register("martial",effects,{highestPowerEffects:[],excludedTargets:["fitnessLevelCap","rockLevelCap"],targetQueries:{googolPenalty:M.googolEffects}});
   function install(state,martial,{reward=false,credit=null}={}) {
     WIS.Core.Runtime.assertMutable();
     const rewardMeta=M.grandHarmonyMeta(state,martial,(reward && M.prepareGainRewards(state,martial,credit)) || state.meta);
@@ -49,7 +49,11 @@
           let income=original;
           if(sign>0){
             const exponent=M.gainExponent(s,shortName), rule=M.humanGainRule(s,shortName);
-            if(exponent!==1 || rule)income=A.words(M.humanGain(M.powerGain(A.fromParts(0,original),exponent),rule));
+            if(shortName==='soul' && M.soulBlocked(s))return entry(s).amount;
+            if(exponent!==1 || rule || s.meta.challenges.dragonlessBestHeart){
+              const gain=M.humanGain(M.powerGain(A.fromParts(0,original),exponent),rule);
+              income=A.words(M.applyDragonlessReward(s,shortName,gain));
+            }
           }
           const m=M.normalize(M.get(s)),e=m.resources[shortName],change=A.fromParts(0,sign>0?income:L.negate(income));
           const credited=sign>0?M.creditableGain(A.field(e),change):change;
@@ -63,7 +67,10 @@
         const m=M.normalize(M.get(s)),e=m.resources[shortName];
         if(B.gt(delta,0)){
           const exponent=M.gainExponent(s,shortName), rule=M.humanGainRule(s,shortName);
-          if(exponent!==1 || rule){delta=M.humanGain(M.powerGain(delta,exponent),rule);terms=null;}
+          if(shortName==='soul' && M.soulBlocked(s))return e.amount;
+          if(exponent!==1 || rule || s.meta.challenges.dragonlessBestHeart){
+            delta=M.applyDragonlessReward(s,shortName,M.humanGain(M.powerGain(delta,exponent),rule));terms=null;
+          }
         }
         if(B.gt(delta,0)){const credited=M.creditableGain(e.amount,delta);if(!B.eq(credited,delta)){delta=credited;terms=null;}}
         const next=WIS.Core.Resources.prepareTerms({amount:e.amount},"amount",terms||[delta]).amount;
@@ -78,11 +85,18 @@
     id:"martial",name:"武道",resource:"qi",realms:[],realmLevel:()=>0,realmName:()=>"武道",
     getState:M.get,getResources:state=>Object.fromEntries(["qi","body","heart","soul"].map(key=>[key,M.amount(state,key)])),
     getActions:()=>["qi","body","heart","soul"],getAbilities:()=>WIS.Cultivation.MartialConfig.abilities.map(a=>a.key),getEffects:effects,
+    highMultiverseEligible:s=>!!M.level(s,'roadEnd'),
+    highMultiverseVisible:s=>!!M.level(s,'roadEnd'),
+    highMultiverseInitialQuantity:s=>WIS.Meta.UniverseCoefficients.quantity(s,'multiverseCoefficient'),
+    highMultiverseInitialCoefficient:s=>WIS.Meta.UniverseCoefficients.amount(s,'multiverseCoefficient'),
+    highMultiverseRate:M.highMultiverseRawRate,
     planAutomaticGain:()=>({}),commitAutomaticGain(state,plan){
       const n=plan?.xiuzhen, Q=WIS.Core.Resources,A=WIS.Core.Amount;
-      if(n && B.gt(n.universeCoefficient||0,0)){
-        if(A?.enabled())Q.creditExact('meta.universe.universeCoefficient',n.quantities?.universeCoefficient??n.universeCoefficient,state);
-        else Q.add('meta.universe.universeCoefficient',n.universeCoefficient,state);
+      if(n)for(const key of WIS.Meta.UniverseCoefficients.keys){
+        const gain=n.quantities?.[key]??n[key]??0;
+        if(A?.enabled()){
+          if(A.compare(gain,0)>0)Q.creditExact('meta.universe.'+key,gain,state);
+        }else if(B.gt(gain,0))Q.add('meta.universe.'+key,gain,state);
       }
       return {mana:B.ZERO,immortalPower:B.ZERO};
     },

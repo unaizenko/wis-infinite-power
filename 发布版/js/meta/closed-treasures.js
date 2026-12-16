@@ -801,17 +801,17 @@
     // Constructing the curve invalidates the previous local settlement.
     if(interval)lastSettlement={gained:B.ZERO,batches:restoreCoordinates(interval.batches),
      spent:restoreCoordinates(interval.spent),nextCost:restoreCoordinates(interval.nextCost)};
+    const options={previous:n,fullFunds,retainedDebt:!fundingTail.length&&n.eq(start)};
+    const resumable=privateFunding||fullFunds?.length>=64&&W.Core.CertifiedRankMath.isWorkActive();
+    const retained=fullFunds&&lastSettlement?.nextCost&&!interval&&!W.Core.State?.loadNormalizationId?.();
+    const solve=resumable||retained?C.prepareSolve(funds,curve,options):()=>C.solve(funds,curve,options);
     const sameTier=interval||lastSettlement?.nextCost&&(yield ()=>{
      const {batches,spent,nextCost}=lastSettlement;
      if(!fullFunds)return C.coversPublished(funds,spent)&&(curve.compareFunds??C.compareFunds)(funds,nextCost)<0;
-     return C.samePriceInterval(fullFunds,curve,batches,spent,nextCost);
+     return retained?solve.samePriceInterval(batches,spent,nextCost):C.samePriceInterval(fullFunds,curve,batches,spent,nextCost);
     });
     if(!sameTier){
-     const options={previous:n,fullFunds,retainedDebt:!fundingTail.length&&n.eq(start)};
-     // The cursor retries only the same suspended operation. Its captured
-     // purse/curve is fixed; a fresh credit always gets a new proof map.
-     lastSettlement=yield (privateFunding||fullFunds?.length>=64&&W.Core.CertifiedRankMath.isWorkActive()?
-      C.prepareSolve(funds,curve,options):()=>C.solve(funds,curve,options));
+     lastSettlement=yield solve;
      n=lastSettlement.count;
      r=C.recordPayment(r,lastSettlement);
     }

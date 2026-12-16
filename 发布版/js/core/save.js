@@ -95,7 +95,23 @@
     const receipt = snapshot?.transaction;
     if (receipt && !receipt.active) throw Error("存储事务已结束");
     const beforeText = assertStorageUnchanged();
-    localStorage.setItem(storageKey(), text);
+    try{localStorage.setItem(storageKey(),text);}
+    catch(error){
+      if(error.name!=='QuotaExceededError'||!verifiedBackups().length)throw error;
+      // Never delete the live slot to free space. Only evict optional history.
+      const previous=localStorage.getItem(historyKey());
+      localStorage.removeItem(historyKey());
+      try{
+        assertStorageUnchanged(beforeText);
+        localStorage.setItem(storageKey(),text);
+      }catch(retry){
+        try{
+          if(previous!==null&&localStorage.getItem(historyKey())===null&&localStorage.getItem(storageKey())===beforeText)
+            localStorage.setItem(historyKey(),previous);
+        }catch(restoreError){diagnose('history-restore',restoreError);}
+        throw retry;
+      }
+    }
     // A failed setItem owns no disk write. Explicit receipts are scoped to the
     // import/rebirth save and never follow subsequent ordinary saves.
     if (receipt) {
@@ -109,7 +125,7 @@
   let saveStatus = { unsaved:false, message:"", revision:0 };
   const statusListeners = new Set(), diagnostics = [];
   function diagnose(stage, error) {
-    diagnostics.push({stage, message:String(error?.message || error).slice(0,500),at:Date.now()});
+    diagnostics.push({stage, build:WIS.Core.Build?.buildId??window.WIS_BUILD?.id, code:error?.code, message:String(error?.message || error).slice(0,500),at:Date.now()});
     if (diagnostics.length > 12) diagnostics.shift();
   }
   function publishStatus() {
@@ -119,12 +135,102 @@
   function confirmExternal() {saveStatus={unsaved:false,message:'',revision:saveStatus.revision+1};publishStatus();}
   function markPending() {saveStatus={...saveStatus,unsaved:true,message:"进度已生效，等待保存确认。"};publishStatus();}
   function noteFailure(error, message="存在未保存进度。请勿刷新或关闭页面。") {
-    diagnose("save",error);saveStatus={...saveStatus,unsaved:true,message:error?.code === "SAVE_CONFLICT" ? error.message : message};publishStatus();
+    diagnose("save",error);saveStatus={...saveStatus,unsaved:true,message:error?.code === "SAVE_CONFLICT" || error?.code === "amount-binding" ? error.message : message};publishStatus();
   }
   function subscribeStatus(listener) {statusListeners.add(listener);return ()=>statusListeners.delete(listener);}
   const storageKey = () => WIS.Core.Config.saveKey;
   const backupKey = () => storageKey() + "-before-import";
   const isRecord = value => value && typeof value === "object" && !Array.isArray(value);
+  // Extra evidence for newly written tower balances. Older saves have no
+  // witness. A smaller negative term can also be a legitimate purchase.
+  // This checksum detects accidental wire changes, not malicious edits.
+  const tailChecksums=new WeakMap();
+  function tailChecksum(tail){
+    const cached=tailChecksums.get(tail);
+    if(cached!==undefined)return cached;
+    let hash=2166136261;
+    for(const word of tail){
+      hash=Math.imul(hash^word.length,16777619);
+      for(let i=0;i<word.length;i++)hash=Math.imul(hash^word.charCodeAt(i),16777619);
+    }
+    if(Object.isFrozen(tail)&&WIS.Core.Amount.isCanonicalTail(tail))tailChecksums.set(tail,hash>>>0);
+    return hash>>>0;
+  }
+  function towerBindings(domain,validate=false) {
+    const A=WIS.Core.Amount,bindings=Object.create(null);
+    A?.checkDomain(domain,(key,head,tail,scalar)=>{
+      const text=String(head);
+      if(!/^(?:ee|\(e\^)/.test(text))return;
+      if(validate){
+        try{A.fromParts(text,String(scalar)==='0'?tail:[String(scalar),...tail]);}
+        catch(error){throw bindingError(key,text,error.message);}
+      }
+      bindings[key]=[text,String(scalar),tail.length,tailChecksum(tail)];
+    });
+    return bindings;
+  }
+  function bindingError(key,expected,actual){
+    return Object.assign(Error('存档数值校验失败 '+key+' '+expected+' / '+actual),{code:'amount-binding'});
+  }
+  function verifyBindings(parsed,required=false){
+    if(!required&&parsed.towerBindings===undefined)return;
+    const expected=parsed.towerBindings===undefined?{}:parsed.towerBindings;
+    if(!isRecord(expected)||!isRecord(parsed.data))throw Error('无效的高阶数值记录');
+    const actual=towerBindings(parsed.data);
+    for(const key of new Set([...Object.keys(actual),...Object.keys(expected)])){
+      const a=JSON.stringify(actual[key]),b=JSON.stringify(expected[key]);
+      if(a!==b)throw bindingError(key,b,a);
+    }
+  }
+  // Run on the writer (including the session/offline Worker), before an ACK.
+  // Re-enter the real reader with detached JSON, without installing its state.
+  function checkedText(file,indent){
+    const text=JSON.stringify(file,null,indent);
+    validateText(text);
+    return text;
+  }
+  function validateText(text){
+    const parsed=JSON.parse(text),restored=prepare(parsed).state,A=WIS.Core.Amount;
+    if(!A?.enabled())return;
+    const boxes=s=>[s.core?.resources,s.cultivation?.systems?.immortal?.resources];
+    const after=boxes(restored);
+    for(const [i,box] of boxes(parsed.data||{}).entries()){
+      if(!box)continue;
+      for(const key of Object.keys(after[i]||{})){
+        if(key.includes('GainResidual')||!Object.prototype.hasOwnProperty.call(box,key))continue;
+        const read=owner=>A.field(owner,key,key+'GainResidualTail',key+'GainResidual');
+        if(A.compare(read(box),read(after[i]))!==0)throw bindingError(key,box[key],after[i][key]);
+      }
+    }
+    const martial=parsed.data?.cultivation?.systems?.martial?.resources;
+    for(const id of Object.keys(martial||{})){
+      const entry=martial[id],next=restored.cultivation.systems.martial.resources[id];
+      if(!next)continue;
+      for(const key of ['amount','total','spent','peak']){
+        if(entry[key]===undefined&&!entry[key==='amount'?'residual':key+'Residual'])continue;
+        if(A.compare(A.field(entry,key),A.field(next,key))!==0)throw bindingError(id+'.'+key,entry[key],next[key]);
+      }
+    }
+  }
+
+  const historyKey=()=>storageKey()+'-verified';
+  function verifiedBackups(){
+    try{
+      const list=JSON.parse(localStorage.getItem(historyKey())||'[]');
+      if(Array.isArray(list))return list.slice(0,3).filter(t=>typeof t==='string');
+    }catch(error){diagnose('history-read',error);}
+    return [];
+  }
+  function rememberVerified(text){
+    try{
+      // A single-value storage adapter has no independent backup slot.
+      if(localStorage.getItem(historyKey())===text)return;
+      const history=verifiedBackups();
+      if(history[0]===text)return;
+      const next=[text,...history.filter(t=>t!==text)].slice(0,3);
+      localStorage.setItem(historyKey(),JSON.stringify(next));
+    }catch(error){diagnose('history-write',error);}
+  }
   function validateRecovery(recovery) {
     if (recovery == null) return null;
     if (!isRecord(recovery) || ![1,2].includes(recovery.version) || !Array.isArray(recovery.tasks) || !recovery.tasks.length)
@@ -246,6 +352,7 @@
   function* prepareInputSteps(parsed,preparation) {
     if (!isRecord(parsed) || (parsed.game !== undefined && parsed.game !== "WIS-无限战力系统"))
       throw Error("不是WIS存档");
+    verifyBindings(parsed);
     const fileVersion = Number(parsed.schemaVersion ?? parsed.version ?? 36);
     // Protected envelopes still pass the full schema-76 domain validation.
     // A pending input must survive import without changing already-funded gains.
@@ -326,6 +433,11 @@
         const out={};for(const key of new Set([...Object.keys(base||{}),...Object.keys(value)]))out[key]=expand(value[key],base?.[key]);return out;
       };
       data=expand(data,defaults);
+    }
+    // Sparse exports omit the default v1 tag, so inspect only after expansion.
+    if (schemaVersion === 76 && data?.core?.runtime?.timeLedger) {
+      const runtime=data.core.runtime, timeLedger=WIS.Core.State.recoverResetLedger(runtime.timeLedger);
+      if (timeLedger!==runtime.timeLedger) data={...data,core:{...data.core,runtime:{...runtime,timeLedger}}};
     }
     if(preparation){data=preparation.scope?.seal(data)??data;preparation.data=data;}
     }
@@ -429,7 +541,9 @@
       ...(transaction ? { transaction: { active: true, written: false } } : {}) };
   }
   function finishStorageTransaction(snapshot) {
-    if (snapshot?.transaction) snapshot.transaction.active = false;
+    const receipt=snapshot?.transaction;
+    if(receipt?.active&&receipt.written&&receipt.text===acknowledgedText)rememberVerified(receipt.text);
+    if(receipt)receipt.active=false;
   }
   function restoreStorage(snapshot) {
     const receipt = snapshot.transaction;
@@ -456,7 +570,7 @@
       noteFailure(error, "原进度已恢复到内存，但本地存档恢复失败，存在未保存进度。请勿刷新或关闭页面。");
       throw error;
     } finally {
-      finishStorageTransaction(snapshot);
+      if(receipt)receipt.active=false;
     }
   }
   function acceptLoaded(snapshot) {
@@ -483,7 +597,7 @@
     saved.lastUpdateAt = capturedAt;
     const recovery = Object.prototype.hasOwnProperty.call(options, 'offlineRecoveryOverride')
       ? options.offlineRecoveryOverride : offlineRecoveryProvider?.(options);
-    const text = loadError ? localStorage.getItem(storageKey()) : JSON.stringify(envelope(saved, false,
+    const text = loadError ? localStorage.getItem(storageKey()) : checkedText(envelope(saved, false,
       { ...options, offlineRecoveryOverride: recovery ? { ...recovery, closedAt: capturedAt } : null }));
     assertStorageUnchanged(current);
     localStorage.setItem(backupKey(), text);
@@ -512,22 +626,29 @@
   }
   function writeSnapshot(state, options) {
     if (loadError) throw Error("原存档读取失败，自动保存已停用：" + loadError);
-    persistText(JSON.stringify(envelope(state, false, options)), options?.storageTransaction);
+    const text=checkedText(envelope(state,false,options));
+    persistText(text,options?.storageTransaction);
+    if(!options?.storageTransaction?.transaction)rememberVerified(text);
   }
 
   // Only the version-checked offline Worker coordinator calls this boundary.
   // Serialization is performed in the Worker; storage success is its durable ACK.
-  function writePrepared(text) {
+  function writePrepared(text,fromCheckedWorker=false) {
     try {
       if(loadError)throw Error('原存档读取失败，自动保存已停用：'+loadError);
       if(typeof text!=='string'||!text.length)throw Error('离线检查点存档为空');
+      if(fromCheckedWorker)verifyBindings(JSON.parse(text),true);
+      else validateText(text);
       persistText(text);
+      rememberVerified(text);
       saveStatus={unsaved:false,message:'',revision:saveStatus.revision+1};publishStatus();
     }catch(error){noteFailure(error);throw error;}
   }
 
+  function clearVerifiedBackups(){localStorage.removeItem(historyKey());}
   function remove() {
     localStorage.removeItem(WIS.Core.Config.saveKey);
+    clearVerifiedBackups();
     acknowledgedText = null;
     loadError = null;
     resetStatus();
@@ -606,6 +727,7 @@
   }
 
   function envelope(state, includeExportMetadata = true, options = {}) {
+    const bindings=towerBindings(state,true);
     state = WIS.Core.State.cloneForSimulation(state);
     WIS.Core.State.validateRankSchema(state,WIS.Core.Config.saveVersion,true);
     WIS.Meta.TreasureProgress?.ensure(state);
@@ -633,6 +755,7 @@
       ...(WIS.Core.Amount?.enabled()?{numericModelVersion:state.meta.closedBatchModel===2?2:1,numericTailPolicyVersion:WIS.Core.AmountProducts.tailPolicy.version,numericEconomyPolicyVersion:WIS.Core.AmountProducts.economyPolicy.version,...(state.meta.closedBatchModel===2?{settlementRule:WIS.Core.Config.fixedSettlement.version,imprintPriceVersion:1,pricingRuleVersion:2,paymentReceiptVersion:2}:{})}:{}),
       ...(includeExportMetadata ? { exportedAt: new Date().toISOString() } : {}),
       ...(offlineRecovery ? { offlineRecovery } : {}),
+      ...(Object.keys(bindings).length?{towerBindings:bindings}:{}),
       data: sparseData(state)
     };
   }
@@ -641,5 +764,5 @@
     return parsed?.data ?? parsed;
   }
 
-  WIS.Core.Save = Object.freeze({ status:()=>({...saveStatus}), subscribeStatus, markPending, confirmExternal, noteFailure, diagnose, diagnostics:()=>diagnostics.map(d=>({...d})), prepare, prepareWork, readWork, validateRecovery, migrateRecovery, backup, backupKey, storageSnapshot, finishStorageTransaction, restoreStorage, persistLive, sessionPolicy, confirmSessionLoad, stageProtectedImport, getLoadError: () => loadError, acceptLoaded, read, readRaw, write, writePrepared, remove, envelope, unwrap, bindOfflineRecovery });
+  WIS.Core.Save = Object.freeze({ towerBindings,verifyBindings,checkedText, verifiedBackups, clearVerifiedBackups, status:()=>({...saveStatus}), subscribeStatus, markPending, confirmExternal, noteFailure, diagnose, diagnostics:()=>diagnostics.map(d=>({...d})), prepare, prepareWork, readWork, validateRecovery, migrateRecovery, backup, backupKey, storageSnapshot, finishStorageTransaction, restoreStorage, persistLive, sessionPolicy, confirmSessionLoad, stageProtectedImport, getLoadError: () => loadError, acceptLoaded, read, readRaw, write, writePrepared, remove, envelope, unwrap, bindOfflineRecovery });
 }(window.WIS));

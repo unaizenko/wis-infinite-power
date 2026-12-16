@@ -477,9 +477,17 @@
     return B.mul(seconds,B.add(1,mean));
   }
   const treeActive = state => treeUnlocked(state) && (maximumTree(state)===null || rankCompare(targetTreeRank(state),maximumTree(state))<=0);
+  function labelAvailable(state, tree = treeState(state), threshold = null) {
+    // Super construction stops sequence work, including across D10 continuations.
+    if (tree.phase === "super") return I.has(state, "D9");
+    if (tree.phase !== "explicit") return false;
+    const required = threshold ?? treeDecayThresholdWork(state, targetTreeRank(state));
+    const A = WIS.Core.Amount;
+    return A?.enabled() ? A.compare(treeQuantity(tree, "sequenceWork"), required) >= 0 : B.gte(tree.sequenceWork, required);
+  }
   function canPurchaseTreeUpgrade(state, key) {
     return Object.prototype.hasOwnProperty.call(TREE_UPGRADES, key) && (!TREE_UPGRADES[key].unlock || I.has(state,TREE_UPGRADES[key].unlock)) && treeActive(state) && (treeState(state).phase === "explicit" || treeState(state).phase === "super" && I.has(state,"D9"))
-      && (key !== "label" || (WIS.Core.Amount?.enabled()?WIS.Core.Amount.compare(treeQuantity(treeState(state),'sequenceWork'),treeDecayThresholdWork(state,targetTreeRank(state)))>=0:B.gte(treeState(state).sequenceWork,treeDecayThresholdWork(state,targetTreeRank(state)))))
+      && (key !== "label" || labelAvailable(state))
       && treeState(state).upgrades[key] < Number.MAX_SAFE_INTEGER && (WIS.Core.Amount?.enabled()?WIS.Core.Amount.compare(treeQuantity(treeState(state),'construction'),treeUpgradeCost(state,key))>=0:B.gte(treeState(state).construction,treeUpgradeCost(state,key)));
   }
   function purchaseTreeUpgrade(state, key) {
@@ -634,7 +642,7 @@
     const decayIndex = treeSequenceIndex(decayWork, decayWork);
     const nextDecayWork = B.mul(decayWork, TREE_UPGRADES.label.effect);
     const nextDecayIndex = treeSequenceIndex(nextDecayWork, nextDecayWork);
-    const labelActive = B.gte(t.sequenceWork, decayWork);
+    const labelActive = labelAvailable(state, t, decayWork);
     const requirement=treeSuperRequirement(state,target);
     return { ...t, unlocked, target, labels: target, available: maximumTree(state)===null || rankCompare(target,maximumTree(state))<=0,
       sequenceIndex, currentIndex, nextIndex: B.add(currentIndex, 1), sequenceProgress: B.toNumber(B.sub(sequenceIndex, currentIndex), 0),

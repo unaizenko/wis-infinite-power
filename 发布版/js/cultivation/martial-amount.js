@@ -218,14 +218,94 @@
   if(!atom(ratio))return power(ratio,exponent);
   return q(B.pow(B.div(A.project(ratio),B.ONE),exponent));
  }
- function solve(s,budget,limit=null){return C.task('martial-root|'+JSON.stringify([s.start,s.p,s.r,s.a,s.b,budget,limit]),function*(){
+ // If a short ordinary balance has a leading decade k, enclose its
+ // entire ledger in [10^(k-1),10^(k+2)]. Reject cancellation, prepared
+ // products and wider exponents rather than using their projected heads.
+ function rootDecade(value){
+  const words=A.wordView(value);
+  if(!words.length||words.length>64||W.Core.AmountProducts.isPrepared(words))return null;
+  let head;
+  for(let i=0;i<words.length;i++){
+   const word=words[i];
+   if(word.length>4096)return null;
+   const m=/^(-?)([1-9]\d*)e(-?\d{1,16})$/.exec(word);
+   if(!m)return null;
+   const k=Number(m[3])+m[2].length-1;
+   if(Math.abs(k)>1e15)return null;
+   if(!i){if(m[1])return null;head=k;}
+   else if(k>head-4)return null;
+  }
+  return head;
+ }
+ function redundantBounds(s,budget,upperA){
+  if(!A.enabled()||B.coordinateArithmetic.active())return null;
+  const h=rootDecade(upperA);
+  if(h===null||h<100)return null;
+  const p=B.BN(s.p).toNumber(),r=B.BN(s.r).toNumber();
+  if(!(p>=1/16&&p<=4&&r>=1/16&&r<=4))return null;
+  const f=rootDecade(budget),b=rootDecade(s.b),x=rootDecade(s.start);
+  if(f===null||b===null||x===null||x<0)return null;
+  // For r<1 the shifted inverse is >= (funds/b)^(1/r). Also
+  // dominate the stock term so the shifted ratio is well above one.
+  // Keep the inverse on layer one. Below 8e15 decades a binary64
+  // ulp is <=1 decade. Compare in *budget* decades, so the inverse
+  // exponent cancels. Reserve 256 decades for rounding along the
+  // shifted chain (under 16 coordinates, each weighted by <=4).
+  const wide=Math.max(h,Math.abs(f),Math.abs(b),x)>1e9;
+  const floor=f-1-(wide?256:8);
+  const second=!s.natural&&(f+2-(b-1))/r<8e15&&b+2+r*((r<1?Math.max(h,x):h)+2)<floor;
+  let tangent=false;
+  if(p>=1&&r>=1){
+   const a=rootDecade(s.a);
+   // Each derivative coefficient is multiplied by at most four.
+   // The two positive terms together therefore cost <10 times the larger.
+   if(a!==null){
+    const slope=Math.max(a+2+(p-1)*(x+2),b+2+(r-1)*(x+2));
+    tangent=h+2+1+slope<(Math.abs(a)>1e9?f-257:floor);
+   }
+  }
+  return {second,tangent};
+ }
+ // The first funded Newton point can be the final gain even with a
+ // distant upper bound. Only stop if no higher publishable point fits.
+ // Never replace the bounded Newton trajectory with an analytic root.
+ function* naturalFloor(s,budget,low,high){
+  try{
+   const v=yield ()=>A.project(low);
+   if(v.layer!==1||v.mag<100||v.mag>1e15||(yield ()=>low.tail.length))return false;
+   const bits=new DataView(new ArrayBuffer(8));
+   bits.setFloat64(0,v.mag);
+   bits.setBigUint64(0,bits.getBigUint64(0)+1n);
+   const successor=yield ()=>q(B.Decimal.fromComponents(1,1,bits.getFloat64(0)));
+   if(yield ()=>A.compare(successor,low)<=0||A.compare(previous(successor),low)!==0)return false;
+   // high already failed its complete price check.
+   if(yield ()=>A.compare(successor,high)>=0)return true;
+   const price=yield ()=>s.cost(successor);
+   return yield ()=>A.compare(price,budget)>0;
+  }catch(error){
+   if(optionalPrecisionCodes.has(error?.code))return false;
+   throw error;
+  }
+ }
+ // A private automatic quote reaches at most one partial band. Its task
+ // belongs only to that work, never to the shared numeric scope.
+ function solve(s,budget,limit=null,attempt=null){return C.task(attempt?'martial-private-root':'martial-root|'+JSON.stringify([s.start,s.p,s.r,s.a,s.b,budget,limit]),function*(){
   // Inverse each positive monomial separately. Concave powers need the shifted
   // inverse; the old unshifted bound/tangent is valid only for convex powers.
   const upper=(c,p)=>B.gte(p,1)||!positive(s.start)?power(product([budget],[c]),typeof p==='number'?1/p:B.div(1,p)):product([s.start,q(F.powerOnePlusMinusOne(product([budget],[c,power(s.start,p)]),B.div(1,p)))]);
   const upperA=yield ()=>s.natural?(naturalUpperBound(s,budget)??upper(s.a,s.p)):upper(s.a,s.p);
+  // Every subsequent upper endpoint is a minimum or a downward step.
+  // Publication rounds down and the grid search accepts only probes <= high.
+  // A proof here discards no payable increment, even for concave powers.
+  if(attempt?.ceiling && (yield ()=>coveredByStock(attempt.prefix,upperA,attempt.ceiling)))return covered;
+  const redundant=yield ()=>redundantBounds(s,budget,upperA);
   let high=upperA;
-  if(!s.natural){const upperB=yield ()=>upper(s.b,s.r);high=yield ()=>min(upperA,upperB);}
-  if(B.gte(s.p,1)&&B.gte(s.r,1)){const tangent=yield ()=>s.slope(s.start);if(yield ()=>positive(tangent))high=yield ()=>min(high,product([budget],[tangent]));}if(limit)high=yield ()=>min(high,limit);
+  if(!s.natural&&!redundant?.second){const upperB=yield ()=>upper(s.b,s.r);high=yield ()=>min(upperA,upperB);}
+  if(!redundant?.tangent&&B.gte(s.p,1)&&B.gte(s.r,1)){
+   const tangent=yield ()=>s.slope(s.start);
+   if(yield ()=>positive(tangent))high=yield ()=>min(high,product([budget],[tangent]));
+  }
+  if(limit)high=yield ()=>min(high,limit);
   let low=zero(),cost=yield ()=>s.cost(high);
   if(yield ()=>A.compare(cost,budget)<=0)return yield ()=>publish(high);
   if(B.gte(s.p,1)&&B.lt(s.r,1)){
@@ -238,7 +318,7 @@
    }catch(error){if(!optionalPrecisionCodes.has(error?.code))throw error;}
   }
   // The upper endpoint stays over budget. Carry its verified price until it changes.
-  let newtonCandidate;
+  let newtonCandidate,checkedFloor=false;
   for(let i=0;i<80;i++){
    // A small gain can be representable even when adding it leaves the
    // stock's Decimal coordinate unchanged. For a convex segment the
@@ -255,6 +335,16 @@
    // low values have their own legacy publication rule and must stay on it.
    if(i===1 && newtonCandidate===undefined && (yield ()=>!positive(low))){
     try{
+     // On layer one above 2^52 each predecessor is an entire
+     // decade lower. Throughout the remaining 79 coordinates H/2
+     // and H minus any smaller scalar step both publish previous(H).
+     // As long as low is zero this is a linear scan of the exact grid.
+     // Bracket its first funded point using the same complete prices.
+     const cap=yield ()=>A.project(high);
+     if(cap.layer===1&&cap.mag>=2**52+80&&(yield ()=>!high.tail.length)){
+      const gain=yield* findAffordableGain(s,budget,high);
+      if(yield ()=>positive(gain))return gain;
+     }
      const end=yield* coarseNewtonEnd(high,80-i);
      if(end){
       const endCost=yield ()=>s.cost(end);
@@ -265,10 +355,14 @@
     }catch(error){if(!optionalPrecisionCodes.has(error?.code))throw error;}
    }
    if(newtonCandidate===undefined){
-    const slope=yield ()=>s.slope(A.add(s.start,high)),step=yield ()=>product([A.subtract(cost,budget)],[slope]);
+    const slope=yield ()=>s.slope(F.incrementEndpoint(s.start,high)),step=yield ()=>product([A.subtract(cost,budget)],[slope]);
     const next=yield ()=>A.compare(high,step)>=0?A.subtract(high,step):zero();
     // Corrections too small for the Decimal coordinate step to its predecessor.
     newtonCandidate=yield ()=>{const value=positive(next)?publish(next):next;return B.eq(A.project(value),A.project(high))?previous(high):value;};
+   }
+   if(s.natural&&!checkedFloor&&newtonCandidate===low&&i>=3){
+    checkedFloor=true;
+    if(yield* naturalFloor(s,budget,low,high))return yield ()=>publish(low);
    }
    let next=newtonCandidate;
    if(yield ()=>A.compare(next,low)<=0||A.compare(next,high)>=0)next=yield ()=>publish(A.scale(A.add(low,high),.5));
@@ -285,8 +379,27 @@
  function absoluteInvestment(key,value){const c=config.balance.absolute[key],threshold=q(c.threshold);if(A.compare(value,threshold)<=0)return potential(value);
   return A.add(potential(threshold),segment(threshold,1,c.power,q(B.pow(c.threshold,-c.power))).cost(A.subtract(value,threshold)));
  }
- function thresholds(s,key){const absolute=config.balance.absolute[key],relative=config.balance.relative[key],rows=[{value:q(absolute.threshold),power:absolute.power*M().attenuationFactor(s)}];
-  if(relative)rows.push({value:A.add(relative.floor,A.scale(absoluteInvestment(relative.support,supportStock(s,relative.support)),relative.factor)),power:relative.power*M().attenuationFactor(s)});return rows.sort((a,b)=>A.compare(a.value,b.value));
+ // Only the investment of the immutable support stock is common to
+ // candidate preparation and the subsequent automatic conversion attempts.
+ // Always apply live attenuation, sort fresh rows and price the gain anew.
+ function relativeThreshold(s,key,rule){
+  const support=supportStock(s,rule.support);
+  const evaluate=()=>A.add(rule.floor,A.scale(absoluteInvestment(rule.support,support),rule.factor));
+  const session=W.Core.RankBudget?.Budget.activeSession();
+  if(!session||!A.enabled()||!A.isCanonicalAmount(support)||B.coordinateArithmetic.active())return evaluate();
+  const memo=W.Core.RankExact.memo('martial-support-thresholds');
+  const cacheKey=incomeThresholdKeys[key],policy=W.Core.Runtime.getMathPolicy();
+  const entry=memo.get(cacheKey);
+  if(entry?.session===session&&entry.support===support&&entry.policy===policy)return entry.value;
+  const value=evaluate();
+  memo.set(cacheKey,{session,support,policy,value});
+  return value;
+ }
+ function thresholds(s,key){
+  const absolute=config.balance.absolute[key],relative=config.balance.relative[key],factor=M().attenuationFactor(s);
+  const rows=[{value:q(absolute.threshold),power:absolute.power*factor}];
+  if(relative)rows.push({value:relativeThreshold(s,key,relative),power:relative.power*factor});
+  return rows.sort((a,b)=>A.compare(a.value,b.value));
  }
  // Match complete rules so a balance change that separates qi and body automatically
  // separates their preparation. The support stock and challenge belong to the frozen start.
@@ -354,10 +467,10 @@
    throw error;
   }
  }
- // A sub-unit rate is unaffected by the human power bonus. Qi and body
- // receive no Dragonless multiplier. The remaining modifiers only reduce it.
- function canDeferPassive(key,p,seconds){
-  if((key!=='qi'&&key!=='body')||seconds!==.1||(p.gainExponent!=null&&p.gainExponent!==1))return false;
+ // Dragonless can raise a sub-unit rate above the credit threshold.
+ function canDeferPassive(key,p,seconds,state){
+  if(state?.meta?.challenges?.dragonlessBestHeart)return false;
+  if((key!=='qi'&&key!=='body')||!(seconds>0&&seconds<=.1)||(p.gainExponent!=null&&p.gainExponent!==1))return false;
   let stock;
   try{stock=A.project(p.current);}
   catch(error){if(optionalPrecisionCodes.has(error?.code))return false;throw error;}
@@ -365,33 +478,47 @@
   const base=W.Core.Config.googolPenalty.resources[key];
   return B.gt(base,0)&&B.lte(base,1)&&(!p.humanGainRule||B.gte(p.humanGainRule.divisor,1));
  }
- function* belowOnePerSecond(part,remaining,gained,room){
-  // Price 0.1 units with the original two terms, in a single band. A
-  // strictly higher cost proves that a 0.1 s award is below 0.1 units.
+ function* belowOnePerSecond(part,remaining,gained,room,seconds){
+  // Price dt units in the current band. If that exceeds the budget,
+  // the raw rate is below one and the per-second human boost cannot fire.
   try{
-   if(yield ()=>positive(gained)||(room&&A.compare(room,.1)<=0))return false;
-   const price=yield ()=>part.cost(q(.1));
+   if(yield ()=>positive(gained)||(room&&A.compare(room,seconds)<=0))return false;
+   const price=yield ()=>part.cost(q(seconds));
    return yield ()=>A.compare(price,remaining)>0;
   }catch(error){if(!optionalPrecisionCodes.has(error?.code))throw error;return false;}
  }
  function balanced(s,key,current,investment,exponent,preparedRows=null,defer=false){const rows=preparedRows||thresholds(s,key);
-  return C.task((defer?'martial-bounded|':'martial-balanced|')+JSON.stringify([rows,current,investment,exponent]),function*(){
+  return C.task((defer?'martial-bounded|':'martial-balanced|')+JSON.stringify([rows,current,investment,exponent,defer]),
+   ()=>balancedStages(s,key,current,investment,exponent,rows,defer));
+ }
+ // Passive settlement already has an owner for the complete iterator.
+ // Only standalone quotes need the keyed task above.
+ function* balancedStages(s,key,current,investment,exponent,rows,defer,incomeScope,attempt=null){
    let legacy;
    if(yield ()=>A.compare(current,rows[0].value)<0){legacy=yield ()=>unattenuated(current,investment,exponent);if(yield ()=>A.compare(A.add(current,legacy),rows[0].value)<=0)return legacy;}
    let value=q(current),remaining=q(investment),gained=zero(),attenuation=0,coefficient=q(1);const e=B.BN(exponent);
    for(const t of rows){if(yield ()=>A.compare(value,t.value)<0){const delta=yield ()=>A.subtract(t.value,value),part=yield ()=>segment(value,e,attenuation,coefficient);
-     if(defer&&attenuation&&(yield* belowOnePerSecond(part,remaining,gained,delta)))return null;
+     if(defer&&attenuation&&(yield* belowOnePerSecond(part,remaining,gained,delta,defer)))return null;
      const cost=yield ()=>s===null&&key==='heart'&&heartThresholdUnreachable(part,delta,remaining)?null:part.cost(delta);
-     if(yield ()=>cost===null||A.compare(remaining,cost)<0){if(!attenuation)return legacy;const gain=yield ()=>solve(part,remaining,delta);return yield ()=>A.add(gained,gain);}
+     if(yield ()=>cost===null||A.compare(remaining,cost)<0){
+      if(!attenuation)return legacy;
+      if(attempt)attempt.prefix=gained;
+      const gain=yield ()=>solve(part,remaining,delta,attempt);
+      if(gain===covered)return covered;
+      return yield ()=>A.add(gained,gain);
+     }
      const next=yield ()=>({remaining:A.subtract(remaining,cost),gained:A.add(gained,delta)});remaining=next.remaining;gained=next.gained;value=t.value;
-    }attenuation+=t.power;coefficient=yield ()=>product([coefficient],[power(t.value,t.power)]);
+    }
+    attenuation+=t.power;
+    coefficient=yield* advanceCoefficient(coefficient,t,incomeScope);
    }
    if(yield ()=>!positive(remaining))return gained;
    const finalPart=yield ()=>segment(value,e,attenuation,coefficient);
-   if(defer&&attenuation&&(yield* belowOnePerSecond(finalPart,remaining,gained,null)))return null;
-   const gain=yield ()=>solve(finalPart,remaining);
+   if(defer&&attenuation&&(yield* belowOnePerSecond(finalPart,remaining,gained,null,defer)))return null;
+   if(attempt)attempt.prefix=gained;
+   const gain=yield ()=>solve(finalPart,remaining,null,attempt);
+   if(gain===covered)return covered;
    return yield ()=>A.add(gained,gain);
-  });
  }
  const stateIds=new WeakMap();let nextStateId=0;
  const supportStock = (s,key) => key === "heart" && M().heartDisabled(s) ? zero() : stock(s,key);
@@ -402,6 +529,12 @@
  function smallQuoteDecimal(value){
   const words=A.wordView(value);
   return !words.length||words.length===1&&/^[1-9]\d{0,15}e-?\d{1,2}$/.test(words[0])&&!value.tail.length;
+ }
+ // The private owner contains exactly one quote and dies with the attempt.
+ // No state serialization or snapshot key is needed on each resumed slice.
+ function createAutomaticQuoteWork(s,key,numericScope){
+  return C.createWork(()=>C.task('martial-auto-quote|'+key,()=>previewSteps(s,key,true,true)),
+   {numericScope,isCurrent:()=>W.Core.Runtime.isProjection()&&W.Core.Runtime.getState()===s});
  }
  function preview(s,key,purpose='preview'){
   if(!M().active(s)||!M().resourceKeys.includes(key))return emptyPreview(key);
@@ -432,7 +565,25 @@
   const premium=A.multiply(m,ratio(sum,A.subtract(values.length,sum)));
   return A.add(m,halfPremium?A.divide(premium,2):premium);
  }
- function* previewSteps(s,key,automatic){
+ // Only a live, private, free conversion may use a stock ceiling. With
+ // identity gain modifiers the remaining googol pricing can only reduce
+ // the target (free prefix + at most the remaining budget). The complete
+ // signed quantities, including all already crossed bands, decide the test.
+ const covered=Symbol('free conversion already covered');
+ function stockCeiling(s,key,free,current){
+  const m=M(),R=W.Core.Runtime;
+  if(!free || (key!=='qi'&&key!=='soul') || !A.enabled() || B.coordinateArithmetic.active() ||
+     !R.isProjection() || R.getMathPolicy()!==R.MathPolicy.ONLINE_EXACT ||
+     s.activeChallenge || m.gainExponent(s,key)!==1 || m.humanGainRule(s,key) ||
+     s.meta.challenges.dragonlessBestHeart ||
+     W.Core.Penalties.cultivationGainExponent(s)!==1)return null;
+  return current;
+ }
+ function coveredByStock(prefix,upper,stock){
+  try{return A.compare(A.add(prefix,upper),stock)<=0;}
+  catch(error){if(optionalPrecisionCodes.has(error?.code))return false;throw error;}
+ }
+ function* previewSteps(s,key,automatic,privateAttempt=false){
   const m=M(),initial=()=>{const result=emptyPreview(key);
    if(!m.active(s)||!m.resourceKeys.includes(key))return {result};
    const free=m.freeConversion(s,key), inputs=free ? {} : result.costQuantities;
@@ -455,11 +606,29 @@
   // Paid inputs buy an increment from current stock. A free input prices a
   // target from zero, with the same live support, effects and cost segments.
   const start=free?zero():current;
-  const base=(yield ()=>positive(input))?yield ()=>{
-   const reference=B.gte(A.project(start),A.project(investment))?start:investment;
-   const proof=A.project(reference).layer>=3?integralInputs(s,key,investment,1,1):null;
-   return coarseGainCell(start,exponent,proof,1,false,false,reference)??balanced(s,key,start,investment,exponent);
-  }:zero();
+  let base=zero();
+  if(yield ()=>positive(input)){
+   base=yield ()=>{
+    const reference=B.gte(A.project(start),A.project(investment))?start:investment;
+    const proof=A.project(reference).layer>=3?integralInputs(s,key,investment,1,1):null;
+    return coarseGainCell(start,exponent,proof,1,false,false,reference);
+   };
+   if(base==null){
+    if(privateAttempt){
+     // Keep the original rows and remaining investment on the quote's
+     // iterator. A resumed slice need not rebuild or serialize them.
+     const rows=yield ()=>thresholds(s,key);
+     const ceiling=yield ()=>stockCeiling(s,key,free,current);
+     base=yield* balancedStages(s,key,start,investment,exponent,rows,false,null,{ceiling});
+     if(base===covered){
+      result.consumed=result.costs;
+      result.heartRewards={qi:B.ZERO,body:B.ZERO};
+      result.reason='已达到当前兑换上限';
+      return result;
+     }
+    }else base=yield ()=>balanced(s,key,start,investment,exponent);
+   }
+  }
   return yield ()=>{
    const boosted=m.applyDragonlessReward(s,key,m.humanGain(m.powerGain(base,m.gainExponent(s,key)),m.humanGainRule(s,key)));
    const adjusted=W.Core.Penalties.cultivationGain(s,boosted);
@@ -504,16 +673,118 @@
   }
   return null;
  }
- function naturalGain(profile,seconds,{frozen=false,conservative=false}={}){
+ const incomeScopes=new WeakMap();
+ // A Step owner may reuse raw integrals and threshold coefficients. Live modifiers, payments,
+ // rounding and posting are outside this scope. No draft or iterator is kept.
+ function createIncomeScope(){
+  const P=W.Core.AmountProducts,entries=new Map(),gates=new Map();
+  let coefficientHits=0,hits=0,misses=0,paused=0,characters=0;
+  function lookup(kind,p,seconds,bounded=false){
+   if(!Number.isFinite(seconds)||seconds<=0||seconds>.1||p.integralInput||!Array.isArray(p.thresholds)||p.thresholds.length>2)return;
+   const e=p.exponent;
+   if(e!=null&&!Number.isFinite(e)&&!(B.isDecimal(e)&&e.isFinite()))return;
+   const exponent=B.isDecimal(e)?[e.sign,e.layer,e.mag]:e;
+   const powers=p.thresholds.map(t=>t.power);
+   if(!powers.every(Number.isFinite))return;
+   return acquire(kind,[seconds,bounded,exponent,powers],[p.current,p.base,...p.thresholds.map(t=>t.value)]);
+  }
+  function acquire(kind,parameters,inputs){
+   const R=W.Core.Runtime;
+   if(!C.isWorkActive()||!R.isProjection()||R.getMathPolicy()!==R.MathPolicy.ONLINE_EXACT||
+      !W.Core.RankBudget.Budget.activeSession()||!A.enabled()||B.coordinateArithmetic.active())return;
+   let gate=gates.get(kind);
+   if(!gate){gate={attempts:0,hits:0,skip:0};gates.set(kind,gate);}
+   if(gate.attempts===32){
+    if(gate.hits<4)gate.skip=128;
+    gate.attempts=gate.hits=0;
+   }
+   if(gate.skip){gate.skip--;paused++;return;}
+   const words=[];
+   let id=JSON.stringify([W.Core.Config.saveVersion,kind,parameters]);
+   for(const input of inputs){
+    if(!A.isCanonicalAmount(input))return;
+    const text=A.wordView(input);
+    if(text.length>32||text.some(v=>v.length>1024))return;
+    const key=P.inputKey(text);
+    if(key===null||key.length>2048)return;
+    id+='|'+P.extended(text)+key;
+    words.push(text);
+   }
+   const prior=entries.get(id);
+   gate.attempts++;
+   // Prepared rational rows may have the same printed words as a plain sum.
+   if(prior&&words.every((v,i)=>v===prior.words[i]||
+      !P.isPrepared(v)&&!P.isPrepared(prior.words[i])||P.samePreparedSum(v,prior.words[i]))){
+    gate.hits++;if(kind==='coefficient')coefficientHits++;else hits++;
+    entries.delete(id);entries.set(id,prior);
+    return {value:prior.value};
+   }
+   misses++;
+   const version=F.capacityVersion();
+   return {save(value){
+    if(!A.isCanonicalAmount(value)||version!==F.capacityVersion()||entries.has(id))return;
+    const result=A.wordView(value);
+    if(result.length>32||result.some(v=>v.length>1024))return;
+    const size=id.length+result.reduce((n,v)=>n+v.length,0);
+    while(entries.size>=64||characters+size>131072){
+     const first=entries.keys().next().value;
+     characters-=entries.get(first).size;entries.delete(first);
+    }
+    entries.set(id,{value,words,size});characters+=size;
+   }};
+  }
+  const scope=Object.freeze({stats:()=>({entries:entries.size,characters,hits,coefficientHits,misses,paused})});
+  incomeScopes.set(scope,{lookup,acquire});
+  return scope;
+ }
+ // Adjacent durations and even different resources can have the same
+ // attenuation prefix. Do not retain a segment's mutable slope or price task.
+ function* advanceCoefficient(coefficient,t,incomeScope){
+  const proof=Number.isFinite(t.power)?incomeScopes.get(incomeScope)?.acquire(
+   'coefficient',[t.power],[coefficient,t.value]):null;
+  if(proof?.value)return proof.value;
+  const divisor=yield ()=>power(t.value,t.power);
+  const next=yield ()=>product([coefficient],[divisor]);
+  proof?.save(next);
+  return next;
+ }
+ function naturalGain(profile,seconds,{frozen=false,conservative=false,incomeScope,changShengProgress}={}){
   if(!profile||!profile.kinds||!positive(seconds))return zero();const full=profile.quantities||profile;
   if(conservative)return conservativeGain(profile,seconds,true);
   if(frozen)return A.multiply(full.rate??A.divide(full.base,naturalAttenuation(full.current,full.thresholds)),seconds);
-  let budget=A.multiply(full.base,seconds),value=q(full.current),gained=zero(),attenuation=0,coefficient=q(1);
-  for(const t of full.thresholds){if(A.compare(value,t.value)<0){const delta=A.subtract(t.value,value),part=segment(value,1,attenuation,coefficient,true),cost=part.cost(delta);
-    if(A.compare(budget,cost)<0)return A.add(gained,attenuation?solve(part,budget,delta):min(delta,budget));budget=A.subtract(budget,cost);gained=A.add(gained,delta);value=q(t.value);
-   }attenuation+=t.power;coefficient=product([coefficient],[power(t.value,t.power)]);
+  if(incomeScope&&changShengProgress&&C.isWorkActive()){
+   // Exactly one ordinary Chang Sheng price per fixed-segment finish work.
+   // A suspension resumes the generator instead of rebuilding its bands.
+   return C.task('online-chang-sheng-integral',function*(){
+    const proof=incomeScopes.get(incomeScope)?.lookup('changSheng',full,seconds);
+    if(proof?.value)return proof.value;
+    const gain=yield* naturalGainStages(full,seconds,incomeScope);
+    proof?.save(gain);
+    return gain;
+   });
   }
-  return positive(budget)?A.add(gained,solve(segment(value,1,attenuation,coefficient,true),budget)):gained;
+  return finishStages(naturalGainStages(full,seconds));
+ }
+ function* naturalGainStages(full,seconds,incomeScope){
+   let budget=yield ()=>A.multiply(full.base,seconds),value=q(full.current),gained=zero(),attenuation=0,coefficient=q(1);
+   for(const t of full.thresholds){
+    if(yield ()=>A.compare(value,t.value)<0){
+     const delta=yield ()=>A.subtract(t.value,value);
+     const part=yield ()=>segment(value,1,attenuation,coefficient,true);
+     const cost=yield ()=>part.cost(delta);
+     if(yield ()=>A.compare(budget,cost)<0){
+      const grant=yield ()=>attenuation?solve(part,budget,delta):min(delta,budget);
+      return yield ()=>A.add(gained,grant);
+     }
+     budget=yield ()=>A.subtract(budget,cost);gained=yield ()=>A.add(gained,delta);value=q(t.value);
+    }
+    attenuation+=t.power;
+    coefficient=yield* advanceCoefficient(coefficient,t,incomeScope);
+   }
+   if(!(yield ()=>positive(budget)))return gained;
+   const last=yield ()=>segment(value,1,attenuation,coefficient,true);
+   const award=yield ()=>solve(last,budget);
+   return yield ()=>A.add(gained,award);
  }
  function naturalAttenuation(current,rows){
   let attenuation=q(1);
@@ -658,14 +929,20 @@
  // Natural awards have unit marginal cost before the same stock penalties.
  // At tower coordinates certify the funded cell before projecting any stock powers.
  function naturalAward(s,key,base,frozen,conservative=false){
-  const current=stock(s,key);
-  if(conservative)return conservativeGain({base,current,thresholds:thresholds(s,key)},1,true);
-  if(A.project(current).layer>=3){
-   const inputs=integralInputs(s,key,base,1,q(1));
-   const cell=coarseGainCell(current,B.ONE,inputs,1,frozen,true);
+  return finishStages(naturalAwardStages(s,key,base,frozen,conservative));
+ }
+ function* naturalAwardStages(s,key,base,frozen,conservative=false){
+  const current=yield ()=>stock(s,key);
+  if(conservative)return yield ()=>conservativeGain({base,current,thresholds:thresholds(s,key)},1,true);
+  if((yield ()=>A.project(current).layer)>=3){
+   const inputs=yield ()=>integralInputs(s,key,base,1,q(1));
+   const cell=yield ()=>coarseGainCell(current,B.ONE,inputs,1,frozen,true);
    if(cell!==null)return cell;
   }
-  return naturalGain({kinds:1,base,current,thresholds:thresholds(s,key)},1,{frozen});
+  const rows=yield ()=>thresholds(s,key);
+  const profile={kinds:1,base,current,thresholds:rows};
+  if(frozen||!C.isWorkActive())return yield ()=>naturalGain(profile,1,{frozen});
+  return yield* naturalGainStages(profile,1);
  }
  function frozenPassiveRate(s,key,p){
   const {current,exponent,integralInput,base,thresholds}=p;
@@ -713,7 +990,7 @@
    if(!prepared.skipped)result[key]=prepared;
   }return result;
  }
- function* passiveGainStages(profile,seconds,{frozen=false,state=W.Core.Runtime.getState(),penaltyStrengthGroup,income=null,deferred=null}={}){
+ function* passiveGainStages(profile,seconds,{frozen=false,state=W.Core.Runtime.getState(),penaltyStrengthGroup,income=null,deferred=null,incomeScope}={}){
   const result={};
   for(const key of M().resourceKeys){
    if(key==='soul' && M().soulBlocked(state)){result[key]=zero();continue;}
@@ -726,13 +1003,18 @@
    }
    let gain,pricing=false;
    try{
-   gain=yield ()=>coarseGainCell(p.current,p.exponent,p.integralInput,seconds);
+   const proof=incomeScopes.get(incomeScope)?.lookup(key,p,seconds,!!deferred);
+   if(proof?.value)gain=proof.value;
+   else gain=yield ()=>coarseGainCell(p.current,p.exponent,p.integralInput,seconds);
    if(gain==null){
     const investment=yield ()=>A.multiply(p.base,seconds);
     pricing=true;
-    const defer=deferred&&(yield ()=>canDeferPassive(key,p,seconds));
-    gain=yield ()=>balanced(null,key,p.current,investment,p.exponent,p.thresholds,defer);
+    const defer=deferred&&(yield ()=>canDeferPassive(key,p,seconds,state))?seconds:0;
+    if(C.isWorkActive()&&p.thresholds){
+     gain=yield* balancedStages(null,key,p.current,investment,p.exponent,p.thresholds,defer,incomeScope);
+    }else gain=yield ()=>balanced(null,key,p.current,investment,p.exponent,p.thresholds,defer);
     pricing=false;
+    if(gain!=null)proof?.save(gain);
     if(defer&&gain===null){
      deferred.push(key);
      result[key]=zero();
@@ -769,7 +1051,7 @@
  }
  // Recheck after all conversions, purchases and Chang Sheng. A fractional
  // or depleted balance requires the original quote from the step-start owner.
- function resolvePassive(gains,deferred,profile,seconds,state,live,income=null){
+ function resolvePassive(gains,deferred,profile,seconds,state,live,income=null,factor=1){
   let resolved=gains;
   for(const key of deferred){
    try{if(M().truncatesSubunit(stock(live,key)))continue;}
@@ -779,7 +1061,8 @@
    const stages=()=>passiveGainStages(replay,seconds,{state,income});
    // Each asynchronous replay owns a private work object. Never reuse its
    // state-dependent penalty or its result across separate sync quotes.
-   resolved[key]=(C.isWorkActive()?C.task('passive-full|'+key,stages):finishStages(stages()))[key];
+   const raw=(C.isWorkActive()?C.task('passive-full|'+key,stages):finishStages(stages()))[key];
+   resolved[key]=factor===1?raw:W.Simulation.Compensation.scale(key,raw,factor);
   }
   return resolved;
  }
@@ -791,5 +1074,5 @@
   while(!step.done)step=stages.next(step.value());
   return step.value;
  }
- W.Cultivation.MartialAmount=Object.freeze({capturePassive,passiveGains,passiveGainStages,resolvePassive,stock,core,potential,thresholds,emptyPreview,preview,naturalAward,naturalGain,naturalRate,capture,heartRewards});
+ W.Cultivation.MartialAmount=Object.freeze({createIncomeScope,capturePassive,passiveGains,passiveGainStages,resolvePassive,stock,core,potential,thresholds,emptyPreview,preview,createAutomaticQuoteWork,naturalAward,naturalAwardStages,naturalGain,naturalRate,capture,heartRewards});
 }(window.WIS));

@@ -24,17 +24,58 @@
  // Integer enclosures are sufficient to dismiss a remote term from a
  // fixed-precision nonlinear proof. The stored quantity itself is untouched.
  function roughWordLog(raw){
+  const simple=/^(-?)([1-9]\d*)e(-?\d+)$/.exec(raw);
+  if(simple){
+   const hi=BigInt(simple[3])+BigInt(simple[2].length);
+   return {lo:hi-1n,hi,negative:!!simple[1]};
+  }
   const m=/^(.*?)(?:\*([1-9]\d*))?$/.exec(raw),d=decimal(m[1]),count=BigInt(m[2]||1);
   if(d){if(!d.n)return null;const digits=String(abs(d.n)*count).length;return {lo:d.e+BigInt(digits-1),hi:d.e+BigInt(digits),negative:d.n<0n};}
   const value=B.BN(m[1]);if(value.layer!==2||Math.abs(value.mag)>2048)return null;
   const k=Math.floor(Math.abs(value.mag)),low=10n**BigInt(k),high=10n**BigInt(k+1),digits=String(count).length;
   return {lo:(value.mag<0?-high:low)+BigInt(digits-1),hi:(value.mag<0?-low:high)+BigInt(digits),negative:value.sign<0};
  }
- function logarithm(value,c){return C.task('amount-log|'+c.places+'|'+formulaIdentity(value),()=>logSteps(value,c));}
- function* logSteps(value,c){
-  if(L.hasProduct?.(A.wordView(value))||L.hasRatio?.(A.wordView(value)))return yield ()=>L.productLogarithm(A.wordView(value),c);
+ // Canonical Amount objects own immutable, complete signed words and
+ // prepared rows. A different owner, representation or precision can miss,
+ // but can never inherit an interval through a matching projected head.
+ function candidateProof(kind,a,b,compute){
+  const session=W.Core.RankBudget?.Budget.activeSession(),runtime=W.Core.Runtime;
+  if(!session||!runtime.isProjection()||runtime.getMathPolicy()!==runtime.MathPolicy.ONLINE_EXACT||
+     !A.enabled()||B.coordinateArithmetic.active())return compute();
+  const memo=W.Core.RankExact.memo('amount-candidate-proofs'),schema=W.Core.Config.saveVersion;
+  let owner=memo.get(kind);
+  if(owner?.session!==session||owner.schema!==schema){
+   owner={session,schema,values:new WeakMap()};memo.set(kind,owner);
+  }
+  let table=owner.values;
+  if(b){
+   let pairs=table.get(a);
+   if(!pairs){pairs=new WeakMap();table.set(a,pairs);}
+   table=pairs;
+  }
+  const key=b||a,prior=table.get(key);
+  if(prior!==undefined)return prior;
+  const value=compute();
+  table.set(key,value===null?null:Object.freeze(value));
+  return value;
+ }
+ function incrementEndpoint(start,delta){
+  const a=A.from(start),b=A.from(delta);
+  return candidateProof('endpoint',a,b,()=>A.add(a,b));
+ }
+ function logarithm(value,c){
+  return candidateProof('log'+c.places,value,null,()=>C.task('amount-log|'+c.places+'|'+formulaIdentity(value),()=>logSteps(value,c)));
+ }
+ function* logSteps(value,c,words=A.wordView(value)){
+  if(L.hasProduct?.(words)||L.hasRatio?.(words))return yield ()=>L.productLogarithm(words,c);
+  // One positive decimal has relative mass exactly one. The remaining
+  // log(1)/log(10) and the signed remainder are both exactly zero.
+  if(A.enabled()&&words.length===1&&/^[1-9]\d*e-?\d+$/.test(words[0])){
+   const term=yield ()=>wordLog(words[0],c);
+   return {lo:term.log.lo,hi:term.log.hi};
+  }
 
-  const rawWords=[...L.expand(A.wordView(value))];
+  const rawWords=[...L.expand(words)];
   const memo=W.Core.AmountProducts.workMemo('rough-word-log');
   const bounds=rawWords.map(raw=>{
     const cached=memo.get(raw);
@@ -115,7 +156,65 @@
   if(operation==='productQuotient')return {operation,numerators:args[0].map(A.from),denominators:(args[1]||[]).map(A.from)};
   fail('unknown formula operation','amount-formula-domain');
  }
- function formulaIdentity(value,ownerMemo){return W.Core.AmountProducts.numericIdentity('amount-inputs',value,()=>W.Core.AmountProducts.inputKey(A.wordView(value))??JSON.stringify(A.wordView(value)),ownerMemo);}
+ // A Step owns one scope for the current live domain. Only completed finite
+ // Decimal components can outlive a candidate. Iterators, failures, callbacks,
+ // rates, stock objects and authority to post a reward stay with their owner.
+ let activeProofs=null,nextScope=0n;
+ const projectedFallbacks=new WeakSet();
+ function createOnlineProofScope(){
+  const results=new Map(),identities=new Map(),gates=new Map();
+  const prefix='online|'+(++nextScope)+'|';
+  let characters=0,hits=0,misses=0,evicted=0,paused=0;
+  function select(operation){
+   let gate=gates.get(operation);
+   if(!gate){gate={lookups:0,hits:0,skip:0};gates.set(operation,gate);}
+   // A cold operation must not suppress reuse by other formulas. Sample
+   // another window after 512 calls, even if the domain hasn't changed.
+   if(gate.lookups>=128){
+    if(gate.hits*8<gate.lookups)gate.skip=512;
+    gate.lookups=gate.hits=0;
+   }
+   if(gate.skip){gate.skip--;paused++;return null;}
+   return gate;
+  }
+  function lookup(gate,key){
+   gate.lookups++;
+   const result=results.get(key);
+   if(!result){misses++;return null;}
+   hits++;gate.hits++;results.delete(key);results.set(key,result);
+   return result;
+  }
+  function store(key,value){
+   if(key.length>4096||results.has(key))return;
+   while(results.size>=512||characters+key.length>1048576){
+    const oldest=results.keys().next().value;
+    results.delete(oldest);characters-=oldest.length;evicted++;
+   }
+   results.set(key,value);characters+=key.length;
+  }
+  const scope={prefix,identities,select,lookup,store};
+  return Object.freeze({
+   run(fn){
+    const previous=activeProofs;
+    activeProofs=scope;
+    try{return fn();}finally{activeProofs=previous;}
+   },
+   stats(){
+    const ids=identities.get('ids');
+    return {entries:results.size,characters,hits,misses,evicted,paused,
+     identities:ids?.keys.size||0,identityCharacters:ids?.characters||0};
+   }
+  });
+ }
+ function formulaIdentity(value,ownerMemo){
+  const P=W.Core.AmountProducts;
+  return P.numericIdentity('amount-inputs',value,()=>{
+   const words=A.wordView(value),key=P.inputKey(words)??JSON.stringify(words);
+   // Numeric IDs are monotonic across eviction. Retain the complete signed
+   // representation, including the distinction between prepared and plain.
+   return activeProofs&&ownerMemo===activeProofs.identities?String(P.extended(words))+'|'+key:key;
+  },ownerMemo);
+ }
  // The ordinary product branch uses Decimal in the supplied order. Small
  // positive atoms need no proof identity or resumable task to run that branch.
  function multiplyAtoms(numerators,denominators){
@@ -138,17 +237,59 @@
    return Object.freeze(multiplyAtoms(n,d));
   return evaluate(input);
  }
- function evaluate(input){return C.withWork(()=>evaluateInWork(input));}
+ function evaluate(input){
+  // The ordinary power branch already prices a single positive atom by
+  // ordered Decimal division and power. No logarithm or resumable proof
+  // is needed for large native atoms. Retain the proof owner's cache for
+  // small scalars and coordinate arithmetic and all bounded rounding.
+  if(input.operation==='power' && !input.boundedRounding && A.enabled() &&
+     input.q.n!==0n && input.q.n!==input.q.d && !B.coordinateArithmetic.active() &&
+     singlePositiveWord(input.value) && input.divisor===A.from(1) &&
+     !input.value.tail.length && A.project(input.value).layer>0){
+   return Object.freeze(B.pow(B.div(A.project(input.value),A.project(input.divisor)),input.exponent));
+  }
+  return C.withWork(()=>evaluateInWork(input));
+ }
  function evaluateInWork(input){
   // Formula results are pure immutable components. A rank owner spans the
   // candidate's source and later proof works; every full input has a strict
   // owner-local identity. Task keys keep their separate proof-owner identity,
   // so independent nested rank owners cannot alias inside one suspended work.
-  const identities=W.Core.RankExact.memo('amount-formula-input-identities'),encode=owner=>JSON.stringify([W.Core.Runtime?.getMathPolicy?.(),B.coordinateArithmetic.active(),A.enabled(),input],(_,v)=>typeof v==='bigint'?String(v):A.isAmount(v)?{quantityIdentity:formulaIdentity(v,owner)}:v);
-  const resultKey=encode(identities),memo=W.Core.AmountProducts.workMemo('amount-formula-results');
+  const runtime=W.Core.Runtime;
+  const gate=activeProofs&&!input.boundedRounding&&!input.capacityExponent&&
+   A.enabled()&&!B.coordinateArithmetic.active()&&runtime.isProjection()&&
+   runtime.getMathPolicy()===runtime.MathPolicy.ONLINE_EXACT&&W.Core.RankBudget?.Budget.activeSession()
+    ?activeProofs.select(input.operation):null;
+  const shared=gate?activeProofs:null;
+  const identities=shared?shared.identities:W.Core.RankExact.memo('amount-formula-input-identities'),encode=owner=>{
+   const policy=W.Core.Runtime?.getMathPolicy?.(),coordinate=B.coordinateArithmetic.active(),enabled=A.enabled();
+   if(input.operation==='productQuotient'){
+    // The ordered factor lists, rounding branch and owner are all significant.
+    // Encode just their complete quantity identities, without serializing
+    // the public amount object or traversing its projection.
+    const list=values=>values.map(x=>formulaIdentity(x,owner)).join(',');
+    return 'product|'+policy+'|'+coordinate+'|'+enabled+'|'+!!input.boundedRounding+'|'+list(input.numerators)+'/'+list(input.denominators);
+   }
+   return JSON.stringify([policy,coordinate,enabled,input],(_,v)=>typeof v==='bigint'?String(v):A.isAmount(v)?{quantityIdentity:formulaIdentity(v,owner)}:v);
+  };
+  const encoded=encode(identities),resultKey=shared?shared.prefix+encoded:encoded;
+  const memo=W.Core.AmountProducts.workMemo('amount-formula-results');
   if(memo?.has(resultKey)){const v=memo.get(resultKey);return Object.freeze(B.Decimal.fromComponents_noNormalize(v.sign,v.layer,v.mag));}
+  if(shared){
+   const prior=shared.lookup(gate,encoded);
+   if(prior){
+    if(memo)memo.set(resultKey,prior);
+    return Object.freeze(B.Decimal.fromComponents_noNormalize(prior.sign,prior.layer,prior.mag));
+   }
+  }
+  // Always use the private proof identity on a miss. Admission changes and
+  // LRU eviction cannot invalidate a suspended task's key.
   const key=encode(),value=C.withWork(()=>C.task('amount-formula|'+key,()=>steps(input)));
-  if(memo)memo.set(resultKey,Object.freeze({sign:value.sign,layer:value.layer,mag:value.mag}));
+  if(memo||shared){
+   const result=Object.freeze({sign:value.sign,layer:value.layer,mag:value.mag});
+   if(memo)memo.set(resultKey,result);
+   if(shared&&!projectedFallbacks.has(value)&&B.isFiniteBN(value))shared.store(encoded,result);
+  }
   return value;
  }
  function prepareSteps(input){
@@ -189,7 +330,14 @@
    for(let i=numerators.length-1;i>=0;i--){const j=denominators.findIndex(v=>A.compare(v,numerators[i])===0);if(j>=0){numerators.splice(i,1);denominators.splice(j,1);}}
    // Exact monomial cancellation does not need a tower coordinate expansion.
    if(numerators.length===1&&denominators.length===1&&W.Core.AmountProducts.termCount(A.wordView(denominators[0]))===1){
-    try{const quotient=A.divide(numerators[0],denominators[0]);if(!hasTail(quotient))return {done:true,value:A.project(quotient)};return {done:false,numerators:[quotient],denominators:[]};}catch(error){if(!['amount-unresolved','amount-formula-unresolved','rank-cost-unresolved'].includes(error.code))throw error;}
+    if(input.operation==='productQuotient'&&!input.boundedRounding&&A.enabled()&&!B.coordinateArithmetic.active()&&
+       W.Core.Runtime.isProjection()&&W.Core.Runtime.getMathPolicy()===W.Core.Runtime.MathPolicy.ONLINE_EXACT){
+     try{
+      const direct=W.Core.AmountProducts.prepareFormulaQuotient(A.wordView(numerators[0]),A.wordView(denominators[0]));
+      if(direct)return {direct};
+     }catch(error){if(!['amount-unresolved','amount-formula-unresolved','rank-cost-unresolved'].includes(error.code))throw error;}
+    }
+    try{const quotient=candidateProof('quotient',numerators[0],denominators[0],()=>A.divide(numerators[0],denominators[0]));if(!hasTail(quotient))return {done:true,value:A.project(quotient)};return {done:false,numerators:[quotient],denominators:[]};}catch(error){if(!['amount-unresolved','amount-formula-unresolved','rank-cost-unresolved'].includes(error.code))throw error;}
    }
    if(!denominators.length&&numerators.length===1&&!hasTail(numerators[0]))return {done:true,value:A.project(numerators[0])};if(!denominators.length&&!numerators.length)return {done:true,value:B.ONE};
   }
@@ -296,7 +444,7 @@
  // signed tail leaves an interval straddling a rounding midpoint.
  function* refineIncrement(bound,start,delta,q,c,deltaLog,endLog){
   const lower=yield* powerBaseLog(delta,c,deltaLog);
-  const endpoint=yield ()=>A.add(start,delta);
+  const endpoint=yield ()=>incrementEndpoint(start,delta);
   const upper=yield* powerBaseLog(endpoint,c,endLog);
   const lo=c.times(lower,q.n,q.d).lo,hi=c.times(upper,q.n,q.d).hi;
   return yield* fromLog({lo:lo>bound.lo?lo:bound.lo,hi:hi<bound.hi?hi:bound.hi,openLo:true,openHi:true},c);
@@ -361,7 +509,9 @@
   }
   if(!result.isFinite()||result.isNan())fail('nonfinite capacity result','amount-formula-domain');
   capacityCounts.calls++;capacityCounts.operations[input.operation]=(capacityCounts.operations[input.operation]||0)+1;
-  return B.Decimal.fromComponents_noNormalize(result.sign,result.layer,result.mag);
+  const fallback=B.Decimal.fromComponents_noNormalize(result.sign,result.layer,result.mag);
+  projectedFallbacks.add(fallback);
+  return fallback;
  }
  // The same grid and rounding as fromLog, without evaluating logarithms.
  // Only a single, unambiguous layer-zero result can leave this proof.
@@ -381,7 +531,7 @@
   return result;
  }
  function* scalarProof(input,prepared){
-  const bounds=x=>W.Core.AmountProducts.scalarBounds(A.wordView(x));
+  const bounds=x=>candidateProof('scalar64',x,null,()=>W.Core.AmountProducts.scalarBounds(A.wordView(x)));
   if(input.operation==='powerIncrement'||input.operation==='power'){
    // Martial segments frequently have a quarter-integer exponent. Prove
    // both endpoints before subtracting, even for a tiny positive delta.
@@ -418,11 +568,15 @@
   const prepared=yield ()=>prepareSteps(input);if(prepared.done)return prepared.value;
   if(A.enabled()&&!B.coordinateArithmetic.active()&&
      (input.operation==='powerIncrement'||input.operation==='power'||input.operation==='productQuotient')){
-   const result=yield* scalarProof(input,prepared);
+   const result=prepared.direct?null:yield* scalarProof(input,prepared);
    if(result)return result;
   }
   const {numerators,denominators,sum}=prepared;let lastFailure=null;
   for(const places of (W.Core.Amount?.enabled()?[32,80,160,320,512]:[80,160,320,512])){const c=C.context(places);try{let log;
+    if(prepared.direct){
+     const interval=yield* logSteps(null,c,prepared.direct);
+     return yield* fromLog(c.add(c.fraction(0n),interval),c);
+    }
     if(input.operation==='powerWithExponent'){
       const sign=yield ()=>A.compare(input.value,1)>0?1:-1;const baseLog=yield ()=>logarithm(input.value,c),positive=sign>0?baseLog:neg(baseLog);
       if(positive.lo<=0n)fail('variable base requires further refinement');
@@ -460,7 +614,7 @@
           return yield* fromLog(c.add(c.mul(p,startLog),incrementLog),c,sign);
         }catch(error){if(!['rank-cost-unresolved','amount-formula-unresolved','amount-unresolved'].includes(error.code))throw error;}
       }
-      const endLog=yield ()=>logarithm(A.add(input.value,input.delta),c),signedDifference=c.mul(p,c.sub(endLog,startLog)),difference=sign>0?signedDifference:neg(signedDifference);
+      const endLog=yield ()=>logarithm(incrementEndpoint(input.value,input.delta),c),signedDifference=c.mul(p,c.sub(endLog,startLog)),difference=sign>0?signedDifference:neg(signedDifference);
       if(difference.lo<=0n){
         // The absolute log enclosures may overlap for two enormous, nearby
         // stocks. The mean value theorem bounds the increment by d times
@@ -696,5 +850,5 @@
    const log=c.log10(m);anchor={m,log};return candidates(order,log);
   };
  }
- W.Core.AmountFormulas=Object.freeze({powerOnePlusMinusOneFraction:(v,n,d)=>evaluate(capture('powerOnePlusMinusOneFraction',[v,n,d])),createPowerOnePlusMinusOneCandidates,createPowerOnePlusMinusOneLogCandidates,capacityDiagnostics:()=>({calls:capacityCounts.calls,operations:{...capacityCounts.operations}}),powerOnePlusRatio:(v,d,e)=>evaluate(capture('powerOnePlusRatio',[v,e,d])),productPower:(factors,e)=>evaluate(capture('productPower',[factors,e])),logarithmBucket,powerWithExponent:(v,e)=>evaluate(capture('powerWithExponent',[v,e])),powerIncrement:(s,d,p)=>evaluate(capture('powerIncrement',[s,d,p])),floorPowerRatio,logRatio:(v,d=1)=>evaluate(capture("logRatio",[v,d])),powerOnePlusMinusOne:(v,e)=>evaluate(capture("powerOnePlusMinusOne",[v,e])),logOnePlusRatio:(v,d=1)=>evaluate(capture("logOnePlusRatio",[v,d])),powerRatio:(v,d,e)=>evaluate(capture('powerRatio',[v,e,d])),boundedPowerRatio:(v,d,e)=>evaluate({...capture('powerRatio',[v,e,d]),boundedRounding:true}),power:(v,e)=>evaluate(capture('power',[v,e])),log10:v=>evaluate(capture('log10',[v])),productQuotient,boundedProductQuotient:(n,d=[])=>evaluate({...capture('productQuotient',[n,d]),boundedRounding:true}),prepareWork:(operation,args,options)=>{const input=capture(operation,args);return C.createWork(()=>evaluate(input),options);}});
+ W.Core.AmountFormulas=Object.freeze({createOnlineProofScope,incrementEndpoint,powerOnePlusMinusOneFraction:(v,n,d)=>evaluate(capture('powerOnePlusMinusOneFraction',[v,n,d])),createPowerOnePlusMinusOneCandidates,createPowerOnePlusMinusOneLogCandidates,capacityVersion:()=>capacityCounts.calls,capacityDiagnostics:()=>({calls:capacityCounts.calls,operations:{...capacityCounts.operations}}),powerOnePlusRatio:(v,d,e)=>evaluate(capture('powerOnePlusRatio',[v,e,d])),productPower:(factors,e)=>evaluate(capture('productPower',[factors,e])),logarithmBucket,powerWithExponent:(v,e)=>evaluate(capture('powerWithExponent',[v,e])),powerIncrement:(s,d,p)=>evaluate(capture('powerIncrement',[s,d,p])),floorPowerRatio,logRatio:(v,d=1)=>evaluate(capture("logRatio",[v,d])),powerOnePlusMinusOne:(v,e)=>evaluate(capture("powerOnePlusMinusOne",[v,e])),logOnePlusRatio:(v,d=1)=>evaluate(capture("logOnePlusRatio",[v,d])),powerRatio:(v,d,e)=>evaluate(capture('powerRatio',[v,e,d])),boundedPowerRatio:(v,d,e)=>evaluate({...capture('powerRatio',[v,e,d]),boundedRounding:true}),power:(v,e)=>evaluate(capture('power',[v,e])),log10:v=>evaluate(capture('log10',[v])),productQuotient,boundedProductQuotient:(n,d=[])=>evaluate({...capture('productQuotient',[n,d]),boundedRounding:true}),prepareWork:(operation,args,options)=>{const input=capture(operation,args);return C.createWork(()=>evaluate(input),options);}});
 }(window.WIS));

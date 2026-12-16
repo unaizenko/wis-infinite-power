@@ -17,7 +17,7 @@
       confirmed:WIS.Simulation.FixedSegment.confirmed(),onlineConfirmed:engine.step.onlineMetrics()};
     if(status.pendingGameSeconds<startingDebt-1e-10)retryCount=0;
     if(recovery)recovery.workerRecovery={version:1,retries:retryCount,sequence:stamp.sequence+1};
-    checkpoint.saveText=JSON.stringify(WIS.Core.Save.envelope(state,false,{offlineRecoveryOverride:recovery}));
+    checkpoint.saveText=WIS.Core.Save.checkedText(WIS.Core.Save.envelope(state,false,{offlineRecoveryOverride:recovery}));
     const payload=P.encode(checkpoint);
     await new Promise(resolve=>{ack={resolve,startedAt:clockNow()};post('checkpoint',{sequence:stamp.sequence+1,payload});});
   }

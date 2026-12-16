@@ -69,19 +69,20 @@
   const rank = value => Math.min(realms.length, Math.max(0, Math.floor(Number(value) || 0)));
   // Statistics are independent of current-run unlock/achievement qualification.
   const lifetimeRealmLevel = n => Math.max(rank(n.lifetimeHighestRealm), rank(n.highestRealm), rank(n.realm), rank(n.history?.realm));
-  const reachedInfiniteBox = state => lifetimeRealmLevel(get(state)) >= tenthRealm;
+  const reachedInfiniteBox = state => lifetimeRealmLevel(get(state)) >= tenthRealm || !!WIS.Cultivation.Martial?.level(state,'beyondDao');
   // Lifetime scale is a display classification, independent of current-run activity.
   function statisticsScaleName(state, lifetime = true) {
     const n = get(state), level = lifetime ? lifetimeRealmLevel(n) : rank(n.realm);
-    if (level >= tenthRealm) return "无限盒子";
+    if (level >= tenthRealm || WIS.Meta.UniverseCoefficients.infiniteBoxActive(state) || lifetime && state.meta.achievements?.infiniteBox) return "无限盒子";
+    const martialMulti=WIS.Meta.UniverseCoefficients.martialMultiverse(state) || lifetime && state.meta.achievements?.martialOtherShore;
     if (!lifetime) {
       if (WIS.Meta.HighMultiverse.active(state)) return '高阶多元';
-      if (level >= 11) return '多元宇宙';
+      if (level >= 11 || martialMulti) return '多元宇宙';
       return level >= 7 || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state) ? '单体宇宙' : null;
     }
     const high = WIS.Meta.HighMultiverse.get(state);
     if (high.order !== '0' || (high.highest?.order ?? '0') !== '0') return '高阶多元';
-    if (level >= 11) return '多元宇宙';
+    if (level >= 11 || martialMulti) return '多元宇宙';
     return level >= 7 || state.meta.achievements?.universe || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state) ? '单体宇宙' : null;
   }
   function statisticsRealmName(state, lifetime = false) {
@@ -386,7 +387,7 @@
   function awardOrigin(state, gains) {
     if (!has(state,"virtualOrigin") || !B.gt(gains?.nieForce ?? 0,0)) return;
     WIS.Meta.TreasureProgress.advanceFixed(state,"originImprint",gains.nieForce,
-      { eligible:true, gain:originProgressGain(state), award:WIS.Meta.Treasures.getTreasureAwardMultiplier(state,"originImprint") });
+      { eligible:true, gain:WIS.Meta.TreasureProgress.unitGain(state,'originImprint'), award:WIS.Meta.Treasures.getTreasureAwardMultiplier(state,"originImprint") });
   }
   function shengIncome(state) {
     if (!has(state,"kongXuanSheng")) return {rate:B.ZERO};
@@ -474,8 +475,9 @@
     const quote=(key,fn)=>income?income(key,fn,()=>B.ZERO):fn();
     const raw = rawRates(state,quote),A=WIS.Core.Amount,penalized=key=>A?.enabled()?A.project(WIS.Core.Penalties.applyGoogolPenalty(key,fullAmount(state,key),A.from(raw[key]),state)):WIS.Core.Penalties.applyGoogolPenalty(key,amount(state,key),raw[key],state);
     const achievements = WIS.Meta.Achievements, boxExponent = achievements.infiniteBoxExponent(state);
-    const universe = quote('universeCoefficient',()=>stockAdjustedRate(raw.universeCoefficient,fullAmount(state,"universeCoefficient"),universeGainMultiplier(state)));
-    const multiverse = quote('multiverseCoefficient',()=>stockAdjustedRate(compressUniverseRate(raw.multiverseCoefficient),fullAmount(state,"multiverseCoefficient")));
+    const boost=key=>WIS.Cultivation.Martial.coefficientBoost(state,key);
+    const universe = quote('universeCoefficient',()=>stockAdjustedRate(raw.universeCoefficient,fullAmount(state,"universeCoefficient"),B.mul(universeGainMultiplier(state),boost('universeCoefficient'))));
+    const multiverse = quote('multiverseCoefficient',()=>stockAdjustedRate(compressUniverseRate(raw.multiverseCoefficient),fullAmount(state,"multiverseCoefficient"),boost('multiverseCoefficient')));
     const result = {
       xianForce:quote('xianForce',()=>penalized('xianForce')),yuanForce:quote('yuanForce',()=>penalized('yuanForce')),
       nieForce:raw.nieForce,
@@ -672,7 +674,7 @@
   WIS.Cultivation.Xiuzhen = Object.freeze({ retainRecords, resourceRecord, normalizeStatistics, incompleteStatistics, lifetimeRealmLevel, resourceEntry,installPrepared,validate, realms, abilities, resourceKeys, labels, fresh, normalize, restoreCheckpointResources, get, statisticsRealmName, statisticsScaleName, reachedInfiniteBox, unlocked, available, active,
     sealed, qiPathSealed, yinYang, has, amount, quantity,words, availableWords, canSpend, canBreakthrough, breakthrough,
     canBuy, buy, tenthStepActive, fifthStepActive, highMultiverseRawRate, fourthStepActive, daoWuYaExponent, applyDaoWuYa, multiverseRate, abilityMultiplier, yuanCrystalMultiplier, thirdStepActive, thirdStepRates, originProgressGain, awardOrigin, shengIncome, captureSheng, awardSheng, rawRates, rates, intervalSupport, discreteYuanModel, plan, prepare, prepareOperation, commit, effects, abilityView, softcapRemoved, reset, automation,
-    universeGainMultiplier,
+    universeGainMultiplier,stockAdjustedRate,compressUniverseRate,
     universeStockMultiplier(state,key) { return B.div(1,universeStockDecay(fullAmount(state,key))); },
     spendMana(state, cost) { return transaction(state, () => debit(state, "mana", cost)); },
     spendResource(state, key, cost) { return transaction(state, () => debit(state, key, cost)); } });

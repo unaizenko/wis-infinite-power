@@ -84,6 +84,13 @@
     return WIS.Meta.Achievements.has(current,key)
       ? WIS.Core.BigNum.max(1,WIS.Meta.HighMultiverse.orderValue(WIS.Meta.HighMultiverse.currentOrder(current))) : WIS.Core.BigNum.ONE;
   }
+  function otherShoreMultiplier(current) {
+    const B=WIS.Core.BigNum;
+    if(!WIS.Meta.Achievements.has(current,'martialOtherShore'))return B.ONE;
+    const U=WIS.Meta.UniverseCoefficients,key='multiverseCoefficient';
+    const h=WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.logOnePlusRatio(U.quantity(current,key)):B.log10(B.add(1,U.amount(current,key)));
+    return B.add(1,B.mul(.2,h));
+  }
   function infiniteBoxExponent(current) {
     const B = WIS.Core.BigNum, X = WIS.Cultivation.Xiuzhen;
     // An existing tenth-step save qualifies before its first achievement commit.
@@ -121,12 +128,13 @@
       { key:"thickEarth", system:"仙道", name:"厚土", description:"抵达仙道·修真道·第九步。", reward:includeDetails ? '本源自然奖励数量×当前N的阶位，与道源叠加；当前 ×'+format(multiverseAchievementMultiplier(state,"thickEarth"),2) : '', completed:completedAchievement("thickEarth",(WIS.Cultivation.Xiuzhen.get(state).highestRealm||0)>=16) },
       {key:'martialMiddleEra',system:'武道',name:'中武时代',description:'选择武道时，本轮量级达到爆城。',reward:'解锁金古黄梁强化·风、云、龙元、凤元、浑天宝鉴十式、国术—人仙的穴窍至粉碎真空五项能力及武道宝物烙印·天晶',completed:completedAchievement('martialMiddleEra',false)},
       {key:'martialWindCloud',system:'武道',name:'风云',description:'同时学会风和云。',reward:'解锁武道宝物烙印·摩珂无量',completed:completedAchievement('martialWindCloud',false)},
-      {key:'martialHighEra',system:'武道',name:'高武时代',description:'选择武道时，本轮量级达到爆星。',reward:'解锁武道能力自动升级，优先购买费用最低的能力',completed:completedAchievement('martialHighEra',false)},
+      {key:'martialHighEra',system:'武道',name:'高武时代',description:'选择武道时，本轮量级达到爆星。',reward:'解锁武道能力自动升级，仅复购或升级曾解锁的能力，费用低的优先',completed:completedAchievement('martialHighEra',false)},
       {key:'martialInnerMastery',system:'武道',name:'内功娴熟',description:'同时拥有 5 门不同的内功。',reward:'永久增加 1 个内功名额',completed:completedAchievement('martialInnerMastery',false)},
       {key:'martialGrandHarmony',system:'武道',name:'大三合',description:'同时持有至少 10,000 气、10,000 体、1,000 心和 100 神魂。',reward:'凝气、锻体免消耗，解锁武道挑战·无心、神伤',completed:completedAchievement('martialGrandHarmony',false)},
       {key:'martialHeart',system:'武道',name:'心',description:'首次成功炼心。',reward:'凝气、锻体兑换效率 ×1.25',completed:completedAchievement('martialHeart',false)},
       {key:'martialSoul',system:'武道',name:'魂',description:'首次成功凝练神魂。',reward:'解锁武道烙印·意志',completed:completedAchievement('martialSoul',false)},
       {key:'martialGodBody',system:'武道',name:'打破虚空，见神不坏',description:'解锁神劲。',reward:'解锁武道挑战·秋风未动蝉先觉',completed:completedAchievement('martialGodBody',(WIS.Cultivation.Martial.get(state).abilities.shenJin||0)>0)},
+      {key:'martialOtherShore',system:'武道',name:'彼岸',description:'以武道抵达多元宇宙量级。',reward:includeDetails?'根据当前 N² 库存提升宝物获取进度，当前 ×'+format(otherShoreMultiplier(state),4):'',completed:completedAchievement('martialOtherShore',WIS.Meta.UniverseCoefficients.martialMultiverse(state))},
       {key:'martialSingleUniverse',system:'武道',name:'单体',description:'以武道抵达单体宇宙量级。',reward:'解锁武道挑战·无龙心法（未完成）',completed:completedAchievement('martialSingleUniverse',WIS.Meta.UniverseCoefficients.martialSingleUniverse(state))},
       {key:'martialFourPoles',system:'武道',name:'四极',description:'解锁四极。',reward:'解锁烙印·帝经、圣体、神王体、源石',completed:completedAchievement('martialFourPoles',(WIS.Cultivation.Martial.get(state).abilities.fourPoles||0)>0)},
       {key:'martialDragon',system:'武道',name:'化龙',description:'解锁化龙九变。',reward:'解锁挑战·化龙',completed:completedAchievement('martialDragon',(WIS.Cultivation.Martial.get(state).abilities.dragonTransform||0)>0)},
@@ -316,7 +324,7 @@
   }
 
   WIS.Meta.Achievements = Object.freeze({
-    greatHeavenlyVenerableMultiplier, ordinaryTreasureRequirementDivisor, multiverseAchievementMultiplier, infiniteBoxExponent, applyInfiniteBoxReward,
+    greatHeavenlyVenerableMultiplier, ordinaryTreasureRequirementDivisor, multiverseAchievementMultiplier, otherShoreMultiplier, infiniteBoxExponent, applyInfiniteBoxReward,
     has(state, key) {
       return state.meta.achievements?.[key] === true;
     },

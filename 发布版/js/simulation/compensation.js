@@ -65,9 +65,10 @@
     const old = get(state);
     if (!Number.isFinite(seconds) || seconds < 0 || seconds > old.balance + 1e-10)
       throw Error('在线补偿额度不足，结算未提交');
-    const balance = usableSeconds(Math.max(0, old.balance - seconds));
+    const clock=WIS.Simulation.SettlementClock;
+    const balance = usableSeconds(Math.max(0, clock.subtract(old.balance,seconds)));
     const spent = balance ? seconds : old.balance;
-    state.core.runtime.compensation = { ...old, balance, totalConsumed: old.totalConsumed + spent };
+    state.core.runtime.compensation = { ...old, balance, totalConsumed: clock.add(old.totalConsumed,spent) };
     return spent;
   }
   function grant(state, seconds) {
@@ -75,7 +76,8 @@
     if (!usableSeconds(seconds) || !Number.isSafeInteger(sequence) ||
         !Number.isFinite(old.balance + seconds) || !Number.isFinite(old.totalGranted + seconds))
       throw Error('在线补偿转换时长无效');
-    const next = { ...old, balance: old.balance + seconds, totalGranted: old.totalGranted + seconds,
+    const clock=WIS.Simulation.SettlementClock;
+    const next = { ...old, balance: clock.add(old.balance,seconds), totalGranted: clock.add(old.totalGranted,seconds),
       grantSequence: sequence, lastConversion: 'conversion-' + sequence };
     state.core.runtime.compensation = next;
     return next;
