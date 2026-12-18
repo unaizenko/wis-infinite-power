@@ -19,6 +19,8 @@ function stateReaderFormat(value){
  if(!checkpoint&&typeof value.initial==='string'){
   try{engine=JSON.parse(value.initial);}catch(_){return 4;} // An opaque initial payload cannot be certified for an older reader.
  }
+ // A rule-4 client would mistake the stored partial phase for a 100 ms tick.
+ if(engine?.settlementRule===5)return 10;
  if(g.WIS?.Core?.SaveCompatibility?.needsNaturalPages?.(engine?.snapshot?.domain))return 9;
  if(g.WIS?.Core?.SaveCompatibility?.needsPaidReader?.(engine?.snapshot?.domain))return 8;
  if(engine?.snapshot?.domain?.meta?.challenges?.returnPoint)return 7;
@@ -35,7 +37,7 @@ function slotReaderFormat(stateFormat,commands){
  if(commands.journal.some(row=>row.body.type==='trainingCombo'))return Math.max(stateFormat,5);
  return Math.max(stateFormat,commands.journal.length?4:2);
 }
-async function open({name,mode='delta',maxRecords=16,maxBytes=262144}={}){
+async function open({name,mode='delta',maxRecords=32,maxBytes=524288}={}){
  if(!name||!['delta','full'].includes(mode)||!Number.isSafeInteger(maxRecords)||maxRecords<1||!Number.isSafeInteger(maxBytes)||maxBytes<1)throw Error('store options');
  const db=await new Promise((resolve,reject)=>{const r=indexedDB.open(name,1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
  let version=0,manifest=null,cache=new Map(),loaded=false,unavailableSlots=new Set(),unavailableFormat=4,fault=null,legacyLoaded=false;
@@ -46,7 +48,7 @@ async function open({name,mode='delta',maxRecords=16,maxBytes=262144}={}){
  async function load(){loaded=false;const rows=await readRows(),root=rows.get('@root');if(!root){if(rows.size)throw Error('orphan records: root manifest missing');version=0;manifest={active:null,epoch:0,slots:[]};cache=new Map();unavailableSlots=new Set();legacyLoaded=false;loaded=true;return empty();}
   // Tap rollback builds used the same verified rows under a channel-specific root.
   const tapRollback=root.format===6&&root.rollbackReader===1;
-  if(!tapRollback&&root.format!==undefined&&root.format!==2&&root.format!==3&&root.format!==4&&root.format!==5&&root.format!==7&&root.format!==8&&root.format!==9)throw Error('store format');const next={active:root.active,epoch:root.epoch,slots:{}},c=new Map();
+  if(!tapRollback&&root.format!==undefined&&root.format!==2&&root.format!==3&&root.format!==4&&root.format!==5&&root.format!==7&&root.format!==8&&root.format!==9&&root.format!==10)throw Error('store format');const next={active:root.active,epoch:root.epoch,slots:{}},c=new Map();
   if(root.active!==null&&(!validSlot(root.active)||!root.slots.includes(root.active)))throw Error('active slot missing');
   const unavailable=new Set();
   async function readSlot(slot){const h=rows.get(key(slot,'head')),base=rows.get(key(slot,'base'));if(!h||!base||h.count<0||h.count>maxRecords||h.bytes>maxBytes||h.baseSerial!==base.serial)throw Error('checkpoint/log bounds');let value=D.freeze(base.value),serial=base.serial,size=0,digest=null;
@@ -192,11 +194,38 @@ async function open({name,mode='delta',maxRecords=16,maxBytes=262144}={}){
   return checkpoint;
  }
  async function readSave(slot,id){if(!validSlot(slot))throw Error('slot identity');if(!id)return null;const row=await new Promise((resolve,reject)=>{const t=db.transaction('kv','readonly'),r=t.objectStore('kv').get(key(slot,'save'));t.oncomplete=()=>resolve(r.result);t.onabort=()=>reject(t.error);});return checkBlob(row,id);}
+ // Read the active, durable export without the controller command queue.
+ // The immutable checkpoint cache is published only after transaction completion.
+ function rescueOwner(){
+  const slot=manifest?.active,entry=cache.get(slot);
+  if(!loaded||!validSlot(slot)||!entry)throw Object.assign(Error('missing active slot'),{code:'snapshot-unavailable'});
+  return {slot,entry,epoch:manifest.epoch};
+ }
+ function rescueCheckpoint(){
+  const engine=rescueOwner().entry.value.checkpoint?.engine;
+  if(!engine?.snapshot?.domain)throw Object.assign(Error('missing checkpoint'),{code:'snapshot-unavailable'});
+  return JSON.stringify(engine);
+ }
+ async function rescueSave(){
+  const {slot,entry,epoch}=rescueOwner(),id=entry.saveRef;
+  if(!id)throw Object.assign(Error('missing saved file'),{code:'snapshot-unavailable'});
+  const result=await new Promise((resolve,reject)=>{
+   const t=db.transaction('kv','readonly'),s=t.objectStore('kv');
+   const root=s.get('@root'),file=s.get(key(slot,'save'));
+   t.oncomplete=()=>resolve({root:root.result,file:file.result});
+   t.onabort=()=>reject(t.error||Error('read aborted'));
+  });
+  const stale=()=>Object.assign(Error('snapshot changed'),{code:'snapshot-changed'});
+  if(result.root?.active!==slot||result.root.epoch!==epoch||result.file?.id!==id)throw stale();
+  const blob=await checkBlob(result.file,id);
+  if(manifest.active!==slot||manifest.epoch!==epoch)throw stale();
+  return blob.text;
+ }
  function activeTheme(){
   const theme=cache.get(manifest?.active)?.value.checkpoint?.engine?.snapshot?.domain?.core?.preferences?.theme;
   return theme==='dark'||theme==='light'?theme:null;
  }
- return {load,write,append,commit,commitCheckpoint:commit,readSave,activeTheme,metrics,setFault:v=>{fault=v;},inspect:()=>Object.fromEntries([...cache].map(([k,v])=>[k,{...v.head}])),close:()=>db.close()};
+ return {load,write,append,commit,commitCheckpoint:commit,readSave,rescueSave,rescueCheckpoint,activeTheme,metrics,setFault:v=>{fault=v;},inspect:()=>Object.fromEntries([...cache].map(([k,v])=>[k,{...v.head}])),close:()=>db.close()};
 }
 g.SessionStore={open};
 }(typeof window==='object'?window:globalThis));

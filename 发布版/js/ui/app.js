@@ -90,6 +90,7 @@
     const runtime = WIS.Core.Runtime;
     const state = runtime.state;
     const session=context.session;
+    let saveRescue;
     let trainingCombo = null;
     async function savePreferenceChange(apply, restore) {
       try {
@@ -618,7 +619,7 @@
     if (!canChangeRecovery()) return;
     const current = getCatchUpStatus();
     // awaitingStart must be abandonable too, and abandoning it may not run a
-    // single offline step first: abandonCatchUp only discards debt.
+    // single offline step first. The offline offer has its own confirmation.
     if (offlineAbandonPending || typeof context.abandonCatchUp !== "function" ||
         (current?.awaitingStart !== true && !["running", "paused"].includes(current?.phase))) return;
     const seconds = Math.max(0, Number(current.pendingClockSeconds) || 0);
@@ -685,6 +686,8 @@
       if (button) {
         button.disabled = offlineAbandonPending || !(status?.convertibleClockSeconds > 0);
         button.hidden = !(status?.convertibleClockSeconds > 0);
+        button.textContent = status?.onlinePendingGameSeconds > 0
+          ? "放弃积压，离线时间转为 2 倍在线收益" : "放弃离线结算，转为 2 倍在线收益";
       }
     }
     const conversionHelp=rawById('offline-conversion-help');
@@ -740,8 +743,9 @@
     closeButton.hidden = status?.phase !== "completed" || status?.treasureRecovery?.active === true;
     if (abandonActions) abandonActions.hidden = status?.protectedBatchRetry === true || (!awaitingStart && !["running", "paused"].includes(status?.phase));
     if (abandonButton) {
-      abandonButton.disabled = status?.protectedBatchRetry === true || offlineAbandonPending || typeof context.abandonCatchUp !== "function";
-      abandonButton.textContent = "无补偿直接放弃剩余时间";
+      abandonButton.disabled = status?.convertibleClockSeconds > 0 || status?.protectedBatchRetry === true || offlineAbandonPending || typeof context.abandonCatchUp !== "function";
+      abandonButton.hidden = status?.convertibleClockSeconds > 0;
+      abandonButton.textContent = "放弃剩余在线积压";
     }
 
     if(status?.treasureRecovery?.active){
@@ -1170,7 +1174,7 @@
       openSaveExport(text, `WIS-${label}-${new Date().toISOString().replace(/[:.]/g, "-")}.json`, "save", "导出"+label);
     } catch (error) {
       WIS.Core.Save.diagnose("export", error);
-      safeOperationNotice("存档导出失败，请保留页面并重试。");
+      saveRescue.open(error);
     }
   }
   async function performSaveExport(kind) {
@@ -2787,6 +2791,39 @@
       Object.keys(a.options.actionFinals || {}).length === Object.keys(b.options.actionFinals || {}).length &&
       Object.entries(a.options.actionFinals || {}).every(([key, value]) => value === b.options.actionFinals?.[key]);
   }
+  // Join only single, ordinary rows from the same render snapshot. Each
+  // consumer keeps its own freshness checks and can detach independently.
+  function joinSourcePreviews(entry) {
+    const math=WIS.Simulation.MathWorker;
+    const eligible=e=>!e.work&&!e.isolate&&e.original===entry.original&&e.owner===entry.owner&&
+      e.revision===entry.revision&&e.request.boosted===entry.request.boosted&&
+      e.request.ids.length===1&&['training','fitness','rock'].includes(e.request.ids[0])&&
+      !e.request.options.assumeUnlocked&&!e.request.options.actionFinals&&
+      !e.request.options.includeProcess&&e.current();
+    if(!math||!eligible(entry))return;
+    const members=Array.from(sourcePreviewWorks.values()).filter(eligible);
+    if(members.length<2)return;
+    const ids=members.map(e=>e.request.ids[0]);
+    if(new Set(ids).size!==ids.length)return;
+    const snapshot=WIS.Core.State.cloneForSimulation(entry.original);
+    const request={...entry.request,ids};
+    const live=new Set(members),current=()=>members.some(e=>live.has(e)&&e.current());
+    const local=()=>WIS.Simulation.PureMathWork.create('source-preview',snapshot,request,{isCurrent:current});
+    const work=math.createWork('source-preview',snapshot,request,{local,isCurrent:current});
+    members.forEach((e,i)=>{
+      e.joined=true;
+      e.work={
+        advance:opts=>work.advance(opts),
+        waiting:()=>work.waiting?.(),
+        result(){
+          const result=work.result();
+          return {records:[result.records[i]],nextPowerJ:ids[i]==='training'?result.nextPowerJ:undefined};
+        },
+        cancel(){if(live.delete(e)&&!live.size)work.cancel();}
+      };
+      e.unsubscribe=work.onReady?.(()=>window.setTimeout(e.resume,0));
+    });
+  }
   function scheduleSourcePreview(element, sourceIds, options = {}, publishRecords = WIS.UI.SourcePreview.writeRecords) {
     const request = { boosted:sourcePreviewBoosted(), ids: Array.isArray(sourceIds) ? [...sourceIds] : [sourceIds],
       options: { ...options, actionFinals: options.actionFinals ? { ...options.actionFinals } : null } };
@@ -2838,6 +2875,7 @@
         return;
       }
       try {
+        if (!entry.work) joinSourcePreviews(entry);
         if (!entry.work) {
           const snapshot = WIS.Core.State.cloneForSimulation(original);
           const local=()=>WIS.Simulation.PureMathWork.create('source-preview',snapshot,request,{isCurrent:current});
@@ -2855,6 +2893,17 @@
         Object.assign(heavyPreviewCache.get(element), { nextPowerJ, request, generation, ...(entry.refreshAfterCompletion ? { at: -Infinity } : {}) });
         retry.urgent = false; cancel(); if(request.ids.includes('training'))renderTrainingPreviewControls(syncTrainingPreviewBoundary(element));
       } catch (error) {
+        if (current() && entry.joined) {
+          // A single bad row must not suppress independent preview results.
+          // Retry each consumer once through its own ordinary error path.
+          entry.unsubscribe?.();
+          entry.work.cancel();
+          entry.work=null;
+          entry.joined=false;
+          entry.isolate=true;
+          window.setTimeout(run,0);
+          return;
+        }
         if (current()) {
           const failure = showSourcePreviewFailure(element, error);
           rememberPreview(element, undefined);
@@ -2866,6 +2915,7 @@
         cancel();
       }
     };
+    entry.resume=run;
     afterExplorationPreviewPaint(run);
   }
   function writeSourcePreview(elementId, sourceIds, assumeUnlocked = false, actionFinals = null, publishRecords) {
@@ -2933,7 +2983,7 @@
     const a = state.unlockedAchievements || {};
     const key = [session?.displayOwner?.() ?? currentPreviewOwner(), structureRevision, state.powerSystem?.active,
       WIS.Core.Amount?.enabled(), WIS.Core.Runtime?.getMathPolicy?.(),
-      state.cultivation?.active, state.activeChallenge, state.equalHeavenLongevityUnlocked,
+      state.cultivation?.active, state.cultivation?.additional, state.activeChallenge, state.equalHeavenLongevityUnlocked,
       state.longevityLevel, state.goldenCoreLongevityLevel, state.longevity800Level, state.auraIntoBodyUnlocked,
       state.runningLevel, state.rockLevel, state.humanGhostTransformationPurchased,
       state.ghostManTransformationPurchased, state.continentSplitPurchased,
@@ -3191,23 +3241,21 @@
       for (const [name,id] of [["仙道","immortal"],["武道","martial"]]) {
         const card=document.querySelector(`[data-cultivation-card="${name}"]`), button=card.querySelector("button");
         const status=WIS.Cultivation.ImmortalLogic.cultivationSelectionStatus(state,id);
-        // A secondary system still offers the stop action on restored saves.
-        toggleClassIfChanged(card,"selected",status==="selected" && !state.cultivation.additional?.includes(id));
+        const canStop=WIS.Cultivation.ImmortalLogic.canStopCultivation(state,id);
+        toggleClassIfChanged(card,"selected",status==="selected" && !canStop);
         const label={selected:"已选择",challenge:"当前挑战中不可选择",locked:"未解锁"}[status];
-        const secondary=state.cultivation.additional?.includes(id);
-        setTextIfChanged(button,secondary ? "停止兼修"+name : label || (cultivationSelected?"兼修":"选择")+name);
-        setDisabledIfChanged(button,!secondary && status!=="ready");
-        button.dataset.selectionMode=secondary ? "stop" : "choose";
+        setTextIfChanged(button,canStop ? "停止兼修"+name : label || (cultivationSelected?"兼修":"选择")+name);
+        setDisabledIfChanged(button,!canStop && status!=="ready");
+        button.dataset.selectionMode=canStop ? "stop" : "choose";
       }
     }
     if(activePage==='cultivation'){
       const I=WIS.Meta.Infinity,unlocked=I.has(state,'C7-1')||I.has(state,'C7-2'),locked=getCatchUpStatus().locked;
       setHiddenIfChanged(byId('cultivation-management'),!unlocked||!cultivationSelected);
       if(unlocked&&cultivationSelected)renderResetAuto(locked);
-      const primaryName = state.cultivation.active === "immortal" ? "仙道" : "武道";
-      setTextIfChanged(byId('cultivation-reset'),state.cultivation.additional?.length ? "重置主修"+primaryName : "重置当前体系");
+      renderCultivationResetLabel();
       for(const [id,target,upgrade] of [['cultivation-reset',null,'C7-1'],['cultivation-switch-immortal','immortal','C7-2'],['cultivation-switch-martial','martial','C7-2']]){
-        setHiddenIfChanged(byId(id),!I.has(state,upgrade));setDisabledIfChanged(byId(id),locked||savingResetAuto||I.cultivationActionStatus(state,target)!=='ready');
+        setHiddenIfChanged(byId(id),!I.has(state,upgrade)||Boolean(target && state.cultivation.additional?.length));setDisabledIfChanged(byId(id),locked||savingResetAuto||I.cultivationActionStatus(state,target)!=='ready');
       }
     }
     const selectedIds = WIS.Core.Registries.activeCultivationIds(state);
@@ -3881,18 +3929,31 @@
     setHiddenIfChanged(rawById("ordinary-filter-empty"), count > 0);
   }
   function displayedCultivation() {
-    return state.cultivation.additional?.includes(viewedCultivation) ? viewedCultivation : state.cultivation.active;
+    return WIS.Core.Registries.isCultivationActive(state,viewedCultivation) ? viewedCultivation : state.cultivation.active;
+  }
+
+  function cultivationResetTarget() {
+    return state.cultivation.additional?.length ? displayedCultivation() : null;
+  }
+
+  function resetSystemName(id) {
+    return id === "immortal" ? "仙道" : id === "martial" ? "武道" : "当前体系";
+  }
+
+  function renderCultivationResetLabel() {
+    setTextIfChanged(byId('cultivation-reset'),"重置"+resetSystemName(cultivationResetTarget()));
   }
 
   function renderCultivationContentPage() {
     if (!state.cultivation.additional?.length) viewedCultivation = null;
     const selected = displayedCultivation();
+    renderCultivationResetLabel();
     renderPageContent("cultivation");
     setHiddenIfChanged(byId("cultivation-panel-switch"), !state.cultivation.additional?.length);
     for (const button of document.querySelectorAll("[data-system-panel]")) {
       const shown = button.dataset.systemPanel === selected;
       const name = button.dataset.systemPanel === "martial" ? "武道" : "仙道";
-      setTextIfChanged(button,name + (button.dataset.systemPanel === state.cultivation.active ? " · 主修" : " · 兼修"));
+      setTextIfChanged(button,name);
       if (button.getAttribute("aria-pressed") !== String(shown)) button.setAttribute("aria-pressed",String(shown));
       toggleClassIfChanged(button,"active",shown);
       setHiddenIfChanged(byId(button.dataset.systemPanel+"-progress"),!shown);
@@ -4548,7 +4609,7 @@
           "调和平均更看重较少的资源。任一必需资源为零时无法兑换。",
           "库存越高，继续提升所需的投入越多。达到衰减门槛或资源失衡时，获取会进一步放缓。",
           "免消耗时保留来源资源，仍按原成本和衰减计算可达上限。只补当前余额与上限的差额，花掉后可以再补。",
-          "自动兑换按顺序轮流尝试，每次最多完成一项。达到上限时暂停该项，有差额后再补。",
+          "每 0.5 游戏秒轮流尝试一次付费兑换，再按同一份余额计算已开启的免费修炼。挑战中所有兑换轮流进行，每次最多完成一项。",
           "入账后余额达到 100 万时向下取整。到账为零时不扣费。"
         ].join("\n\n"));
         return;
@@ -4579,6 +4640,7 @@
         :'保留各项开关。条件满足后，自动化会继续消耗资源。');
     }
     function bindEvents() {
+      saveRescue=WIS.UI.SaveRescue.bind({session,getState:()=>runtime.getState()});
       document.addEventListener("wis-dialog-opening",cancelActiveHolds);
       window.addEventListener("pointerdown",event=>{
         if (event.isPrimary===false || activeHolds.size) cancelActiveHolds();
@@ -4647,7 +4709,7 @@
         if (canChangeRecovery()) return;
         event.preventDefault(); event.stopImmediatePropagation(); return;
       }
-      const readOnlyControl = event.target?.closest?.("#open-announcements, #announcements-dialog, .action-info, #action-info-dialog, #button-confirmation-dialog, #boot-status-panel, #save-export-dialog, #app-download-dialog, #dismiss-paused-catch-up, #show-paused-catch-up, #export-save, #export-unsaved-progress, #offline-export-confirmed, #export-protected-save, #app-download-export, #open-settings, #close-settings, #offline-open-settings");
+      const readOnlyControl = event.target?.closest?.("[data-save-rescue], #rescue-dialog, #verified-save-index, #export-verified-save, #open-announcements, #announcements-dialog, .action-info, #action-info-dialog, #button-confirmation-dialog, #boot-status-panel, #save-export-dialog, #app-download-dialog, #dismiss-paused-catch-up, #show-paused-catch-up, #export-save, #export-unsaved-progress, #offline-export-confirmed, #export-protected-save, #app-download-export, #open-settings, #close-settings, #offline-open-settings");
       if (readOnlyControl) return;
       // Only these presentation settings may drift while settlement owns a
       // candidate. Import owns the entire session, including its preferences.
@@ -4696,6 +4758,7 @@
       unavailable: () => showNotice("该操作已变化，请重新选择。"),
       captureApproval: (button, event) => trainingCombo.approval(button, event),
       needsConfirmation(button) {
+        if(button.closest('[data-save-rescue], #rescue-dialog, #export-verified-save, #export-protected-save'))return false;
         if (button.id === "martial-buy-family") return false; // Own confirmation explains the route and exclusions.
         if (button.id === "training-combo-practice") return !trainingCombo.isArmed();
         // Page tabs, filters and detail selectors only change what is displayed.
@@ -4987,14 +5050,14 @@
       if (activePage === "cultivation" && rawById("system-tools").open) runtime.call("renderImmediately","cultivation");
     });
     for(const [id,target] of [['cultivation-reset',null],['cultivation-switch-immortal','immortal'],['cultivation-switch-martial','martial']])rawById(id).addEventListener('click',()=>{
-      const I=actionFacade('infinity',WIS.Meta.Infinity);if(savingResetAuto||getCatchUpStatus().locked||I.cultivationActionStatus(state,target)!=='ready')return;
-      const name=target==='immortal'?'仙道':target==='martial'?'武道':'当前体系';
-      const resetTarget = state.cultivation.additional?.length ? "主修"+(state.cultivation.active==="immortal"?"仙道":"武道") : "当前体系";
+      const resetSystem=target===null ? cultivationResetTarget() : null;
+      const I=actionFacade('infinity',WIS.Meta.Infinity);if(savingResetAuto||getCatchUpStatus().locked||I.cultivationActionStatus(state,target,resetSystem)!=='ready')return;
+      const name=resetSystemName(target),resetTarget=resetSystemName(resetSystem);
       const disableAuto=state.disableAutoOnCultivationReset!==false;
       const switches=disableAuto?'被重置体系的自动化开关将关闭。':'保留现有自动化开关，条件满足后将继续消耗资源。';
       if(!window.confirm((target?'重置两个体系并切换到'+name:'重置'+resetTarget+'进度')+'？资源、境界、能力及自动化进度将清空。'+switches+'共享进度、历史、永久奖励及宝物资格保留。'))return;
       runtime.call('cancelDeferredAction','cultivation-reset');cancelExplorationHold();cancelExplorationPreviewWorks();
-      performSavedAction(()=>I.changeCultivation(state,target,disableAuto),()=>{resetCultivationPage();structuralPages.add('cultivation');markCostGroupsDirty();showNotice(target?'已切换到'+name:'当前体系进度已重置');});
+      performSavedAction(()=>I.changeCultivation(state,target,disableAuto,resetSystem),()=>{resetCultivationPage();structuralPages.add('cultivation');markCostGroupsDirty();showNotice(target?'已切换到'+name:resetTarget+'进度已重置');});
     });
     document.querySelectorAll("[data-system-panel]").forEach(button => button.addEventListener("click", () => {
       const selected = button.dataset.systemPanel;
@@ -5222,13 +5285,20 @@
       changeRecovery(event.currentTarget, () => context.pauseCatchUpByPlayer()));
     for (const id of ["convert-offline-progress", "convert-quiet-catch-up"]) byId(id).addEventListener("click", async () => {
       if (!canChangeRecovery() || offlineAbandonPending) return;
+      const status=getCatchUpStatus();
+      if (!(status.convertibleClockSeconds>0) || status.protectedBatchRetry) return;
+      const backlog=status.onlinePendingGameSeconds>0;
+      if ((backlog || status.phase==='paused') && !window.confirm(
+        "放弃本次剩余结算，将未结算的离线时间等时转为双倍在线收益？"+
+        (backlog?"本次恢复中的在线积压会永久放弃，不计入补偿。":"")+"已结算收益会保留。")) return;
       offlineAbandonPending = true;
       try {
         const result = await context.convertOfflineToCompensation();
         if (result.converted) {
           offlineCompletedSummary = null;
           closeOfflineProgressDialog();
-          showNotice(`已保留已结算收益，新增 ${formatElapsedTime(result.clockSeconds)} 两倍在线收益额度。`, 6000);
+          const loss=result.discardedClockSeconds>0?"已放弃本次在线积压。":"";
+          showNotice(loss+"已保留已结算收益，新增 "+formatElapsedTime(result.clockSeconds)+" 双倍在线收益额度。",6000);
         } else if (result.error) showNotice(`转换失败，原时间与额度已保留：${result.error}`, 6000);
       } catch (error) {
         showNotice(`转换失败：${error?.message || error}`, 6000);
@@ -5345,7 +5415,9 @@
       openSaveExport(text,"WIS-校验备份-"+(index+1)+".json","raw");
     });
     byId("export-protected-save").addEventListener("click", () => {
-      const text=WIS.Core.Save.storageSnapshot().text;
+      let text;
+      try{text=WIS.Core.Save.storageSnapshot().text;}
+      catch(error){WIS.Core.Save.diagnose('export',error);saveRescue.open(error);return;}
       if (!text) { showNotice("没有本地存档文件。"); return; }
       openSaveExport(text, "WIS-本地原始存档.json", "raw");
     });

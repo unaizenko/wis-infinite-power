@@ -150,7 +150,9 @@
       assertBootHealthy();
       work=WIS.Core.Save.readWork();
     }
+    window.WIS_BOOT?.trace?.("checkpoint-lookup");
     hasActiveSlot=await session.hasCheckpoint();
+    window.WIS_BOOT?.trace?.(hasActiveSlot?"checkpoint-found":"mirror-read");
     if(hasActiveSlot){
       work.cancel();
       const placeholder=freshDefaultState(),theme=session.checkpointTheme();
@@ -186,7 +188,10 @@
       });
     }
     try {
+      let previousPhase;
       for (;;) {
+        const phase=work.phase?.();
+        if(phase!==previousPhase){window.WIS_BOOT?.trace?.(phase);previousPhase=phase;}
         let result;
         try { result=work.advance({maximumOperations:512,deadline:performance.now()+3}); }
         catch (error) {
@@ -449,9 +454,7 @@
   const abandonCatchUp = (...args) => { invalidateOnlineScheduler(); return session?.active()?session.recovery('abandonCatchUp',args):offlineSimulation.abandonCatchUp(...args); };
   function convertOfflineToCompensation() {
     if(session?.active())return session.recovery('convertOfflineToCompensation').then(receipt=>receipt.value);
-    simulationLoop.prepareSave();
     invalidateOnlineScheduler();
-    offlineSimulation.sealOnlineTail();
     return offlineSimulation.convertOfflineToCompensation();
   }
   const retryCatchUp = (...args) => { invalidateOnlineScheduler(); return session?.active()?session.recovery('retryCatchUp',args):offlineSimulation.retryCatchUp(...args); };

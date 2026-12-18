@@ -266,7 +266,7 @@
   }
   function unitGain(state,key) {
     const gain=baseUnitGain(state,key);
-    const common=WIS.Meta.Achievements.otherShoreMultiplier(state);
+    const common=WIS.Core.Effects.memoFrozen('treasure.otherShore',()=>WIS.Meta.Achievements.otherShoreMultiplier(state),state);
     const factor=key==='lawImprint'?B.mul(common,WIS.Cultivation.Martial.abilityMultiplier(state,'lawFusion')):common;
     return factor.eq(ONE)?gain:B.mul(gain,factor);
   }
@@ -275,7 +275,7 @@
     if (key === "originImprint") return WIS.Cultivation.Xiuzhen.originProgressGain(state);
     const r = rules[key];
     let multiplier = r.immortal ? WIS.Cultivation.ImmortalLogic.immortalTreasureChanceMultiplier()
-      : T.getTreasureChanceMultiplier(state);
+      : WIS.Core.Effects.memoFrozen('treasure.chance',()=>T.getTreasureChanceMultiplier(state),state);
     multiplier = BN(multiplier).mul(huntianProgressMultiplier(state,key));
     if (key === "skyCrystal") multiplier = BN(multiplier).mul(ONE.add(
       ONE.add(BN(WIS.Power.ScaleLogic.effectiveRockLevel()).div(1000)).log10()));

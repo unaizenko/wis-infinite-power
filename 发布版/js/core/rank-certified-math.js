@@ -226,5 +226,5 @@
  function certify(op,x){if(typeof x!=='number'||!Number.isFinite(x)||op==='log10'&&x<=0)fail('transcendental input');if(op==='pow10'&&x>309)return Infinity;if(op==='pow10'&&x< -325)return 0;
   for(const p of [80,160,320,512]){const c=context(p);try{return c.round(c[op](c.number(x)));}catch(e){if(e.code!=='rank-cost-unresolved')throw e;}}fail('binary64 rounding not certified');
  }
- W.Core.CertifiedRankMath=Object.freeze({progressVersion:()=>progressVersion,memo,withWork,task,createNumericScope,createWork,isWorkActive:()=>activeWork!==null,isSuspension:e=>e===suspended,context,binaryFraction,roundFraction,log10Number:x=>certify('log10',x),pow10Number:x=>certify('pow10',x)});
+ W.Core.CertifiedRankMath=Object.freeze({progressVersion:()=>progressVersion,memo,withWork,task,createNumericScope,createWork,isWorkActive:()=>activeWork!==null,hasMemoScope:()=>!!(activeWork||workMemo),isSuspension:e=>e===suspended,context,binaryFraction,roundFraction,log10Number:x=>certify('log10',x),pow10Number:x=>certify('pow10',x)});
 }(window.WIS));

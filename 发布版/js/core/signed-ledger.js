@@ -239,6 +239,7 @@
       if(typeof text!=='string'||text.length>(projection?1024:64)||!/^-?\d+(?:\.\d*)?(?:e[+-]?\d{1,12})?$/i.test(text))return null;
       const w=exactWord(text);
       if(!w.c)continue;
+      if(values.length===1)return [w._canonical];
       if(!c){c=w.c;e=w.e;continue;}
       const gap=e-w.e;if(projection&&(gap>1023n||gap< -1023n))return null;
       if(gap>BigInt(MAX_DIGITS))return [String(c)+'e'+String(e),w._canonical];
@@ -365,7 +366,7 @@
     return null;
   }
   function exactWord(text) {
-    if(wordCache.has(text))return wordCache.get(text);
+    const cached=wordCache.get(text);if(cached)return cached;
     const spelling=decimalSpelling(String(text));
     const m=/^(-?)(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(spelling);
     if(!m)return null;

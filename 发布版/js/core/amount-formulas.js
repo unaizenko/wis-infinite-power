@@ -127,6 +127,18 @@
  const hasTail=value=>A.wordView(value).length>1||value.tail.length>0;
  function capturedExponent(value){if(typeof value==='number'||typeof value==='string')return value;if(B.isDecimal(value))return Object.freeze(B.Decimal.fromComponents_noNormalize(value.sign,value.layer,value.mag));fail('formula exponent must be numeric','amount-formula-domain');}
  function scaledExponent(input){return input.exactFraction||input.q.n*10n**16n<input.q.d;}
+ // Native exponents are shared by all production systems. Reduce their exact
+ // binary fraction once, without rounding decimal strings or layered inputs.
+ const nativeFractions=new Map();
+ function productionFraction(exponent,literal){
+  const native=typeof exponent==='number',known=native&&nativeFractions.get(exponent);
+  if(known)return known;
+  const q=native?C.binaryFraction(exponent):rational(exponent,literal);
+  let a=abs(q.n),b=q.d;while(b){const t=a%b;a=b;b=t;}
+  const reduced=Object.freeze({n:q.n/(a||1n),d:q.d/(a||1n)});
+  if(native&&Number.isFinite(exponent)&&reduced.n>=0n&&nativeFractions.size<128)nativeFractions.set(exponent,reduced);
+  return reduced;
+ }
  function capture(operation,args){
   if(operation==='powerOnePlusMinusOneFraction'){
    const n=BigInt(args[1]),d=BigInt(args[2]);
@@ -144,8 +156,7 @@
     if(operation==='power')return {operation:'powerWithExponent',value:A.from(args[0]),exponentValue:A.from(exponent)};
     return {operation,value:A.from(args[0]),exponent,capacityExponent:true};
    }
-   const q=native?C.binaryFraction(exponent):rational(exponent,literal);
-   let a=abs(q.n),b=q.d;while(b){const t=a%b;a=b;b=t;}q.n/=a||1n;q.d/=a||1n;
+   const q=productionFraction(exponent,literal);
    if(q.n<0n)fail('negative power unsupported','amount-formula-domain');
    return {operation,value:A.from(args[0]),exponent,q,divisor:operation==='powerRatio'||operation==='powerOnePlusRatio'?A.from(args[2]):A.from(1)};
   }
@@ -170,8 +181,11 @@
    if(!gate){gate={lookups:0,hits:0,skip:0};gates.set(operation,gate);}
    // A cold operation must not suppress reuse by other formulas. Sample
    // another window after 512 calls, even if the domain hasn't changed.
-   if(gate.lookups>=128){
-    if(gate.hits*8<gate.lookups)gate.skip=512;
+   // Martial ratios first see a burst of distinct factors, then reuse
+   // them on the next cadence. Observe a full warm-up before pausing.
+   const ratios=operation==='logRatio'||operation==='productQuotient';
+   if(gate.lookups>=(ratios?512:128)){
+    if(gate.hits*8<gate.lookups)gate.skip=ratios?128:512;
     gate.lookups=gate.hits=0;
    }
    if(gate.skip){gate.skip--;paused++;return null;}
@@ -209,7 +223,7 @@
  function formulaIdentity(value,ownerMemo){
   const P=W.Core.AmountProducts;
   return P.numericIdentity('amount-inputs',value,()=>{
-   const words=A.wordView(value),key=P.inputKey(words)??JSON.stringify(words);
+   const words=A.wordView(value),key=A.wordKey(value)??JSON.stringify(words);
    // Numeric IDs are monotonic across eviction. Retain the complete signed
    // representation, including the distinction between prepared and plain.
    return activeProofs&&ownerMemo===activeProofs.identities?String(P.extended(words))+'|'+key:key;
@@ -263,6 +277,15 @@
   const shared=gate?activeProofs:null;
   const identities=shared?shared.identities:W.Core.RankExact.memo('amount-formula-input-identities'),encode=owner=>{
    const policy=W.Core.Runtime?.getMathPolicy?.(),coordinate=B.coordinateArithmetic.active(),enabled=A.enabled();
+   // Fixed arity production queries use the same complete owner-local IDs
+   // as the general encoder. No traversal of Amount or Decimal objects.
+   if(input.operation==='logOnePlusRatio'||input.operation==='logRatio'){
+    return input.operation+'|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner)+'/'+formulaIdentity(input.divisor,owner);
+   }
+   if((input.operation==='power'||input.operation==='powerRatio'||input.operation==='powerOnePlusRatio')&&
+      typeof input.exponent==='number'&&Number.isFinite(input.exponent)&&!input.boundedRounding&&!input.capacityExponent){
+    return input.operation+'|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner)+'/'+formulaIdentity(input.divisor,owner)+'^'+input.exponent;
+   }
    if(input.operation==='productQuotient'){
     // The ordered factor lists, rounding branch and owner are all significant.
     // Encode just their complete quantity identities, without serializing

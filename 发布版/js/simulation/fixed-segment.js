@@ -111,6 +111,18 @@
     income.issues=issues;
     return income;
   }
+  // The holder is the private unit, not the player or the global economy.
+  // Sharing an immutable rate never combines the individual reward postings.
+  const unitScales=new WeakMap();
+  function finalGain(value){
+    const A=WIS.Core.Amount;
+    return A?.enabled()&&A.isAmount(value)?A.sampledCredit(value):value;
+  }
+  function durationProduct(A,rate,seconds,products){
+    if(!A.isCanonicalAmount(rate))return finalGain(A.scale(rate,seconds));
+    if(!products.has(rate))products.set(rate,finalGain(A.scale(rate,seconds)));
+    return products.get(rate);
+  }
   function checkUnit(unit){
     if(!unit||!Array.isArray(unit.groups)||!unit.sources||!unit.plan?.gains||!unit.cultivation?.completed)incomplete('fixed');
     if(!WIS.Core.Amount?.enabled())return;
@@ -156,15 +168,26 @@
     const scope=scopes?E.createFrozenScope(snapshot):null;if(scope)scopes.push(scope);
     const read=scope?callback=>R.withState(snapshot,()=>scope.run(callback)):callback=>callback();
     const snapshotRead=scope?read:callback=>R.withState(snapshot,()=>E.withFrozenState(snapshot,callback));
-    const sources=yield ()=>read(()=>{options.onPhase?.('rates');return options.sourceProfile||WIS.Simulation.FixedSources.query(snapshot,{includeFrozenMartialRates:options.frozenOffline===true,income});}),groups=[];
-    const plan=yield ()=>read(()=>{options.onPhase?.('gains');return WIS.Simulation.FixedSources.calculate(snapshot,sources.rates,seconds,sources.processes,sources.caps,sources.quantities,income);});
+    const sources=yield ()=>read(()=>{options.onPhase?.('rates');return options.sourceProfile||WIS.Simulation.FixedSources.query(snapshot,{includeFrozenMartialRates:options.frozenOffline===true,income,production:options.production});}),groups=[];
+    const plan=yield ()=>read(()=>{options.onPhase?.('gains');return WIS.Simulation.FixedSources.calculate(snapshot,sources.rates,seconds,sources.processes,sources.caps,sources.quantities,income,options.production);});
+    // Keep the raw source API, caps and costs exact. Only finalized,
+    // fully integrated credits enter the continuous precision policy.
+    if(plan.quantities){
+      const bounded=new Map(),A=WIS.Core.Amount;
+      for(const [key,raw] of Object.entries(plan.quantities)){
+        if(!bounded.has(raw))bounded.set(raw,yield ()=>finalGain(raw));
+        const value=bounded.get(raw);
+        if(value!==raw){plan.quantities[key]=value;plan.gains[key]=A.project(value);}
+      }
+    }
     if(!options.offline&&options.runAchievementAutomations)yield ()=>snapshotRead(()=>{const previous=collecting;collecting=groups;try{options.runAchievementAutomations();}finally{collecting=previous;}});
+    const products=new Map();
     const cultivation=yield ()=>read(()=>{
       const cultivation = {...sources.cultivation};
     for (const key of ["passiveMana","explorationMana","explorationAmount"]) cultivation[key]=B.mul(cultivation[key],seconds);
 
     Object.assign(cultivation, { mana:plan.gains.mana, immortalPower:plan.gains.immortalPower,
-      ...(plan.quantities?{quantities:{...plan.quantities,...Object.fromEntries(['passiveMana','explorationMana','explorationAmount'].map(k=>[k,WIS.Core.Amount.scale(sources.cultivation.quantities?.[k]??sources.cultivation[k],seconds)]))}}:{}),completed:true, processedSeconds:seconds, elapsedSeconds:seconds, remainingSeconds:0,
+      ...(plan.quantities?{quantities:{...plan.quantities,...Object.fromEntries(['passiveMana','explorationMana','explorationAmount'].map(k=>[k,durationProduct(WIS.Core.Amount,sources.cultivation.quantities?.[k]??sources.cultivation[k],seconds,products)]))}}:{}),completed:true, processedSeconds:seconds, elapsedSeconds:seconds, remainingSeconds:0,
       immortalPowerActiveSeconds:B.gt(plan.gains.immortalPower,0)?seconds:0,
       xiuzhen:{...Object.fromEntries(WIS.Cultivation.Xiuzhen.resourceKeys.map(k=>[k,plan.gains[k]])),...(plan.quantities?{quantities:Object.fromEntries(WIS.Cultivation.Xiuzhen.resourceKeys.map(k=>[k,plan.quantities[k]]))}:{})},
       finalExplorationLoad:B.add(snapshot.minorTribulationExplorationLoad,cultivation.explorationAmount) });
@@ -198,7 +221,7 @@
     const normalChangSheng=yield ()=>income?income('changSheng',quote,undefined,
       ()=>WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,{state:snapshot}),
       ()=>WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,{state:snapshot,conservative:true})):quote();
-    const changShengGain=factor===1?normalChangSheng:yield ()=>C.scale('changSheng',normalChangSheng,factor);
+    const changShengGain=yield ()=>finalGain(factor===1?normalChangSheng:C.scale('changSheng',normalChangSheng,factor));
     // The proof bounds raw gain by dt. A doubled credit still stays
     // below one. Re-price from the retained snapshot if posting needs it.
     if(!options.offline&&!gainOptions.frozen&&(options.onlineIncome||options.foregroundSource)&&
@@ -211,10 +234,12 @@
     }
     const deferredMartial=gainOptions.deferred?.length?gainOptions.deferred:null;
     const sourceMs=clock()-started;statistics.sourceMs+=sourceMs;recordCost("sourcePreparation",sourceMs);
-    return { ...(income?{income}:{}), snapshot, seconds, sources, groups, plan, cultivation, bigNumbers, changShengGain, martialPassiveGains, deferredMartial, options, started, productionFactor:factor,
+    const unit={ ...(income?{income}:{}), snapshot, seconds, sources, groups, plan, cultivation, bigNumbers, changShengGain, martialPassiveGains, deferredMartial, options, started, productionFactor:factor,
       frozenStart:options.frozenOffline ? {activeChallenge:snapshot.activeChallenge,
         activeChallengeElapsedSeconds:snapshot.activeChallengeElapsedSeconds,discardedElapsedSeconds:snapshot.meta.challenges.discardedElapsedSeconds||0,power:snapshot.activeChallenge==='infinityFast'&&WIS.Core.Amount?.enabled()
           ? WIS.Core.Resources.readExact('core.power',snapshot) : B.BN(snapshot.power)} : null };
+    if(products.size)unitScales.set(unit,{seconds,products});
+    return unit;
     }
     // Each quantity finish work owns one candidate and one duration. Its generator
     // retains completed income stages when a deeper proof exhausts the slice.
@@ -492,19 +517,14 @@
     if(!unit.options.skipTreasureRolls) {
       // Several treasures share the same immutable exact source. Scale it
       // once for this duration. Pricing, pending rows and RNG stay per reward.
-      const scaledUnits=new Map();
-      function rewardUnits(A,reward){
-        const rate=reward.quantityUnits??reward.units;
-        if(!A.isCanonicalAmount(rate))return A.scale(rate,seconds);
-        if(!scaledUnits.has(rate))scaledUnits.set(rate,A.scale(rate,seconds));
-        return scaledUnits.get(rate);
-      }
+      const scales=unitScales.get(unit);
+      const scaledUnits=scales?.seconds===seconds?scales.products:new Map();
       for(const reward of sources.rewards) if(reward.eligible&&(B.gt(reward.key==="originImprint" ? plan.gains.nieForce||0 : reward.units,0)||!coreReceipts.get(reward.key)?.(reward)&&WIS.Meta.TreasureProgress.hasUnsettled(state,reward.key))) {
         unit.options.onPhase?.('treasure:'+reward.key);
         const began=clock();
         const A=WIS.Core.Amount,whole=A?.enabled();
         const progress=unit.options.frozenOffline ? undefined : reward.key==="originImprint" ? whole?A.scale(plan.quantities.nieForce,reward.gain):B.mul(plan.gains.nieForce||0,reward.gain) : undefined;
-        const units=progress??(whole?rewardUnits(A,reward):B.mul(reward.units,seconds)),input=progress===undefined?reward:{...reward,gain:B.ONE};
+        const units=progress??(whole?durationProduct(A,reward.quantityUnits??reward.units,seconds,scaledUnits):B.mul(reward.units,seconds)),input=progress===undefined?reward:{...reward,gain:B.ONE};
         let gained;
         const privateReward=whole&&R.isProjection()&&typeof options.rewardDeadline==='function';
         if(privateReward&&!unit.options.offline&&reward.key!=='originImprint'&&WIS.Meta.ClosedTreasures?.longPosting?.(state,reward.key)){
@@ -564,16 +584,11 @@
     }
     return gainedPearls;
   }
-  function* settleEndEvents(state,unit,options,numericScope) {
+  // A discrete opportunity is consumed only after the production interval.
+  function* settleMartialEvents(state,unit,options,numericScope) {
     const {seconds}=unit;
-    unit.options.onPhase?.("end-events");
-    if(unit.options.offline) {
-      if(unit.bigNumbers)state.meta.bigNumbers=unit.bigNumbers;
-      WIS.Meta.BigNumbers?.syncMilestones(state);
-      unit.options.beforeEndEvents?.(state,seconds,unit);
-    }
     // Martial progression belongs to the private fixed-step candidate.
-    // Its conversions get at most one real 0.1s opportunity, never an offline purchase loop.
+    // Its conversions get one paid opportunity per cadence, never an offline purchase loop.
     if (WIS.Cultivation.Martial?.active(state)) {
       const M=WIS.Cultivation.Martial,A=WIS.Core.Amount;
       const automationTime=unit.options.frozenOffline?
@@ -588,6 +603,16 @@
         if(options.onCommitProgress)yield;
       }
     }
+  }
+  function* settleEndEvents(state,unit,options,numericScope) {
+    const {seconds}=unit;
+    unit.options.onPhase?.("end-events");
+    if(unit.options.offline) {
+      if(unit.bigNumbers)state.meta.bigNumbers=unit.bigNumbers;
+      WIS.Meta.BigNumbers?.syncMilestones(state);
+      unit.options.beforeEndEvents?.(state,seconds,unit);
+    }
+    yield* settleMartialEvents(state,unit,options,numericScope);
     let operations=unit.options.frozenOffline ? 0 : yield* runAutomations(state,unit,options.onCommitProgress);
     if(!unit.options.offline&&unit.bigNumbers) state.meta.bigNumbers=unit.bigNumbers;
     // Big-number purchases use this frame's committed coefficients/construction.
@@ -668,7 +693,7 @@
           const began=clock(),rates={...WIS.tmp.rates};
           try {next=R.withMathPolicy(mathPolicy,()=>R.withState(candidate,()=>R.withProjection(()=>R.withOfflineExecution(()=>
             E.withIsolatedState(candidate,()=> {
-              
+
               const settlementStarted=clock();
               try {if(!unit) {
                 if(!preparation)preparation=prepareWork(candidate,seconds,{...options,borrowSources:true});
@@ -684,8 +709,7 @@
           }
           const cost=clock()-began;workMs+=cost;statistics.maxWorkMs=Math.max(statistics.maxWorkMs,cost);
           if(next.done) {
-            
-            
+
             closed=true;
             const token=Object.freeze({kind:"fixed-segment-v1",seconds});
             prepared.set(token,{candidate,roots,unit,result:next.value,workMs});

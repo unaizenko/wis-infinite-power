@@ -24,6 +24,27 @@
   setInterval(()=>{if(running)post('heartbeat',{calculation:engine?.offline.getCalculationProgress?.()||null});},250);
   self.onmessage=event=>{
     const message=event.data;
+    // Dedicated read-only instance. No simulation, slot access or ACK authority.
+    if(message?.type==='confirmed-mirror'&&!running&&!engine){
+      let phase='decode';
+      try{
+        if(message.build!==WIS.Core.Build.buildId)throw Error('Worker build mismatch');
+        const checkpoint=P.decodeFileCheckpoint(message.wire),state=checkpoint.snapshot.domain;
+        state.lastUpdateAt=checkpoint.now;
+        phase='envelope';
+        const file=WIS.Core.Save.envelope(state,false,{
+          offlineRecoveryOverride:checkpoint.recovery,pendingTrainingCombo:checkpoint.pendingTrainingCombo,
+          trainingComboPrefix:checkpoint.trainingComboPrefix
+        });
+        if(checkpoint.loop?.lastOnlineFailure)file.lastOnlineFailure=checkpoint.loop.lastOnlineFailure;
+        phase='readback';
+        const text=WIS.Core.Save.checkedText(file);
+        self.postMessage({id:message.id,text});
+      }catch(error){
+        self.postMessage({id:message.id,phase,code:WIS.Core.Save.diagnosticCode(error),message:String(error.message||error).slice(0,500)});
+      }
+      return;
+    }
     if(message?.type==='ack') {
       if(stamp&&message.jobId===stamp.jobId&&message.generation===stamp.generation&&
         message.sequence===stamp.sequence+1&&message.baseStateVersion===stamp.baseStateVersion+1&&ack){

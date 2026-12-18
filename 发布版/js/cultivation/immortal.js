@@ -97,7 +97,7 @@
     list.push(yield immortalFitnessCap);
     list.push(yield ()=>({ id: "minorTribulationPower", name: "小天劫", group: "仙道", target: "power", layer: "regionExponent", value: WIS.Cultivation.ImmortalLogic.minorTribulationPowerExponent() }));
     list.push(yield ()=>({ id: "materialControl", name: "御物", group: "仙道", target: "magicTreasure", layer: "sourceMultiplier", value: state.materialControlUnlocked ? 5 : 1 }));
-    list.push(yield ()=>({ id: "wanYaoFan", name: "仙道·万妖幡", group: "宝物", target: "magicTreasure", layer: "sourceMultiplier", celestialFiveDecline: true, value:WIS.Core.Amount?.enabled()?WIS.Meta.Treasures.affineValue(state,'wanYaoFan',.003,1):add(ONE,mul(state.treasureImprints.wanYaoFan,.003)) }));
+    list.push(yield ()=>({ id: "wanYaoFan", name: "仙道·万妖幡", group: "宝物", target: "magicTreasure", layer: "sourceMultiplier", celestialFiveDecline: true, value:WIS.Core.Amount?.enabled()?WIS.Meta.Treasures.affineValue(state,'wanYaoFan',.03,1):add(ONE,mul(state.treasureImprints.wanYaoFan,.03)) }));
     list.push(yield ()=>({ id: "trueSpiritTransformation", name: "真灵变", group: "仙道", target: "mana", layer: "regionMultiplier", value: 1 + 0.6 * state.trueSpiritTransformationLevel }));
     list.push(yield ()=>({ id: "qiChallengeMana", name: "炼气层数", group: "炼气十万年", target: "mana", layer: "regionMultiplier", value: state.activeChallenge === "qiRefiningHundredThousandYears" ? WIS.Cultivation.ImmortalLogic.qiLayerManaMultiplier() : 1 }));
     list.push(yield ()=>({ id: "qiChallengeReward", name: "炼气十万年奖励", group: "仙道挑战", target: "breathing", layer: "sourceMultiplier", value: WIS.Cultivation.ImmortalLogic.qiChallengeReward() }));

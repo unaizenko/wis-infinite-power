@@ -16,7 +16,7 @@
   for(const p of Object.values(immortal.xiuzhen?.shengProgress||{}))clearPoint(p);
   return yield ()=>S.normalizeDomain(data);
  }
- function validate(state){
+ function validate(state,writer=null){
   const S=W.Core.State,meta=state.meta;
   for(const key of S.statisticKeys)S.readStatistic(state,key);
   A.field(meta.statistics,'explorationTotal');
@@ -33,7 +33,8 @@
     for(const key of W.Meta.Treasures.keys){
       yield ()=>{
         W.Meta.Treasures.quantity(state,key);
-        W.Meta.TreasureLedger.progress(state,key,true);
+        if(writer)W.Meta.ClosedTreasures.validateProgress(state,key,writer);
+        else W.Meta.TreasureLedger.progress(state,key,true);
       };
     }
   });

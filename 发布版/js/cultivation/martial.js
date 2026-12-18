@@ -2,6 +2,7 @@
   "use strict";
   const B = WIS.Core.BigNum, C = WIS.Cultivation.MartialConfig;
   const resourceKeys = Object.freeze(["qi","body","heart","soul"]);
+  const economicPeriod=()=>WIS.Core.Config.fixedSettlement.discreteCadenceSeconds;
   const middleHumanArts = Object.freeze(['acupoints','fistIntent','fleshRebirth','myriadForms','shatterVoid']);
   const byKey = new Map(C.abilities.map(a => [a.key,a]));
   const entry = () => ({amount:B.ZERO,total:B.ZERO,spent:B.ZERO,peak:B.ZERO});
@@ -42,8 +43,8 @@
     if(Object.keys(history).length)n.history={unlockedAbilities:history};
     for (const f of ["longxiangProgress","automationTime","heartPotential","heartInvestment"]) {if(WIS.Core.Amount?.enabled())Object.assign(n,WIS.Core.Amount.fieldParts(WIS.Core.Amount.field(raw,f),f));else n[f] = nonnegative(raw[f]);}
     n.heartLedgerExponent = nonnegative(raw.heartLedgerExponent,1);
-    if(WIS.Core.Amount?.enabled()&&WIS.Core.Amount.compare(WIS.Core.Amount.field(n,'automationTime'),.1)>0)throw Error('武道自动化时间越界');
-    if (B.lt(n.heartLedgerExponent,1) || B.gt(n.heartLedgerExponent,1.15) || B.gt(n.automationTime,.1)) throw Error("武道累积状态非法");
+    if(WIS.Core.Amount?.enabled()&&WIS.Core.Amount.compare(WIS.Core.Amount.field(n,'automationTime'),economicPeriod())>0)throw Error('武道自动化时间越界');
+    if (B.lt(n.heartLedgerExponent,1) || B.gt(n.heartLedgerExponent,1.15) || B.gt(n.automationTime,economicPeriod())) throw Error("武道累积状态非法");
     if (raw.automationCursor !== undefined && (!Number.isInteger(raw.automationCursor) || raw.automationCursor < 0 || raw.automationCursor > 3)) throw Error("武道自动化游标非法");
     n.automationCursor = raw.automationCursor || 0;
     return n;
@@ -108,7 +109,7 @@
   const quantity=(s,key)=>WIS.Core.Amount.field(get(s).resources[key]);
   const complete=(s,key)=>WIS.Core.Amount?.enabled()?quantity(s,key):amount(s,key);
   const completeCore=(s,key)=>WIS.Core.Amount?.enabled()?WIS.Core.Resources.readExact('core.'+key,s):coreAmount(s,key);
-  const logOnePlus=value=>WIS.Core.Amount?.isAmount(value)?WIS.Core.AmountFormulas.logOnePlusRatio(value):B.log10(B.add(value,1));
+  const logOnePlus=value=>WIS.Core.Amount?.isAmount(value)?WIS.Core.Effects.productionMagnitude(value):B.log10(B.add(value,1));
   const soulBlocked = s => challenge(s) === 'martialDragonless';
   const dragonlessBestHeart = s => WIS.Core.Amount.field(s.meta.challenges.dragonlessBestHeart || {});
   const dragonlessMultiplier = s => B.add(1, logOnePlus(dragonlessBestHeart(s)));
@@ -466,12 +467,25 @@
     const A=WIS.Core.Amount;
     return A?.isAmount(value) ? A.from(WIS.Core.AmountFormulas.power(value,.75)) : B.pow(value,.75);
   }
-  function fiveRealmsBaseRate(s) {
+  function fiveRealmsBaseRate(s,production) {
     if (!lv(s,'fiveRealms')) return B.ZERO;
-    const product = resourceKeys.reduce((value,key)=>B.mul(value,logOnePlus(effectiveStock(s,key))),B.ONE);
-    const mean = B.pow(product,.25);
-    // Keep the early fourth-power rate; smoothly approach the calibrated late slope.
-    return B.div(WIS.Core.Formulas.smoothPowerSoftcap(mean,47.082616,4,.944422218,8),10000);
+    // Only the four effective stocks drive this base. Bonuses, penalties,
+    // ownership and current challenge gates are still read at each event.
+    const stocks=resourceKeys.map(key=>effectiveStock(s,key));
+    const calculate=()=>{
+      const product=stocks.reduce((value,stock,i)=>{
+        const term=production ? production.derive('stock:'+resourceKeys[i],[stock],()=>logOnePlus(stock)) : logOnePlus(stock);
+        return B.mul(value,term);
+      },B.ONE);
+      const mean=B.pow(product,.25);
+      return B.div(WIS.Core.Formulas.smoothPowerSoftcap(mean,47.082616,4,.944422218,8),10000);
+    };
+    return production ? production.derive('fiveRealms',stocks,calculate) : calculate();
+  }
+  // Only the N stream uses this cap. Dao Ancestor and Road End take the shared F.
+  function singleUniverseBaseRate(s,production) {
+    const base=fiveRealmsBaseRate(s,production);
+    return B.lte(base,1000) ? base : B.mul(1000,B.add(1,B.div(base,1000).ln()));
   }
   function universeLog(s,key) {
     return logOnePlus(completeUniverse(s,key));
@@ -483,7 +497,7 @@
     return common;
   }
   // Geometric mean in log space. Empty or disabled stocks cannot produce a coefficient.
-  function fourStockPower(s,scale) {
+  function infiniteBoxStockFactor(s) {
     const A=WIS.Core.Amount,F=WIS.Core.AmountFormulas;
     let sum=B.ZERO;
     for(const key of resourceKeys){
@@ -496,16 +510,20 @@
         sum=B.add(sum,B.log10(value));
       }
     }
-    return B.pow10(B.mul(.25,B.sub(B.mul(sum,.25),scale)));
+    // log10 of the old fourth-root factor. Stay in log space above 1e270.
+    const logFactor=B.mul(.25,B.sub(B.mul(sum,.25),270));
+    if(B.lte(logFactor,0))return B.pow10(logFactor);
+    const z=B.mul(logFactor,Math.LN10);
+    return B.sqrt(B.add(1,B.mul(2,B.add(1,z).ln())));
   }
-  function multiverseBaseRate(s) {
+  function multiverseBaseRate(s,production) {
     if(!lv(s,'daoAncestor'))return B.ZERO;
-    return B.mul(.75,B.sqrt(B.div(fiveRealmsBaseRate(s),1000)));
+    return B.mul(.75,B.sqrt(B.div(fiveRealmsBaseRate(s,production),1000)));
   }
-  function multiverseRate(s) {
+  function multiverseRate(s,production) {
     if(!lv(s,'daoAncestor'))return B.ZERO;
     const X=WIS.Cultivation.Xiuzhen,ach=WIS.Meta.Achievements,key='multiverseCoefficient';
-    const rate=X.stockAdjustedRate(X.compressUniverseRate(multiverseBaseRate(s)),completeUniverse(s,key),coefficientBoost(s,key));
+    const rate=X.stockAdjustedRate(X.compressUniverseRate(multiverseBaseRate(s,production)),completeUniverse(s,key),coefficientBoost(s,key));
     return WIS.Core.Penalties.cultivationGain(s,ach.applyInfiniteBoxReward(rate,ach.infiniteBoxExponent(s)));
   }
   function completeUniverse(s,key) {
@@ -519,10 +537,10 @@
     return WIS.Cultivation.Xiuzhen.compressUniverseRate(base);
   }
   function infiniteBoxRate(s) {
-    return lv(s,'beyondDao')?WIS.Core.Penalties.cultivationGain(s,B.mul(.8,fourStockPower(s,270))):B.ZERO;
+    return lv(s,'beyondDao')?WIS.Core.Penalties.cultivationGain(s,B.mul(.8,infiniteBoxStockFactor(s))):B.ZERO;
   }
-  function fiveRealmsRate(s) {
-    const base = B.mul(fiveRealmsBaseRate(s),coefficientBoost(s,'universeCoefficient'));
+  function fiveRealmsRate(s,production) {
+    const base = B.mul(singleUniverseBaseRate(s,production),coefficientBoost(s,'universeCoefficient'));
     if (B.eq(base,0)) return B.ZERO;
     const achievements = WIS.Meta.Achievements;
     return WIS.Core.Penalties.cultivationGain(s, achievements.applyInfiniteBoxReward(base, achievements.infiniteBoxExponent(s)));
@@ -541,7 +559,7 @@
       if(key==='soul'&&soulBlocked(s))continue;
       const value=gains[key];
       if(value==null||!positive(value))continue;
-      const credited=grant(n,key,value);
+      const credited=grant(n,key,A?.enabled()?A.sampledCredit(value):value);
       if(positive(credited))receipts.push([key,credited]);
     }
     if(!receipts.length)return false;
@@ -617,7 +635,10 @@
   }
   function debit(n,key,cost) {
     const e = n.resources[key]; cost = WIS.Core.Amount?.enabled()?WIS.Core.Amount.from(cost):nonnegative(cost);
-    if(WIS.Core.Amount?.enabled()){const A=WIS.Core.Amount;if(A.compare(A.field(e),cost)<0)throw Error('武道候选余额不足');A.recordCredit(e,cost,{statistic:'spent',updatePeak:false});}
+    if(WIS.Core.Amount?.enabled()){const A=WIS.Core.Amount;if(A.compare(A.field(e),cost)<0)throw Error('武道候选余额不足');const before=A.field(e,'spent');
+      A.recordCredit(e,cost,{statistic:'spent',updatePeak:false});
+      const value=A.field(e,'spent'),reported=A.sampledCredit(value);
+      if(reported!==value&&A.compare(reported,before)>=0)Object.assign(e,A.fieldParts(reported,'spent'));}
     else {if (B.lt(e.amount,cost)) throw Error("武道候选余额不足");e.amount = B.sub(e.amount,cost); e.spent = B.add(e.spent,cost);}
     if (key === "heart") {
       rememberGain(n,'heartSpent',cost);
@@ -1235,13 +1256,13 @@
     const n=timingCandidate(get(s)), A=WIS.Core.Amount, previousLevel=n.abilities.longXiang;
     const level=lv(s,'longXiang');
     if(level && level<13)n.abilities={...n.abilities};
-    if(A?.enabled()){let clock=A.add(A.field(n,'automationTime'),dt);if(A.compare(clock,.1)>0)clock=A.from(.1);Object.assign(n,A.fieldParts(clock,'automationTime'));
+    if(A?.enabled()){let clock=A.add(A.field(n,'automationTime'),dt);if(A.compare(clock,economicPeriod())>0)clock=A.from(economicPeriod());Object.assign(n,A.fieldParts(clock,'automationTime'));
       let trained=level;
       if(trained&&trained<13){const factor=B.add(1,WIS.Core.AmountFormulas.logOnePlusRatio(A.field(n.resources.body))),gain=A.multiply(dt,factor);let progress=A.add(A.field(n,'longxiangProgress'),gain);
         while(trained<13){const need=B.mul(60,B.pow(1.4,trained-1));if(A.compare(progress,need)<0)break;progress=A.subtract(progress,need);n.abilities.longXiang=++trained;}Object.assign(n,A.fieldParts(progress,'longxiangProgress'));}
       commitTiming(s,n,previousLevel);return true;
     }
-    n.automationTime = B.min(.1,B.add(n.automationTime,dt));
+    n.automationTime = B.min(economicPeriod(),B.add(n.automationTime,dt));
     let l = level;
     if (l && l < 13) {
       n.longxiangProgress = B.add(n.longxiangProgress,B.mul(dt,B.add(1,B.log10(B.add(n.resources.body.amount,1)))));
@@ -1263,27 +1284,61 @@
   function automate(s) {return immediate(automationStages(s,null));}
   function* automateParts(s,options) {
     const R=WIS.Core.Runtime,policy=R.getMathPolicy(),schema=WIS.Core.Config.saveVersion;
-    const stages=automationStages(s,options);
+    // Commits replace these three branches. Keep the private results
+    // between yields so cancellation cannot install half of a free group.
+    const branches=()=>({core:s.core,cultivation:s.cultivation,meta:s.meta});
+    const original=branches(),stages=automationStages(s,options);
+    let pending=null;
     try {
       for(;;){
         if(!options?.numericScope||!R.isProjection()||R.getState()!==s||
            R.getMathPolicy()!==policy||WIS.Core.Config.saveVersion!==schema)
           throw Object.assign(Error('Invalid private martial candidate'),{code:'rank-work-stale'});
-        const next=stages.next();
-        if(next.done)return next.value;
+        if(pending)Object.assign(s,pending);
+        let next;
+        try {
+          next=stages.next();
+          if(next.done)return next.value;
+        } finally {
+          if(!next?.done&&(s.cultivation!==original.cultivation||s.core!==original.core||s.meta!==original.meta)){
+            pending=branches();
+            Object.assign(s,original);
+          }
+        }
         yield;
       }
     } finally {stages.return();}
   }
   function automationReady(s) {
     const A=WIS.Core.Amount;
-    return active(s)&&(A?.enabled()?A.compare(A.field(get(s),'automationTime'),.1)>=0:B.gte(get(s).automationTime,.1));
+    return active(s)&&(A?.enabled()?A.compare(A.field(get(s),'automationTime'),economicPeriod())>=0:B.gte(get(s).automationTime,economicPeriod()));
   }
   function* automationStages(s,options) {
     WIS.Core.Runtime?.assertMutable?.(); if (!automationReady(s)) return false;
-    const converted = yield* automateConversion(s,options);
+
+    let trained=false;
+    // Paid conversions have one turn. Free offers share the post-payment
+    // snapshot, including in the synchronous path. Challenges keep rotation.
+    const independent=WIS.Core.Amount?.enabled()&&!s.activeChallenge;
+    const converted = yield* automateConversion(s,options,independent);
+    if(independent){
+      const offers=[];
+      for(const key of resourceKeys){
+       if(!freeConversion(s,key)||get(s).automation?.[key]===false||!automaticUnlocked(s,key)||!automaticInputAvailable(s,key))continue;
+       const p=options?yield* quoteParts(s,key,'automatic',options):conversionQuote(s,key,'automatic');
+       if(options){options.onCommitProgress?.('martial:quote:'+key);yield;}
+       if(!p.allowed)continue;
+       if(Object.keys(p.costQuantities).length||p.rewardedSoul)throw Error('免费修炼含有扣款');
+       offers.push([key,p]);
+      }
+      for(const [key,p] of offers){
+       yield* conversionParts(s,key,p,null,options);trained=true;
+
+      }
+    }
+
     const purchased = s.martialAbilityAutomationEnabled && achievement(s,"martialHighEra") && buyCheapestAbility(s);
-    return converted || Boolean(purchased);
+    return trained || converted || Boolean(purchased);
   }
   function automaticInputAvailable(s,key) {
     const A=WIS.Core.Amount, greater=A?.enabled()?(a,b)=>A.compare(a,b)>0:B.gt;
@@ -1300,11 +1355,11 @@
       throw error;
     }
   }
-  function* automateConversion(s,options) {
+  function* automateConversion(s,options,paidOnly=false) {
     const current = get(s), start = current.automationCursor;
     for (let i=0;i<4;i++) {
       const key = resourceKeys[(start+i)%4];
-      if (current.automation?.[key] === false || !automaticUnlocked(s,key) || !automaticInputAvailable(s,key)) continue;
+      if ((paidOnly&&freeConversion(s,key))||current.automation?.[key] === false || !automaticUnlocked(s,key) || !automaticInputAvailable(s,key)) continue;
       const p = options?yield* quoteParts(s,key,'automatic',options):conversionQuote(s,key,'automatic');
       if(options){options.onCommitProgress?.('martial:quote:'+key);yield;}
       if (!p.allowed) continue;
@@ -1326,5 +1381,5 @@
     consumeCadence(n,(start+1)%4);
     commitTiming(s,n,n.abilities.longXiang); return false;
   }
-  WIS.Cultivation.Martial = Object.freeze({middleHumanArts,humanGainRule,humanGain,soulBlocked,dragonlessBestHeart,dragonlessMultiplier,applyDragonlessReward,creditableGain,truncatesSubunit,freeConversion,heartDisabled,gainExponent,powerGain,huntianFactor,huntianValue,essenceKeys,essenceUnlocked,essenceMultiplier,emperorPurchased,emperorActive,emperorGain,fiveRealmsBaseRate,fiveRealmsRate,coefficientBoost,multiverseBaseRate,multiverseRate,highMultiverseRawRate,infiniteBoxRate,resourceRecord,normalizeHistory,archiveStatistics,abilityEnabled,level:lv,soulExponent,limitPositiveRate,imprintMultiplier,willMultiplier,prepareHeartLoss,hasCoreGainRewards,prepareCoreGainRewards,clearGainReceipts,attenuationFactor,prepareGainRewards,capturePassive,passiveGains,awardPassive,lawMultiplier,quantity,harmony,grandHarmony,grandHarmonyMeta,recordInnerMastery,recordEraAchievements,recordHighEra:recordEraAchievements,windCloudRatio,acquisitionMultiplier,applyHeartSpendRewards,innerCount,captureChangSheng,changShengGain,awardChangSheng,resourceKeys,fresh,normalize,get,amount,active,F,abilityMultiplier,qiPowerSource,preview,convert,abilityLevel,abilityView,canBuy,buy,buyBatch,buyFamily,slots,slotUsed,sources,effects,googolEffects,heartRequirement,heartReliefEnabled,heartRemovesStage,heartExponent,advance,automationReady,automate,automateParts,automaticUnlocked,setAutomation,conversionExponent,efficiency});
+  WIS.Cultivation.Martial = Object.freeze({middleHumanArts,humanGainRule,humanGain,soulBlocked,dragonlessBestHeart,dragonlessMultiplier,applyDragonlessReward,creditableGain,truncatesSubunit,freeConversion,heartDisabled,gainExponent,powerGain,huntianFactor,huntianValue,essenceKeys,essenceUnlocked,essenceMultiplier,emperorPurchased,emperorActive,emperorGain,fiveRealmsBaseRate,singleUniverseBaseRate,fiveRealmsRate,coefficientBoost,multiverseBaseRate,multiverseRate,highMultiverseRawRate,infiniteBoxRate,resourceRecord,normalizeHistory,archiveStatistics,abilityEnabled,level:lv,soulExponent,limitPositiveRate,imprintMultiplier,willMultiplier,prepareHeartLoss,hasCoreGainRewards,prepareCoreGainRewards,clearGainReceipts,attenuationFactor,prepareGainRewards,capturePassive,passiveGains,awardPassive,lawMultiplier,quantity,harmony,grandHarmony,grandHarmonyMeta,recordInnerMastery,recordEraAchievements,recordHighEra:recordEraAchievements,windCloudRatio,acquisitionMultiplier,applyHeartSpendRewards,innerCount,captureChangSheng,changShengGain,awardChangSheng,resourceKeys,fresh,normalize,get,amount,active,F,abilityMultiplier,qiPowerSource,preview,convert,abilityLevel,abilityView,canBuy,buy,buyBatch,buyFamily,slots,slotUsed,sources,effects,googolEffects,heartRequirement,heartReliefEnabled,heartRemovesStage,heartExponent,advance,automationReady,automate,automateParts,automaticUnlocked,setAutomation,conversionExponent,efficiency});
 }(window.WIS));

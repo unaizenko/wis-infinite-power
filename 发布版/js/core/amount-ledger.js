@@ -37,7 +37,7 @@
   if(cache)cache.set(key,result);return result;
  }
  function packed(value){value=Q.read(value);if(W.Core.RankExact.is(value)||!Array.isArray(value.terms)||typeof value.denominator!=='string')fail('Quantity rational expression requires a certified nonlinear projection','amount-unresolved');return value.denominator==='1'?value.terms.slice():[PREFIX+JSON.stringify(value)];}
- function normalizer(values){return P.extended(values)===true?P.copyPrepared:P.hasProduct(values)||hasRatio(values)?P.normalize:L.safeNormalize;}
+ function normalizer(values){return P.extended(values)===true?P.copyPrepared:P.wordKinds(values)?P.normalize:L.safeNormalize;}
  const normalize=values=>normalizer(values)(values);
  // The owner keeps this input unchanged until its one normalization finishes.
  function prepareNormalization(values){
@@ -47,11 +47,11 @@
  const negate=values=>P.extended(values)===true?P.copyPrepared(P.sumView([],values,true)):L.negate(values);
  const add=(a,b)=>P.extended(a)===true||P.extended(b)===true?P.copyPrepared(P.sumView(a,b)):normalize([...a,...b]);
  const subtract=(a,b)=>P.extended(a)===true||P.extended(b)===true?P.copyPrepared(P.sumView(a,b,true)):add(a,negate(b));
- const sign=values=>P.isPrepared(values)||P.hasProduct(values)||hasRatio(values)?P.sign(values):L.strict.sign(values);
+ const sign=values=>P.isPrepared(values)||P.wordKinds(values)?P.sign(values):L.strict.sign(values);
  const compare=(a,b)=>sign(subtract(a,b));
- const value=values=>{const kind=P.extended(values);return (kind===null?P.hasProduct(values)||hasRatio(values):kind)?P.value(values):L.value(values);};
+ const value=values=>{const kind=P.extended(values);return (kind===null?P.wordKinds(values):kind)?P.value(values):L.value(values);};
  function scale(values,factor){
-  if(P.hasProduct(values)||hasRatio(values))return P.multiply(values,[factor]);
+  if(P.wordKinds(values))return P.multiply(values,[factor]);
   const normalizedFactor=L.safeNormalize([factor]);if(!normalizedFactor.length)return [];
   const f=normalizedFactor[0],m=/^(-?\d+)e([+-]?\d+)$/.exec(f),opaque=[...L.expand(values)].some(v=>!/^(-?\d+)e([+-]?\d+)(?:\*[1-9]\d*)?$/.test(v));
   if(!hasRatio(values)&&(!opaque||m&&BigInt(m[2])>=0n&&BigInt(m[2])+BigInt(m[1].replace('-','').length)<=2048n)){try{return L.scale(values,f);}catch(e){if(!(e instanceof L.LedgerError))throw e;return P.multiply(values,[f]);}}

@@ -19,6 +19,9 @@
  // Never cross a player or lifecycle input or execute anything while a proposal awaits ACK.
  const monotonic=()=>self.performance?.now()||0;
  let proposedAt=0,lastAckMs=0,ackBlockedMs=0,forceCheckpoint=false;
+ // On-demand diagnostics stay outside both the checkpoint and the journal.
+ W.Simulation.sessionTiming=()=>({revision,pendingRevision:proposal?.revision??null,
+  queued:queue.length,lastAckMs,ackBlockedMs,save:engine?.lastSaveTiming?.()??null});
  // A published proposal prohibits all engine work. Measure candidate silence
  // on the time the session could run, across any number of durable ACK gates.
  const onlineWatchdogNow=()=>(proposal?proposedAt:monotonic())-ackBlockedMs;
@@ -28,10 +31,15 @@
   const slowAck=lastAckMs>=80;
   // With a fast ACK, coalesce only slices of an already started online calculation.
   // Leave the durable journal and the next input boundary intact.
-  const deadline=monotonic()+(slowAck?Math.min(1000,5*lastAckMs):24);
-  const passive=task=>task.onlineTimer||(slowAck&&task.clock);
+  // Keep the 12 ms yielding cadence. Only defer redundant proposals for
+  // the current private reservation, never an action or its completion.
+  // A fast checkpoint can group private work within one period less the last
+  // durable write. A queued clock may join only while the same reservation
+  // remains active. A command or completion always ends the group.
+  const deadline=monotonic()+(slowAck?Math.min(1000,5*lastAckMs):Math.max(60,Math.min(400,500-lastAckMs)));
+  const passive=task=>task.onlineTimer||(task.clock&&(slowAck||engine.hasOnlineReservation?.()));
   function finish(){
-   try{if(dirty&&!dead)publish();}catch(e){dead=true;emit({type:'fatal',code:typeof e.code==='string'?e.code:undefined,message:String(e.message||e)});}
+   try{if(dirty&&!dead)publish();}catch(e){dead=true;emit({type:'fatal',savePhase:e.savePhase,code:typeof e.code==='string'?e.code:undefined,message:String(e.message||e)});}
    finally{running=false;kick();}
   }
   function run(){
@@ -51,15 +59,32 @@
        if(queue.length&&queue.every(passive)&&monotonic()<deadline)run();
        else finish();
       },0);
-     }catch(e){dead=true;emit({type:'fatal',code:typeof e.code==='string'?e.code:undefined,message:String(e.message||e)});finish();}
+     }catch(e){dead=true;emit({type:'fatal',savePhase:e.savePhase,code:typeof e.code==='string'?e.code:undefined,message:String(e.message||e)});finish();}
     });
-   }catch(e){dead=true;emit({type:'fatal',code:typeof e.code==='string'?e.code:undefined,message:String(e.message||e)});finish();}
+   }catch(e){dead=true;emit({type:'fatal',savePhase:e.savePhase,code:typeof e.code==='string'?e.code:undefined,message:String(e.message||e)});finish();}
   }
   dispatchTask(run);
  }
- self.setTimeout=(fn,delay=0)=>{const id=++timerId;timers.set(id,nativeTimer(()=>{const task=()=>{if(timers.has(id)){timers.delete(id);fn();}};task.onlineTimer=true;queue.push(task);kick();},delay));return id;};
- self.clearTimeout=id=>{if(timers.has(id)){nativeClear(timers.get(id));timers.delete(id);}};
- const host={onlineWatchdogNow,now:()=>now,setNow:v=>{now=v;},changed(){dirty=true;if(engine&&!running&&!proposal){queue.push(()=>{dirty=true;});kick();}},yield(){return new Promise(resolve=>self.setTimeout(resolve,0));},allowed:kind=>!holds[kind],completed(id,status,value){forceCheckpoint=true;if(receipts[id])receipts[id]={...receipts[id],status,value,...(status==='failed'?{message:String(value)}:{}),completedAt:revision+1};dirty=true;}};
+ function enqueueTimer(id,fn){
+  if(dead||!timers.has(id))return;
+  const task=()=>{if(timers.delete(id))fn();};
+  task.onlineTimer=true;queue.push(task);kick();
+ }
+ self.setTimeout=(fn,delay=0)=>{
+  const id=++timerId;
+  timers.set(id,nativeTimer(()=>enqueueTimer(id,fn),delay));
+  return id;
+ };
+ // A continuation is posted, never executed, by the private channel.
+ // Retain cancellation until actual FIFO dispatch, including across an ACK.
+ function postOnlineTask(fn){
+  const id=++timerId;
+  timers.set(id,null);
+  dispatchTask(()=>enqueueTimer(id,fn));
+  return id;
+ }
+ self.clearTimeout=id=>{if(timers.has(id)){if(timers.get(id)!==null)nativeClear(timers.get(id));timers.delete(id);}};
+ const host={postOnlineTask,onlineWatchdogNow,now:()=>now,setNow:v=>{now=v;},changed(){dirty=true;if(engine&&!running&&!proposal){queue.push(()=>{dirty=true;});kick();}},yield(){return new Promise(resolve=>self.setTimeout(resolve,0));},allowed:kind=>!holds[kind],completed(id,status,value){forceCheckpoint=true;if(receipts[id])receipts[id]={...receipts[id],status,value,...(status==='failed'?{message:String(value)}:{}),completedAt:revision+1};dirty=true;}};
  function publish(){engine.flushTrainingCombo();const completed=Object.keys(receipts).filter(id=>receipts[id].status!=='pending').sort((a,b)=>(receipts[a].completedAt||0)-(receipts[b].completedAt||0)||Number(a)-Number(b));for(const id of completed.slice(0,Math.max(0,completed.length-32)))delete receipts[id];const snapshot=engine.checkpoint();let saveBlob;const text=snapshot.saveText;
 if(text!==null&&(!saveRef||text!==lastSaveText)){saveRef=stamp.epoch+':'+(revision+1);lastSaveText=text;saveBlob={id:saveRef,text};}
 snapshot.saveText=null;snapshot.saveRef=saveRef;
@@ -81,7 +106,10 @@ proposal={type:'checkpoint',revision:revision+1,payload,...(incremental?{encodin
   if(Number.isSafeInteger(m.seq)&&m.seq>0&&m.seq<=high){emit({type:'retired',seq:m.seq,high});return;}
   if(!Number.isSafeInteger(m.seq)||m.seq!==high+1)throw Error('command sequence gap');
   high=m.seq;receipts[m.seq]={signature:sig,status:'pending'};dirty=true;
-  try{const result=engine.command(m.body,m.seq);receipts[m.seq]={...receipts[m.seq],...result};if(result.status!=='pending')receipts[m.seq].completedAt=revision+1;}catch(e){receipts[m.seq]={signature:sig,status:'failed',message:String(e.message||e),completedAt:revision+1};}
+  try{const result=engine.command(m.body,m.seq);receipts[m.seq]={...receipts[m.seq],...result};if(result.status!=='pending')receipts[m.seq].completedAt=revision+1;}catch(e){
+    const detail=e.savePhase?{savePhase:e.savePhase,code:e.code}:{};
+    receipts[m.seq]={signature:sig,status:'failed',message:String(e.message||e),...detail,completedAt:revision+1};
+  }
  }
  self.onmessage=({data:m})=>{
   if(!m||m.protocol!==protocol||m.build!==build)return;
@@ -93,7 +121,7 @@ proposal={type:'checkpoint',revision:revision+1,payload,...(incremental?{encodin
 if(saveRef){if(!m.saveBlob||m.saveBlob.id!==saveRef||typeof m.saveBlob.text!=='string')throw Error('missing saved export for restore');initial.saveText=m.saveBlob.text;}
 else if(m.saveBlob)throw Error('unexpected saved export');lastSaveText=initial.saveText||null;
 engine=W.Simulation.SessionEngine.create(initial,{...host,historicalOnline:m.historicalOnline===true});publish();
-   }catch(e){dead=true;emit({type:'fatal',code:typeof e.code==='string'?e.code:undefined,message:String(e.message||e)});}return;
+   }catch(e){dead=true;emit({type:'fatal',savePhase:e.savePhase,code:typeof e.code==='string'?e.code:undefined,message:String(e.message||e)});}return;
   }
   if(!stamp||m.slot!==stamp.slot||m.epoch!==stamp.epoch)return;
   if(m.type==='query'){if(proposal)emit(proposal);else emit({type:'status',revision,receipts});return;}

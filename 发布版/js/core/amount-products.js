@@ -65,7 +65,12 @@
   if(b===1n)return 1n;
   a=abs(a);
   if(a===b)return a||1n;
-  const cache=b>0xffffffffn&&(b>>16384n)===0n&&(a>>16384n)===0n;
+  if(a===1n)return 1n;
+  // Congruent numerators share a proof. Only the bounded remainder
+  // and denominator survive here, never the original large numerator.
+  const cache=b>0xffffffffn&&(b>>16384n)===0n;
+  if(cache&&a>b)a%=b;
+  if(!a)return b||1n;
   const left=a,right=b;
   if(cache){
    const hit=divisors.get(left);
@@ -73,7 +78,7 @@
   }
   while(b){const t=a%b;a=b;b=t;}
   if(cache){
-   if(divisors.size>=128)divisors.clear();
+   if(divisors.size>=1024&&!divisors.has(left))divisors.delete(divisors.keys().next().value);
    divisors.set(left,{right,value:a});
   }
   return a||1n;
@@ -102,7 +107,11 @@
    if(other===paired)factors.delete(large);else factors.set(large,other-paired);
   }
  }
- function canonical(row,splitWide=false){if(CanonicalRow.has(row))return row;let {n,d,e}=row;if(d<=0n)fail('Quantity product denominator');const g=gcd(n,d);n/=g;d/=g;
+ function canonical(row,splitWide=false){if(CanonicalRow.has(row))return row;const {n,d}=row;if(d<=0n)fail('Quantity product denominator');const g=gcd(n,d);
+  return canonicalReduced(row,n/g,d/g,splitWide);
+ }
+ function canonicalReduced(row,n,d,splitWide){
+  let e=row.e;
   const denominatorZeros=L.integerTrailingZeros(d);
   if(denominatorZeros){d/=10n**denominatorZeros;e-=denominatorZeros;}
   let twos=0,fives=0;while(d%2n===0n){d/=2n;twos++;}while(d%5n===0n){d/=5n;fives++;}const shift=Math.max(twos,fives);if(shift){n*=2n**BigInt(shift-twos)*5n**BigInt(shift-fives);e-=BigInt(shift);}
@@ -145,15 +154,40 @@
   const negative=match[1].startsWith('-'),factor=negative?match[1].slice(1):match[1];return canonical({n:(negative?-1n:1n)*BigInt(match[2]||1),d:1n,e:0n,f:new Map([[factor,1n]])});
  }
  const ratioRowCache=new Map();let ratioRowCharacters=0;
+ // Repeated detached save validation scans can exceed the short LRU.
+ // Keep only its expensive scalar evictions in a second, bounded pool.
+ // Exact raw text is the key. Never retain an enclosing save string,
+ // a prepared alias, a rank-session object or a payment decision.
+ const coldRatios=new Map();
+ let coldCharacters=0;
+ function evictRatio(){
+  const key=ratioRowCache.keys().next().value,entry=ratioRowCache.get(key);
+  ratioRowCharacters-=entry.characters;ratioRowCache.delete(key);
+  if(key.length<256||entry.rows.length!==1||entry.rows[0].f.size)return;
+  while(coldRatios.size>=8192||coldCharacters+entry.characters>8388608){
+   const first=coldRatios.keys().next().value;
+   coldCharacters-=coldRatios.get(first).characters;coldRatios.delete(first);
+  }
+  coldRatios.set(key.split('').join(''),entry);coldCharacters+=entry.characters;
+ }
  function ratioRows(text){
-  if(W.Core.Amount?.enabled()&&ratioRowCache.has(text)){const entry=ratioRowCache.get(text);ratioRowCache.delete(text);ratioRowCache.set(text,entry);return entry.rows;}
+  if(W.Core.Amount?.enabled()){
+   const entry=ratioRowCache.get(text);
+   if(entry){ratioRowCache.delete(text);ratioRowCache.set(text,entry);return entry.rows;}
+   const cold=coldRatios.get(text);
+   if(cold)return cold.rows;
+  }
   let r;
   if(W.Core.AmountLedger?.ratioValue)r=W.Core.AmountLedger.ratioValue(text);
   else {const m=/^(-?)(.*?)(?:\*([1-9]\d*))?$/.exec(text),body=m[2];if(!body.startsWith('@ratio:1:'))fail('Quantity rational page version');let v;try{v=JSON.parse(body.slice(9));}catch(e){fail('Quantity rational JSON');}r=Q.read(v);if(m[1])r=Q.negate(r);if(m[3])r=Q.multiply(r,Q.decimal(m[3]));}
   if(W.Core.RankExact.is(r))fail('Quantity rational expression unsupported','amount-unresolved');
   const result=Object.freeze(rows(r.terms).flatMap(t=>canonical({...t,d:t.d*BigInt(r.denominator)},true)));
   const characters=text.length+result.reduce((n,row)=>n+String(row.n).length+String(row.d).length+String(row.e).length+[...row.f].reduce((s,[key,count])=>s+key.length+String(count).length,0),0);
-  if(W.Core.Amount?.enabled()&&characters<=65536){while(ratioRowCache.size>=4096||ratioRowCharacters+characters>2097152){const key=ratioRowCache.keys().next().value;ratioRowCharacters-=ratioRowCache.get(key).characters;ratioRowCache.delete(key);}ratioRowCache.set(text,{rows:result,characters});ratioRowCharacters+=characters;}return result;
+  if(W.Core.Amount?.enabled()&&characters<=65536){
+   while(ratioRowCache.size>=4096||ratioRowCharacters+characters>2097152)evictRatio();
+   ratioRowCache.set(text,{rows:result,characters});ratioRowCharacters+=characters;
+  }
+  return result;
  }
  // SignedLedger may legally merge ordinary decimal coefficients up to 8192
  // digits. Keep the product row's 2048-digit bound by decomposing the exact
@@ -180,7 +214,12 @@
   return values.length>4096||values.some(word=>typeof word==='string'&&/^-?@sum:/.test(word));
  }
  function decodeLeaf(raw){
-  const text=String(raw),m=/^(.*?)(?:\*([1-9]\d*))?$/.exec(text);if(m[2]?.length>2048)fail('Quantity product repetition capacity','amount-unresolved');const count=BigInt(m[2]||1);let parsed;
+  const text=String(raw);
+  // Preserve the repetition limit and full parser on every first read.
+  // These maps contain only successfully decoded, immutable literals.
+  if(W.Core.Amount?.enabled()&&(ratioRowCache.has(text)||coldRatios.has(text)))return ratioRows(text);
+  if(tokenCache.has(text))return [token(text)];
+  const m=/^(.*?)(?:\*([1-9]\d*))?$/.exec(text);if(m[2]?.length>2048)fail('Quantity product repetition capacity','amount-unresolved');const count=BigInt(m[2]||1);let parsed;
    if(isProduct(text))parsed=[token(text)];
    else if(/^-?@ratio:/.test(text))parsed=ratioRows(text);
    else {parsed=splitDecimalRows(m[1],count);if(!parsed){const value=atom(m[1]);parsed=[count===1n?value:canonical({...value,n:value.n*count})];}}
@@ -240,6 +279,16 @@
   if(order===undefined){order=row.e+rationalOrder(row.n,row.d);if(Object.isFrozen(row))coefficientOrders.set(row,order);}
   return order;
  }
+ // Reduced inputs a/b and c/d, h=gcd(b,d). The LCM numerator
+ // a*(d/h)+c*(b/h) is coprime to b/h and d/h. Only h can cancel.
+ // Decimal alignment preserves this property since canonical denominators
+ // contain no factors 2 or 5. This also handles a zero net numerator.
+ function addReduced(a,b,c,d){
+  if(b===1n&&d===1n)return {n:a+c,d:1n};
+  const h=b===d?b:gcd(b,d),left=d/h,right=b/h;
+  const n=a*left+c*right,g=h===1n?1n:gcd(n,h);
+  return {n:n/g,d:b/g*left};
+ }
  function* cancelWidePairs(group){
   if(!group.some(row=>row.n<0n)||!group.some(row=>row.n>0n))return null;
   const ranked=[];
@@ -258,10 +307,9 @@
    }
    const a=last.row,b=item.row,e=a.e<b.e?a.e:b.e;
    if(abs(a.e-b.e)>4095n){out.push(item);continue;}
-   const g=gcd(a.d,b.d),left=b.d/g,right=a.d/g;
-   let n=a.n*left*10n**(a.e-e)+b.n*right*10n**(b.e-e),d=a.d*left;
+   if(a.d>wideDenominator||b.d>wideDenominator)yield;
+   const {n,d}=addReduced(a.n*10n**(a.e-e),a.d,b.n*10n**(b.e-e),b.d);
    if(!n){out.pop();continue;}
-   const divisor=gcd(n,d);n/=divisor;d/=divisor;
    // Canonical inputs have denominators coprime to 10. The reduced
    // denominator cannot require any extra decimal shifts.
    if(d>=coefficientLimit||abs(n)>=coefficientLimit){out.push(item);continue;}
@@ -291,6 +339,10 @@
   const result=[];
   for(const group of groups.values()){
    if(group.length<2){result.push(group[0]);if(sliced&&++processed%64===0)yield;continue;}
+   if(group.length>=32&&sharedTooWide(group)){
+    const net=sliced?yield* cancelWidePairs(group):finishSteps(cancelWidePairs(group));
+    result.push(...(net||group));continue;
+   }
    // Direct calls on small inputs retain the original proof key and operation budget.
    const legacyTask=allowSuspend&&group.length>=32&&C.isWorkActive();
    let key='';
@@ -337,13 +389,81 @@
  // If an exponent bucket cannot be stored as one fraction, retry with
  // separate denominators. Equal denominators still cancel exactly. Include
  // them in the carry check too, so distinct fractions do not re-key forever.
- const fractionKey=row=>rowKey(row)+'/'+row.d;
+ const fractionKeys=new WeakMap();
+ function fractionKey(row){
+  let key=fractionKeys.get(row);
+  if(key===undefined){key=rowKey(row)+'/'+row.d;fractionKeys.set(row,key);}
+  return key;
+ }
+ // Pure numeric reuse across successive credits and identical imprints.
+ // Match every canonical scalar in order, never a display string or a save.
+ // Keep aliases, prices, payments and publication in the caller's scope.
+ const wideDenominator=0xffffffffffffffffn;
+ // If any one exponent already needs a wider reduced denominator, the
+ // ordinary pass must fall back to separate denominators. Other exponents
+ // cannot affect that decision. Probe only a few likely buckets in their
+ // original order and return to the ordinary pass on any uncertainty.
+ const bigDenominator=10n**1024n;
+ function* needsSeparate(input,sliced){
+  const probes=new Map(),exponents=input.length>1365?new Set():null;
+  for(const r of input){
+   if(exponents&&exponents.add(r.e).size>1365)return false;
+   if(r.e>10000000n||r.e< -10000000n)return false;
+   if(r.d>=bigDenominator&&probes.size<4)probes.set(r.e,null);
+  }
+  if(!probes.size)return false;
+  for(const r of input){
+   if(!probes.has(r.e))continue;
+   const a=probes.get(r.e);
+   if(!a){probes.set(r.e,r);continue;}
+   if(sliced)yield;
+   const v=addReduced(a.n,a.d,r.n,r.d);
+   if(v.d>=digitBound(8192)||abs(v.n)>=digitBound(8192))return true;
+   probes.set(r.e,v);
+  }
+  for(const v of probes.values())if(v.d>=coefficientLimit)return true;
+  return false;
+ }
+ // A single pair whose LCM exceeds the wire width disproves a shared
+ // denominator for the whole group. Signed cancellation still runs.
+ function sharedTooWide(group){
+  let first=null;
+  for(const r of group)if(r.d>=bigDenominator){
+   if(first)return first/gcd(first,r.d)*r.d>=coefficientLimit;
+   first=r.d;
+  }
+  return false;
+ }
+ function sameSequence(a,b){
+  return a.length===b.length&&sameRow(a[a.length-1],b[b.length-1])&&a.every((r,i)=>sameRow(r,b[i]));
+ }
+ const recentSums=[];let recentRows=0;
  function* collectSteps(input,limit,sliced=true,separate=false){
+  if(separate||input.length<32||input.length>4096||!W.Core.Amount?.enabled()||
+     !input.every(r=>CanonicalRow.has(r)&&!r.f.size)||!input.some(r=>r.d>wideDenominator))
+   return yield* collectUncached(input,limit,sliced,separate);
+  for(let i=recentSums.length-1;i>=0;i--){
+   const old=recentSums[i];
+   if(old.limit===limit&&sameSequence(old.input,input))return old.result.slice();
+  }
+  // For <=4096 ordinary rows and <=1365 exponents, a reduced bucket below the width limit
+  // has <4101 numerator digits, hence at most three chunks. No earlier
+  // append can reach the 4096-row capacity or overflow the exponent.
+  const split=limit>=4096&&(yield* needsSeparate(input,sliced));
+  const result=yield* collectUncached(input,limit,sliced,split),size=input.length+result.length;
+  if(size>4096)return result;
+  while(recentSums.length>=48||recentRows+size>8192)recentRows-=recentSums.shift().size;
+  recentSums.push({input:input.slice(),result:result.slice(),limit,size});recentRows+=size;
+  return result;
+ }
+ function* collectUncached(input,limit,sliced,separate){
   const bucket=separate?fractionKey:rowKey;
   let processed=0;
   if(input.length===1){const row=canonical(input[0]);return row.n?[row]:[];}
   const table=new Map();for(const raw of input){if(sliced&&++processed%64===0)yield;const r=canonical(raw);if(!r.n)continue;const key=bucket(r),old=table.get(key);
-   if(old){let n=old.d===r.d?old.n+r.n:old.n*r.d+r.n*old.d,d=old.d===r.d?old.d:old.d*r.d;const g=gcd(n,d);n/=g;d/=g;const merged={...old,n,d};
+   if(old){
+    if(sliced&&(old.d>wideDenominator||r.d>wideDenominator))yield;
+    const {n,d}=addReduced(old.n,old.d,r.n,r.d),merged={...old,n,d};
     // Bound temporary coefficients before splitting the final net numerator.
     if(abs(n)>=coefficientLimit||d>=coefficientLimit){
      if(!separate&&d>=coefficientLimit&&(d>=digitBound(8192)||abs(n)>=digitBound(8192)))
@@ -360,7 +480,7 @@
    if(sliced&&++processed%64===0)yield;
    if(!row.n)continue;
    if(!separate&&row.d>=coefficientLimit)return yield* collectSteps(input,limit,sliced,true);
-   appendArithmeticRow(result,row,limit);
+   appendArithmeticRow(result,row,limit,true);
   }
   const compacted=!sliced&&input.length<256?compactCoefficients(result):
    yield* compactCoefficientsSteps(result,sliced,false);
@@ -417,7 +537,27 @@
    if(key.length>1048576)return null;
    encodedInputs.set(values,key);return key;
   }
-  const copy=[];let characters=0,cacheable=frozen;for(let i=0;i<values.length;i++){const value=values[i];if(typeof value!=='string'||(characters+=value.length)>1048576)return null;if(cacheable){const descriptor=Object.getOwnPropertyDescriptor(values,String(i));if(!descriptor||!('value' in descriptor)||descriptor.value!==value)cacheable=false;}copy.push(value);}const key=JSON.stringify(copy);if(key.length>1048576)return null;if(cacheable)encodedInputs.set(values,key);return key;}
+  // Short scalar keys need neither a temporary array nor JSON escaping
+  // for decimal words. Read a singleton getter exactly once.
+  if(values.length===1){
+   const value=values[0];
+   if(typeof value!=='string'||value.length>1048576)return null;
+   const key=value.length<=64&&/^-?[0-9]+e-?[0-9]+$/.test(value)?'["'+value+'"]':JSON.stringify([value]);
+   if(key.length>1048576)return null;
+   if(frozen&&Object.getOwnPropertyDescriptor(values,'0')?.value===value)encodedInputs.set(values,key);
+   return key;
+  }
+  const copy=[];let characters=0,cacheable=frozen;
+  for(let i=0;i<values.length;i++){
+   const value=values[i];
+   if(typeof value!=='string'||(characters+=value.length)>1048576)return null;
+   if(cacheable&&Object.getOwnPropertyDescriptor(values,String(i))?.value!==value)cacheable=false;
+   copy.push(value);
+  }
+  const key=JSON.stringify(copy);if(key.length>1048576)return null;
+  if(cacheable)encodedInputs.set(values,key);
+  return key;
+ }
  function preparedInput(values){const entry=normalizedInputs.get(values);return entry&&(values===entry.words||values.length===entry.words.length&&entry.words.every((word,i)=>values[i]===word))?entry.rows:null;}
  function samePreparedSum(values,known){
   const rows=preparedInput(values),other=preparedInput(known);
@@ -593,6 +733,9 @@
   if(!view)return null;
   const list=preparedInput(view),plain=[];
   try{
+   if(list.length>=256&&rowKinds.get(list)===2&&rowSigns.get(list)===1&&splitIndex(list)&&list.every(stableWireRow)){
+    indexedTails.add(view);return view;
+   }
    if(list.length>=256&&rowKinds.get(list)===2&&stablePlainPages(list)){
     indexedTails.add(view);return view;
    }
@@ -656,6 +799,50 @@
  // 4096 matches the allowed coefficient shift at coordinate 16. The same
  // two-bin exclusion below therefore also separates every such row.
  const lowTowerBound=Object.freeze({bin:16000000000000n});
+ // Each omitted positive term lies below the end of its bin times 10^4096.
+ // Two further bins at coordinate >=16 cover that factor and 65536 leaves.
+ function fundingUpperWord(bin){
+  const n=String(bin+4n),word=String(B.BN('ee'+n.slice(0,-12)+'.'+n.slice(-12)));
+  const check=positiveFundingBins([word]);
+  return check&&check[0]>=bin+2n?word:null;
+ }
+ // A proposal only. The owner must certify the paid and next price, and
+ // compare this error with the remaining funds after the cumulative debit.
+ function boundedTowerFunding(values){
+  if(values.length<16)return null;
+  const input=prepare(values);
+  if(input.length<=8)return null;
+  const keep=new Set(),top=[];
+  let omitted=null;
+  for(const row of input){
+   if(row.n<0n){keep.add(row);if(keep.size>=8)return null;continue;}
+   let group=towerCoordinate(row);
+   if(!group){
+    const b=roughRowLog(row);
+    if(!b||b.hi>10000000000004096n)return null;
+    group=lowTowerBound;
+   }
+   const item={row,bin:group.bin};
+   let i=top.length;
+   while(i&&top[i-1].bin<item.bin)i--;
+   top.splice(i,0,item);
+   if(top.length>8){
+    const dropped=top.pop().bin;
+    if(omitted===null||dropped>omitted)omitted=dropped;
+   }
+  }
+  if(!top.length||top[0].bin<=lowTowerBound.bin)return null;
+  const take=8-keep.size;
+  if(top[take]&&(omitted===null||top[take].bin>omitted))omitted=top[take].bin;
+  if(omitted===null||top[0].bin-omitted<8n)return null;
+  const bound=fundingUpperWord(omitted);
+  if(!bound)return null;
+  for(const item of top.slice(0,take))keep.add(item.row);
+  const kept=input.filter(row=>keep.has(row));
+  if(!kept.every(stableWireRow))return null;
+  const words=kept.map(pack);
+  return {words,errorWords:[bound],resultTerms:words.length,tower:true};
+ }
  // For an indexed positive purse with distinct tower factors, a new
  // strictly higher single tower cannot cancel any old factor. Verify the
  // signed head correction on that one factor, including the reverse carry.
@@ -1134,9 +1321,156 @@
   }
   return true;
  }
+ // A mixed rational purse can have several denominators at one exponent.
+ // The existing plain index assumes a unique exponent. Keep a second,
+ // private index for *already separated* canonical rows, in wire order.
+ const splitIndices=new WeakMap();
+ // A replay decodes into a new array. Reuse pages only for identical
+ // immutable row owners. Each entry retains at most 64 ordinary rows.
+ const decodedPages=new Map();
+ function exponentPage(rows){
+  const first=rows[0],cached=decodedPages.get(first);
+  if(cached&&rows.length===cached.block.rows.length&&rows.every((r,i)=>r===cached.block.rows[i]))return cached;
+  const slots=new Map();
+  for(let i=0;i<rows.length;i++){
+   if(slots.has(rows[i].d))return null;
+   slots.set(rows[i].d,i);
+  }
+  const block=fundingBlock(rows);
+  // A reduced sum wider than the wire proves that this exponent needs
+  // separate denominators AND that the whole group's LCM cannot fit.
+  // Do not infer this from the size of an intermediate fraction alone.
+  let wide=false;
+  if(rows.length>1&&rows.length<=64&&rows.some(r=>r.d>=bigDenominator)){
+   let sum=rows[0];
+   for(let i=1;i<rows.length;i++){
+    const r=rows[i];
+    sum=addReduced(sum.n,sum.d,r.n,r.d);
+    if(sum.d>=digitBound(8192)||abs(sum.n)>=digitBound(8192))break;
+   }
+   wide=sum.d>=coefficientLimit;
+  }
+  const page={block,slots,wide};
+  if(rows.length<=64){
+   if(decodedPages.size>=128)decodedPages.delete(decodedPages.keys().next().value);
+   decodedPages.set(first,page);
+  }
+  return page;
+ }
+ // Compact short adjacent fractions at one decimal exponent, exactly.
+ // No decimal rounding, sign cancellation or movement across exponents.
+ // Recollect and verify the new wire order independently. An exponent
+ // may be compactable even when it has no reusable wide proof.
+ function exactFractionArchive(values){
+  const list=preparedInput(values);
+  if(!list||list.length<128||!W.Core.Amount?.enabled()||rowKinds.get(list)!==2)return null;
+  if(list.some(r=>r.f.size))return null;
+  // Give larger purses more room for exact adjacent sums. These
+  // bounds limit intermediate work; no coefficient is truncated.
+  const bound=digitBound(list.length>=1024?1536:list.length>=512?768:384),out=[];
+  let acc=null;
+  for(const row of list){
+   if(acc&&acc.e===row.e&&acc.d!==1n&&row.d!==1n&&acc.d<bound&&row.d<bound&&
+      abs(acc.n)<bound&&abs(row.n)<bound&&(row.n<0n)===(acc.n<0n)){
+    const {n,d}=addReduced(acc.n,acc.d,row.n,row.d);
+    if(d<bound&&abs(n)<bound&&n%10n!==0n){
+     acc=canonicalReduced(acc,n,d,false);
+     continue;
+    }
+   }
+   if(acc)out.push(acc);
+   acc=row;
+  }
+  out.push(acc);
+  if(out.length+8>list.length)return null;
+  const result=finalizedRows(collect(out));
+  if(result.length+8>list.length||!result.every(stableWireRow)||!sameSequence(result,collect(result)))return null;
+  const words=preparedWords.get(result);
+  return {words,exact:true,errorWords:[],resultTerms:result.length};
+ }
+ function splitIndex(list){
+  if(splitIndices.has(list))return splitIndices.get(list);
+  if(!list.some(r=>r.d>=bigDenominator)||!list.some((r,i)=>i&&r.e===list[i-1].e))return null;
+  const groups=new Map();
+  let witness=false;
+  for(let i=0;i<list.length;){
+   const row=list[i],key=rowKey(row);
+   let end=i+1;
+   while(end<list.length&&rowKey(list[end])===key)end++;
+   if(row.f.size||abs(row.e)>10000000n||i&&rowKey(list[i-1])>=key||groups.size>=1365)return null;
+   if(end-i>512)return null;
+   const page=exponentPage(list.slice(i,end));
+   if(!page)return null;
+   groups.set(key,page);if(page.wide)witness=true;i=end;
+  }
+  if(!witness)return null;
+  splitIndices.set(list,groups);
+  return groups;
+ }
+ function splitFundingSum(base,delta,inverse,prepend){
+  const groups=splitIndex(base);
+  if(!groups)return null;
+  const changed=new Map(),front=[],back=[];
+  for(const item of delta){
+   let row=inverse?negateRow(item):item;
+   const key=rowKey(row);
+   if(changed.has(key)||abs(row.e)>10000000n)return null;
+   const page=groups.get(key),pos=page?.slots.get(row.d);
+   const rows=page?page.block.rows.slice():[];
+   if(pos!==undefined){
+    const old=rows[pos],{n,d}=addReduced(old.n,old.d,row.n,row.d);
+    if(abs(n)>=coefficientLimit||n&&n%10n===0n)return null;
+    row=n?canonicalReduced(old,n,d,false):null;
+    rows.splice(pos,1);
+   }
+   if(row){
+    if(prepend){rows.unshift(row);front.push(row);}
+    else if(pos===undefined){rows.push(row);back.push(row);}
+    else rows.splice(pos,0,row);
+   }
+   if(rows.length>512)return null;
+   const next=rows.length?exponentPage(rows):null;
+   if(rows.length&&!next)return null;
+   changed.set(key,next);
+  }
+  // A denominator reduction can collide with another denomination.
+  // exponentPage rejected such edits. Require an untouched witness so
+  // the first pass still fails for the exact input, before any carry.
+  let witnessed=false;
+  for(const [key,page] of groups)if(page.wide&&!changed.has(key)){witnessed=true;break;}
+  if(!witnessed||groups.size+changed.size>1365)return null;
+  const next=new Map(groups);
+  for(const [key,page] of changed)if(page)next.set(key,page);else next.delete(key);
+  const ordered=new Map([...next].sort(([a],[b])=>a<b?-1:a>b?1:0));
+  const blocks=Array.from(ordered.values(),p=>p.block);
+  const signs=blocks.reduce((s,b)=>s|b.signs,0);
+  if(signs===3){
+   // cancelWidePairs uses stable magnitude ties BEFORE the wire sort.
+   const input=front.slice();
+   for(const [key,old] of groups){
+    if(!changed.has(key))input.push(...old.block.rows);
+    else{
+     const rows=changed.get(key)?.block.rows;
+     if(rows)for(const r of rows)if(!front.includes(r)&&!back.includes(r))input.push(r);
+    }
+   }
+   input.push(...back);
+   if(finishSteps(cancelWidePairs(input)))return null;
+  }
+  const result=registerRows([].concat(...blocks.map(b=>b.rows)),[].concat(...blocks.map(b=>b.words)),
+   signs,blocks.reduce((s,b)=>s|b.kinds,0));
+  fundingBlocks.set(result,blocks);
+  splitIndices.set(result,ordered);
+  return preparedWords.get(result);
+ }
  function sparsePlainSum(left,right,inverse){
   const prepend=right.length>left.length,base=prepend?right:left,delta=prepend?left:right;
-  if(base.length<256||delta.length>8||prepend&&inverse||!extendedRows.get(base)||delta.some((r,i)=>r.f.size||i&&r.e===delta[i-1].e))return null;
+  if(base.length<64||delta.length>8||prepend&&inverse||!extendedRows.get(base)||delta.some((r,i)=>r.f.size||i&&r.e===delta[i-1].e))return null;
+  if(rowKinds.get(base)===2){
+   const split=splitFundingSum(base,delta,inverse,prepend);
+   if(split)return split;
+  }
+  if(base.length<256)return null;
   const index=plainIndex(base);
   if(!index||!noCancellation(index))return null;
   // Removing a row preserves pair separation. Only new rows need checks.
@@ -1148,7 +1482,7 @@
    first=Math.min(first,at);
    const existing=sorted[at],remove=existing?.e===r.e;
    if(remove){
-    const n=existing.n*r.d+r.n*existing.d,d=existing.d*r.d;
+    const {n,d}=addReduced(existing.n,existing.d,r.n,r.d);
     sorted.splice(at,1);
     const order=coefficientOrderOf(existing);
     let pos=insertion(ranked,v=>v.order<=order);
@@ -1156,9 +1490,8 @@
     if(ranked[pos]?.row!==existing)return null;
     ranked.splice(pos,1);
     if(!n){edits.push({key,remove});if(existing.d!==1n)sameDenominators=false;continue;}
-    const g=gcd(abs(n),d);
-    if(abs(n/g)>=coefficientLimit||d/g>=coefficientLimit||n/g%10n===0n)return null;
-    r=canonical({n:n/g,d:d/g,e:r.e,f:emptyFactors});
+    if(abs(n)>=coefficientLimit||d>=coefficientLimit||n%10n===0n)return null;
+    r=canonical({n,d,e:r.e,f:emptyFactors});
     if(rowKey(r)!==key)return null;
    }
    if(r.d!==(remove?existing.d:1n))sameDenominators=false;
@@ -1213,8 +1546,8 @@
    return defer||Array.isArray(words)?words:materializeFunding(words);
   }catch(error){describeCapacity(error,inverse?'subtract':'add',view&&error.capacityReason?preparedInput(materializeFunding(view)):left,right);throw error;}
  }
- function appendArithmeticRow(result,row,limit=productRowsLimit){
-  const value=canonical(row,true);
+ function appendArithmeticRow(result,row,limit=productRowsLimit,reduced=false){
+  const value=reduced&&!CanonicalRow.has(row)?canonicalReduced(row,row.n,row.d,true):canonical(row,true);
   if(Array.isArray(value))result.push(...value);else result.push(value);
   if(result.length>limit)capacityFailure('Quantity product term capacity','collect',result);
  }
@@ -1974,7 +2307,60 @@
    return null;
   });
  }
- function value(values,captureDirect){const r=prepare(values);if(!r.length)return B.ZERO;const display=projectionRows(r);let out=dominantProjection(display);if(!out){out=B.ZERO;for(const row of display)out=B.add(out,projectRow(row));}const s=sign(values);if(B.isFiniteBN(out)&&out.sign===s){
+ // The same immutable rows can feed both a balance and its correction.
+ // Keep the ordered Decimal fold only. A new owner still proves the sign,
+ // and a newly installed funding index selects its own projection path.
+ const foldedRows=new WeakMap();
+ // Several projections can publish the same plain decimal sequence
+ // under different owners. Reuse only the ordered fold's coordinates.
+ const recentFolds=[];let foldRows=0;
+ // Carry the ordered Decimal fold across immutable exponent pages. A
+ // changed prefix invalidates every subsequent page until all coordinates
+ // agree again. Never substitute a page subtotal or cache a sign proof.
+ const pageFolds=new WeakMap();
+ function projectSplit(groups){
+  let out=B.ZERO;
+  for(const {block} of groups.values()){
+   const last=pageFolds.get(block);
+   if(last&&Object.is(last.sign,out.sign)&&Object.is(last.layer,out.layer)&&Object.is(last.mag,out.mag)){
+    out=B.Decimal.fromComponents_noNormalize(last.s,last.l,last.m);
+    continue;
+   }
+   const {sign,layer,mag}=out;
+   for(const row of block.rows)out=B.add(out,projectRow(row));
+   if(B.isFiniteBN(out))pageFolds.set(block,{sign,layer,mag,s:out.sign,l:out.layer,m:out.mag});
+  }
+  return out;
+ }
+ function foldProjection(r){
+  const pages=W.Core.Amount?.enabled()&&splitIndices.get(r);
+  if(pages)return projectSplit(pages);
+  const display=projectionRows(r);
+  const reuse=display.length>=32&&display.length<=1024&&W.Core.Amount?.enabled()&&
+   display.every(row=>!row.f.size)&&display.some(row=>row.d>wideDenominator);
+  if(reuse)for(let i=recentFolds.length-1;i>=0;i--){
+   const old=recentFolds[i];
+   if(sameSequence(old.rows,display))return B.Decimal.fromComponents_noNormalize(old.sign,old.layer,old.mag);
+  }
+  let out=dominantProjection(display);
+  if(!out){out=B.ZERO;for(const row of display)out=B.add(out,projectRow(row));}
+  if(reuse&&B.isFiniteBN(out)){
+   while(recentFolds.length>=32||foldRows+display.length>4096)foldRows-=recentFolds.shift().rows.length;
+   recentFolds.push({rows:display.slice(),sign:out.sign,layer:out.layer,mag:out.mag});foldRows+=display.length;
+  }
+  return out;
+ }
+ function value(values,captureDirect){
+  const r=prepare(values);
+  if(!r.length)return B.ZERO;
+  const cacheable=r.length>=16&&W.Core.Amount?.enabled()&&FinalizedRows.has(r);
+  const prior=cacheable&&foldedRows.get(r),blocks=fundingBlocks.get(r);
+  const out=prior&&prior.blocks===blocks?
+   B.Decimal.fromComponents_noNormalize(prior.sign,prior.layer,prior.mag):foldProjection(r);
+  const s=sign(values);
+  if(B.isFiniteBN(out)&&out.sign===s){
+   if(cacheable&&(!prior||prior.blocks!==blocks))
+    foldedRows.set(r,{blocks,sign:out.sign,layer:out.layer,mag:out.mag});
    if(typeof captureDirect==='function'){
     // The ordered Decimal fold above is a pure function of immutable rows.
     // A mixed sign may need a fresh certificate in a different proof work.
@@ -2350,7 +2736,22 @@
   });
  }
  const economyPolicy=Object.freeze({version:1,priceDigits:18,incomeDigits:32,relativeErrorTarget:'1e-9'});
- const continuousPolicy=Object.freeze({id:'final-continuous-32-v1',version:1,coefficientDigits:96,terms:8,relativeErrorLimit:'1e-9'});
- const needsContinuousCompaction=values=>{const rows=prepare(values);return rows.length>continuousPolicy.terms||rows.some(row=>String(abs(row.n)).length>continuousPolicy.coefficientDigits||String(row.d).length>continuousPolicy.coefficientDigits);};
- W.Core.AmountProducts=Object.freeze({fractionalTowerCredit,positiveFundingBins,loadNormalizationSteps,fundingKinds,creditFundingTail,retainFundingTail,isIndexedTail:words=>indexedTails.has(words),prepareFundingView,prepareTowerPrice,fundingOrder,samePreparedSum,positivePreparedView,ownFundingWords,isOwnedFundingWords:words=>ownedFundingWords.has(words),economyPolicy,finiteEconomic,continuousPolicy,needsContinuousCompaction,splitInteger,compact,boundFundingArchive,tailPolicy,needsCompaction,termCount:values=>prepare(values).length,wordKinds,compareRanges,scalarBounds,prepareFormulaQuotient,numericIdentity,preparedView:values=>{const rows=preparedInput(values);return rows?preparedWords.get(rows):null;},extended:values=>{const rows=preparedInput(values);return rows?extendedRows.get(rows):null;},wordView:values=>preparedWords.get(prepare(values)),copyPrepared,sumView,isPrepared:values=>preparedInput(values)!==null,separatedPositiveProduct,mathWorkMemo,workMemo,inputKey,releaseWorkMemo,numericLog,coordinatePower10,isProduct,hasProduct,validate:raw=>{token(raw);return String(raw);},normalize,prepareNormalization,multiply,divide,sign,value,logarithm});
+ const continuousPolicy=Object.freeze({id:'final-continuous-32-v2',version:2,coefficientDigits:32,terms:2,relativeErrorLimit:'1e-24'});
+ const needsContinuousCompaction=values=>{
+  if(!values.length)return false;
+  if(values.length===1&&!preparedInput(values)&&/^[1-9]\d{0,31}e-?\d+$/.test(values[0]))return false;
+  const rows=prepare(values);
+  if(rows.length>continuousPolicy.terms)return true;
+  return rows.some(row=>{
+   if(row.d!==1n)return true;
+   const digits=String(abs(row.n)),width=continuousPolicy.coefficientDigits;
+   if(digits.length<=width)return false;
+   // A decimal carry can join a small exact correction to a distant
+   // principal (e.g. 1e99 + 3.7). Preserve two short limbs when their
+   // intervening gap is all zero. Never retain an unbounded zero span.
+   return rows.length!==1||row.f.size!==0||digits.length<=2*width||
+    digits.length>4*width||!/^[0]+$/.test(digits.slice(width,-width));
+  });
+ };
+ W.Core.AmountProducts=Object.freeze({exactFractionArchive,boundedTowerFunding,fundingUpperWord,fractionalTowerCredit,positiveFundingBins,loadNormalizationSteps,fundingKinds,creditFundingTail,retainFundingTail,isIndexedTail:words=>indexedTails.has(words),prepareFundingView,prepareTowerPrice,fundingOrder,samePreparedSum,positivePreparedView,ownFundingWords,isOwnedFundingWords:words=>ownedFundingWords.has(words),economyPolicy,finiteEconomic,continuousPolicy,needsContinuousCompaction,splitInteger,compact,boundFundingArchive,tailPolicy,needsCompaction,termCount:values=>prepare(values).length,wordKinds,compareRanges,scalarBounds,prepareFormulaQuotient,numericIdentity,preparedView:values=>{const rows=preparedInput(values);return rows?preparedWords.get(rows):null;},extended:values=>{const rows=preparedInput(values);return rows?extendedRows.get(rows):null;},wordView:values=>preparedWords.get(prepare(values)),copyPrepared,sumView,isPrepared:values=>preparedInput(values)!==null,separatedPositiveProduct,mathWorkMemo,workMemo,inputKey,releaseWorkMemo,numericLog,coordinatePower10,isProduct,hasProduct,validate:raw=>{token(raw);return String(raw);},normalize,prepareNormalization,multiply,divide,sign,value,logarithm});
 }(window.WIS));

@@ -1,6 +1,7 @@
 (function(W){
  'use strict';
  const P=()=>W.Simulation.WorkerProtocol;
+ const monotonic=()=>window.performance?.now?.()??Date.now();
  function create({install,render,notice,onPresentationError,onFirstOnlineSettlement,onDisplayOwnerChange}){
   let controller=null,store=null,view=null,active=false,starting=true,busy=0,held=false,timer=null,clockBusy=false,closed=false,mirrorError=null;
   let manual=null,releaseLock=null,watchdog=null,inflight=0,resumeAfterFailedClose=false;
@@ -24,7 +25,7 @@
   }
   let previewKey=null,previewOwner=null;
   let displayKey=null,displayOwner=null,decodeConfirmed=null;
-  let boundaryTimer=null,boundaryGeneration=0,wakePaused=false,nativeInactive=false,lifecycleGeneration=0;
+  let boundaryTimer=null,boundaryDue=0,boundaryGeneration=0,wakePaused=false,nativeInactive=false,lifecycleGeneration=0;
   const pendingLifecycle=[];
   let returnAdmission=null;
   const isAway=()=>nativeInactive||document.hidden;
@@ -45,13 +46,24 @@
    if(!t||!status||!settlement||v.reservation||v.pendingAction||v.frozen||v.importHeld||settlement.stopped||settlement.pendingDiscard||ledger?.pendingDiscard)return;
    if(status.clockSuspended||status.treasureRecovery?.active||status.worker?.running||status.phase==='running'||status.phase==='paused'||status.pendingGameSeconds>1e-10)return;
    const parts=t.onlineIntervals;if(!Array.isArray(parts)||!parts.length||parts.some(p=>p.source!=='online'||!Number.isFinite(p.clock)||p.clock<0||!Number.isFinite(p.speed)||p.speed<=0))return;
-   const available=parts.reduce((n,p)=>n+p.clock*p.speed,0),cadence=t.tickRemaining||v.snapshot.domain.core.runtime.onlineCadenceRemaining||0.1,missing=cadence-available;
+   const available=parts.reduce((n,p)=>n+p.clock*p.speed,0),cadence=t.tickRemaining||v.snapshot.domain.core.runtime.onlineCadenceRemaining||W.Core.Config.fixedSettlement.discreteCadenceSeconds,missing=cadence-available;
    if(!Number.isFinite(t.lastTickAt)||!Number.isFinite(missing)||!(available>1e-10&&missing>1e-10))return;
    // Schedule the missing game time using the confirmed foreground multiplier.
    const due=t.lastTickAt+Math.ceil((missing-1e-10)*1000/(v.devSpeed||1)),generation=boundaryGeneration,owner=displayOwner;
+   boundaryDue=due;
    boundaryTimer=window.setTimeout(()=>{if(generation!==boundaryGeneration||owner!==displayOwner||v!==view)return;boundaryTimer=null;void tick(true);},Math.max(1,due-Date.now()));
   }
-  function error(e){finishReturnAdmission(false);cancelBoundary();for(const fail of failures)fail(e);W.Core.Save.noteFailure(e,'进度尚未确认保存，请保留页面并重试。');notice?.(e.message||String(e));}
+  function error(e){
+   finishReturnAdmission(false);cancelBoundary();
+   for(const fail of failures)fail(e);
+   // A later clock ACK is not proof that a rejected file was written.
+   // Keep this warning until a fresh validated file reaches the mirror.
+   if(e?.savePhase)mirrorError=e;
+   W.Core.Save.noteFailure(e,e?.savePhase?
+    '存档'+(e.savePhase==='readback'?'回读':'构造')+'失败（'+e.code+'）。请保留页面，使用应急导出。':
+    '进度尚未确认保存，请保留页面并重试。');
+   notice?.(e.message||String(e));
+  }
   function changed(frame,packed){
    // Synchronous level-control presentation has explicit value dependencies.
    // Its lifecycle is the durable slot/epoch, not every rate/preview revision.
@@ -59,7 +71,8 @@
    const changedOwner=nextDisplayKey===null||nextDisplayKey!==displayKey;
    const decoder=packed&&nextDisplayKey!==null&&((!changedOwner&&decodeConfirmed)||P().createConfirmedDecoder?.());
    const engine=(packed?(decoder||P().decodeValue)(packed):P().decode(frame.payload)).engine;
-   if(changedOwner){displayKey=nextDisplayKey;displayOwner={};}
+   lastAck=monotonic();
+   if(changedOwner){stopMirror();metrics={};fullAt=null;displayKey=nextDisplayKey;displayOwner={};}
    decodeConfirmed=decoder;view=engine;
    // Snapshot allocation is not a new preview lifecycle. Owner epochs and discrete
    // commits are; old checkpoints without a version conservatively retire work.
@@ -175,12 +188,13 @@
    };return wrap(state);
   }
   function initial(state,recovery,imported=false,pendingTrainingCombo=false,trainingComboPrefix){
-   return P().encode({snapshot:{domain:W.Core.State.toSerializable(state)},now:Date.now(),recovery,fromSave:true,imported,...(pendingTrainingCombo?{pendingTrainingCombo:true,trainingComboPrefix}:{}),devSpeed:imported?(view?.devSpeed||1):1,tick:0,rates:{}});
+   return P().encode({settlementRule:W.Core.Config.fixedSettlement.version,snapshot:{domain:W.Core.State.toSerializable(state)},now:Date.now(),recovery,fromSave:true,imported,...(pendingTrainingCombo?{pendingTrainingCombo:true,trainingComboPrefix}:{}),devSpeed:imported?(view?.devSpeed||1):1,tick:0,rates:{}});
   }
   const supportsStorage=()=>!!(window.indexedDB&&window.crypto?.subtle&&navigator.locks);
   async function connect(){
    if(controller)return;
    if(!supportsStorage())throw Error('当前浏览器不支持可靠会话存储，请使用受支持的浏览器');
+   window.WIS_BOOT?.trace?.("session-lock");
    await new Promise((resolve,reject)=>{
     navigator.locks.request(W.Core.Config.saveKey+'-session-owner',{ifAvailable:true},async lock=>{
      if(!lock){reject(Error('另一页面正在运行此存档，请先关闭另一页面'));return;}
@@ -188,6 +202,7 @@
      await new Promise(release=>{releaseLock=release;resolve();});
     }).catch(reject);
    });
+   window.WIS_BOOT?.trace?.("session-storage");
    store=await window.SessionStore.open({name:W.Core.Config.saveKey+'-session-v2'});
    if(closed){store.close();throw Error('会话已关闭');}
    controller=window.AsyncSessionController.create({
@@ -199,9 +214,10 @@
      return W.Simulation.WorkerClient.spawnBlob(W.Simulation.WorkerClient.bundleBlob(bundle));
     }
    });
+   window.WIS_BOOT?.trace?.("session-controller");
    await controller.ready();
    // Start before the first load reply. A throttled callback never counts a long sleep.
-   const monotonic=()=>window.performance?.now()??Date.now();
+
    let lastCheck=monotonic();
    watchdog=window.setInterval(()=>{
     const now=monotonic(),elapsed=now-lastCheck;lastCheck=now;
@@ -216,11 +232,14 @@
   async function start(state,recovery,pendingTrainingCombo=false,trainingComboPrefix){
    await connect();
    const activeSlot=controller.activeSlot(),slot=activeSlot||slotPrefix+'0';
+   window.WIS_BOOT?.trace?.(activeSlot?"worker-restore":"worker-create");
    await controller.start(slot,activeSlot?undefined:initial(state,recovery,false,pendingTrainingCombo,trainingComboPrefix),{coldStart:true});
    if(activeSlot){
+    window.WIS_BOOT?.trace?.("checkpoint-return");
     if(view.importHeld)await command({type:'importRelease',at:Date.now(),reason:'reload'});
     await command({type:'return',at:Date.now(),newPage:true});
    }
+   window.WIS_BOOT?.trace?.("session-ready");
    starting=false;schedulePulse();scheduleBoundary();
    document.addEventListener('visibilitychange',()=>{
     if(closed||!active)return;
@@ -231,6 +250,13 @@
    return view;
   }
   async function tick(fromBoundary=false){
+   // A confirmed partial pulse already owns a wake at the exact remaining
+   // duration. Let that wake sample the real clock if a regular pulse races
+   // it by a few milliseconds. Commands and lifecycle events cancel the wake.
+   if(!fromBoundary&&boundaryTimer!==null){
+    const now=Date.now(),remaining=boundaryDue-now;
+    if(now-view.loop.lastTickAt>=pulseMs*.75&&remaining>0&&remaining<=Math.min(8,pulseMs/4))return;
+   }
    cancelBoundary();
    if(!active||held||closed||restarting||wakePaused||nativeInactive||view?.frozen||document.hidden||clockBusy||controller.error())return;
    if(fromBoundary)schedulePulse(true);
@@ -248,10 +274,51 @@
    finally{failures.delete(rejectFailure);}
   }
   function captureSave(type,periodic=false){return watchSave(()=>command({type,at:Date.now(),...(periodic?{periodic:true}:{})}));}
+  // Durable checkpoints stay on the session protocol. For a large file,
+  // validate intervening compatibility mirrors on a separate Worker.
+  let fullAt=null,mirrorJob=null,validator=null,saveSerial=0,lastAck=null,workerDisabled=false;
+  let metrics={};
+  function stopMirror(){
+   validator?.terminate();validator=null;
+   mirrorJob?.finish(null);
+  }
+  function backgroundFile(id){
+   const bundle=W.Simulation.OfflineWorkerBundle,client=W.Simulation.WorkerClient;
+   if(!bundle||bundle.build!==W.Core.Build.buildId)return null;
+   const wire=store.rescueCheckpoint();
+   return new Promise((resolve,reject)=>{
+    const finish=(result,error)=>{
+     if(mirrorJob?.id!==id)return;
+     clearTimeout(mirrorJob.timer);mirrorJob=null;
+     if(error)reject(error);else resolve(result);
+    };
+    function unavailable(){
+     if(mirrorJob?.id!==id)return;
+     workerDisabled=true;
+     W.Core.Save.diagnose('snapshot-worker',{code:'session-stopped'});
+     stopMirror();
+    }
+    mirrorJob={id,finish,timer:setTimeout(unavailable,15000)};
+    try{
+     if(!validator)validator=client.spawnBlob(client.bundleBlob(bundle));
+     validator.onerror=validator.onmessageerror=unavailable;
+     validator.onmessage=({data})=>{
+      if(data?.id!==id||mirrorJob?.id!==id)return;
+      if(data.phase)return finish(null,Object.assign(Error(data.message),{savePhase:data.phase,code:data.code}));
+      if(typeof data.text!=='string'||!data.text)return unavailable();
+      finish(data.text);
+     };
+     validator.postMessage({type:'confirmed-mirror',build:bundle.build,id,wire});
+    }catch(_){unavailable();}
+   });
+  }
   async function save(options={}){
    if(!active)return false;
    // Only the picker transaction may recover a held owner.
    if(held && !options.allowHeld)return false;
+   if(options.periodic&&mirrorJob)return false;
+   if(!options.periodic)stopMirror();
+   const serial=++saveSerial;
    if(options.closing){finishReturnAdmission(false);lifecycleGeneration++;wakePaused=true;cancelBoundary();}
    const generation=lifecycleGeneration;
    const departure=options.closing&&isAway()&&!held;
@@ -264,15 +331,42 @@
    }
    if(resumeAfterFailedClose&&!options.closing&&!isAway())await resumeForeground();
    if(held&&!options.allowHeld)return false;
+   const owner=displayOwner,slot=controller.activeSlot(),start=monotonic();
+   const detached=options.periodic===true&&!options.closing&&!held&&!isAway()&&!wakePaused&&
+    !workerDisabled&&!pendingLifecycle.length&&!mirrorError&&!W.Core.Save.status?.()?.unsaved&&
+    metrics.chars>=200000&&fullAt!==null&&start-fullAt<25000&&!!view?.saveRef;
+   const stale=()=>closed||serial!==saveSerial||owner!==displayOwner||generation!==lifecycleGeneration||
+    held||isAway()||controller.error()||mirrorError||W.Core.Save.status?.()?.unsaved;
+   let text,viaWorker=false;
    try{
-    if(pendingLifecycle.length)await watchSave(flushLifecycle);
-    if(!departure)await captureSave(options.closing?'freeze':'save',options.periodic===true&&!options.closing);
+    if(detached){
+     await watchSave(()=>command({type:'save',periodic:true,checkpointOnly:true,at:Date.now()}));
+     if(stale())return false;
+     text=await backgroundFile(serial);viaWorker=!!text;
+     if(stale())return false;
+    }
+    if(!text){
+     if(pendingLifecycle.length)await watchSave(flushLifecycle);
+     if(!departure)await captureSave(options.closing?'freeze':'save',options.periodic===true&&!options.closing);
+     text=await controller.exportSave();
+     if(closed||slot!==controller.activeSlot()||options.periodic&&(owner!==displayOwner||serial!==saveSerial))return false;
+    }
    }
-   catch(e){if(options.closing&&!departure&&generation===lifecycleGeneration&&e.sessionPhase!=='admission')resumeAfterFailedClose=true;throw e;}
-   const text=await controller.exportSave();
+   catch(e){
+    if(detached&&serial!==saveSerial)return false;
+    if(e.savePhase)mirrorError=e;
+    if(options.closing&&!departure&&generation===lifecycleGeneration&&e.sessionPhase!=='admission')resumeAfterFailedClose=true;
+    throw e;
+   }
    // Compatibility export remains readable by the previous version. The session
    // checkpoint is authoritative; failure here is surfaced, never called success.
-   try{W.Core.Save.writePrepared(text,true);mirrorError=null;}catch(e){mirrorError=e;if(options.closing&&!departure&&generation===lifecycleGeneration)resumeAfterFailedClose=true;throw e;}
+   try{
+    const before=monotonic();
+    W.Core.Save.writePrepared(text,true);mirrorError=null;
+    const background=viaWorker;
+    if(!background)fullAt=start;
+    metrics={chars:text.length,savedAt:Date.now(),background,waitMs:Math.round(before-start),writeMs:Math.round(monotonic()-before)};
+   }catch(e){mirrorError=e;W.Core.Save.diagnose?.('mirror',e);if(options.closing&&!departure&&generation===lifecycleGeneration)resumeAfterFailedClose=true;throw e;}
    // An admission failure never froze the owner. A successful explicit retry
    // may release its local pause, unless a newer departure now owns the gate.
    if(!options.closing&&generation===lifecycleGeneration&&!closed&&!held&&!nativeInactive&&!document.hidden&&!view?.frozen){wakePaused=false;scheduleBoundary();}
@@ -282,6 +376,34 @@
   function confirmedBackup(checkpoint){
    return {state:W.Core.State.cloneForSimulation(checkpoint.snapshot.domain),recovery:checkpoint.recovery,
     ...(checkpoint.pendingTrainingCombo?{pendingTrainingCombo:true,trainingComboPrefix:checkpoint.trainingComboPrefix}:{})};
+  }
+  function rescueMemory(source){
+   let checkpoint;
+   if(source==='checkpoint'){
+    const wire=store.rescueCheckpoint();
+    try{checkpoint=P().decodeFileCheckpoint(wire);}
+    catch(error){
+     W.Core.Save.diagnose('rescue-memory',error);
+     return {dump:true,text:'{"game":"WIS-rescue-only","checkpoint":'+wire+'}'};
+    }
+   }else{
+    const frame=controller?.view();
+    if(!view||!frame||controller.activeSlot()!==frame.slot||
+       displayKey!==JSON.stringify([frame.slot,frame.epoch]))throw Error('尚无已确认进度');
+    checkpoint=view;
+   }
+   const domain=checkpoint.snapshot.domain;
+   try{
+    return {text:W.Core.Save.memoryText(domain,checkpoint.now,{
+     rescueSource:source,offlineRecoveryOverride:checkpoint.recovery,pendingTrainingCombo:checkpoint.pendingTrainingCombo,
+     trainingComboPrefix:checkpoint.trainingComboPrefix})};
+   }catch(error){
+    W.Core.Save.diagnose('rescue-memory',error);
+    // Different game marker: a forensic dump cannot be imported as a save.
+    return {dump:true,text:JSON.stringify({game:'WIS-rescue-only',source,now:checkpoint.now,
+     recovery:checkpoint.recovery,pendingTrainingCombo:checkpoint.pendingTrainingCombo,
+     trainingComboPrefix:checkpoint.trainingComboPrefix,domain})};
+   }
   }
   function exportConfirmedSave(){
    const checkpoint=view;
@@ -295,7 +417,7 @@
   async function beginImport(){
    if(held||releasingImport)throw Error('导入事务尚未结束');
    if(controller.error())throw Error('请先恢复当前会话再导入');
-   held=true;finishReturnAdmission(false);lifecycleGeneration++;cancelBoundary();
+   stopMirror();held=true;finishReturnAdmission(false);lifecycleGeneration++;cancelBoundary();
    importOwnerSlot=controller.activeSlot();
    releaseEdge=null;
    try{
@@ -403,6 +525,8 @@
   }
   return Object.freeze({
    failed:()=>controller?.failed()===true,
+   saveMetrics:()=>({...metrics,ackAgeMs:lastAck===null?null:Math.round(monotonic()-lastAck),
+    pending:!!mirrorJob,workerDisabled,clockBusy,inflight,held}),
    retryPresentation:()=>controller?.retryPresentation(),
    displayOwner:()=>displayOwner,
    recoverySuspended:()=>held||pendingLifecycle.length>0||isAway(),
@@ -415,7 +539,7 @@
    },
    nativeActive(value){nativeInactive=!value;if(starting||!active||closed)return;if(held){observeAfterCancellation();return;}void (value?resumeForeground():save({closing:true})).catch(error);},facade:(group,original)=>W.Simulation.SessionActions.facade(group,original,dispatch),
    withManual(meta,fn){const old=manual;manual=meta;try{return fn();}finally{manual=old;}},
-   busy:()=>busy>0||held,view:()=>view,save,exportSave,exportConfirmedSave,beginImport,noteImportCancellation,rollbackImport,importPrepared,
+   busy:()=>busy>0||held,view:()=>view,save,exportSave,exportConfirmedSave,rescueMemory,rescueSave:()=>store.rescueSave(),beginImport,noteImportCancellation,rollbackImport,importPrepared,
    setDevSpeed:value=>foregroundCommand({type:'devSpeed',value}),
    resumeAfterExitFailure:()=>view?.frozen&&wakePaused?resumeForeground():Promise.resolve(),
    preference:(key,value)=>foregroundCommand({type:'preference',key,value}).then(receipt=>receipt.status==='done'?value:false),
@@ -423,7 +547,7 @@
    recovery:recoveryCommand,status:()=>view?.status||{phase:'idle',locked:false},
    subscribe(fn){subscribers.add(fn);return ()=>subscribers.delete(fn);},
    retry,
-   close(){closed=true;finishReturnAdmission(false);decodeConfirmed=null;lifecycleGeneration++;cancelBoundary();window.clearInterval(timer);window.clearInterval(watchdog);controller?.close();store?.close();releaseLock?.();}
+   close(){closed=true;stopMirror();finishReturnAdmission(false);decodeConfirmed=null;lifecycleGeneration++;cancelBoundary();window.clearInterval(timer);window.clearInterval(watchdog);controller?.close();store?.close();releaseLock?.();}
   });
  }
  W.Simulation.SessionClient=Object.freeze({create});

@@ -139,5 +139,21 @@
     }
     return value;
   }
-  WIS.Simulation.WorkerProtocol=Object.freeze({version:1,createConfirmedDecoder,encodeCheckpoint,encode:value=>JSON.stringify(pack(value)),decode:text=>unpack(JSON.parse(text)),decodeValue:value=>unpack(value)});
+  // Recover only the Decimal wire representation. The regular protocol
+  // reader also reconstructs balances and validates every closed ledger.
+  // This decoder is private to file export and never installs its output.
+  function rescueDecimal(key,value){
+   if(!value||typeof value!=='object')return value;
+   if(Object.prototype.hasOwnProperty.call(value,'$wisDecimal'))return unpack(value);
+   if(value.kind==='wis-closed-batch'){
+    // Preserve the batch writer's binary64 JSON spelling, including debt.
+    for(const field of ['n0','funding','acc']){
+     const n=value[field];
+     if(WIS.Core.BigNum.isDecimal(n)&&n.layer===0)
+      Object.defineProperty(n,'toJSON',{value:()=>String(n.sign*n.mag)});
+    }
+   }
+   return value;
+  }
+  WIS.Simulation.WorkerProtocol=Object.freeze({version:1,decodeFileCheckpoint:text=>JSON.parse(text,rescueDecimal),createConfirmedDecoder,encodeCheckpoint,encode:value=>JSON.stringify(pack(value)),decode:text=>unpack(JSON.parse(text)),decodeValue:value=>unpack(value)});
 }(window.WIS));

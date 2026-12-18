@@ -13,13 +13,14 @@
 | 问题 | 先读 | 继续追踪 |
 | --- | --- | --- |
 | 页面启动、版本或缓存错误 | [构建标识](core/build-config.js)、[配置](core/config.js) | [装配与发布](../docs/release.md) |
+| 保存失败、进度抢救、诊断复制 | [应急导出](ui/save-rescue.js)、[文件](core/save.js) | [活动槽](simulation/session-store.js)、[会话](simulation/session-client.js) |
 | 点击无反馈、展示滞后 | [app](ui/app.js)、[action-view](ui/action-view.js)、[dialog](ui/dialog.js) | [session-client](simulation/session-client.js)、[session-actions](simulation/session-actions.js) |
 | 预览、显示精度、长按 | [source-preview](ui/source-preview.js)、[format](ui/format.js)、[training-combo](ui/training-combo.js) | [架构与展示](../docs/architecture.md) |
 | 资源串用、重复支付 | [registry](core/registry.js)、[resources](core/resources.js)、[领域资源](cultivation/resources.js) | [runtime](core/runtime.js)、[state](core/state.js) |
 | 来源、增益、惩罚 | [sources](core/sources.js)、[effects](core/effects.js)、[penalties](core/penalties.js) | [formulas](core/formulas.js)、[integration](core/integration.js) |
 | 余额、尾项、价格、批购 | [amount](core/amount.js)、[amount-ledger](core/amount-ledger.js)、[closed-form-batch](core/closed-form-batch.js) | [数值与账本](../docs/numeric.md) |
 | 高阶比较、G 与 TREE | [rank](core/rank.js)、[rank-certified-math](core/rank-certified-math.js)、[big-numbers](meta/big-numbers.js) | [closed-rank-cost](meta/closed-rank-cost.js)、[closed-rank-settlement](meta/closed-rank-settlement.js) |
-| 在线积压、自动化、舍弃 | [loop](simulation/loop.js)、[step](simulation/step.js)、[automation](simulation/automation.js) | [结算规则](../docs/settlement.md) |
+| 在线积压、自动化、舍弃 | [loop](simulation/loop.js)、[step](simulation/step.js)、[production-window](simulation/production-window.js)、[automation](simulation/automation.js) | [结算规则](../docs/settlement.md) |
 | 离线等待、恢复位置 | [offline](simulation/offline.js)、[fixed-segment](simulation/fixed-segment.js) | [fixed-sources](simulation/fixed-sources.js)、[checkpoint-strategy](simulation/checkpoint-strategy.js) |
 | 保存、重载、挑战返回 | [save](core/save.js)、[session-store](simulation/session-store.js)、[challenges](meta/challenges.js) | [存档与恢复](../docs/save.md) |
 

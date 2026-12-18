@@ -52,7 +52,7 @@
     const copyInterval=p=>({...p,source:p.source||'online'});
     let onlineIntervals=(getState().core.runtime.timeLedger.pendingContinuousTime||[]).map(copyInterval);
     onlineAccumulator=onlineIntervals.reduce((n,p)=>clockMath.add(n,p.source==='online'?p.clock:0),0);
-    const stepSeconds=context.simulationStepSeconds||0.1;
+    const stepSeconds=context.simulationStepSeconds||WIS.Core.Config.fixedSettlement.discreteCadenceSeconds;
     const maxSteps=context.maxOnlineStepsPerFrame||8;
     const requestedBudget=Number(context.onlineSliceBudgetMs);
     const onlineSliceBudgetMs=Number.isFinite(requestedBudget)&&requestedBudget>0?requestedBudget:12;
@@ -89,9 +89,10 @@
     let continuationChannel=null,channelTask=null,channelSequence=0n,channelDisabled=false,lastTimerTaskAt=monotonicNow();
     function closeContinuationChannel(){const channel=continuationChannel;continuationChannel=null;channelTask=null;channel?.port1.close?.();channel?.port2.close?.();}
     function queueOnlineTask(callback){
-      if(!WIS.Core.Amount?.enabled()||typeof window.MessageChannel!=='function'||channelDisabled)return window.setTimeout(callback,0);
+      if(!WIS.Core.Amount?.enabled()||(!context.postOnlineTask&&typeof window.MessageChannel!=='function')||channelDisabled)return window.setTimeout(callback,0);
       const now=monotonicNow();if(now-lastTimerTaskAt>=100){lastTimerTaskAt=now;return window.setTimeout(callback,0);}
       try{
+        if(context.postOnlineTask)return context.postOnlineTask(callback);
         if(!continuationChannel){const channel=new window.MessageChannel();continuationChannel=channel;channel.port1.onmessage=({data})=>{
           if(continuationChannel!==channel||channelTask?.id!==data)return;
           const run=channelTask.callback;channelTask=null;channel.port1.unref?.();channel.port2.unref?.();run();
@@ -300,7 +301,7 @@
         return false;
       }
     }
-    
+
     function advanceManualQi(){const job=manualQi,I=WIS.Cultivation.ImmortalLogic;if(job.original!==getState()||job.generation!==schedulerGeneration||job.key!==I.qiBatchStateKey(getState())){manualQi=null;return false;}try{job.value=I.advanceQiLayersBatch(job.shouldRender);manualQi=null;return true;}catch(error){manualQi=null;throw error;}}
     function requestQiBatch(shouldRender=true){
       // Manual and automatic work share the same owner; repeated clicks do not
@@ -547,7 +548,10 @@
           const batchLimit=Number(context.onlineBatchSeconds)||0;
           const wholeSpan=clockMath.add(cadence,clockMath.multiply(stepSeconds,Math.floor((Math.min(available,batchLimit)-cadence+epsilon)/stepSeconds)));
           const batch=typeof context.prepareOnlineWork==='function'&&wholeSpan>=cadence+stepSeconds-epsilon;
-          const seconds=onlineWork?.seconds??Math.min(available,batch?wholeSpan:cadence);
+
+          const boundary=flush||!!queuedAction||trainingPrefix>0||offlineIndex>=0||!!(bounded&&ledger().pendingDiscard)||prefix.length>1;
+          const seconds=onlineWork?.seconds??clockMath.nextWindow(available,batch?wholeSpan:cadence,boundary);
+          if(!seconds)break;
           const committedIdentity=rateIdentity();
           let result;
           if(typeof context.prepareOnlineWork==='function'){

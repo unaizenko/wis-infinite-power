@@ -98,26 +98,10 @@
     return log10(add(ONE, div(maxBN(ZERO, value), scale)));
   }
 
-  const fixedMagnitudeKey = Symbol('fixed scale resource magnitudes');
   function resourceMagnitudeAt(source, key, scale=ONE) {
     if (!WIS.Core.Amount?.enabled()) return resourceMagnitude(dynamicResource(source,key),scale);
-    const E = WIS.Core.Effects, F = WIS.Core.AmountFormulas;
-    const quantity = E.dynamicResourceQuantity(source,key);
-    const memo = E.fixedOnlineQuantityMemo(runtime.getState());
-    if (!memo) return F.logOnePlusRatio(quantity,scale);
-    // Use the actual immutable amount, including any field-only override or
-    // challenge adjustment. Only this tick's private scope retains the result.
-    let quantities = memo.get(fixedMagnitudeKey);
-    if (!quantities) { quantities = new WeakMap(); memo.set(fixedMagnitudeKey,quantities); }
-    let scales = quantities.get(quantity);
-    if (!scales) { scales = new Map(); quantities.set(quantity,scales); }
-    let result = scales.get(scale);
-    if (!result) {
-      const value = F.logOnePlusRatio(quantity,scale);
-      result = {sign:value.sign, layer:value.layer, mag:value.mag};
-      scales.set(scale,result);
-    }
-    return WIS.Core.BigNum.Decimal.fromComponents_noNormalize(result.sign,result.layer,result.mag);
+    const E=WIS.Core.Effects;
+    return E.productionMagnitude(E.dynamicResourceQuantity(source,key),scale);
   }
   function dynamicResource(source, resourceKey) {
     return WIS.Core.Effects.dynamicResourceValue(source, resourceKey);

@@ -124,8 +124,20 @@
   // Runtime-only persistence status. Only a successful storage write clears it.
   let saveStatus = { unsaved:false, message:"", revision:0 };
   const statusListeners = new Set(), diagnostics = [];
+  function diagnosticCode(error) {
+    const message=String(error?.message||'');
+    if(error?.name==='QuotaExceededError'||/quota exceeded/i.test(message))return 'storage-quota';
+    if(error?.name==='SecurityError')return 'storage-denied';
+    if(error?.name==='AbortError')return 'storage-abort';
+    if(typeof error?.code==='string'&&/^[a-z0-9_-]{1,64}$/i.test(error.code))return error.code;
+    if(/saved export missing or corrupt/.test(message))return 'snapshot-integrity';
+    if(/尚无已确认进度/.test(message))return 'snapshot-unavailable';
+    if(/capacity|digit limit|超出容量/.test(message))return 'numeric-capacity';
+    if(/invalid string length|out of memory/i.test(message))return 'serialization-size';
+    return 'save-unknown';
+  }
   function diagnose(stage, error) {
-    diagnostics.push({stage, build:WIS.Core.Build?.buildId??window.WIS_BUILD?.id, code:error?.code, message:String(error?.message || error).slice(0,500),at:Date.now()});
+    diagnostics.push({stage, build:WIS.Core.Build?.buildId??window.WIS_BUILD?.id, code:diagnosticCode(error), phase:error?.savePhase||error?.sessionPhase, message:String(error?.message || error).slice(0,500),at:Date.now()});
     if (diagnostics.length > 12) diagnostics.shift();
   }
   function publishStatus() {
@@ -156,9 +168,10 @@
     if(Object.isFrozen(tail)&&WIS.Core.Amount.isCanonicalTail(tail))tailChecksums.set(tail,hash>>>0);
     return hash>>>0;
   }
-  function towerBindings(domain,validate=false) {
+  function towerBindings(domain,validate=false) {return collectBindings(domain,validate,WIS.Core.Amount?.checkDomain);}
+  function collectBindings(domain,validate,visit) {
     const A=WIS.Core.Amount,bindings=Object.create(null);
-    A?.checkDomain(domain,(key,head,tail,scalar)=>{
+    visit?.(domain,(key,head,tail,scalar)=>{
       const text=String(head);
       if(!/^(?:ee|\(e\^)/.test(text))return;
       if(validate){
@@ -184,13 +197,13 @@
   }
   // Run on the writer (including the session/offline Worker), before an ACK.
   // Re-enter the real reader with detached JSON, without installing its state.
-  function checkedText(file,indent){
+  function checkedText(file,indent,writer=null){
     const text=JSON.stringify(file,null,indent);
-    validateText(text);
+    validateText(text,writer);
     return text;
   }
-  function validateText(text){
-    const parsed=JSON.parse(text),restored=prepare(parsed).state,A=WIS.Core.Amount;
+  function validateText(text,writer=null){
+    const parsed=JSON.parse(text),restored=prepareInput(parsed,null,writer).state,A=WIS.Core.Amount;
     if(!A?.enabled())return;
     const boxes=s=>[s.core?.resources,s.cultivation?.systems?.immortal?.resources];
     const after=boxes(restored);
@@ -238,7 +251,7 @@
     if(WIS.Core.Amount?.enabled())WIS.Core.AmountMigration.assertEnvelope(recovery,75);
     const rule = WIS.Core.Config.fixedSettlement;
     if (recovery.settlementRule != null &&
-        (![1, 3, rule.version].includes(recovery.settlementRule) || recovery.offlineSegmentSeconds !== rule.offlineSeconds))
+        (![1, 3, 4, rule.version].includes(recovery.settlementRule) || recovery.offlineSegmentSeconds !== rule.offlineSeconds))
       throw Error("不支持的固定分段规则");
     WIS.Simulation.Offline.validateConfirmedSources(recovery.confirmedSources);
     WIS.Simulation.FixedSegment.validateBudget(recovery.segmentBudget);
@@ -269,7 +282,7 @@
           !Number.isFinite(task.clockCursor)||task.clockCursor<0))throw Error("时间片段来源或游标无效");
       if (!Number.isFinite(task?.gameSeconds) || task.gameSeconds <= 0 ||
           !Number.isFinite(task.clockSeconds) || task.clockSeconds < 0 ||
-          (task.logicalTickRemaining != null && (!Number.isFinite(task.logicalTickRemaining) || task.logicalTickRemaining < 0 || task.logicalTickRemaining > 0.1)))
+          (task.logicalTickRemaining != null && (!Number.isFinite(task.logicalTickRemaining) || task.logicalTickRemaining < 0 || task.logicalTickRemaining > (recovery.settlementRule>=5?rule.discreteCadenceSeconds:0.1))))
         throw Error("离线剩余时间无效");
       // Obsolete task.random is ignored: production rewards use deterministic progress.
       // v59 discards obsolete numerical model caches. They are not the
@@ -295,12 +308,13 @@
     const validated = validateRecovery({ ...recovery, segmentBudget,...(WIS.Core.Amount?.enabled()?{numericModelVersion:recovery.numericModelVersion||1}:{}) });
     // Do not turn an ineligible historic pause into a retryable one by normalizing its rule or cursor.
     const blockRetry = validated.paused && /^release-0\.3\.3\.10(?:-tap|-apk)?-20261213$/.test(validated.pauseReason?.occurredBuild) &&
-      (validated.settlementRule !== 4 || validated.fastForwardUsed || validated.fastForwardMetrics != null ||
+      (![4,5].includes(validated.settlementRule) || validated.fastForwardUsed || validated.fastForwardMetrics != null ||
         validated.tasks[0].fastForward != null);
     return { ...validated, settlementRule: rule.version, offlineSegmentSeconds: rule.offlineSeconds,
       ...(blockRetry ? {pauseReason:{...validated.pauseReason,legacyBatchRetryBlocked:true}} : {}),
       fastForwardUsed: false, fastForwardMetrics: null,
-      tasks: validated.tasks.map(({ random, ...task }) => ({ ...task, fastForward: null })) };
+      tasks: validated.tasks.map(({ random, ...task }) => ({ ...task, fastForward: null,
+        ...(task.logicalTickRemaining>0?{logicalTickRemaining:WIS.Simulation.SettlementClock.restorePhase(task.logicalTickRemaining,validated.settlementRule??3)}:{}) })) };
   }
   // This is a readout of the unprocessed queues, never an input to settlement.
   // Clock cursors and discard records represent work already accounted for.
@@ -348,8 +362,8 @@
     for (const key of martialAutoKeys) defaults.cultivation.systems.martial.automation[key] = development;
   }
   function prepare(parsed) {return prepareInput(parsed,null);}
-  function prepareInput(parsed,preparation) {return WIS.Core.State.normalizationTask('save-input',[parsed,preparation],()=>prepareInputSteps(parsed,preparation));}
-  function* prepareInputSteps(parsed,preparation) {
+  function prepareInput(parsed,preparation,writer=null) {return WIS.Core.State.normalizationTask('save-input',[parsed,preparation,writer],()=>prepareInputSteps(parsed,preparation,writer));}
+  function* prepareInputSteps(parsed,preparation,writer) {
     if (!isRecord(parsed) || (parsed.game !== undefined && parsed.game !== "WIS-无限战力系统"))
       throw Error("不是WIS存档");
     verifyBindings(parsed);
@@ -379,11 +393,11 @@
     // at a complete, private load boundary; native model2/rule3 debt is retained.
     if (!Number.isInteger(schemaVersion) || schemaVersion < 36 || schemaVersion > WIS.Core.Config.saveVersion)throw Error('不支持的存档版本');
     if(schemaVersion>=76&&parsed.numericModelVersion!==2)throw Object.assign(Error('不支持的数值模型版本；原存档保持不变'),{code:'amount-model-version'});
-    if(schemaVersion>=76&&parsed.settlementRule!==4)throw Error('当前存档必须使用结算规则4；原存档保持不变');
+    if(schemaVersion>=76&&![4,5].includes(parsed.settlementRule))throw Error('当前存档结算规则不受支持，原存档保持不变');
     const discardLegacyBacklog=WIS.Core.Config.saveVersion>=75&&(schemaVersion<75||schemaVersion===75&&parsed.numericModelVersion===1);
     const loadedAt=preparation?.loadedAt??Date.now();
     if(!discardLegacyBacklog&&WIS.Core.Config.saveVersion>=75&&WIS.Core.ClosedBatchMigration)WIS.Core.ClosedBatchMigration.recovery(parsed.offlineRecovery);
-    if(parsed.numericModelVersion===2&&parsed.settlementRule!==(schemaVersion>=76?4:3))throw Error('数值模型2结算规则与存档版本不匹配');
+    if(parsed.numericModelVersion===2&&schemaVersion<76&&parsed.settlementRule!==3)throw Error('数值模型2结算规则与存档版本不匹配');
     if(WIS.Core.Amount?.enabled())WIS.Core.AmountMigration.assertEnvelope(parsed,schemaVersion);
     // Explicit imports from the known martial lab are compatible. Never read
     // its localStorage key or accept unknown test formats as official saves.
@@ -447,7 +461,7 @@
       const updated=yield ()=>WIS.Core.ClosedBatchMigration.historical(data,parsed);
       if(updated!==data)data=preparation?.scope?.seal(updated)??updated;
     }
-    const candidate = yield ()=>WIS.Core.State.migrate(schemaVersion, data,preparation?.migrationContext);
+    const candidate = yield ()=>WIS.Core.State.migrate(schemaVersion, data,preparation?.migrationContext,writer);
     const offlineRecovery = yield ()=>migrateRecovery(discardLegacyBacklog?null:parsed.offlineRecovery, schemaVersion);
     if(WIS.Core.Config.saveVersion>=75&&WIS.Core.ClosedBatchMigration){
       if(parsed.numericModelVersion===2&&candidate.meta.closedBatchModel!==2)throw Error('数值模型2状态标识不匹配');
@@ -457,19 +471,24 @@
       const legacyReceipt=parsed.paymentReceiptVersion===undefined&&fileVersion===77&&parsed.version===77&&parsed.schemaVersion===77&&
         parsed.imprintPriceVersion===1&&parsed.numericModelVersion===2&&parsed.settlementRule===4&&
         parsed.numericTailPolicyVersion===3&&parsed.numericEconomyPolicyVersion===1;
-      yield ()=>WIS.Core.ClosedBatchMigration.upgrade(candidate,legacyPricing,legacyReceipt);
+      yield ()=>WIS.Core.ClosedBatchMigration.upgrade(candidate,legacyPricing,legacyReceipt,writer);
     }
     yield ()=>WIS.Core.Runtime.withState(candidate, () => WIS.Core.Effects.withIsolatedState(candidate, () => {
       WIS.Meta.TreasureProgress.ensure(candidate);
       WIS.Cultivation.ExplorationProgress?.validate?.(candidate);
       for (const key of WIS.Meta.Treasures.keys) {
-        WIS.Meta.TreasureLedger.progress(candidate,key,true);
+        if(writer)WIS.Meta.ClosedTreasures.validateProgress(candidate,key,writer);
+        else WIS.Meta.TreasureLedger.progress(candidate,key,true);
         if (WIS.Meta.TreasureLedger.sign(WIS.Meta.TreasureLedger.stock(candidate, key)) < 0)
           throw Error("宝物库存账本无效");
       }
     }));
     if(preparation)preparation.phase='organizing';
-    if(WIS.Meta.ClosedTreasures?.organizeArchives)yield* WIS.Meta.ClosedTreasures.organizeArchives(candidate);
+    // A session self-check discards this detached domain. Optional compaction
+    // changes only that copy. Imports, recovery and sealed challenge returns
+    // still organize after all validation, exactly as on a cold read.
+    if((!writer||challengeFile)&&WIS.Meta.ClosedTreasures?.organizeArchives)
+      yield* WIS.Meta.ClosedTreasures.organizeArchives(candidate);
     let legacyBacklogDiscarded=null;
     if(discardLegacyBacklog){
       const rt=candidate.core.runtime,ledger=rt.timeLedger;
@@ -479,6 +498,9 @@
       delete rt.onlineCadenceRemaining;
     }
     if (challengeFile) yield ()=>WIS.Meta.Challenges.prepareReturnPoint(candidate);
+    const runtime=candidate.core.runtime;
+    if(runtime.onlineCadenceRemaining!=null)
+      runtime.onlineCadenceRemaining=WIS.Simulation.SettlementClock.restorePhase(runtime.onlineCadenceRemaining,parsed.settlementRule??3);
     const trainingComboPrefix=parsed.trainingComboPrefix;
     if(comboFile && (!Number.isSafeInteger(trainingComboPrefix) || trainingComboPrefix<0 || trainingComboPrefix>candidate.core.runtime.timeLedger.pendingContinuousTime.length))throw Error('无效的连击结算边界');
     return { schemaVersion: fileVersion, state: candidate, data, offlineRecovery, ...(comboFile?{pendingTrainingCombo:true,trainingComboPrefix}:{}), ...(legacyBacklogDiscarded?{legacyBacklogDiscarded}:{}) };
@@ -510,7 +532,7 @@
     // A malformed mirror still has an observed value for conflict checks.
     acknowledgedText=text;
     const current=()=>!cancelled&&localStorage.getItem(storageKey())===text;
-    return {advance(options){if(cancelled)throw Object.assign(Error('load cancelled'),{code:'rank-work-cancelled'});if(failure)throw failure;
+    return {phase:()=>work?.phase?.()??"reading",advance(options){if(cancelled)throw Object.assign(Error('load cancelled'),{code:'rank-work-cancelled'});if(failure)throw failure;
       try {if(!current())throw Object.assign(Error('storage changed during load'),{code:'rank-work-stale'});
         if(done)return {done:true,operations:0};
         if(text){if(!work)work=prepareWork(JSON.parse(text),{isCurrent:current});const next=work.advance(options);if(!next.done)return next;value=work.result();}
@@ -680,9 +702,9 @@
     } catch(error) { WIS.Core.Save.noteFailure(error); throw error; }
   }
 
-  function sparseData(state) {
+  function sparseData(state,rescue=false) {
     const S=WIS.Core.State;
-    if (!persistenceDefaults) persistenceDefaults = S.fresh();
+    if (!rescue && !persistenceDefaults) persistenceDefaults = S.fresh();
     // envelope owns this validated private snapshot; never passed a live domain.
     const data={core:state.core,powerSystem:state.powerSystem,cultivation:state.cultivation,meta:state.meta};
     const meta=data.meta;
@@ -719,26 +741,40 @@
       return value;
     }
     // Empty root domains are still explicit WIS save identity markers.
-    const sparse = Object.fromEntries(['core','powerSystem','cultivation','meta'].map(k=>[k,prune(data[k],persistenceDefaults[k])||{}]));
+    const sparse = Object.fromEntries(['core','powerSystem','cultivation','meta'].map(k=>[k,prune(data[k],rescue?undefined:persistenceDefaults[k])||{}]));
     // Released readers default this switch to on when a sparse file omits it.
     sparse.core.preferences = {...sparse.core.preferences, buttonConfirmationEnabled: state.buttonConfirmationEnabled === true};
     delete sparse.core.preferences.onlineOverloadDiscardEnabled;
     return sparse;
   }
 
-  function envelope(state, includeExportMetadata = true, options = {}) {
+  function envelope(state, includeExportMetadata = true, options = {}, writer=null) {
     const bindings=towerBindings(state,true);
     state = WIS.Core.State.cloneForSimulation(state);
     WIS.Core.State.validateRankSchema(state,WIS.Core.Config.saveVersion,true);
     WIS.Meta.TreasureProgress?.ensure(state);
-    WIS.Core.ClosedBatchMigration?.validate(state);
+    WIS.Core.ClosedBatchMigration?.validate(state,false,false,writer);
     WIS.Cultivation.ExplorationProgress?.ensure?.(state);
     const offlineRecovery = Object.prototype.hasOwnProperty.call(options, 'offlineRecoveryOverride')
       ? options.offlineRecoveryOverride
       : (offlineRecoveryProvider?.(options) ?? null);
+    return composeFile(state,includeExportMetadata,options,bindings,offlineRecovery,false);
+  }
+
+  // Do not call the writer, settle time, synthesize defaults or validate
+  // balances here. A subsequent import must still pass the ordinary reader.
+  function memoryText(domain,now,options={}) {
+    const state=WIS.Core.State.cloneForSimulation(domain);
+    if(Number.isSafeInteger(now))state.lastUpdateAt=now;
+    const bindings=collectBindings(state,false,WIS.Core.Amount?.visitTails);
+    const file=composeFile(state,false,options,bindings,options.offlineRecoveryOverride,true);
+    file.rescue={source:options.rescueSource==='checkpoint'?'checkpoint':'memory',validated:false};
+    return JSON.stringify(file);
+  }
+  function composeFile(state,includeExportMetadata,options,bindings,offlineRecovery,rescue) {
     const baseSchemaVersion = WIS.Core.Config.saveVersion === 76 && WIS.Core.SaveCompatibility.requiresNewReader(state, offlineRecovery)
       ? 77 : WIS.Core.Config.saveVersion;
-    const pending = options.pendingTrainingCombo === true && !WIS.Meta.Achievements.has(state,'lightningFiveWhip');
+    const pending = options.pendingTrainingCombo === true && (rescue||!WIS.Meta.Achievements.has(state,'lightningFiveWhip'));
     const point = state.meta.challenges.returnPoint;
     if (point !== undefined && (!point?.key || point.key !== state.activeChallenge || typeof point.text !== 'string'))
       throw Error('缺少当前挑战的恢复记录');
@@ -756,7 +792,7 @@
       ...(includeExportMetadata ? { exportedAt: new Date().toISOString() } : {}),
       ...(offlineRecovery ? { offlineRecovery } : {}),
       ...(Object.keys(bindings).length?{towerBindings:bindings}:{}),
-      data: sparseData(state)
+      data: sparseData(state,rescue)
     };
   }
 
@@ -764,5 +800,5 @@
     return parsed?.data ?? parsed;
   }
 
-  WIS.Core.Save = Object.freeze({ towerBindings,verifyBindings,checkedText, verifiedBackups, clearVerifiedBackups, status:()=>({...saveStatus}), subscribeStatus, markPending, confirmExternal, noteFailure, diagnose, diagnostics:()=>diagnostics.map(d=>({...d})), prepare, prepareWork, readWork, validateRecovery, migrateRecovery, backup, backupKey, storageSnapshot, finishStorageTransaction, restoreStorage, persistLive, sessionPolicy, confirmSessionLoad, stageProtectedImport, getLoadError: () => loadError, acceptLoaded, read, readRaw, write, writePrepared, remove, envelope, unwrap, bindOfflineRecovery });
+  WIS.Core.Save = Object.freeze({ memoryText,diagnosticCode,towerBindings,verifyBindings,checkedText, verifiedBackups, clearVerifiedBackups, status:()=>({...saveStatus}), subscribeStatus, markPending, confirmExternal, noteFailure, diagnose, diagnostics:()=>diagnostics.map(d=>({...d})), prepare, prepareWork, readWork, validateRecovery, migrateRecovery, backup, backupKey, storageSnapshot, finishStorageTransaction, restoreStorage, persistLive, sessionPolicy, confirmSessionLoad, stageProtectedImport, getLoadError: () => loadError, acceptLoaded, read, readRaw, write, writePrepared, remove, envelope, unwrap, bindOfflineRecovery });
 }(window.WIS));

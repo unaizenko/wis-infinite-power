@@ -12,7 +12,14 @@ function create({factory,store,build,onView=()=>{},onError=()=>{},onSlow=()=>{},
  async function write(change,exported){const next={...data,slots:Object.fromEntries(Object.entries(data.slots).map(([slot,value])=>[slot,copySlot(value)]))};change(next);await store.write(next,exported);data=next;}
  const packet=(o,m)=>({protocol:'wis-session-v2',build,slot:o.slot,epoch:o.epoch,...m});
  function send(o,m){if(!o.fatal&&o.worker&&filter('out',packet(o,m)))o.worker.postMessage(packet(o,m));}
- function finish(slot,id,r){const k=slot+':'+id,group=waiters.get(k);if(!group)return;waiters.delete(k);for(const w of group)r.status==='failed'?w.reject(Error(r.message)):w.resolve(clone(r));}
+ function receiptError(receipt){
+  const error=Error(receipt.message);
+  if(['envelope','readback'].includes(receipt.savePhase)){
+   error.savePhase=receipt.savePhase;error.code=receipt.code;
+  }
+  return error;
+ }
+ function finish(slot,id,r){const k=slot+':'+id,group=waiters.get(k);if(!group)return;waiters.delete(k);for(const w of group)r.status==='failed'?w.reject(receiptError(r)):w.resolve(clone(r));}
  function high(slot,s){if(!s.revision)return 0;const cached=highWatermarks.get(slot);if(cached?.revision===s.revision)return cached.high;const value=JSON.parse(s.checkpoint).high;highWatermarks.set(slot,{revision:s.revision,high:value});return value;}
  function stopWorker(o,cause){
   if(owner!==o||o.fatal)return;
@@ -21,13 +28,15 @@ function create({factory,store,build,onView=()=>{},onError=()=>{},onSlow=()=>{},
   const detail=cause?.message||cause||'Worker error';
   const failure=Error(numeric?'数值结算未完成，会话已停止。请保留存档并导出诊断。'+detail:
    '会话已停止，操作结果尚未确认，请重试保存以恢复会话。'+detail);
+  failure.code=typeof cause?.code==='string'?cause.code:(cause?.name==='QuotaExceededError'?'storage-quota':'session-stopped');
+  failure.savePhase=cause?.savePhase;
   o.fatal=true;error=failure.message;clearClockTimer(o);try{o.worker?.terminate();}catch{}
   for(const group of waiters.values())for(const waiter of group)waiter.reject(failure);
   waiters.clear();
   o.reject?.(failure);o.resolve=o.reject=null;
   onError(failure);
  }
- function waitFor(slot,seq){const s=data.slots[slot],r=s?.receipts[seq];if(r&&r.status!=='pending')return r.status==='failed'?Promise.reject(Error(r.message)):Promise.resolve(clone(r));if(owner?.fatal)return Promise.reject(Error(error));if(s&&seq<=high(slot,s)&&!r)return Promise.reject(Error('receipt expired; command retired, not retried'));return new Promise((resolve,reject)=>{const k=slot+':'+seq,a=waiters.get(k)||[];a.push({resolve,reject});waiters.set(k,a);});}
+ function waitFor(slot,seq){const s=data.slots[slot],r=s?.receipts[seq];if(r&&r.status!=='pending')return r.status==='failed'?Promise.reject(receiptError(r)):Promise.resolve(clone(r));if(owner?.fatal)return Promise.reject(Error(error));if(s&&seq<=high(slot,s)&&!r)return Promise.reject(Error('receipt expired; command retired, not retried'));return new Promise((resolve,reject)=>{const k=slot+':'+seq,a=waiters.get(k)||[];a.push({resolve,reject});waiters.set(k,a);});}
  // Count only foreground time actually waiting for the current worker.
  // Storage and suspended tabs have independent lifetimes. A probe is never a commit.
  function checkHealth(elapsed,waiting=false){
@@ -53,7 +62,7 @@ function create({factory,store,build,onView=()=>{},onError=()=>{},onSlow=()=>{},
   return true;
  }
  function accept(o,m){if(owner!==o||o.fatal||m.protocol!=='wis-session-v2'||m.build!==build||m.slot!==o.slot||m.epoch!==o.epoch||!filter('in',m))return;
-  if(m.type==='fatal'){stopWorker(o,{code:m.code,message:m.message||'Worker error'});return;}
+  if(m.type==='fatal'){stopWorker(o,{code:m.code,savePhase:m.savePhase,message:m.message||'Worker error'});return;}
   if(m.type==='status'){o.silence=0;return;}
   if(m.type!=='checkpoint')return;
   o.silence=0;o.committing++;
@@ -111,6 +120,7 @@ function create({factory,store,build,onView=()=>{},onError=()=>{},onSlow=()=>{},
    // has been durably replayed. Publishing its initial snapshot alone is not ready.
    if(x.high>=o.replayThrough){o.resolve?.(display);o.resolve=o.reject=null;}
   }catch(e){if(owner===o&&!o.fatal){
+   globalThis.WIS?.Core?.Save?.diagnose?.('checkpoint',e);
    // A picker owns the normal save/retry controls. Reject its waiters so
    // restoration can replay the journal instead of waiting for a blocked ACK.
    if(o.reject||stopOnCommitError())stopWorker(o,e);

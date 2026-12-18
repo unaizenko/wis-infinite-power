@@ -907,7 +907,8 @@
           const gain=i===0?sampled.gain:options.income?options.income('fractal'+(i+1)+'Duration',scale):scale();
           // The held Y sample is a base rate. Its remaining duration may
           // outlive this segment's credit, so scale only the settled gain.
-          credit(entry,factor===1?gain:WIS.Simulation.Compensation.scale('fractal'+(i+1),gain,factor));
+          const settled=factor===1?gain:WIS.Simulation.Compensation.scale('fractal'+(i+1),gain,factor);
+          credit(entry,A.boundContinuousGain(settled).value);
           return entry;
         });
         return yield ()=>{n=get(state);n.ySample=sampled.ySample;n.resources=resources;n.elapsedSeconds+=seconds;return {milestoneCrossings};};
@@ -1267,7 +1268,7 @@
     if(rankSchema()&&!alreadyPrepared)WIS.Meta.RankSettlement.detach(n);
     if(!profile.unlocked)return n;
     n.unlocked=true;
-    for(let i=0;i<5;i++)credit(n.resources[i],WIS.Core.Amount?.enabled()?WIS.Core.Amount.scale(profile.quantities[i],seconds):B.mul(nonnegative(profile.rates[i]),seconds));
+    for(let i=0;i<5;i++)credit(n.resources[i],WIS.Core.Amount?.enabled()?WIS.Core.Amount.boundContinuousGain(WIS.Core.Amount.scale(profile.quantities[i],seconds)).value:B.mul(nonnegative(profile.rates[i]),seconds));
     advanceFrozenGraham(n,seconds,profile.g);
     const t=n.tree,frozen=profile.tree;
     if(frozen.active&&rankCompare(t.rank,frozen.rank)===0&&t.phase===frozen.phase) {

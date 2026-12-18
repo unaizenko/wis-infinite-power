@@ -27,7 +27,7 @@
   const batchRetryBuild=id=>/^release-0\.3\.3\.10(?:-tap|-apk)?-20261213$/.test(id);
   function canRetryLegacyBatchPause(snapshot) {
     const p=snapshot.pauseReason,h=snapshot.tasks[0],e=p?.error;
-    return snapshot.version===2&&snapshot.numericModelVersion===2&&snapshot.settlementRule===4&&
+    return snapshot.version===2&&snapshot.numericModelVersion===2&&[4,5].includes(snapshot.settlementRule)&&
       snapshot.paused===true&&snapshot.awaitingStart===false&&snapshot.awaySuspended===false&&
       !snapshot.workerRecovery&&snapshot.processedGameSeconds===0&&snapshot.processedClockSeconds===0&&
       p?.type==='offline-catch-up-paused'&&batchRetryBuild(p.occurredBuild)&&
@@ -363,7 +363,7 @@
           pendingClockSeconds: remainingClockSeconds,
           ...sourceView,
           ...(protectedBatchHead()?{protectedBatchRetry:true}:{}),
-          convertibleClockSeconds: protectedBatchHead()?0:catchUpTasks.filter(t=>t.source==='offline').reduce((sum,t)=>sum+t.remainingClockSeconds,0),
+          convertibleClockSeconds: protectedBatchHead()?0:offlineCreditSeconds(),
           compensation: {...getState().core.runtime.compensation},
           processedClockSeconds,
           totalClockSeconds,
@@ -492,7 +492,12 @@
         publishCatchUpStatus();
       }
 
-      function applyRecoveryLoss(state,tasks,reason) {
+      function offlineCreditSeconds() {
+        return catchUpTasks.reduce((sum,task)=>task.source==='offline'
+          ? clockMath.add(sum,task.remainingClockSeconds) : sum,0);
+      }
+
+      function applyRecoveryLoss(state,tasks,reason,{creditOffline=false}={}) {
         const ledger=state.core.runtime.timeLedger;
         const segments=tasks.map(task=>({source:task.source,clock:task.remainingClockSeconds,speed:task.speed,compensationEligible:task.compensationEligible,reason:task.reason}));
         // Foreground intervals outside this recovery FIFO keep their ownership.
@@ -504,6 +509,8 @@
         // Keep each confirmed negative clock boundary between the newly abandoned portions.
         let batch=[];
         for(const part of segments){
+          // Only player conversions grant credit. An imported stale pause is a loss.
+          if(creditOffline && part.source==='offline')continue;
           if(part.source!=='discard'){batch.push(part);continue;}
           if(batch.length){WIS.Simulation.DiscardEffects.apply(state,batch,reason);batch=[];}
           WIS.Simulation.DiscardEffects.apply(state,[{source:'online',clock:part.clock,speed:part.speed??part.game/part.clock,compensationEligible:false}],part.reason);
@@ -514,102 +521,59 @@
 
       function abandonCatchUp() { return discardCatchUp('player-abandoned'); }
 
-      // Only a deliberate player action may write a new loss. Older aggregate
-      // discard requests keep their original debt available to resume.
+      // Ignore stale conversion clicks once the last offline segment has settled.
+      function convertOfflineToCompensation() {
+        if(!(offlineCreditSeconds()>0))return {converted:false,clockSeconds:0};
+        return abandonCatchUp();
+      }
+
       function discardCatchUp(reason) {
-        if(protectedBatchHead())return {abandoned:false};
+        const refused={abandoned:false,converted:false,clockSeconds:0};
+        if(protectedBatchHead() || treasureRecoveryJob || internalWork)return refused;
         if(reason!=='player-abandoned'){
           if(pendingCatchUpSeconds>epsilon)pauseCatchUp(catchUpDiagnostic('recovery-time-retained',catchUpTasks[0],0,null));
-          return {abandoned:false};
+          return refused;
         }
-        const discardedGameSeconds=pendingCatchUpSeconds, discardedClockSeconds=pendingCatchUpClockSeconds;
-        if(!(discardedGameSeconds>epsilon))return {abandoned:false};
+        const pendingGame=pendingCatchUpSeconds,pendingClock=pendingCatchUpClockSeconds;
+        if(!(pendingGame>epsilon))return refused;
+        const clockSeconds=offlineCreditSeconds();
         const world=snapshotState(), tasks=[...catchUpTasks], onlineBoundary=context.snapshotOnlineBoundary?.();
-        // Retire every unconfirmed token even when the durable write fails.
+        const online=tasks.filter(t=>t.source==='online');
+        const discardedClockSeconds=online.reduce((sum,t)=>clockMath.add(sum,t.remainingClockSeconds),0);
+        const discardedGameSeconds=online.reduce((sum,t)=>clockMath.add(sum,t.remainingGameSeconds),0);
         ++catchUpGeneration;invalidateSourceModels();
         const resolver=catchUpResolver;
-        catchUpResolver=null;catchUpPromise=null;catchUpInProgress=false;
-        const previousInternal=internalWork;internalWork=true;
+        catchUpResolver=null;catchUpPromise=null;catchUpNoticePromise=null;catchUpInProgress=false;
+        internalWork=true;
+        let credit;
         try {
           const draft={...world,domain:WIS.Core.State.cloneForSimulation(world.domain)};
-          applyRecoveryLoss(draft.domain,tasks,reason);
+          // Keep loss barriers in FIFO order. A pure conversion leaves the online cadence alone.
+          if(online.length || tasks.some(t=>t.source==='discard') || draft.domain.core.runtime.timeLedger.pendingDiscard)
+            applyRecoveryLoss(draft.domain,tasks,reason,{creditOffline:true});
+          if(clockSeconds>0)credit=WIS.Simulation.Compensation.grant(draft.domain,clockSeconds);
           restoreState(draft);
           pendingCatchUpSeconds=0;pendingCatchUpClockSeconds=0;catchUpTasks.length=0;
           const now=Date.now();getState().lastUpdateAt=now;
           context.setLastTickAt?.(now);
           if(typeof context.checkpoint!=='function')throw Error('缺少持久保存接口，剩余时间保留');
           if(context.checkpoint()===false)throw Error('保存未被接受，剩余时间保留');
-          catchUpPaused=false;catchUpPauseReason=null;catchUpAwaitingStart=false;awaySuspended=false;
-          catchUpCompleted=true;catchUpCompletedReport='恢复已结束；未完成时间的收益已舍弃';
-          presentation='notice';
-          resolver?.('');publishCatchUpStatus();requestRender();
-          return {abandoned:true,discardedGameSeconds,discardedClockSeconds};
         } catch(error) {
-          restoreState(world);if(onlineBoundary)context.restoreOnlineBoundary?.(onlineBoundary);catchUpTasks.splice(0,catchUpTasks.length,...tasks);
-          pendingCatchUpSeconds=discardedGameSeconds;pendingCatchUpClockSeconds=discardedClockSeconds;
-          pauseCatchUp(catchUpDiagnostic('discard-checkpoint-failed',tasks[0],0,null,error));
-          resolver?.('');return {abandoned:false,error:String(error?.message||error)};
-        } finally {internalWork=previousInternal;}
-      }
-
-      function convertOfflineToCompensation() {
-        if(protectedBatchHead())return {converted:false,clockSeconds:0};
-        if (internalWork) throw Error('必须在确认提交边界转换离线时间');
-        const removed = catchUpTasks.filter(task => task.source === 'offline');
-        const clockSeconds = removed.reduce((sum, task) => sum + task.remainingClockSeconds, 0);
-        if (!(clockSeconds > 0)) return { converted: false, clockSeconds: 0 };
-        const world = snapshotState(), oldTasks = [...catchUpTasks];
-        const old = { pendingCatchUpSeconds, pendingCatchUpClockSeconds, catchUpOriginalClockSeconds,
-          catchUpPaused, catchUpPauseReason, catchUpCompleted, presentation,
-          catchUpAwaitingStart, catchUpStartReason };
-        // A UI action runs between synchronous slices. Retire the old async
-        // worker before changing either side of the resource/time transaction.
-        ++catchUpGeneration;
-        const resolver = catchUpResolver;
-        catchUpInProgress = false; catchUpPromise = null; catchUpResolver = null; catchUpNoticePromise = null;
-        invalidateSourceModels();
-        const remaining = oldTasks.filter(task => task.source !== 'offline');
-        catchUpTasks.splice(0, catchUpTasks.length, ...remaining);
-        pendingCatchUpSeconds = remaining.reduce((sum, task) => sum + task.remainingGameSeconds, 0);
-        pendingCatchUpClockSeconds = remaining.reduce((sum, task) => sum + task.remainingClockSeconds, 0);
-        catchUpOriginalClockSeconds = catchUpSessionProcessedClockSeconds + pendingCatchUpClockSeconds;
-        presentation = 'quiet';
-        if (!remaining.length) { catchUpPaused = false; catchUpPauseReason = null; catchUpCompleted = false; }
-        let credit;
-        try {
-          credit = WIS.Simulation.Compensation.grant(getState(), clockSeconds);
-          internalWork = true;
-          // The refunded state and the end of its frozen wait share a checkpoint.
-          // restoreState(world) rolls back this watermark if persistence fails.
-          context.setLastTickAt?.(Date.now());
-          context.checkpoint?.();
-          if(!remaining.length)confirmedSources=freshConfirmedSources();
-        } catch (error) {
-          restoreState(world);
-          catchUpTasks.splice(0, catchUpTasks.length, ...oldTasks);
-          pendingCatchUpSeconds = old.pendingCatchUpSeconds;
-          pendingCatchUpClockSeconds = old.pendingCatchUpClockSeconds;
-          catchUpOriginalClockSeconds = old.catchUpOriginalClockSeconds;
-          catchUpPaused = old.catchUpPaused; catchUpPauseReason = old.catchUpPauseReason;
-          catchUpCompleted = old.catchUpCompleted; presentation = old.presentation;
-          catchUpAwaitingStart = old.catchUpAwaitingStart; catchUpStartReason = old.catchUpStartReason;
-          // Keep an existing player/error pause. A running task stops visibly
-          // on failed persistence, retaining every unprocessed second.
-          if (!catchUpPaused) {
-            catchUpPaused = true;
-            catchUpPauseReason = catchUpDiagnostic('conversion-checkpoint-failed', catchUpTasks[0], 0, null, error);
-          }
-          return { converted: false, clockSeconds: 0, error: String(error?.message || error) };
-        } finally {
-          internalWork = false;
-          publishCatchUpStatus();
-          if (resolver) resolver('');
+          restoreState(world);if(onlineBoundary)context.restoreOnlineBoundary?.(onlineBoundary);
+          catchUpTasks.splice(0,catchUpTasks.length,...tasks);
+          pendingCatchUpSeconds=pendingGame;pendingCatchUpClockSeconds=pendingClock;
+          pauseCatchUp(catchUpDiagnostic(clockSeconds>0?'conversion-checkpoint-failed':'discard-checkpoint-failed',tasks[0],0,null,error));
+          resolver?.('');return {...refused,error:String(error?.message||error)};
+        } finally {internalWork=false;}
+        catchUpPaused=false;catchUpPauseReason=null;catchUpAwaitingStart=false;awaySuspended=false;
+        if(credit)resetCatchUpSession();
+        else {
+          catchUpCompleted=true;catchUpCompletedReport='恢复已结束，已放弃未结算的在线积压';
+          presentation='notice';
         }
-        if (!remaining.length) resetCatchUpSession();
-        context.setLastTickAt?.(Date.now());
-        publishCatchUpStatus(); requestRender();
-        if (remaining.length && !catchUpPaused && !awaySuspended && !catchUpAwaitingStart) void simulateOfflineProgress(0, 0);
-        return { converted: true, clockSeconds, balance: credit.balance, conversionId: credit.lastConversion };
+        resolver?.('');publishCatchUpStatus();requestRender();
+        return {abandoned:true,discardedGameSeconds,discardedClockSeconds,converted:!!credit,clockSeconds,
+          ...(credit?{balance:credit.balance,conversionId:credit.lastConversion}:{})};
       }
 
       function newTimeSegmentId() {
@@ -1154,7 +1118,7 @@
             { ...savedTask, ...(!['online','offline','discard'].includes(savedTask.source)?{source:'online',compensationEligible:false}:{}),
               historicalOnline:savedTask.historicalOnline??(historicalOnline&&savedTask.source==='online'&&savedTask.sealed===true&&savedTask.randomMode==='state'?true:undefined),sealed:true });
           task.logicalTickRemaining = Math.max(0, Math.min(simulationStepSeconds,
-            Number(savedTask.logicalTickRemaining) || 0));
+            clockMath.restorePhase(savedTask.logicalTickRemaining,snapshot.settlementRule??4) || 0));
           task.unverifiableBatchPrecision = savedTask.unverifiableBatchPrecision === true;
           task.fastForward = null; // obsolete prediction cursor; confirmed assets/debt already restored
         }

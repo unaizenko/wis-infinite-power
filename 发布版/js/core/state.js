@@ -147,7 +147,7 @@
     brickUnlocked: false, wallUnlocked: false, highestScaleIndex: 0, runningLevel: 0,
     gymPurchased: false, exercisePurchased: false, transcendentPurchased: false,
     focusPurchased: false, breathingMethodPurchased: false, extremeExercisePurchased: false,
-    rockLevel: 0, waterPurchased: false, ghostBrainPurchased: false, naturalStrengthPurchased: false,
+    rockLevel: 0, rockLevelAtReset: 0, waterPurchased: false, ghostBrainPurchased: false, naturalStrengthPurchased: false,
     mentalPowerPurchased: false, lifePowerPurchased: false, myStylePurchased: false,
     intuitionPurchased: false, sonicMovementPurchased: false, carbonLimitPurchased: false,
     killingIntentPurchased: false, rockStrikePurchased: false, highSpeedMetabolismPurchased: false,
@@ -516,7 +516,7 @@
       focusPurchased: source.focusPurchased === true,
       breathingMethodPurchased: source.breathingMethodPurchased === true,
       extremeExercisePurchased: source.extremeExercisePurchased === true,
-      rockLevel,
+      rockLevel, rockLevelAtReset: source.rockLevelAtReset === undefined ? 0 : source.rockLevelAtReset,
       waterPurchased: source.waterPurchased === true,
       ghostBrainPurchased: source.ghostBrainPurchased === true,
       naturalStrengthPurchased: source.naturalStrengthPurchased === true,
@@ -801,7 +801,7 @@
       "scaleUpgradeAutomationEnabled", "scaleActionAutomationEnabled", "scaleFitnessAutomationEnabled", "scaleRockAutomationEnabled", "fractalAutomationEnabled", "treeUpgradeAutomationEnabled", "treeSuperAutomationEnabled", "treeSuperAutomationMultiplier", "cultivationAutomationTarget", "theme", "offlineFastForwardEnabled", "autoCloseOfflineDialogEnabled", "buttonConfirmationEnabled", "disableAutoOnCultivationReset"
     ],
     "powerSystem.systems.scale.progress": ["highestPower", "totalPower", "maxSinglePowerGain", "brickUnlocked", "wallUnlocked", "highestScaleIndex", "superLollipopRollProgress", "fiveSpiritStoneRollProgress"],
-    "powerSystem.systems.scale.actions": ["runningLevel", "rockLevel", "ghostBackActive"],
+    "powerSystem.systems.scale.actions": ["runningLevel", "rockLevel", "rockLevelAtReset", "ghostBackActive"],
     "powerSystem.systems.scale.upgrades": [
       "gymPurchased", "exercisePurchased", "transcendentPurchased", "focusPurchased", "breathingMethodPurchased",
       "extremeExercisePurchased", "waterPurchased", "ghostBrainPurchased", "naturalStrengthPurchased",
@@ -1272,17 +1272,24 @@
     drainNormalizationSteps(() => reconcileHistoricalAchievements(domain,version));
   }
 
-  function validateLoadedRockLevel(domain) {
-    if (domain.rockLevel <= config.rockBaseLevelCap) return;
+  // C7 clears the forms but retains paid scale actions. A receipt only
+  // covers the purchased level in this run. It never raises the live cap.
+  function validateLoadedRockLevel(domain, beforeReset=false) {
+    const retained=domain.rockLevelAtReset ?? 0;
+    if (!Number.isSafeInteger(retained) || retained<0 || retained>domain.rockLevel ||
+        retained>0 && !['C7-1','C7-2'].some(id=>domain.meta.infinity?.upgrades?.[id]===true))
+      throw Error("打岩历史购买记录无效");
     const base = config.rockBaseLevelCap + (domain.unlockedAchievements.trueScale2 ? 20 : 0);
     const upgrades = [domain.rockStrikePurchased,domain.mountainCollapsePurchased,
       domain.earthSplitPurchased,domain.destroyCountryPurchased];
     const bonus = upgrades.reduce((sum,paid,i)=>sum+(paid ? (i===3 ? 50 : 20) : 0),0);
-    if (domain.rockLevel <= base + bonus) return;
+    if(retained>base+bonus*1.5)throw Error("打岩历史购买记录超过已购强化上限");
+    if (domain.rockLevel <= base + bonus) return 0;
+    if (domain.rockLevel === retained) return retained;
     // The live purchase limit includes Huntian tiers 4–6 and tier 7 via
     // destroyCountryCap. A past purchase can outlive the Qi used to unlock it.
     const scale = WIS.Power?.ScaleLogic;
-    if (scale?.rockLevelCap && WIS.Core.Runtime.withEvaluationState(domain,()=>scale.rockLevelCap()) >= domain.rockLevel) return;
+    if (scale?.rockLevelCap && WIS.Core.Runtime.withEvaluationState(domain,()=>scale.rockLevelCap()) >= domain.rockLevel) return domain.rockLevel;
     const forms = WIS.Cultivation.MartialConfig?.huntianForms;
     const learned = domain.cultivation.systems.martial?.abilities;
     const ceiling = upgrades.reduce((sum,paid,i)=>{
@@ -1292,10 +1299,10 @@
       const factor = form && learned?.[form] ? 1.5 : 1;
       return sum + (paid ? Math.floor((i===3 ? 50 : 20)*factor) : 0);
     },base);
-    if (domain.rockLevel <= ceiling) return;
+    if (domain.rockLevel <= ceiling) return domain.rockLevel;
     // Model 1 and earlier could omit achievement history. Only after checking
     // the full candidate, retain their original fallback for pre-boost levels.
-    if (domain.meta.closedBatchModel !== 2 && domain.rockLevel <= config.rockBaseLevelCap + 20 + 3*20 + 50) {
+    if (!beforeReset && domain.meta.closedBatchModel !== 2 && domain.rockLevel <= config.rockBaseLevelCap + 20 + 3*20 + 50) {
       domain.rockLevel = base + bonus;
       return;
     }
@@ -1313,10 +1320,12 @@
       domain.meta.martialQualifications.emperorTribulation = true;
     if (Array.isArray(source?.cultivation?.additional) && domain.meta.achievements.systemMastery &&
         challenge !== "fiveMisfortunes" &&
-        !config.challenges[challenge]?.system && WIS.Core.Registries.cultivationSystems.get(domain.cultivation.active)) {
+        WIS.Core.Registries.cultivationSystems.get(domain.cultivation.active)) {
       const additional = [...new Set(source.cultivation.additional)].filter(id =>
         id !== domain.cultivation.active && WIS.Core.Registries.cultivationSystems.get(id));
-      if (additional.length) domain.cultivation.additional = additional;
+      const required = config.challenges[challenge]?.system;
+      if (additional.length && (!required || required === domain.cultivation.active || additional.includes(required)))
+        domain.cultivation.additional = additional;
     }
     if (Array.isArray(source?.cultivation?.paused) && domain.meta.achievements.systemMastery && domain.cultivation.active) {
       const paused = [...new Set(source.cultivation.paused)].filter(id =>
@@ -1584,8 +1593,8 @@
   }
   function freezeMigrationBase(value){if(!value||typeof value!=='object'||WIS.Core.BigNum.isDecimal(value)||Object.isFrozen(value))return value;for(const child of Object.values(value))freezeMigrationBase(child);return Object.freeze(value);}
 
-  function migrate(schemaVersion, data, preparation = null) {return normalizationTask('migrate',[schemaVersion,data,preparation],()=>migrateSteps(schemaVersion,data,preparation));}
-  function* migrateSteps(schemaVersion, data, preparation = null) {
+  function migrate(schemaVersion, data, preparation = null, writer = null) {return normalizationTask('migrate',[schemaVersion,data,preparation,writer],()=>migrateSteps(schemaVersion,data,preparation,writer));}
+  function* migrateSteps(schemaVersion, data, preparation, writer) {
     const version = Number(schemaVersion ?? 36);
     if (!Number.isInteger(version) || version < 36 || version > config.saveVersion)
       throw Error("不支持的存档版本");
@@ -1626,11 +1635,11 @@
     const result=yield ()=>retainLegacy&&context.base?cloneForSimulation(context.base):legacyRanks?WIS.Meta.BigNumbers.withLegacyRanks(()=>migration(data)):migration(data);
     if(retainLegacy&&!context.base)context.base=freezeMigrationBase(toSerializable(result));
     if(legacyRanks)yield ()=>WIS.Core.RankBasis.upgradeLegacy(result,data);
-    return yield ()=>finishMigration(result,version);
+    return yield ()=>finishMigration(result,version,writer);
   }
 
-  function finishMigration(result,version){return normalizationTask('finish',[result,version],()=>finishMigrationSteps(result,version));}
-  function* finishMigrationSteps(result,version) {
+  function finishMigration(result,version,writer=null){return normalizationTask('finish',[result,version,writer],()=>finishMigrationSteps(result,version,writer));}
+  function* finishMigrationSteps(result,version,writer) {
     if (version < 64) {
       // Sparse expansion already filled new defaults: migrate by schema, not presence.
       result.scaleFitnessAutomationEnabled = result.scaleActionAutomationEnabled !== false;
@@ -1649,7 +1658,7 @@
     yield ()=>WIS.Cultivation.Xiuzhen?.validate?.(result);
     yield ()=>WIS.Cultivation.ExplorationProgress?.validate?.(result);
     yield ()=>WIS.Meta.BigNumbers?.syncMilestones?.(result);
-    if(WIS.Core.Amount?.enabled())yield ()=>WIS.Core.AmountMigration.validate(result);
+    if(WIS.Core.Amount?.enabled())yield ()=>WIS.Core.AmountMigration.validate(result,writer);
     return result;
   }
 
@@ -1825,5 +1834,5 @@
 
   const shallowBranch = state => attachLegacyAliases({...state});
   const presentationPreferenceKeys = Object.freeze(['theme', 'autoCloseOfflineDialogEnabled', 'buttonConfirmationEnabled','disableAutoOnCultivationReset']);
-  WIS.Core.State = Object.freeze({ presentationPreferenceKeys,restoreCheckpointAchievements,recoverResetLedger,normalizeTimeLedger,createLoadNormalizationScope,loadNormalizationId:()=>loadNormalizationScope?.id,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
+  WIS.Core.State = Object.freeze({ rockLevelForReset:domain=>validateLoadedRockLevel(domain,true),presentationPreferenceKeys,restoreCheckpointAchievements,recoverResetLedger,normalizeTimeLedger,createLoadNormalizationScope,loadNormalizationId:()=>loadNormalizationScope?.id,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
 }(window.WIS));

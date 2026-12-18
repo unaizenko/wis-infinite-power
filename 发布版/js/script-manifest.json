@@ -4,7 +4,7 @@
     "scripts": "index.html",
     "buildId": "js/core/build-config.js:WIS_BUILD.id"
   },
-  "buildId": "release-0.3.4.0-20261216",
+  "buildId": "release-0.3.4.3-20261218",
   "scripts": [
     "js/core/build-config.js",
     "js/vendor/break_eternity.min.js",
@@ -72,6 +72,7 @@
     "js/meta/challenges.js",
     "js/simulation/automation.js",
     "js/simulation/profiler.js",
+    "js/simulation/production-window.js",
     "js/simulation/resource-groups.js",
     "js/simulation/fixed-sources.js",
     "js/simulation/predictor-groups.js",
@@ -113,6 +114,7 @@
     "js/simulation/session-actions.js",
     "js/simulation/session-worker-bundle.js",
     "js/simulation/session-client.js",
+    "js/ui/save-rescue.js",
     "js/ui/app.js",
     "game.js"
   ]

@@ -66,12 +66,27 @@
  // terms. Two bins above their maximum gives >20000 log10 units of
  // separation at coordinate 16, covering both 4096 and log10(65536).
  function upperWord(bin){
-  const n=String(bin+4n),text=String(B.BN('ee'+n.slice(0,-12)+'.'+n.slice(-12)));
-  const check=W.Core.AmountProducts.positiveFundingBins([text]);
-  if(!check||check[0]<bin+2n)unresolved('upper bound');
+  const text=W.Core.AmountProducts.fundingUpperWord(bin);
+  if(!text)unresolved('upper bound');
   return text;
  }
- function pageQuote(r,level,limit){
+ // Directional loss is charged only to unspent funds. Do not compare
+ // against gross deposits, which may already be almost entirely consumed.
+ function withinBudget(change,bound){
+  const A=W.Core.Amount;
+  return A.compare(A.fromParts(0,bound),A.scale(A.fromParts(0,change),'1e-24'))<=0;
+ }
+ function sameQuote(a,b){
+  return a.batches.eq(b.batches)&&a.count.eq(b.count)&&a.spent.eq(b.spent)&&a.balance.eq(b.balance);
+ }
+ function optionalFold(fn){
+  try{return fn();}catch(e){
+   if(W.Core.CertifiedRankMath.isSuspension(e))throw e;
+   if(['amount-unresolved','amount-compaction-unresolved','rank-cost-unresolved','ledger-capacity'].includes(e.code))return null;
+   throw e;
+  }
+ }
+ function pageQuote(r,level,limit,fold=false){
   const pages=pageIndex.get(r.fundingTail),L=W.Core.AmountLedger;
   const max=pages.reduce((b,p)=>p.max>b?p.max:b,0n);
   const model=curve(r),options={previous:level,limit};
@@ -101,12 +116,27 @@
     if(paid.gt(0)&&C.ledgerOrder(lower,model,m,paid)<0){cutoff=omitted-8n;continue;}
    }
    const lo=solve(lower);
-   if(omitted===null)return lo;
+   if(omitted===null){
+    // On a plateau, identical factors may coalesce without any loss.
+    if(fold&&pages.length>1&&lower.length<=pageSize&&W.Core.AmountProducts.positiveFundingBins(lower)){
+     const kept=deposit(null,lower);
+     if(sameQuote(lo,pageQuote(C.withTail(C.read(r),kept),level,limit)))lo.kept=kept;
+    }
+    return lo;
+   }
    const bound=upperWord(omitted),hi=solve(L.add(lower,[bound]));
    // Every actual purse lies between these two. Both solve calls include
    // the original paid count, cap and first representable successor.
-   if(lo.batches.eq(hi.batches)&&lo.count.eq(hi.count)&&lo.balance.eq(hi.balance)&&
-      lo.balance.layer>=2&&lo.balance.gt(B.BN(bound)))return lo;
+   if(sameQuote(lo,hi)&&lo.balance.layer>=2&&lo.balance.gt(B.BN(bound))){
+    if(fold&&pages.length>1)lo.kept=optionalFold(()=>{
+     if(!withinBudget(lo.change,[bound]))return null;
+     const terms=selected.length<=pageSize?selected:lower;
+     if(terms.length>pageSize||!W.Core.AmountProducts.positiveFundingBins(terms))return null;
+     const kept=deposit(null,terms);
+     return sameQuote(lo,pageQuote(C.withTail(C.read(r),kept),level,limit))?kept:null;
+    });
+    return lo;
+   }
    // Exact cancellation can expose the next group. Never manufacture a
    // zero balance from a rounded head, or pay from the upper bound.
    cutoff=omitted-8n;
@@ -114,12 +144,17 @@
  }
  function postPages(record,input,level,cap){
   const A=W.Core.Amount,tail=paged(record)?record.fundingTail:deposit(null,C.fundingWords(record));
-  const next=deposit(tail,A.wordView(input));
+  // Old files can fill every slot. Prove a smaller opening purse
+  // before admitting another credit, without touching the original.
+  const words=A.wordView(input),pages=pageIndex.get(tail);
+  const used=pages?.length?(pages.length-1)*pageSize+pages[pages.length-1].words.length:0;
+  const opening=used+words.length>maxLeaves&&paged(record)?pageQuote(record,level,0,true).kept:null;
+  const next=deposit(opening||tail,words);
   const estimate=B.max(record.funding,A.project(input));
   const r=C.withTail(C.create({...record,context:{...record.context,naturalPages:1},
     funding:estimate,acc:estimate.neg()}),next);
-  const result=pageQuote(r,level,B.max(0,cap.sub(level)));
-  return {record:C.withTail(C.recordPayment(C.read(r),result),next),level:result.count,balance:result.balance,change:result.change};
+  const result=pageQuote(r,level,B.max(0,cap.sub(level)),A.wordView(input).length>0);
+  return {record:C.withTail(C.recordPayment(C.read(r),result),result.kept||next),level:result.count,balance:result.balance,change:result.change};
  }
  function validatePayment(r,level){
   if(paged(r))pageQuote(r,level,0);
@@ -165,13 +200,28 @@
   else try{
    r=credit(r,input);
    for(let region=0;region<2;region++){
+    const previousLevel=level;
     const end=r.context.region===0?B.min(cap,10):cap,x=C.settleLedger(r,curve(r),{previous:level,limit:B.max(0,end.sub(level)),retainedDebt:!r.fundingTail?.length});level=x.count;balance=x.balance;change=x.change;
     if(level.gte(10)&&r.context.region===0&&cap.gt(10)){
      // Legacy scalar callers combine two region fees in binary64.
      // Keep their subtraction contract only at this same-call crossing.
      const scalar=!p.naturalBatch&&B.isDecimal(amount)&&r.acc.eq(0)&&!r.fundingTail?.length&&x.batches.eq(1);
      r=scalar?C.reanchor(r,x,{region:1,award:1}):C.rebase(x,{region:1,award:1});continue;}
-    const archived=C.archiveFunding(r,x);
+    let archived=C.archiveFunding(r,x);
+    // Keep region 1 bounded before a flat account ever requires paging.
+    // Price the reduced funds from the same prior receipt and cap.
+    if(r.context.region===1&&r.fundingTail?.length>=64&&r.funding.eq(r.acc.neg())&&
+       r.funding.layer>=2&&A.enabled()&&A.wordView(input).length&&archived.fundingTail===r.fundingTail){
+     const reduced=optionalFold(()=>{
+      const proposal=W.Core.AmountProducts.boundedTowerFunding(r.fundingTail);
+      if(!proposal)return null;
+      const candidate=C.withTail(C.read(r),proposal.words);
+      const check=C.settleLedger(candidate,curve(candidate),{previous:previousLevel,limit:B.max(0,end.sub(previousLevel))});
+      if(!sameQuote(x,check)||!withinBudget(check.change,proposal.errorWords))return null;
+      return C.recordPayment(candidate,check);
+     });
+     if(reduced)archived=reduced;
+    }
     // A receipt-only update has already computed this exact change.
     if(archived.fundingTail!==r.fundingTail||archived.funding!==r.funding||archived.acc!==r.acc)
      change=W.Core.AmountLedger.subtract(C.fundingWords(archived),x.debit);

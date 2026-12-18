@@ -289,7 +289,70 @@
  }
  // A private automatic quote reaches at most one partial band. Its task
  // belongs only to that work, never to the shared numeric scope.
+
+ function directEstimate(x,a,p,b,r,w){
+  if(!(x>=0&&a>0&&p>=1&&b>=0&&r>0&&w>0)||![x,a,p,b,r,w].every(Number.isFinite))return null;
+  // Invert the dominant cumulative monomial. The second term only needs
+  // two inexpensive scalar corrections in the well-separated regime.
+  const u=a*Math.pow(x,p),v=b*Math.pow(x,r);
+  if(!Number.isFinite(u+v)||u+v>w*1e10)return null;
+  const total=w+u+v;
+  let z=Math.pow(total/a,1/p);
+  if(b>0){
+   const relative=b*Math.pow(z,r)/total;
+   if(!(relative<.001))return null;
+   for(let j=0;j<2;j++){
+    const left=a*Math.pow(z,p),right=b*Math.pow(z,r);
+    z*=1-(left+right-total)/(p*left+r*right);
+   }
+  }
+  const d=z-x;
+  return Number.isFinite(d)&&d>0&&d<1e300?d:null;
+ }
+ function* directVerified(s,budget,limit){
+  if(typeof s.p!=='number'||typeof s.r!=='number')return null;
+  try{
+   const logGuess=yield ()=>{
+    const log=v=>B.log10(A.project(v)).toNumber();
+    const w=log(budget);
+    if(!(w>300))return null;
+    const x=positive(s.start)?log(s.start):-Infinity,a=log(s.a)+(s.natural?Math.LOG10E*Math.LN2:0),b=s.natural?-Infinity:log(s.b);
+    const peak=(w-a)/s.p;
+    let result;
+    if(peak>x+20&&s.r*peak+b<w-20)result=peak;
+    else if(x>peak+20&&s.p>=1&&s.r>=1){
+     const m=a+Math.log10(s.p)+(s.p-1)*x,n=b+Math.log10(s.r)+(s.r-1)*x;
+     if(Math.abs(m-n)>20)result=w-Math.max(m,n);
+    }
+    return result>300&&Number.isFinite(result)?result:null;
+   };
+   const d=logGuess??(yield ()=>directEstimate(A.project(s.start).toNumber(),A.project(s.a).toNumber()*(s.natural?2:1),s.p,s.natural?0:A.project(s.b).toNumber(),s.r,A.project(budget).toNumber()));
+   if(!d)return null;
+   const buf=new DataView(new ArrayBuffer(8));buf.setFloat64(0,d);
+   const id=buf.getBigUint64(0);
+   const grid=i=>{buf.setBigUint64(0,id+BigInt(i));return q(logGuess?B.Decimal.fromComponents(1,1,buf.getFloat64(0)):buf.getFloat64(0));};
+   if(id<5n||limit&&(yield ()=>A.compare(grid(4),limit)>=0))return null;
+   let trial=grid(0);
+   const accepts=function*(value){const price=yield ()=>s.cost(value);return yield ()=>A.compare(price,budget)<=0;};
+   const direction=(yield* accepts(trial))?1:-1;
+   for(let step=1;step<=3;step++){
+    const next=grid(direction*step);
+    if((yield* accepts(next))!==(direction>0)){
+     const lo=direction>0?trial:next,hi=direction>0?next:trial;
+     return (yield ()=>positive(lo)&&A.compare(hi,lo)>0)?lo:null;
+    }
+    trial=next;
+   }
+  }catch(e){if(!optionalPrecisionCodes.has(e.code))throw e;}
+  return null;
+ }
  function solve(s,budget,limit=null,attempt=null){return C.task(attempt?'martial-private-root':'martial-root|'+JSON.stringify([s.start,s.p,s.r,s.a,s.b,budget,limit]),function*(){
+
+  // Never pay from a floating-point estimate. Both neighbours must pass
+  // the original price comparison or the general solver takes over.
+  const direct=yield* directVerified(s,budget,limit);
+  if(direct){return direct;}
+
   // Inverse each positive monomial separately. Concave powers need the shifted
   // inverse; the old unshifted bound/tangent is valid only for convex powers.
   const upper=(c,p)=>B.gte(p,1)||!positive(s.start)?power(product([budget],[c]),typeof p==='number'?1/p:B.div(1,p)):product([s.start,q(F.powerOnePlusMinusOne(product([budget],[c,power(s.start,p)]),B.div(1,p)))]);
@@ -572,7 +635,9 @@
  const covered=Symbol('free conversion already covered');
  function stockCeiling(s,key,free,current){
   const m=M(),R=W.Core.Runtime;
-  if(!free || (key!=='qi'&&key!=='soul') || !A.enabled() || B.coordinateArithmetic.active() ||
+  // Body follows the same price law only without Myriad Forms or
+  // any other amplification. Heart still has separate spending rewards.
+  if(!free || !['qi','body','soul'].includes(key) || !A.enabled() || B.coordinateArithmetic.active() ||
      !R.isProjection() || R.getMathPolicy()!==R.MathPolicy.ONLINE_EXACT ||
      s.activeChallenge || m.gainExponent(s,key)!==1 || m.humanGainRule(s,key) ||
      s.meta.challenges.dragonlessBestHeart ||
@@ -739,13 +804,35 @@
  }
  // Adjacent durations and even different resources can have the same
  // attenuation prefix. Do not retain a segment's mutable slope or price task.
+
+ // A cell stores only the numerical result of coefficient / threshold^power.
+ // Never cache stock, affordability or a mutable work object.
+ const coefficientCells=new Map();
+ function coefficientKey(x){
+   const words=A.wordView(x);
+   if(words.length!==1||words[0].length>70||!/^[-]?[1-9][0-9]*e-?[0-9]+$/.test(words[0]))return null;
+   return words[0];
+ }
  function* advanceCoefficient(coefficient,t,incomeScope){
+  const a=coefficientKey(coefficient),b=coefficientKey(t.value);
+  const id=a&&b&&Number.isFinite(t.power)?a+'|'+b+'|'+t.power:null;
   const proof=Number.isFinite(t.power)?incomeScopes.get(incomeScope)?.acquire(
    'coefficient',[t.power],[coefficient,t.value]):null;
   if(proof?.value)return proof.value;
+  if(id&&coefficientCells.has(id)){
+   const value=A.fromParts(0,[coefficientCells.get(id)]);proof?.save(value);return value;
+  }
+
   const divisor=yield ()=>power(t.value,t.power);
   const next=yield ()=>product([coefficient],[divisor]);
   proof?.save(next);
+  if(id){
+    const cell=coefficientKey(next);
+    if(cell){
+     if(coefficientCells.size>=96)coefficientCells.delete(coefficientCells.keys().next().value);
+     coefficientCells.set(id,cell);
+    }
+  }
   return next;
  }
  function naturalGain(profile,seconds,{frozen=false,conservative=false,incomeScope,changShengProgress}={}){

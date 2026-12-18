@@ -226,6 +226,55 @@
   }finally{work.cancel();}
  }
  const ARCHIVE_ERROR_RATIO = 1e-24;
+ function towerProposal(tail){
+  try{return W.Core.AmountProducts.boundedTowerFunding(tail);}
+  catch(error){
+   if(W.Core.CertifiedRankMath.isSuspension(error))throw error;
+   if(['amount-compaction-unresolved','amount-unresolved','rank-cost-unresolved','ledger-capacity'].includes(error.code))return null;
+   throw error;
+  }
+ }
+
+ // One scientific coefficient plus at most two signed header cancellations.
+ // Only install a proposal against an already priced, settled ledger.
+ function* fixedPurse(record,tail,spent,verify){
+   try {
+    const A=W.Core.Amount,P=W.Core.AmountProducts;
+    const before=yield ()=>fundingWords(record,tail);
+    const packed=yield ()=>P.finiteEconomic(before,48,false);
+    // A tower may lose the whole positive change if rounded together
+    // with a paid coordinate. Keep that price and compact only the rest.
+    const paid=Array.isArray(spent)?spent:[String(spent)];
+    let cell=packed;
+    if(paid.length===1&&(yield ()=>L.compare(packed.words,paid)<0)){
+
+      const rest=yield ()=>L.subtract(before,paid);
+      if((yield ()=>L.sign(rest))<=0)return null;
+      const afterPaid=yield ()=>P.finiteEconomic(rest,48,false);
+      if(afterPaid.words.length!==1)return null;
+      cell={words:yield ()=>L.add(paid,afterPaid.words)};
+    }
+    if(!cell.words.length||cell.words.length>2)return null;
+    const anchor=yield ()=>C.create({...record,funding:A.project(A.fromParts(0,cell.words)),acc:0});
+    const out=yield ()=>L.subtract(cell.words,[String(anchor.funding)]);
+    if(out.length>3||out.some(w=>w.length>384))return null;
+    const after=yield ()=>fundingWords(anchor,out);
+    const same=yield ()=>effective(anchor,out,after);
+    if(L.compare(after,cell.words)!==0)return null;
+    const valid=yield ()=>{
+      const residual=L.subtract(after,paid),gap=L.subtract(before,after);
+      if(L.sign(residual)<0||L.sign(gap)<0)return false;
+      if(L.sign(gap)>0&&(!W.Core.Runtime.isProjection()||W.Core.Runtime.getMathPolicy()!==W.Core.Runtime.MathPolicy.ONLINE_EXACT))return false;
+      const left=A.fromParts(0,residual),delta=A.fromParts(0,gap);
+      return A.compare(left,0)>=0&&A.compare(delta,0)>=0&&A.compare(delta,A.scale(left,ARCHIVE_ERROR_RATIO))<=0;
+    };
+    if(!valid||!(yield ()=>verify(after,same)))return null;
+    return {tail:out,head:anchor};
+   }catch(e){
+    if(!['amount-compaction-unresolved','amount-unresolved','economic-policy-unresolved','rank-cost-unresolved','ledger-capacity','amount-formula-unresolved'].includes(e.code))throw e;
+    return null;
+   }
+ }
  function* compactFundingTail(record,tail,funds,spent,deadline,quick,minimumReduction,verifyPrice=null,alignmentOnly=false,recheck=false){
   try{
    const products=W.Core.AmountProducts,A=W.Core.Amount;
@@ -239,7 +288,7 @@
    const matches=()=>after.funding.eq(funds.funding)&&after.acc.eq(funds.acc);
    const regroup=!matches();
    if(regroup){
-    if(alignmentOnly)return tail;
+    if(alignmentOnly||quick?.exact)return tail;
     packed=yield ()=>products.boundFundingArchive(tail,true);
     if(!packed||minimumReduction!==null&&packed.resultTerms+minimumReduction>tail.length)return tail;
     words=yield ()=>fundingWords(record,packed.words);
@@ -252,7 +301,7 @@
     const limit=yield ()=>A.scale(A.fromParts(0,available),ARCHIVE_ERROR_RATIO);
     if((yield ()=>A.compare(A.fromParts(0,packed.errorWords),limit))>0)return tail;
    }
-   if(verifyPrice&&(regroup||alignmentOnly||recheck)&&!(yield ()=>verifyPrice(words)))return tail;
+   if(verifyPrice&&(packed.tower||regroup||alignmentOnly||recheck)&&!(yield ()=>verifyPrice(words)))return tail;
    return packed.words;
   }catch(error){
    if(['amount-compaction-unresolved','amount-unresolved','rank-cost-unresolved'].includes(error.code))return tail;
@@ -690,6 +739,9 @@
    }
   }finally{steps.return();}
  }
+ // A refused optional proof must not repeat on every credit to the same
+ // long purse. Follow the published owner only, never a treasure id or save.
+ const refusedArchive=new WeakSet();
  function* advanceFunding(state,key,full,u,g,a,privateFunding,receipt,recovering=null){
    ensure(state);
    const A=W.Core.Amount,start=B.BN(state.meta.treasures[key]||0),stored=state.meta.treasureBatch[key];
@@ -753,6 +805,7 @@
    // Exact indexing is keyed by the actual immutable rows at each settlement.
    let legacyArchiveChecked=false;
    let archiveLength=stored.fundingTail?.length||0;
+   let declined=refusedArchive.has(stored.funding);
    function currentFundingWords(){
     if(!reuseWords)return fundingWords(r,fundingTail);
     if(r!==composedRecord||fundingTail!==composedTail){
@@ -825,6 +878,23 @@
     // the first purchase. Compact on crossing the next 16-word boundary so
     // later ticks need not keep pricing the inherited ledger. Full or blocked
     // ledgers still compact before another credit.
+
+    if(allowCompaction&&A.enabled()&&n.gt(0)&&(fundingTail.length>4||fundingTail.some(w=>w.length>384))&&!previousPrefix&&!recovering&&!repriced&&!pending.length&&
+       (idleKeys.has(key)||coreImprints.has(key)||baseRule.immortal||key==='originImprint')){
+      const paid=yield ()=>curve.quoteBounds?.(lastSettlement.batches,64)?.hi??C.quoteWords(curve,lastSettlement.batches,lastSettlement.spent);
+      const small=yield* fixedPurse(r,fundingTail,paid,(words,head)=>{
+        const priced=baseCurve.withFunding?baseCurve.withFunding(head,()=>words):baseCurve;
+        if(!C.coversLedger(words,priced,lastSettlement.batches,lastSettlement.spent))return false;
+        const check=C.solve(C.recordPayment(head,lastSettlement),priced,{previous:n,fullFunds:words});
+        return check.count.eq(n)&&check.spent.eq(lastSettlement.spent);
+      });
+
+      if(small){
+       fundingTail=small.tail;archiveLength=fundingTail.length;
+       r=small.head;settledFunds=null;balance=B.max(0,r.funding.sub(lastSettlement.spent));
+       return;
+      }
+    }
     const crossedFundingBlock=Math.floor(fundingTail.length/16)>Math.floor((stored.fundingTail?.length||0)/16);
     const compactCore=coreImprints.has(key)&&(fundingTail.length<256||crossedFundingBlock||fundingTail.length>=4096-64||
       recovering||state.meta.treasureProgressStatus[key]?.code==='closed-funding-capacity');
@@ -833,13 +903,31 @@
     // once per posting before carrying that archive through the next tick.
     // An opening scan may inspect inherited pages, but cannot consume a
     // later credit's stride. Recheck only a newly crossed immortal boundary.
-    const periodic=(!legacyArchiveChecked||baseRule.immortal)&&!previousPrefix&&!recovering&&
-     archiveDue(fundingTail,archiveLength,baseRule.immortal&&legacyArchiveChecked&&archiveLength===stored.fundingTail?.length);
+    // Equal-length edits never cross archiveDue's stride. Only try an
+    // inherited large immortal purse after its sole new row has posted.
+    // Never interfere with prefix replay, repricing or capacity recovery.
+    const stalled=allowCompaction&&baseRule.immortal&&legacyArchiveChecked&&!declined&&
+     !repriced&&!previousPrefix&&!recovering&&!pending.length&&rows.length===1&&
+     openingTail===null&&fundingTail.length>=1024&&fundingTail.length===stored.fundingTail?.length;
+    // Checking inherited funds cannot consume a later credit's boundary.
+    // Retry only on an actual mixed-purse crossing; recovery and repricing
+    // remain owned by their original paths.
+    const postedBoundary=legacyArchiveChecked&&allowCompaction&&!previousPrefix&&!recovering&&!repriced&&
+     idleKeys.has(key)&&!pending.length&&openingTail===null&&fundingTail.length>=64&&
+     Math.floor(fundingTail.length/64)>Math.floor(archiveLength/64)&&containsRatioWord(fundingTail);
+    const periodic=postedBoundary||(!legacyArchiveChecked||baseRule.immortal)&&!previousPrefix&&!recovering&&
+     (stalled||archiveDue(fundingTail,archiveLength,baseRule.immortal&&legacyArchiveChecked&&archiveLength===stored.fundingTail?.length));
     const recheck=periodic&&legacyArchiveChecked;
     const inheritedArchive=!legacyArchiveChecked&&baseRule.immortal&&fundingTail.length>=64&&
       W.Core.AmountProducts?.fundingKinds?.(stored.fundingTail)==null&&
       stored.fundingTail?.some(word=>word.startsWith('@sum:')||word.startsWith('-@sum:'));
-    if(allowCompaction&&A.enabled()&&(fundingTail.length>=64||periodic)){
+    // Existing core ledgers stay indexed until a block boundary. An
+    // inherited martial tower can also be reduced on its opening quote.
+    const tryTower=allowCompaction&&!previousPrefix&&!recovering&&!repriced&&
+     martialBalances.has(key)&&fundingTail.length>=16&&
+     (crossedFundingBlock||(!legacyArchiveChecked&&!declined&&fundingTail.length>=64));
+    const tower=tryTower&&(yield ()=>towerProposal(fundingTail));
+    if(allowCompaction&&A.enabled()&&(fundingTail.length>=64||periodic||tower)){
      const mixedBoundary=!legacyArchiveChecked&&!previousPrefix&&!recovering&&
       Math.floor(fundingTail.length/64)>Math.floor((stored.fundingTail?.length||0)/64)&&
       containsRatioWord(fundingTail);
@@ -848,7 +936,14 @@
      const martialArchive=!legacyArchiveChecked&&martialFundingArchives.has(key)&&ordinaryWords(fundingTail);
      const covered=key==='originImprint'||coreImprints.has(key)||baseRule.immortal||martialFundingArchives.has(key);
      const generalArchive=!legacyArchiveChecked&&!covered&&ordinaryWords(fundingTail);
-     const quick=(martialArchive||inheritedArchive||generalArchive)&&(yield ()=>W.Core.AmountProducts.boundFundingArchive(fundingTail));
+     let exact=null;
+     if(postedBoundary){
+      try{exact=yield ()=>W.Core.AmountProducts.exactFractionArchive(fundingTail);}
+      catch(error){
+       if(!['amount-compaction-unresolved','amount-unresolved','rank-cost-unresolved','ledger-capacity'].includes(error.code))throw error;
+      }
+     }
+     const quick=exact||tower||(martialArchive||inheritedArchive||generalArchive)&&(yield ()=>W.Core.AmountProducts.boundFundingArchive(fundingTail));
      if(periodic)archiveLength=fundingTail.length;
      legacyArchiveChecked=true;
      const regular=key==='originImprint'||compactCore||inheritedArchive||quick||periodic;
@@ -862,6 +957,7 @@
          const check=C.solve(C.recordPayment(funds,lastSettlement),priced,{previous:n,fullFunds:words});
          return check.count.eq(n)&&check.spent.eq(lastSettlement.spent);
         },!!alignment,recheck);
+     if(periodic||tower)declined=!!(stalled||tower)&&fundingTail.length===archiveLength;
     }
    }
    function* postExact(row,demand,compactAfter=true){
@@ -1046,6 +1142,8 @@
    }
    const published=storeTail(r,fundingTail);
    if(prefixRecord)published.sourcePrefix=prefixRecord;
+   if(declined&&!capacityBlocked&&!prefixRecord&&fundingTail.length===stored.fundingTail?.length)
+    refusedArchive.add(published.funding);
    if(capacityBlocked)verifiedQueues.set(published.funding,nextProof||deferred.map(sourceSnapshot));
    function finish(){
     publish(state,key,published,n,balance);state.meta.treasureProgressPending[key]=deferred;state.meta.treasureProgressStatus[key]=capacityBlocked?blockedStatus():{state:'limited',code:'closed-form-batch',discardedCoordinate:String(discarded),discardedCount,unabsorbedSignificant};
@@ -1086,6 +1184,31 @@
   }else{
    publish(state,key,storeTail(C.create({n0:state.meta.treasures[key],context:r.context,funding:main}),full.tail),state.meta.treasures[key],main);
   }
+ }
+ // The surrounding transaction owns all treasure maps. Reuse the integer
+ // proof for identical immutable gains, but read each stock after prior awards.
+ function shengTransaction(state,run){
+  W.Core.Runtime.assertMutable();
+  if(!enabled(state)||!W.Core.Amount?.enabled())throw Error('Closed Sheng unavailable');
+  return L.transaction(state,()=>{
+   const A=W.Core.Amount,deltas=new Map();
+   let initialized=false,active=true;
+   function award(key,whole){
+    if(!active||!T.isTreasure(key)||!P.rules[key]?.immortal)throw Error('Invalid Sheng award');
+    const input=A.from(whole);
+    let delta=deltas.get(input);
+    if(!delta){
+     if(A.compare(input,A.integerPart(input))!==0)throw Error('Noninteger external treasure amount');
+     delta=A.multiply(input,1);deltas.set(input,delta);
+    }
+    if(!initialized){ensure(state);initialized=true;}
+    const next=A.add(T.quantity(state,key),delta);
+    write(state,key,A.words(next),true);
+    W.Core.Effects?.invalidate?.();P.rememberQualifications(state);
+    A.project(delta);
+   }
+   try{return run(award);}finally{active=false;}
+  });
  }
  function external(state,key,amount,award,spend){
   W.Core.Runtime.assertMutable();if(!T.isTreasure(key))throw Error('Unknown treasure');
@@ -1165,7 +1288,47 @@
   // Decimal coordinate, not just the same projected inventory or price.
   return receipt.version===2&&sameCoordinates(C.paidCount(receipt,n),coordinates(m))?receipt:null;
  }
- function* validateSteps(state,legacyPricing,legacyReceipt){
+ // Bound each independent proof to one raw and one indexed purse per key.
+ // Only cache a successful numeric check. Read ownership, validate
+ // receipts and count, and test the current challenge on every pass.
+ const writerProofs=new WeakMap();
+ function writerProof(writer,state,key,stored,r,n,batches,kind){
+  const products=W.Core.AmountProducts,tail=stored.fundingTail,m=state.meta;
+  if(!writer||typeof writer!=='object'||!Array.isArray(tail)||tail.length<64||tail.length>4096||
+     !W.Core.Amount.enabled()||W.Core.CertifiedRankMath.hasMemoScope()||stored.sourcePrefix||
+     !B.isFiniteBN(n)||!B.isFiniteBN(batches)||
+     m.treasureProgressPending?.[key]?.length||m.challenges?.returnPoint||state.activeChallenge||
+     r.context.key!==key||Object.values(r.context).some(v=>v!==null&&typeof v!=='string'&&
+      typeof v!=='boolean'&&!Number.isFinite(v)))return null;
+  // Prepared aliases can print like raw words. Only privately retained,
+  // immutable views may match by identity. Never mix them with wire data.
+  const prepared=products.isPrepared(tail);
+  if(prepared&&!(products.isOwnedFundingWords(tail)||products.isIndexedTail(tail)))return null;
+  const input=prepared?tail:products.inputKey(tail);
+  if(input===null)return null;
+  const signature=JSON.stringify([m.closedBatchModel,r.version,r.paidBatches,r.context,
+   ...[n,r.n0,r.funding,r.acc,batches].map(coordinates)]);
+  if(signature.length>4096)return null;
+  let cache=writerProofs.get(writer);
+  if(!cache){cache=new Map();writerProofs.set(writer,cache);}
+  const slot=kind+'|'+key+(prepared?'|indexed':'|raw'),prior=cache.get(slot);
+  return {hit:prior?.input===input&&prior.signature===signature,
+   remember:()=>cache.set(slot,{input,signature})};
+ }
+ // Both the migration and the final domain check discard the progress
+ // result. Reuse success only, never a mutable remainder or a spending right.
+ function validateProgress(state,key,writer){
+  const stored=state.meta.treasureBatch?.[key];
+  let proof=null;
+  if(writer&&enabled(state)&&stored?.fundingTail?.length>=64){
+   const r=C.read(stored),n=B.BN(state.meta.treasures[key]);
+   proof=writerProof(writer,state,key,stored,r,n,C.paidCount(r,n),'progress');
+   if(proof?.hit)return;
+  }
+  W.Meta.TreasureLedger.progress(state,key,true);
+  proof?.remember();
+ }
+ function* validateSteps(state,legacyPricing,legacyReceipt,writer){
   const replacements=[];
   for(const key of T.keys){
    const stored=state.meta.treasureBatch?.[key];if(!stored)continue;
@@ -1188,14 +1351,17 @@
    if(imprint&&n.gt(r.n0)&&P.decadePrice(P.rules[key],n)&&
       ((!award.eq(1)&&!award.eq(2))||!batches.eq(batches.floor())))
     throw Error('Invalid closed treasure ownership or multiplier: unpaid inventory');
-   const cost=yield ()=>model(state,key,r.n0,award,r.context).cost(batches.ceil());
+   const proof=!legacyPricing&&!legacyReceipt&&restored===r&&writerProof(writer,state,key,stored,r,n,batches,'paid');
+   if(proof?.hit)continue;
+   const curve=yield ()=>model(state,key,r.n0,award,r.context);
+   const cost=yield ()=>curve.cost(batches.ceil());
    const tail=yield ()=>readFundingTail(stored);
    const funds=yield ()=>effective(r,tail);
    // Historical two-coordinate batches can own a negative binary carry.
    // Retain that debt only at the paid head, never for a signed archive.
    const historicalDebt=!tail.length&&r.acc.sign<0&&r.funding.eq(cost)&&cost.layer>0;
    const covered=!historicalDebt&&(tail.length||r.context.type==='exponential')&&W.Core.Amount?.enabled()?
-    yield ()=>C.coversLedger(fundingWords(r,tail),model(state,key,r.n0,award,r.context),batches.ceil(),cost):
+    yield ()=>C.coversLedger(fundingWords(r,tail),curve,batches.ceil(),cost):
     C.coversPublished(funds,cost);
    // An older, higher charge also passes today's funding check. Its old
    // balance distinguishes a settled prefix from a genuinely cheaper one.
@@ -1206,12 +1372,13 @@
     if(replacement){replacements.push([key,replacement]);continue;}
    }
    if(!covered)throw Object.assign(Error('Closed treasure unpaid inventory'),{code:'closed-form-batch'});
+   if(proof)proof.remember();
    if(restored!==r||sourcePrefix!==stored.sourcePrefix)replacements.push([key,{...stored,...restored,...(sourcePrefix?{sourcePrefix}:{})}]);
   }
   for(const [key,record]of replacements)state.meta.treasureBatch[key]=record;
  }
- function validate(state,legacyPricing=false,legacyReceipt=false){
-  return W.Core.State.normalizationTask('closed-treasure-validation',[state,legacyPricing,legacyReceipt],()=>validateSteps(state,legacyPricing,legacyReceipt));
+ function validate(state,legacyPricing=false,legacyReceipt=false,writer=null){
+  return W.Core.State.normalizationTask('closed-treasure-validation',[state,legacyPricing,legacyReceipt,writer],()=>validateSteps(state,legacyPricing,legacyReceipt,writer));
  }
- W.Meta.ClosedTreasures=Object.freeze({enabled,model,advance,willRecord,installWill,recoverWill,longPosting,createPosting,progressWords,hasProgress,organizeArchives,ensure,adopt,down,external,write,validate,checkedBlockedQueue,ownsRecovery:key=>coreImprints.has(key),recoveryNeeded,recoverySteps});
+ W.Meta.ClosedTreasures=Object.freeze({enabled,model,advance,willRecord,installWill,recoverWill,longPosting,createPosting,progressWords,validateProgress,hasProgress,organizeArchives,ensure,adopt,down,external,write,validate,checkedBlockedQueue,ownsRecovery:key=>coreImprints.has(key),recoveryNeeded,recoverySteps,shengTransaction});
 }(window.WIS));

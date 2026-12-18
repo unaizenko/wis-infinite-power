@@ -540,7 +540,14 @@
           const keys=Object.keys(value).filter(key=>!skip(key)),values=[];
           for(const child of keys){const descriptor=Object.getOwnPropertyDescriptor(value,child);if(!descriptor||!('value' in descriptor))throw unsupported;values.push(descriptor.value);}
           rows.push({owner,key,value,prototype,decimal:false,array,length:array?value.length:null,keys,values});
-          for(const child of keys)capture(value,child);active.delete(value);
+          // Scalar leaves are already captured from their data descriptors.
+          // Keep ownership and shape checks for every container at each resume.
+          for(let i=0;i<values.length;i++){
+            const item=values[i];
+            if(item===null||typeof item==='string'||typeof item==='boolean'||typeof item==='number'&&Number.isFinite(item))continue;
+            capture(value,keys[i]);
+          }
+          active.delete(value);
         }
         try{for(const key of ['core','powerSystem','cultivation','meta'])capture(state,key);}catch(error){if(error!==unsupported)throw error;const key=onlineStateKey(state);return ()=>onlineStateKey(state)===key;}
         return ()=>{
@@ -671,6 +678,8 @@
         let scope=proofOwners.get(owner);
         if(!scope){
           scope={formulas:WIS.Core.AmountFormulas.createOnlineProofScope(),
+            projections:WIS.Core.Amount.createProjectionScope(),
+            production:WIS.Simulation.ProductionWindow.createHistory(),
             income:WIS.Cultivation.MartialAmount.createIncomeScope()};
           proofOwners=new WeakMap();
           proofOwners.set(owner,scope);
@@ -735,9 +744,10 @@
         // The legacy flag selects backlog time accounting only. Each cadence prices its own snapshot.
         const batchedTime=timeSegment.sampleScaleRates===true && timeSegment.atomicCadence===false &&
           WIS.Core.Amount?.enabled() && seconds>simulationStepSeconds+epsilon;
+        const production=WIS.Core.Amount?.enabled() ? WIS.Simulation.ProductionWindow.create(proofs?.production) : null;
         function prepareCadence(dt,defer,boundary,covered){
           return C.withFactor(covered?2:1,()=>F.prepareWork(candidate,dt,{
-            onPhase,onPreparedProgress:completed,borrowSources:true,numericScope,incomeScope:proofs?.income,onlineIncome:timeSegment.source==="online",runAchievementAutomations:defer?undefined:runAchievementAutomations,
+            onPhase,onPreparedProgress:completed,borrowSources:true,production,numericScope,incomeScope:proofs?.income,onlineIncome:timeSegment.source==="online",runAchievementAutomations:defer?undefined:runAchievementAutomations,
             automationOpportunities:boundary.continuous?Math.max(1,Math.ceil(dt/simulationStepSeconds-1e-9)):1,
             offline:false
           }));
@@ -856,7 +866,7 @@
           }
           try{
             R.setState(candidate);entryRates={...WIS.tmp.rates};restoreTransient(transient);WIS.tmp.tick=candidateTick;
-            R.withMathPolicy(R.MathPolicy.ONLINE_EXACT,()=>R.withProjection(()=>R.withOfflineExecution(()=>R.withRandomSource(candidateRandom,proofs?()=>proofs.formulas.run(runSlice):runSlice))));
+            R.withMathPolicy(R.MathPolicy.ONLINE_EXACT,()=>R.withProjection(()=>R.withOfflineExecution(()=>R.withRandomSource(candidateRandom,proofs?()=>proofs.projections.run(()=>proofs.formulas.run(runSlice)):runSlice))));
             transient=transients();candidateTick=WIS.tmp.tick;rates={...WIS.tmp.rates};
           }catch(error){closeWork();throw error;}
           finally{

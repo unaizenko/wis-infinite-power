@@ -80,21 +80,22 @@
     s.meta={...s.meta,infinity:{...n,...(amountModel()?amount().fieldParts(amount().subtract(quantity(s),price),'points'):{points:B.sub(n.points,price)}),upgrades:{...n.upgrades,[id]:true},purchaseLedger:[...n.purchaseLedger,{nodeId:id,pricePaid:price}]}};
     if(id==='D1-2')WIS.Meta.BigNumbers.continueUnlockedTree(s);
     WIS.Core.Effects?.invalidate();return true;}
-  function cultivationActionStatus(s,target=null){
+  function cultivationActionStatus(s,target=null,resetSystem=null){
     const current=s.cultivation?.active;
     if(!['immortal','martial'].includes(current))return 'unselected';
     const infinity=get(s);
     if(s.activeChallenge||infinity?.ringChallengeActive||(infinity?.daluoPath && target!==infinity.daluoPath))return 'challenge';
+    if(resetSystem!==null && (target!==null || !WIS.Core.Registries.isCultivationActive(s,resetSystem)))return 'invalid-target';
     if(target!==null&&!['immortal','martial'].includes(target))return 'invalid-target';
     if(target!==null && WIS.Core.Registries.isCultivationActive(s,target))return 'same-system';
     return has(s,target===null?'C7-1':'C7-2')?'ready':'locked';
   }
   // New commands seal the displayed choice alongside the target. Old journals
   // omitted it and must replay their original per-system switch policy.
-  function prepareCultivationAction(s,target=null,disableAuto){
+  function prepareCultivationAction(s,target=null,disableAuto,resetSystem=null){
     if(disableAuto!==undefined && typeof disableAuto!=='boolean')throw Error('体系自动化选项无效');
-    if(cultivationActionStatus(s,target)!=='ready')return null;
-    const S=WIS.Core.State,copy=S.cloneForSimulation(s),fresh=S.normalizeDomain(S.toSerializable(S.fresh())),current=s.cultivation.active;
+    if(cultivationActionStatus(s,target,resetSystem)!=='ready')return null;
+    const S=WIS.Core.State,copy=S.cloneForSimulation(s),fresh=S.normalizeDomain(S.toSerializable(S.fresh())),current=resetSystem??s.cultivation.active;
     WIS.Cultivation.ExplorationProgress.ensure(fresh);
     // Copy historical fields verbatim, including their complete Amount tails.
     const retainResourceHistory=(next,old)=>{for(const [key,entry] of Object.entries(next||{}))for(const [field,value] of Object.entries(old?.[key]||{}))if(/^(total|spent|peak)(Residual|$)/.test(field))entry[field]=value;};
@@ -114,24 +115,26 @@
         }
       }
       if(id==='martial'){
+        copy.rockLevelAtReset=S.rockLevelForReset(copy);
         if(disableAuto===true)copy.core.preferences.martialAbilityAutomationEnabled=false;
         for(const key of WIS.Cultivation.Martial.resourceKeys)
           next.automation[key]=disableAuto===false ? old.automation[key] : false;
       }
       copy.cultivation.systems[id]=next;
     }
-    copy.cultivation.active=target??current;
+    if(target!==null)copy.cultivation.active=target;
     if(target==='immortal')WIS.Cultivation.ImmortalLogic.grantMahayanaReincarnationEffects(copy);
     // Retained treasures confer permanent qualifications; match load immediately.
     const cultivation=S.normalizeDomain(S.toSerializable(copy)).cultivation;
     const carriedMeta=(current==='martial'||target==='martial' ? WIS.Cultivation.Martial.prepareHeartLoss(s) : null) || s.meta;
     const meta=target==='immortal'?{...carriedMeta,statistics:{...carriedMeta.statistics,immortalSelectionCount:s.immortalSelectionCount+1}}:carriedMeta;
-    return {cultivation,preferences:copy.core.preferences,meta};
+    return {cultivation,preferences:copy.core.preferences,meta,rockLevelAtReset:copy.rockLevelAtReset};
   }
-  function changeCultivation(s,target=null,disableAuto){
+  function changeCultivation(s,target=null,disableAuto,resetSystem=null){
     WIS.Core.Runtime.assertMutable();
-    const prepared=prepareCultivationAction(s,target,disableAuto);if(!prepared)return false;
+    const prepared=prepareCultivationAction(s,target,disableAuto,resetSystem);if(!prepared)return false;
     // All potentially failing work finishes before either domain root is installed.
+    s.rockLevelAtReset=prepared.rockLevelAtReset;
     s.cultivation=prepared.cultivation;s.core={...s.core,preferences:prepared.preferences};s.meta=prepared.meta;
     WIS.Meta.UniverseCoefficients.bindLegacyView(s);
     WIS.Core.Effects.invalidate();return true;

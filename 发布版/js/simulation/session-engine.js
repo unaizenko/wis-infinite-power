@@ -87,7 +87,7 @@
    return {...job,close(){job.close();if(reservation===saved)reservation=null;W.tmp.tick=committed.tick;W.tmp.rates=copy(committed.rates);}};
   };
   loop=W.Simulation.Loop.create({
-   getState:h.getState,onlineWatchdogNow:host.onlineWatchdogNow,flushTrainingCombo,rateIdentity:()=>{const state=h.getState();return W.Simulation.Loop.committedRateIdentity(state,rateOwner(state));},offline:h.offline,epsilon:1e-10,simulationStepSeconds:.1,onlineBatchSeconds:.5,onlineSliceBudgetMs:12,maxOnlineStepsPerFrame:8,
+   getState:h.getState,onlineWatchdogNow:host.onlineWatchdogNow,postOnlineTask:host.postOnlineTask,flushTrainingCombo,rateIdentity:()=>{const state=h.getState();return W.Simulation.Loop.committedRateIdentity(state,rateOwner(state));},offline:h.offline,epsilon:1e-10,simulationStepSeconds:W.Core.Config.fixedSettlement.discreteCadenceSeconds,onlineBatchSeconds:W.Core.Config.fixedSettlement.onlineBatchSeconds,onlineSliceBudgetMs:12,maxOnlineStepsPerFrame:8,
    onFirstOnlineSettlement(){onlineSettled=true;host.changed();},
    effectiveDevSpeed:()=>devSpeed,isInitialLoadComplete:()=>true,isStateReady:()=>true,
    requestRender(){host.changed();},flushRender(){},scheduleRender(){},saveState(){host.changed();},
@@ -103,14 +103,26 @@
     host.changed();
    }
   });
-  if(initial.loop)loop.restore(initial.loop,null,initial.publishedRates);
+  const rule=initial.settlementRule??4,phaseClock=W.Simulation.SettlementClock;
+  if(initial.loop||initial.fromSave){
+   if(![4,5].includes(rule))throw Error('会话结算规则不受支持');
+   const runtime=h.getState().core.runtime;
+   if(runtime.onlineCadenceRemaining!=null)
+    runtime.onlineCadenceRemaining=phaseClock.restorePhase(runtime.onlineCadenceRemaining,rule);
+   if(initial.loop)loop.restore({...initial.loop,tickRemaining:phaseClock.restorePhase(initial.loop.tickRemaining,rule)},null,initial.publishedRates);
+  }
   if(pendingTrainingCombo)loop.setTrainingPrefix(initial.trainingComboPrefix??initial.loop?.trainingComboPrefix);
   if(initial.loop&&coldOnline)loop.handoffHistoricalOnline(initial.reservation?.seconds);
   if(!initial.loop&&initial.fromSave){loop.setLastTickAt(h.getState().lastUpdateAt);loop.restoreClosedTime(initial.recovery,{historicalOnline});if(initial.imported)h.offline.holdCatchUpUntilUserStart('import');}else if(!initial.loop)loop.setLastTickAt(initial.now);
   if(initial.loop && coldOnline)h.offline.holdCatchUpUntilUserStart('offline-choice');
   if(historicalOnline)h.offline.markLoadedRecovery();
   if(initial.importHeld)importHold=loop.beginImportHold(initial.now);
-  if(initial.reservation)loop.restoreSessionReservation(initial.reservation);
+  if(initial.reservation){
+   const saved=copy(initial.reservation);
+   if(saved.segment?.logicalTickRemaining!=null)
+    saved.segment.logicalTickRemaining=W.Simulation.SettlementClock.restorePhase(saved.segment.logicalTickRemaining,initial.settlementRule??4);
+   loop.restoreSessionReservation(saved);
+  }
   function updateActionProgress(state){
    W.Meta.Achievements.recordCurrent();
    S.updateLifetimeStatistics(state,W.Cultivation.ImmortalLogic.cultivationRealmLevel());
@@ -160,14 +172,27 @@
    }
    pendingTrainingCombo=false;trainingPredecessor=null;loop.setTrainingPrefix(null);
   }
+  const saveOwner=Object.freeze({});
+  let saveTiming=null;
+  const clock=()=>globalThis.performance?.now?.()??0;
+  function saveError(error,phase){
+   const reason=W.Core.Save.diagnosticCode?.(error)??error?.code;
+   const code=reason&&reason!=='save-unknown'?reason:'save-validation';
+   return Object.assign(Error(String(error?.message||error)),{savePhase:phase,code});
+  }
   function exportSave(preserveSourceModels=false){
+   const start=clock();
    if(!preserveSourceModels)h.offline.invalidateSourceModels();
    const state=S.cloneForSimulation(h.getState());state.lastUpdateAt=host.now();
    attachReturnPoint(state);
-   const envelope=W.Core.Save.envelope(state,false,{offlineRecoveryOverride:h.offline.getPersistenceSnapshot(),pendingTrainingCombo,trainingComboPrefix:loop.trainingPrefix()});
+   let envelope;
+   try{envelope=W.Core.Save.envelope(state,false,{offlineRecoveryOverride:h.offline.getPersistenceSnapshot(),pendingTrainingCombo,trainingComboPrefix:loop.trainingPrefix()},saveOwner);}catch(e){throw saveError(e,"envelope");}
+   const built=clock();
    const failure=loop.lastOnlineFailure();
    if(failure)envelope.lastOnlineFailure=failure;
-   saveText=W.Core.Save.checkedText(envelope);return saveText;
+   try{saveText=W.Core.Save.checkedText(envelope,undefined,saveOwner);}catch(e){throw saveError(e,"readback");}
+   saveTiming={sequence:(saveTiming?.sequence||0)+1,buildMs:built-start,readbackMs:clock()-built,periodic:preserveSourceModels};
+   return saveText;
   }
   function finish(id,status,value){if(activeAction===id)activeAction=null;flushTrainingCombo();host.completed(id,status,value);publish();}
   function captureActionTime(m){
@@ -285,7 +310,11 @@
     devSpeed=m.value;return {status:'done'};
    }
    if(m.type==='clock'){at(m.at);loop.runMainTick();host.changed();return {status:'done'};}
-   if(m.type==='save'){at(m.at);loop.prepareSave({captureOnly:true,periodic:m.periodic===true});exportSave(m.periodic===true);host.changed();return {status:'done'};}
+   if(m.type==='save'){at(m.at);loop.prepareSave({captureOnly:true,periodic:m.periodic===true});
+    // A mirror request consumes only the acknowledged checkpoint. The
+    // last complete export remains available until a full save succeeds.
+    if(!(m.periodic===true&&m.checkpointOnly===true))exportSave(m.periodic===true);
+    host.changed();return {status:'done'};}
    if(m.type==='freeze'){at(m.at);loop.prepareSave({closing:true,captureOnly:true});frozen=true;exportSave();host.changed();return {status:'done'};}
    if(m.type==='return'){at(m.at);if(m.newPage===true)devSpeed=1;frozen=false;const seconds=loop.restoreClosedTime(h.offline.getPersistenceSnapshot());if(m.newPage===true&&historicalOnline)h.offline.markLoadedRecovery();host.changed();return {status:'done',seconds};}
    if(m.type==='importHold'){at(m.at);loop.captureForegroundTime(m.at);importHold=loop.beginImportHold(m.at);if(!importHold)throw Error('import already held');publish();return {status:'done'};}
@@ -326,7 +355,6 @@
     const observesRecovery=(m.method==='simulateOfflineProgress' && !(m.args?.[0]>0)) ||
      m.method==='startCatchUp' || m.method==='acknowledgeCatchUp';
     if(!observesRecovery || !loop.isDeferredActionPending())loop.invalidateOnlineScheduler();
-    if(m.method==='convertOfflineToCompensation'){loop.prepareSave();h.offline.sealOnlineTail();}
     const result=h.offline[m.method](...(m.args||[]));
     if(result&&typeof result.then==='function'){result.then(value=>{host.completed(id,'done',typeof value==='string'?value:true);publish();},error=>{host.completed(id,'failed',String(error.message||error));publish();});publish();return {status:'pending'};}
     publish();
@@ -336,6 +364,7 @@
    throw Error('unsupported command');
   }
   return Object.freeze({
+   lastSaveTiming:()=>saveTiming&&{...saveTiming},
    hasOnlineReservation:()=>reservation!==null,
    canGroupOnlineCheckpoint:()=>!frozen&&!importHold&&activeAction===null&&!pendingTrainingCombo&&
     !loop.isDeferredActionPending()&&loop.getUnprocessedOnlineClockSeconds()>1e-10&&
@@ -351,7 +380,7 @@
     const bindings=W.Core.Save.towerBindings(snapshot.domain);
     if(Object.keys(bindings).length)snapshot.towerBindings=bindings;
     snapshot.domain.core.runtime.timeLedger.pendingContinuousTime=copy(timing.onlineIntervals);
-    return {presentationVersion:rateOwner(h.getState()).id+':'+previewActionRevision,snapshot,tick:committed.tick,rates:copy(committed.rates),publishedRates:copy(loop.getCommittedRates()),loop:timing,reservation:copy(reservation),
+    return {settlementRule:W.Core.Config.fixedSettlement.version,presentationVersion:rateOwner(h.getState()).id+':'+previewActionRevision,snapshot,tick:committed.tick,rates:copy(committed.rates),publishedRates:copy(loop.getCommittedRates()),loop:timing,reservation:copy(reservation),
      recovery:h.offline.getPersistenceSnapshot(),status:h.offline.getCatchUpStatus(),settlement:loop.settlementStatus(),
      now:host.now(),onlineSettled,...(incomeAlert?{incomeAlert}:{}),devSpeed,saveText,frozen,importHeld:!!importHold,pendingAction:activeAction,...(pendingTrainingCombo?{pendingTrainingCombo:true,trainingComboPrefix:loop.trainingPrefix()}:{})};
    },

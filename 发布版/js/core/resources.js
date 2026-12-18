@@ -40,7 +40,19 @@
     return A.from(definition.getExact(s));
   }
   function exactParts(key,value,exactBalance=false,previous){const A=WIS.Core.Amount,parts=(!exactBalance&&['joules','power','mana','immortalPower'].includes(key)?A.boundedFieldParts:A.fieldParts)(value,key,key+'GainResidualTail',previous);return {[key]:parts[key],[key+'GainResidual']:ZERO,[key+'GainResidualTail']:parts[key+'GainResidualTail']};}
-  function readExact(id,explicit){return exactDefinitionValue(resolve(id),state(explicit),id);}
+  // These four owners are read repeatedly by both systems' rate providers.
+  // The frozen online scope is discarded on invalidation or a new sample.
+  const productionStocks=new Set(['core.joules','core.power','cultivation.immortal.mana','cultivation.immortal.immortalPower']);
+  function readExact(id,explicit){
+    const s=state(explicit),definition=resolve(id);
+    const scope=productionStocks.has(id)&&exactEnabled()&&WIS.Core.Effects?.fixedOnlineQuantityMemo?.(s);
+    if(!scope||WIS.Core.Runtime.hasResourceEvaluationOverride(id.slice(id.lastIndexOf('.')+1),s))
+      return exactDefinitionValue(definition,s,id);
+    const key='production.stock.'+id;
+    if(scope.has(key))return scope.get(key);
+    const value=exactDefinitionValue(definition,s,id);
+    scope.set(key,value);return value;
+  }
   function requiredAmount(value) {
     if(value===undefined)throw Object.assign(Error('缺少资源金额'),{code:'amount-invalid'});
     return WIS.Core.Amount.from(value);

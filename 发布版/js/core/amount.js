@@ -4,17 +4,78 @@
   // This module is not assembled until every economic consumer is admitted.
   const B=WIS.Core.BigNum,L=WIS.Core.AmountLedger,R=WIS.Core.Rank;
   if(!B||!L||!R)throw Object.assign(Error('Amount requires BigNum, AmountLedger and Rank'),{code:'amount-dependency'});
-  const own=(o,k)=>Object.prototype.hasOwnProperty.call(o,k),known=new WeakSet(),canonicalWords=new WeakMap(),storedPairs=new WeakMap();
+  const own=(o,k)=>Object.prototype.hasOwnProperty.call(o,k),known=new WeakSet(),materialized=new WeakMap(),storedPairs=new WeakMap();
+  // Compact exact decimal path. Only positive canonical scalars enter it.
+  // BigInt is capped at 32 decimal digits, the exponent at signed int32.
+  // Keep the coefficient spelling (including trailing zeros) for old saves.
+  const scalars=new WeakMap(),limit=10n**32n;
+  const canonicalWords={
+    set:(value,words)=>materialized.set(value,words),
+    get(value){
+      const words=materialized.get(value);
+      if(words)return words;
+      const scalar=scalars.get(value);
+      if(!scalar)return undefined;
+      const result=Object.freeze([String(scalar.c)+'e'+scalar.e]);
+      materialized.set(value,result);
+      return result;
+    }
+  };
+  function decimalSlot(words){
+    if(words.length!==1||words[0].length>44||WIS.Core.AmountProducts.isPrepared(words))return null;
+    const m=/^([1-9][0-9]{0,31})e(-?[0-9]{1,10})$/.exec(words[0]);
+    if(!m)return null;
+    const e=Number(m[2]);
+    if((e|0)!==e)return null;
+    return {c:BigInt(m[1]),e,width:words[0].length};
+  }
+  function scalarSlot(value){
+    if(scalars.has(value))return scalars.get(value);
+    const slot=decimalSlot(materialized.get(value));
+    scalars.set(value,slot);
+    return slot;
+  }
+  function decimalProduct(left,right){
+    if(!left||!right||left.width+right.width>60)return null;
+    const e=left.e+right.e;
+    if((e|0)!==e)return null;
+    const c=left.c*right.c;
+    if(c>=limit)return null;
+    // A chain of exact products stays numeric until a ledger, projection
+    // or serialization needs words. No intermediate rounding is permitted.
+    let expanded;
+    const expand=()=>expanded||(expanded=make(canonicalWords.get(value)));
+    const value=Object.freeze({kind:'wis-amount',version:1,
+      get main(){return expand().main;},get tail(){return expand().tail;}});
+    known.add(value);
+    scalars.set(value,{c,e,width:44});
+    return value;
+  }
   let zeroAmount=null,oneAmount=null;
   const fail=(message,code='amount-invalid')=>{throw Object.assign(Error(message),{code});};
   // Bounded, immutable literal parser data only. Quantities, balances and
   // candidate results never enter this cache; the native parser is unchanged.
-  const scalarTokens=new Map();let scalarTokenCharacters=0;
+  // A bounded FIFO for immutable scalar parses. Hits must not churn the
+  // insertion order (or make the next eviction scan deleted Map slots).
+  const scalarTokens=new Map(),scalarOrder=new Array(4096);
+  let scalarTokenCharacters=0,scalarFirst=0;
   function numericScalar(text){
-    if(scalarTokens.has(text)){const entry=scalarTokens.get(text);scalarTokens.delete(text);scalarTokens.set(text,entry);return entry.value;}
+    const hit=scalarTokens.get(text);if(hit)return hit.value;
     if(!B.isNumericText(text))return null;const parsed=L.parseScalar(text)||L.project(text);if(!B.isFiniteBN(parsed))return null;
     const value=Object.freeze(B.Decimal.fromComponents_noNormalize(parsed.sign,parsed.layer,parsed.mag)),characters=text.length+48;
-    if(characters<=8192){while(scalarTokens.size>=4096||scalarTokenCharacters+characters>2097152){const key=scalarTokens.keys().next().value;scalarTokenCharacters-=scalarTokens.get(key).characters;scalarTokens.delete(key);}scalarTokens.set(text,{value,characters});}return value;
+    if(characters<=8192){
+      while(scalarTokens.size>=scalarOrder.length||scalarTokenCharacters+characters>2097152){
+        const key=scalarOrder[scalarFirst];
+        scalarOrder[scalarFirst]=undefined;
+        scalarFirst=(scalarFirst+1)%scalarOrder.length;
+        scalarTokenCharacters-=scalarTokens.get(key).characters;
+        scalarTokens.delete(key);
+      }
+      scalarOrder[(scalarFirst+scalarTokens.size)%scalarOrder.length]=text;
+      scalarTokens.set(text,{value,characters});
+      scalarTokenCharacters+=characters;
+    }
+    return value;
   }
   // Pure literal text only; no quantity or candidate result is retained.
   // Decimal components are mutable, and custom conversion remains dynamic.
@@ -31,6 +92,8 @@
   function atom(value){
     if(B.isDecimal(value))value=decimalLiteral(value);
     else if(typeof value==='number'){if(!Number.isFinite(value))fail('quantity must be finite');value=String(value);}
+    // Only a validated repetition-free literal enters scalarTokens.
+    if(typeof value==='string'&&scalarTokens.has(value)&&value.trim()===value)return value;
     if(L.isProduct?.(value)){L.validate(value);return value;}
     if(L.isRatio?.(value)){L.validate(value);return value;}
     if(typeof value!=='string'||!value.trim()||value.length>8192)fail('quantity atom invalid');
@@ -97,17 +160,69 @@
     }
     return changed||words;
   }
+  // Recompose a large signed tower correction by editing just the head's
+  // factor group. First certify cold decoding of every immutable tail block.
+  // Hidden aliases, capacity limits and ambiguous carries keep the full check.
+  function exactTowerSplit(words,text,tail){
+    const P=WIS.Core.AmountProducts;
+    if(!enabled()||tail.length<64||tail.length>4094||!P.isPrepared(words)||!P.isPrepared(tail))return false;
+    const stable=P.retainFundingTail(tail);
+    if(!stable||!P.inputKey(stable)||P.inputKey(stable).length+text.length+3>1048576)return false;
+    try{return P.samePreparedSum(P.sumView([text],stable),words);}
+    catch(error){
+      if((L.LedgerError&&error instanceof L.LedgerError)||['amount-invalid','amount-unresolved','rank-cost-unresolved'].includes(error.code))return false;
+      throw error;
+    }
+  }
+  // Only completed projections of short ordinary decimal sums can outlive
+  // a work. Keep the signed words as the key, never the displayed head.
+  // Slots store frozen scalar parts, not lazy getters, states or work handles.
+  let projections=null;
+  function createProjectionScope(){
+    const slots=new Map(),order=new Array(512);
+    let cursor=0,hits=0,writes=0;
+    const table={
+      read(key){const parts=slots.get(key);if(parts)hits++;return parts;},
+      write(key,parts){
+        if(slots.has(key))return;
+        if(slots.size===order.length)slots.delete(order[cursor]);
+        order[cursor]=key;cursor=(cursor+1)%order.length;
+        slots.set(key,parts);writes++;
+      }
+    };
+    return Object.freeze({
+      run(fn){
+        const previous=projections;projections=table;
+        try{return fn();}finally{projections=previous;}
+      },
+      stats:()=>({entries:slots.size,hits,writes})
+    });
+  }
+  function projectionTable(words,key){
+    if(!projections||!key||key.length>1024||!words.length||words.length>8||
+       !enabled()||B.coordinateArithmetic.active()||WIS.Core.AmountProducts.isPrepared(words))return null;
+    const runtime=WIS.Core.Runtime;
+    return runtime.isProjection()&&runtime.getMathPolicy()===runtime.MathPolicy.ONLINE_EXACT&&
+      words.every(w=>/^-?[1-9]\d*e-?\d{1,12}$/.test(w))?projections:null;
+  }
   function makeInWork(values,knownKey){
-    const words=normalized(values,knownKey),key=WIS.Core.AmountProducts.inputKey(words),memo=key===null?null:WIS.Core.AmountProducts.workMemo('amount-canonical-nodes');
+    const words=normalized(values,knownKey);
+    // The normalized single-word representation needs neither descriptor
+    // scans nor escaping. Use the identical key as the general encoder.
+    const plain=words.length===1&&words[0].length<=64&&/^[1-9]\d*e-?\d+$/.test(words[0]);
+    const key=plain?'["'+words[0]+'"]':words.length===0?'[]':WIS.Core.AmountProducts.inputKey(words);
+    const memo=key===null?null:WIS.Core.AmountProducts.workMemo('amount-canonical-nodes');
     if(memo?.has(key))return memo.get(key);
     // normalized() has already validated and removed zero decimal words.
     // A positive ordinary sum has a known sign; do not normalize it a second
     // time. Mixed signs, pages and extended products keep the original proof.
-    const sign=words.length===0?0:words.every(w=>/^[1-9]\d*e-?\d+$/.test(w))?1:L.strict.sign(words);if(sign<0)fail('quantity balance is negative','amount-negative');
+    const sign=words.length===0?0:plain||words.every(w=>/^[1-9]\d*e-?\d+$/.test(w))?1:L.strict.sign(words);if(sign<0)fail('quantity balance is negative','amount-negative');
     if(sign===0&&words.length){const value=zeroAmount||make([]);if(memo)memo.set(key,value);return value;}
     let parts=null;
     const projection=()=>WIS.Core.CertifiedRankMath.withWork(()=>{
       if(parts)return parts;
+      const table=projectionTable(words,key);
+      if(table&&(parts=table.read(key)))return parts;
       let main=L.value(words);
       if(sign>0&&B.lte(main,0))main=WIS.Core.AmountProducts.value(words);
       if(!B.isFiniteBN(main)||B.lt(main,0)||sign>0&&!B.gt(main,0))fail('quantity projection unresolved','amount-unresolved');
@@ -121,14 +236,18 @@
       if(main.layer>=2){
         const head=B.Decimal.fromComponents_noNormalize(main.sign,main.layer,main.mag);
         if(String(head)!==text)fail('Tower projection changed','amount-binding');
-        if(tail.some(w=>w[0]==='-'&&w.includes('ee'))&&compare(value,make([text,...tail]))!==0)
+        if(tail.some(w=>w[0]==='-'&&w.includes('ee'))&&
+           !exactTowerSplit(words,text,tail)&&compare(value,make([text,...tail]))!==0)
           fail('Tower correction changed the exact balance at '+text,'amount-binding');
         projectedHeads.set(value,head);
       }
-      parts=Object.freeze({main:text,tail:Object.freeze(tail)});return parts;
+      parts=Object.freeze({main:text,tail:Object.freeze(tail)});
+      if(table&&main.layer<2&&text.length<=128&&tail.length<=10&&
+         !WIS.Core.AmountProducts.isPrepared(tail)&&tail.every(w=>w.length<=1024))table.write(key,parts);
+      return parts;
     });
     const value=Object.freeze({kind:'wis-amount',version:1,get main(){return projection().main;},get tail(){return projection().tail;}});
-    known.add(value);canonicalWords.set(value,words);if(memo)memo.set(key,value);return value;
+    known.add(value);canonicalWords.set(value,words);if(key!==null&&key.length<=4096)canonicalKeys.set(value,key);if(memo)memo.set(key,value);return value;
   }
   function read(value){
     if(!value||typeof value!=='object'||Array.isArray(value)||B.isDecimal(value)||value.kind!=='wis-amount'||value.version!==1||
@@ -144,6 +263,13 @@
     if(memo?.has(key))return memo.get(key);const value=make(input,key);
     if(memo)memo.set(key,value);return value;};
   const wordView=value=>canonicalWords.get(from(value));
+  // Reuse the complete, already validated key. Its identity includes all
+  // signed corrections. Projection text alone is never a proof identity.
+  const canonicalKeys=new WeakMap();
+  function wordKey(value){
+    const amount=from(value);
+    return canonicalKeys.get(amount)??WIS.Core.AmountProducts.inputKey(wordView(amount));
+  }
   const words=value=>WIS.Core.AmountProducts.copyPrepared(wordView(value));
   // Both operands were strictly decoded already. Identical signed words
   // cancel exactly; only the changed middle needs another arithmetic proof.
@@ -237,14 +363,58 @@
     if(ordinaryFactors.size<64)ordinaryFactors.set(text,words);
     return words;
   }
+  // This entry accepts ONLY a strictly positive, canonical decimal
+  // operand. The public adapters still validate zero, signs and capacities.
+  function scaleDecimal(value,factor){
+    if(factor==='1e0')return value;
+    const values=canonicalWords.get(value);
+    if(values.length===1&&values[0].length+factor.length<=60&&enabled()&&!WIS.Core.AmountProducts.isPrepared(values)){
+      const a=/^([1-9]\d*)e(-?\d{1,11})$/.exec(values[0]);
+      const b=a&&/^([1-9]\d*)e(-?\d{1,11})$/.exec(factor);
+      // The product fits a single short word. Keep coefficient zeros,
+      // just as the signed ledger does, including across a decimal carry.
+      if(b)return make([String(BigInt(a[1])*BigInt(b[1]))+'e'+String(BigInt(a[2])+BigInt(b[2]))]);
+    }
+    try{return make(L.scale(values,factor));}
+    catch(error){if(error.code==='rank-cost-unresolved'||error instanceof L.LedgerError)fail('quantity scale exceeds exact factor capacity','amount-unresolved');throw error;}
+  }
   function scale(value,factor){
     value=from(value);
     if(factor===1)return value;
-    const f=scaleFactor(factor);if(L.strict.sign(f)<0)fail('quantity scale negative');if(!f.length)return from(0);if(f.length===1&&f[0]==='1e0')return value;
-    const decimal=/^(-?\d+)e([+-]?\d+)$/.test(f[0]);if(!decimal)fail('opaque scale requires certified formula adapter','amount-unresolved');
-    try{return make(L.scale(canonicalWords.get(value),f[0]));}catch(error){if(error.code==='rank-cost-unresolved'||error instanceof L.LedgerError)fail('quantity scale exceeds exact factor capacity','amount-unresolved');throw error;}
+    const f=scaleFactor(factor);
+    if(!f.length)return from(0);
+    if(f.length===1&&/^[1-9]\d*e-?\d+$/.test(f[0])){
+      if(f[0]==='1e0')return value;
+      if(enabled()){
+        const product=decimalProduct(scalarSlot(value),decimalSlot(f));
+        if(product)return product;
+      }
+      return scaleDecimal(value,f[0]);
+    }
+    if(L.strict.sign(f)<0)fail('quantity scale negative');
+    if(!/^(-?\d+)e([+-]?\d+)$/.test(f[0]))fail('opaque scale requires certified formula adapter','amount-unresolved');
+    return scaleDecimal(value,f[0]);
   }
-  function multiply(a,b){a=from(a);b=from(b);const x=canonicalWords.get(a),y=canonicalWords.get(b),scalar=words=>words.length===1&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(words[0]);if(!x.length||!y.length)return from(0);if(scalar(y))return scale(a,y[0]);if(scalar(x))return scale(b,x[0]);if(!L.multiply)fail('quantity product needs rational adapter','amount-unresolved');return make(L.multiply(x,y));}
+  function multiply(a,b){
+    a=from(a);b=from(b);
+    if(enabled()){
+      const right=scalarSlot(b);
+      if(right&&!(right.c===1n&&right.e===0)){
+        const product=decimalProduct(scalarSlot(a),right);
+        if(product)return product;
+      }
+    }
+    const x=canonicalWords.get(a),y=canonicalWords.get(b);
+    if(!x.length||!y.length)return from(0);
+    // A short canonical factor has already passed atom and sign checks.
+    // Longer words must still go through the general capacity checks.
+    if(y.length===1&&y[0].length<=64&&/^[1-9]\d*e-?\d{1,12}$/.test(y[0])&&enabled())return scaleDecimal(a,y[0]);
+    const scalar=words=>words.length===1&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(words[0]);
+    if(scalar(y))return scale(a,y[0]);
+    if(scalar(x))return scale(b,x[0]);
+    if(!L.multiply)fail('quantity product needs rational adapter','amount-unresolved');
+    return make(L.multiply(x,y));
+  }
   function divide(a,b){a=from(a);b=from(b);if(compare(b,0)===0)fail('quantity division by zero');if(!L.divide)fail('quantity quotient needs rational adapter','amount-unresolved');return make(L.divide(canonicalWords.get(a),canonicalWords.get(b)));}
   function splitInteger(value){return WIS.Core.CertifiedRankMath.withWork(()=>{
     value=from(value);const proof=WIS.Core.AmountProducts.splitInteger(wordView(value)),fraction=make(proof.fractionWords);
@@ -291,12 +461,17 @@
   // Only the official owners bind a tail to its head. Arithmetic can still
   // use individual terms (including negative terms) as independent operands.
   function checkDomain(state,visit){
+    visitTails(state,(label,head,tail,scalar)=>{
+      checkBinding(head,tail,label);
+      if(visit)visit(label,head,tail,scalar);
+    });
+  }
+  function visitTails(state,visit){
     if(!enabled())return;
     function inspect(box,key,tail,scalar,label=key){
       if(!tail?.length)return;
       const head=box[key]??0;
-      checkBinding(head,tail,label);
-      if(visit)visit(label,head,tail,scalar??0);
+      visit(label,head,tail,scalar??0);
     }
     const systems=state.cultivation?.systems;
     for(const box of [state.core?.resources,systems?.immortal?.resources]){
@@ -369,9 +544,30 @@
   // Only FINAL continuous gains opt in here. Prices use their separate policy;
   // integer progress and generic exact arithmetic retain all terms. The error bound
   // covers the complete gain, including cancellation, and is checked before use.
+
+  // Downward credit only. A missing certificate keeps the original ledger.
+  function sampledCredit(value){
+   return WIS.Core.CertifiedRankMath.withWork(()=>{
+    const exact=from(value),words=wordView(exact);
+    // Compact decimal sums with at most two short terms already fit the bound.
+    if(words.length<=2&&words.every(w=>w.length<=192&&/^-?[1-9]\d*e-?\d+$/.test(w)&&
+      (w.length<=24||w.slice(0,w.indexOf('e')).replace(/0/g,'').length<=24)))return exact;
+    try{
+     const v=WIS.Core.AmountProducts.finiteEconomic(words,24,false);
+     if(v.words.length!==1)return exact;
+     const next=make(v.words);
+     if(v.errorWords.length&&(compare(next,0)<=0||compare(make(v.errorWords),scale(next,'1e-20'))>0))return exact;
+
+     return next;
+    }catch(e){
+     if(['amount-unresolved','economic-policy-unresolved','rank-cost-unresolved','amount-compaction-unresolved'].includes(e.code))return exact;
+     throw e;
+    }
+   });
+  }
   function boundContinuousGain(value){return WIS.Core.CertifiedRankMath.withWork(()=>{
     value=from(value);const P=WIS.Core.AmountProducts,unchanged=()=>Object.freeze({value,lossUpper:from(0),compacted:false,policyId:P.continuousPolicy.id});
-    if(!value.tail.length||!P.needsContinuousCompaction(wordView(value)))return unchanged();
+    if(!P.needsContinuousCompaction(wordView(value)))return unchanged();
     try{
       const result=P.finiteEconomic(wordView(value),P.economyPolicy.incomeDigits,false),next=make(result.words),lossUpper=make(result.errorWords);
       if(compare(next,0)===0&&compare(value,0)>0||compare(lossUpper,scale(value,P.continuousPolicy.relativeErrorLimit))>0||P.needsContinuousCompaction(wordView(next)))return unchanged();
@@ -397,9 +593,17 @@
     if(ledgerIncome){
       // Xiuzhen writes the bounded balance before computing its total, then
       // compares the stored balance (including any compaction) to the peak.
-      const addIncome=key=>A.fromParts(0,WIS.Core.AmountLedger.add(A.words(A.field(entry,key)),ledgerIncome));
-      Object.assign(entry,creditFieldParts(addIncome('amount'),'amount',false,A.field(entry)));
-      Object.assign(entry,creditFieldParts(addIncome('total'),'total'));
+      const P=WIS.Core.AmountProducts,previous=field(entry);
+      // Both fields receive the same immutable income, but each has its
+      // own debit history and compaction proof. Keep the original order.
+      const addIncome=base=>{
+        const words=wordView(base);
+        if(P.extended(words)===true||P.extended(ledgerIncome)===true)
+          return fromParts(0,P.sumView(words,ledgerIncome));
+        return fromParts(0,L.add(words,ledgerIncome));
+      };
+      Object.assign(entry,creditFieldParts(addIncome(previous),'amount',false,previous));
+      Object.assign(entry,creditFieldParts(addIncome(field(entry,'total')),'total'));
       peakValue=A.field(entry);
     }else{
       const previous=A.field(entry);
@@ -414,7 +618,7 @@
       peakValue=balance;
     }
     if(updatePeak&&A.compare(peakValue,A.field(entry,'peak'))>0){
-      Object.assign(entry,creditFieldParts(ledgerIncome?A.field(entry):peakValue,'peak'));
+      Object.assign(entry,creditFieldParts(peakValue,'peak'));
     }
   }
 
@@ -434,5 +638,5 @@
   let legacyDepth=0;
   const enabled=()=>WIS.Core.Config?.saveVersion>=75&&legacyDepth===0;
   function withLegacy(work){legacyDepth++;try{return work();}finally{legacyDepth--;}}
-  WIS.Core.Amount=Object.freeze({checkBinding,checkDomain,recordCredit,creditFieldParts,price,boundContinuousGain,compact,boundedFieldParts,isCanonicalTail:tail=>storedPairs.has(tail)||WIS.Cultivation?.ClosedNatural?.isPageTail?.(tail)||WIS.Core.AmountProducts.isOwnedFundingWords(tail)||WIS.Core.AmountProducts.isIndexedTail(tail),isCanonicalAmount:value=>known.has(value),enabled,withLegacy,field,fieldParts,from:(value=0)=>from(value),fromParts,read,serialize,wordView,words,add,addWords,subtract,compare,compareProof,project,normalize,splitInteger,integerPart,floor,scale,multiply,divide,isAmount:v=>known.has(v)||!!v&&typeof v==='object'&&v.kind==='wis-amount'});
+  WIS.Core.Amount=Object.freeze({createProjectionScope,checkBinding,checkDomain,visitTails,recordCredit,creditFieldParts,price,sampledCredit,boundContinuousGain,compact,boundedFieldParts,isCanonicalTail:tail=>storedPairs.has(tail)||WIS.Cultivation?.ClosedNatural?.isPageTail?.(tail)||WIS.Core.AmountProducts.isOwnedFundingWords(tail)||WIS.Core.AmountProducts.isIndexedTail(tail),isCanonicalAmount:value=>known.has(value),enabled,withLegacy,field,fieldParts,from:(value=0)=>from(value),fromParts,read,serialize,wordView,wordKey,words,add,addWords,subtract,compare,compareProof,project,normalize,splitInteger,integerPart,floor,scale,multiply,divide,isAmount:v=>known.has(v)||!!v&&typeof v==='object'&&v.kind==='wis-amount'});
 }(window.WIS));

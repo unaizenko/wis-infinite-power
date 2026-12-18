@@ -148,6 +148,29 @@
     return frozenMemo;
   }
 
+  const magnitudeKey=Symbol('production magnitudes');
+  // Scale, immortal and martial consumers share the adjusted quantity, never
+  // a resource name. Mutable divisors are recaptured before every lookup.
+  function productionMagnitude(value,scale=1){
+    const {Runtime:R,Amount:A,AmountFormulas:F,BigNum:B}=WIS.Core;
+    const memo=fixedOnlineQuantityMemo(R.getState());
+    if(!memo||!A.enabled())return F.logOnePlusRatio(value,scale);
+    const quantity=A.from(value),divisor=typeof scale==='number'?scale:A.from(scale);
+    let rows=memo.get(magnitudeKey);
+    if(!rows){rows=new WeakMap();memo.set(magnitudeKey,rows);}
+    let row=rows.get(quantity);
+    if(!row){row=new Map();rows.set(quantity,row);}
+    const key=divisor===A.from(1)?1:divisor;
+    let saved=row.get(key);
+    if(!saved){
+      const result=F.logOnePlusRatio(quantity,divisor);
+      if(!isFiniteBN(result))return result;
+      saved={sign:result.sign,layer:result.layer,mag:result.mag};
+      row.set(key,saved);
+    }
+    return B.Decimal.fromComponents_noNormalize(saved.sign,saved.layer,saved.mag);
+  }
+
   function dynamicResourceQuantity(source,resourceKey){
     const A=WIS.Core.Amount,R=WIS.Core.Runtime;source=canonical(source);while(dynamicReadOrigins.has(source))source=dynamicReadOrigins.get(source);
     if(!A)throw Error('Exact quantity module unavailable');
@@ -705,7 +728,7 @@
   WIS.Core.Effects = Object.freeze({
     captureEvaluationContext, matchesEvaluationContext, supportsHighestPowerEvaluation, withHighestPowerEvaluation,
     runFrozenSteps, register, providerIds:()=>[...providers.keys()], describe:state=>[...providers.entries()].flatMap(([provider,fn])=>(fn(state)||[]).map(e=>({provider,id:e.id,target:e.target,layer:e.layer,operationType:WIS.Core.Formulas.descriptor(e).operationType,valueAt:WIS.Core.Formulas.descriptor(e).valueAt,dynamicResources:[...new Set([...(e.dynamicResources||[]),...(e.celestialFiveDecline?["immortalPower"]:[])])]}))), beginTick, invalidate, getRevision, withState, withIsolatedState, withFrozenState, createFrozenScope, continuationMemo:state=>tickSnapshot?.quantityContinuation&&canonical(state)===frozenState?frozenMemo:null, compileInterval,
-    dynamicResourceValue, dynamicResourceQuantity, fixedOnlineQuantityMemo, galaxyDynamicResourceExponent, memoFrozen, scopeMemo:state=>frozenState===canonical(state)?frozenMemo:null,
+    dynamicResourceValue, dynamicResourceQuantity, fixedOnlineQuantityMemo, productionMagnitude, galaxyDynamicResourceExponent, memoFrozen, scopeMemo:state=>frozenState===canonical(state)?frozenMemo:null,
     collect, values, groups, product, value,
     getStatistics, resetStatistics, getInvalidEffects, resetInvalidEffects
   });

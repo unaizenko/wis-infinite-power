@@ -251,7 +251,7 @@
   const multiverseActive=s=>martialMultiverse(s)||WIS.Cultivation.Xiuzhen.fourthStepActive(s);
   const infiniteBoxActive=s=>!!WIS.Cultivation.Martial?.level(s,'beyondDao')||WIS.Cultivation.Xiuzhen.tenthStepActive(s);
   const singleUniverseActive = s => WIS.Cultivation.Xiuzhen.thirdStepActive(s) || martialSingleUniverse(s);
-  function rates(s,income=null) {
+  function rates(s,income=null,production=null) {
     const X=WIS.Cultivation.Xiuzhen;
     const immortal=WIS.Core.Registries.isCultivationActive(s,"immortal");
     const result=immortal?X.rates(s,income):Object.fromEntries(X.resourceKeys.map(k=>[k,WIS.Core.BigNum.ZERO]));
@@ -259,7 +259,7 @@
     if(M.active(s)){
       const add=(key,ability,rate)=>{
         if(!M.level(s,ability))return;
-        const gain=income?income(ability,()=>rate(s),()=>B.ZERO):rate(s);
+        const gain=income?income(ability,()=>rate(s,production),()=>B.ZERO):rate(s,production);
         result[key]=B.add(result[key],gain);
       };
       add('universeCoefficient','fiveRealms',M.fiveRealmsRate);

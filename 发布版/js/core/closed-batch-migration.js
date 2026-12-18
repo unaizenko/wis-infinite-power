@@ -129,11 +129,11 @@
      source.settlementRule!==4||source.pricingRuleVersion!==undefined||source.paymentReceiptVersion!==undefined)return data;
   return W.Core.State.normalizationTask('historical-closed-payments',[data,source],()=>historicalSteps(data,source));
  }
- function upgrade(target,legacyPricing=false,legacyReceipt=false){
-  return W.Core.State.normalizationTask('closed-batch-upgrade',[target,legacyPricing,legacyReceipt],()=>upgradeSteps(target,legacyPricing,legacyReceipt));
+ function upgrade(target,legacyPricing=false,legacyReceipt=false,writer=null){
+  return W.Core.State.normalizationTask('closed-batch-upgrade',[target,legacyPricing,legacyReceipt,writer],()=>upgradeSteps(target,legacyPricing,legacyReceipt,writer));
  }
- function* upgradeSteps(target,legacyPricing,legacyReceipt){
-  if(target.meta.closedBatchModel===2)return yield ()=>validate(target,legacyPricing,legacyReceipt);
+ function* upgradeSteps(target,legacyPricing,legacyReceipt,writer){
+  if(target.meta.closedBatchModel===2)return yield ()=>validate(target,legacyPricing,legacyReceipt,writer);
   // Keep the copy private across proof suspensions. Never publish an
   // incomplete batch, even if the load is cancelled during validation.
   const state=yield ()=>W.Core.State.cloneForSimulation(target);
@@ -155,9 +155,9 @@
   target.explorationRewards=state.explorationRewards;
   return target;
  }
- function validate(state,legacyPricing=false,legacyReceipt=false){
+ function validate(state,legacyPricing=false,legacyReceipt=false,writer=null){
   if(state.meta.closedBatchModel!==2)return state;
-  W.Meta.ClosedTreasures.validate(state,legacyPricing,legacyReceipt);
+  W.Meta.ClosedTreasures.validate(state,legacyPricing,legacyReceipt,writer);
   W.Meta.ClosedRankSettlement.validate(state.meta.bigNumbers);
   const p=state.explorationRewards;
   if(p?.naturalBatch){
@@ -171,6 +171,6 @@
   }
   return state;
  }
- function recovery(recovery){if(recovery?.tasks?.length&&(recovery.numericModelVersion!==2||![3,4].includes(recovery.settlementRule)))throw Object.assign(Error('旧结算任务尚未到可转换提交边界；原存档与剩余时间保留，请先用旧开发构建完成或暂停导入'),{code:'CLOSED_RECOVERY_PROTECTED'});}
+ function recovery(recovery){if(recovery?.tasks?.length&&(recovery.numericModelVersion!==2||![3,4,5].includes(recovery.settlementRule)))throw Object.assign(Error('旧结算任务尚未到可转换提交边界；原存档与剩余时间保留，请先用旧开发构建完成或暂停导入'),{code:'CLOSED_RECOVERY_PROTECTED'});}
  W.Core.ClosedBatchMigration=Object.freeze({version:2,historical,upgrade,validate,recovery});
 }(window.WIS));

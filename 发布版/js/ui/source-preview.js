@@ -201,7 +201,7 @@
             if (WIS.Meta.UniverseCoefficients.shared(id) && WIS.Core.Registries.isCultivationActive(state,"martial")) {
               const immortalRaw = WIS.Core.Registries.isCultivationActive(state,"immortal") ? X.rawRates(state)[id] : B.ZERO;
               const M=WIS.Cultivation.Martial;
-              raw = B.add(immortalRaw,id==='universeCoefficient'?M.fiveRealmsBaseRate(state):M.multiverseBaseRate(state));
+              raw = B.add(immortalRaw,id==='universeCoefficient'?M.singleUniverseBaseRate(state):M.multiverseBaseRate(state));
               final = WIS.Meta.UniverseCoefficients.rates(state)[id];
             } else {
               raw = X.rawRates(state)[id]; final = X.rates(state)[id];

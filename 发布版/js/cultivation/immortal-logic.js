@@ -139,7 +139,7 @@
   function onePlusRatioPower(value,scale,exponent){if(!quantityValue(value))return pow(add(ONE,div(maxBN(ZERO,value),scale)),exponent);const A=WIS.Core.Amount,F=WIS.Core.AmountFormulas,total=A.add(value,scale);return exponent>=0?F.powerRatio(total,scale,exponent):F.powerRatio(scale,total,-exponent);}
   const quantityExponent=(value,exponent)=>{const A=WIS.Core.Amount;return eq(exponent,1)?A.from(value):A.from(WIS.Core.AmountFormulas.power(value,exponent));};
   function resourceMagnitude(value, scale = ONE) {
-    return quantityValue(value)?WIS.Core.AmountFormulas.logOnePlusRatio(value,scale):log10(add(ONE,div(maxBN(ZERO,value),scale)));
+    return quantityValue(value)?WIS.Core.Effects.productionMagnitude(value,scale):log10(add(ONE,div(maxBN(ZERO,value),scale)));
   }
 
   function applyGainExponent(value, exponent) {
@@ -370,8 +370,8 @@
   }
 
   function baLingChiFitnessMultiplier() {
-    if(WIS.Core.Amount?.enabled())return immortalCultivationActive()?WIS.Meta.Treasures.affineValue(state,'baLingChi',.002,1):ONE;
-    return immortalCultivationActive() ? add(ONE, mul(baLingChiCount(), 0.002)) : ONE;
+    if(WIS.Core.Amount?.enabled())return immortalCultivationActive()?WIS.Meta.Treasures.affineValue(state,'baLingChi',.005,1):ONE;
+    return immortalCultivationActive() ? add(ONE, mul(baLingChiCount(), 0.005)) : ONE;
   }
 
   function immortalFitnessLevelCapBonus() {
@@ -1351,8 +1351,12 @@
   }
 
   function naturalTreasureRawManaMultiplier() {
-    if(WIS.Core.Amount?.enabled()){const A=WIS.Core.Amount;return A.multiply(A.add(1,A.scale(A.fromParts(0,WIS.Cultivation.ExplorationProgress.levelWords(state)),.1)),WIS.Meta.Treasures.affineQuantity(state,'xuTianDing',.005,1));}
-    return mul(add(ONE, mul(WIS.Meta.TreasureLedger.value(WIS.Cultivation.ExplorationProgress.levelWords(state)), 0.1)), xuTianDingMultiplier());
+    const level=WIS.Cultivation.ExplorationProgress.levelWords(state);
+    const perLevel=TREASURE_MANA_DIMINISHING_CONFIG.naturalTreasurePerLevel;
+    const A=WIS.Core.Amount;
+    if(A?.enabled())return A.multiply(A.add(1,A.scale(A.fromParts(0,level),perLevel)),
+      WIS.Meta.Treasures.affineQuantity(state,'xuTianDing',.02,1));
+    return mul(add(ONE,mul(WIS.Meta.TreasureLedger.value(level),perLevel)),xuTianDingMultiplier());
   }
 
   function naturalTreasureManaDiminishingExponent() {
@@ -1388,8 +1392,8 @@
   }
 
   function xuTianDingMultiplier() {
-    if(WIS.Core.Amount?.enabled())return WIS.Meta.Treasures.affineValue(state,'xuTianDing',.005,1);
-    return add(ONE, mul(xuTianDingCount(), 0.005));
+    if(WIS.Core.Amount?.enabled())return WIS.Meta.Treasures.affineValue(state,'xuTianDing',.02,1);
+    return add(ONE, mul(xuTianDingCount(), 0.02));
   }
 
   function xuTianDingChance(count = xuTianDingCount()) {
@@ -1441,7 +1445,7 @@
     return add(
       ONE,
       mul(0.23, smoothPowerSoftcap(
-        WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.logOnePlusRatio(WIS.Meta.Treasures.quantity(state,'mysticHeavenSpiritSlayingSword'),20):log10(add(ONE,div(mysticHeavenSpiritSlayingSwordCount(),20))),300, 1, 0.70, 6
+        WIS.Core.Amount?.enabled()?WIS.Core.Effects.productionMagnitude(WIS.Meta.Treasures.quantity(state,'mysticHeavenSpiritSlayingSword'),20):log10(add(ONE,div(mysticHeavenSpiritSlayingSwordCount(),20))),300, 1, 0.70, 6
       ))
     );
   }
@@ -1451,8 +1455,8 @@
   }
 
   function tianNiPearlRawManaMultiplier() {
-    if(WIS.Core.Amount?.enabled())return WIS.Meta.Treasures.affineQuantity(state,'tianNiPearl',.005,1);
-    return add(ONE, mul(tianNiPearlCount(), 0.005));
+    if(WIS.Core.Amount?.enabled())return WIS.Meta.Treasures.affineQuantity(state,'tianNiPearl',.05,1);
+    return add(ONE, mul(tianNiPearlCount(), 0.05));
   }
 
   function tianNiPearlManaDiminishingExponent() {
@@ -1765,7 +1769,7 @@
               diminishingGoogolRawRate:rate.diminishingRawRate && (A.project(initial).layer>=2 ||
                 (WIS.Meta.Infinity.has(state,'B6') && A.project(initial).gte('1e1000000000'))) ? normalize(rate(1,current)).mana : null});
           const gain=yield ()=>snapshot?runtime.withEvaluationState(snapshot,integrate):integrate();
-          return yield ()=>A.boundContinuousGain(A.from(gain)).value;
+          return yield ()=>WIS.Simulation.ProductionWindow.precision.continuous(gain).value;
         });
         if(manualQuantityPreparation)manualQuantityPreparation.dirty=true;
         if(applyToState&&A.compare(total,0)>0)WIS.Core.Resources.creditExact('cultivation.immortal.mana',total,state);
@@ -1776,7 +1780,7 @@
     const commit=(fraction,gain,evaluation,stock)=>{
       if(A.compare(fraction,0)<=0||A.compare(fraction,remaining)>0)throw Object.assign(Error('Manual action budget overrun'),{code:'amount-budget-unresolved'});
       if(A.compare(fraction,remaining)===0){
-        const bounded=A.boundContinuousGain(A.add(total,gain));
+        const bounded=WIS.Simulation.ProductionWindow.precision.continuous(A.add(total,gain));
         // Earlier segments and their sampled feedback remain unchanged. Only
         // the last credit can absorb the complete-action directed rounding.
         if(bounded.compacted&&A.compare(bounded.value,total)>=0){gain=A.subtract(bounded.value,total);evaluation={...evaluation,detail:{...evaluation.detail,mana:gain},mana:gain};}
@@ -3462,8 +3466,10 @@
     const path=current.meta.infinity?.daluoPath;
     if(path && path!=="pending" && path!==id)return "challenge";
     const challenge = current.activeChallenge;
-    if (challenge === "fiveMisfortunes" || (WIS.Core.Config.challenges[challenge]?.system &&
-        WIS.Core.Config.challenges[challenge].system !== id)) return "challenge";
+    const required = WIS.Core.Config.challenges[challenge]?.system;
+    // In a system challenge only a previously paused partner may rejoin.
+    if (challenge === "fiveMisfortunes" || (required && required !== id &&
+        !(current.cultivation.paused?.includes(id) && WIS.Core.Registries.isCultivationActive(current,required)))) return "challenge";
     if (!current.cultivation.active) return "ready";
     if (!WIS.Meta.Achievements.has(current,"systemMastery")) return "locked";
     return "ready";
@@ -3490,10 +3496,17 @@
     return {grantedMahayana:granted};
   }
 
+  function canStopCultivation(current,id) {
+    return Boolean(current.cultivation.additional?.length &&
+      WIS.Core.Registries.isCultivationActive(current,id) && !current.meta.infinity?.daluoPath &&
+      WIS.Core.Config.challenges[current.activeChallenge]?.system !== id);
+  }
+
   function stopAdditionalCultivation(current,id) {
-    if (!current.cultivation.additional?.includes(id)) return false;
+    if (!canStopCultivation(current,id)) return false;
     runtime.assertMutable();
-    const cultivation = {...current.cultivation,additional:current.cultivation.additional.filter(other => other !== id),
+    const [active,...additional] = WIS.Core.Registries.activeCultivationIds(current).filter(other => other !== id);
+    const cultivation = {...current.cultivation,active,additional,
       paused:[...(current.cultivation.paused || []),id]};
     if (!cultivation.additional.length) delete cultivation.additional;
     current.cultivation = cultivation;
@@ -4396,7 +4409,7 @@
     immortalApertureCost, unlockTrueImmortalAbility, unlockAdvancedImmortalAbility,
     ultimateImmortalAperturePrerequisiteMet,
     unlockSeverThreeCorpses, buyImmortalAperture,
-    cultivationSelectionStatus, stopAdditionalCultivation, applyCultivationSelection, withImmortalState, isImmortalState: current => state === current, immortalCultivationActive, cultivationRealmLevel, cultivationRealmName, qiSpellPowerMultiplier, foundationSpellPowerMultiplier, greatCultivatorJMultiplier, qiRefiningFitnessMultiplier, immortalFitnessBaseMultiplier, equalHeavenLongevityFitnessMultiplier, baLingChiCount, baLingChiFitnessMultiplier, immortalFitnessLevelCapBonus, manaLiquefactionManaJMultiplier, spiritRefiningArtExponent, reincarnationManaJExponent, manaJRawBonus, manaJBonus, magicTreasurePotentialPowerBonus, magicTreasureManaExponent, magicTreasureManaCurve, materialControlMultiplier, magicTreasurePowerBonus, magicTreasurePowerSource, brahmaDemonArtPowerSource, trueSpiritTransformationPotentialMultiplier, trueSpiritTransformationMultiplier, externalSources, rollTianNiPearlAttempts, minorTribulationPowerExponent, minorTribulationExplorationBaseExponent, minorTribulationExplorationMinimumExponent, minorTribulationExplorationDecayCoefficient, minorTribulationExplorationManaExponent, baLingChiChance, immortalTreasureChanceMultiplier, activeRootRequirementMultiplier, realmRequirementMultiplier, activeRootName, permanentRootDefinition, effectiveScatterRebuildLevel, nextRealmRequirementStackCount, foundationCost, goldenCoreCost, goldenCoreBaseCost, advancedRealmCost, advancedRealmBaseCost, nextRealmCost, breathingRealmConfig, breathingManaDecayMultiplier, rawBaseBreathingManaGain, baseBreathingManaGain, effectiveBaseBreathingManaGain, breathingJCurveExponent, breathingManaGain, breathingManaSource, voidRefiningToQiExponent, auraControlPotentialMultiplier, auraControlMultiplier, immortalRealmDivineAbilityPotentialMultiplier, immortalRealmDivineAbilityMultiplier, descendRealmPotentialTreasureMultiplier, manaMultiplierGroups, manaGainMultiplier, bottleneckManaMultiplier, cultivationBottleneckManaMultiplier, scatterRebuildManaMultiplier, naturalTreasureRawManaMultiplier, naturalTreasureManaDiminishingExponent, naturalTreasureManaMultiplier, naturalTreasureUpgradeChance, naturalTreasureLevelCap, xuTianDingCount, xuTianDingMultiplier, xuTianDingChance, wanYaoFanCount, wanYaoFanMultiplier, wanYaoFanChance, phantomHeavenMirrorCount, phantomHeavenMirrorChance, phantomHeavenMirrorLoadMultiplier, mysticHeavenSacredTreeCount, mysticHeavenSacredTreeChance, mysticHeavenSpiritSlayingSwordCount, mysticHeavenSpiritSlayingSwordChance, mysticHeavenSpiritSlayingSwordExponent, tianNiPearlCount, tianNiPearlRawManaMultiplier, tianNiPearlManaDiminishingExponent, tianNiPearlManaMultiplier, tianNiPearlChance, mysteriousGreenBottleCount, mysteriousGreenBottleMultiplier, mysteriousGreenBottleChance, fuBaoCount, fuBaoChance, fuBaoManaRatio, fuBaoExplorationManaBonus, formatProbability, nextBaseManaBoundary, offlineManaRounding, joulesForNextBaseMana, getAutomaticManaRates, getAutomaticExplorationManaRate, continuousSourceDescriptors:()=>[
+    cultivationSelectionStatus, canStopCultivation, stopAdditionalCultivation, applyCultivationSelection, withImmortalState, isImmortalState: current => state === current, immortalCultivationActive, cultivationRealmLevel, cultivationRealmName, qiSpellPowerMultiplier, foundationSpellPowerMultiplier, greatCultivatorJMultiplier, qiRefiningFitnessMultiplier, immortalFitnessBaseMultiplier, equalHeavenLongevityFitnessMultiplier, baLingChiCount, baLingChiFitnessMultiplier, immortalFitnessLevelCapBonus, manaLiquefactionManaJMultiplier, spiritRefiningArtExponent, reincarnationManaJExponent, manaJRawBonus, manaJBonus, magicTreasurePotentialPowerBonus, magicTreasureManaExponent, magicTreasureManaCurve, materialControlMultiplier, magicTreasurePowerBonus, magicTreasurePowerSource, brahmaDemonArtPowerSource, trueSpiritTransformationPotentialMultiplier, trueSpiritTransformationMultiplier, externalSources, rollTianNiPearlAttempts, minorTribulationPowerExponent, minorTribulationExplorationBaseExponent, minorTribulationExplorationMinimumExponent, minorTribulationExplorationDecayCoefficient, minorTribulationExplorationManaExponent, baLingChiChance, immortalTreasureChanceMultiplier, activeRootRequirementMultiplier, realmRequirementMultiplier, activeRootName, permanentRootDefinition, effectiveScatterRebuildLevel, nextRealmRequirementStackCount, foundationCost, goldenCoreCost, goldenCoreBaseCost, advancedRealmCost, advancedRealmBaseCost, nextRealmCost, breathingRealmConfig, breathingManaDecayMultiplier, rawBaseBreathingManaGain, baseBreathingManaGain, effectiveBaseBreathingManaGain, breathingJCurveExponent, breathingManaGain, breathingManaSource, voidRefiningToQiExponent, auraControlPotentialMultiplier, auraControlMultiplier, immortalRealmDivineAbilityPotentialMultiplier, immortalRealmDivineAbilityMultiplier, descendRealmPotentialTreasureMultiplier, manaMultiplierGroups, manaGainMultiplier, bottleneckManaMultiplier, cultivationBottleneckManaMultiplier, scatterRebuildManaMultiplier, naturalTreasureRawManaMultiplier, naturalTreasureManaDiminishingExponent, naturalTreasureManaMultiplier, naturalTreasureUpgradeChance, naturalTreasureLevelCap, xuTianDingCount, xuTianDingMultiplier, xuTianDingChance, wanYaoFanCount, wanYaoFanMultiplier, wanYaoFanChance, phantomHeavenMirrorCount, phantomHeavenMirrorChance, phantomHeavenMirrorLoadMultiplier, mysticHeavenSacredTreeCount, mysticHeavenSacredTreeChance, mysticHeavenSpiritSlayingSwordCount, mysticHeavenSpiritSlayingSwordChance, mysticHeavenSpiritSlayingSwordExponent, tianNiPearlCount, tianNiPearlRawManaMultiplier, tianNiPearlManaDiminishingExponent, tianNiPearlManaMultiplier, tianNiPearlChance, mysteriousGreenBottleCount, mysteriousGreenBottleMultiplier, mysteriousGreenBottleChance, fuBaoCount, fuBaoChance, fuBaoManaRatio, fuBaoExplorationManaBonus, formatProbability, nextBaseManaBoundary, offlineManaRounding, joulesForNextBaseMana, getAutomaticManaRates, getAutomaticExplorationManaRate, continuousSourceDescriptors:()=>[
       ['passiveMana','mana',['joules','power','mana','immortalPower','multiverseCoefficient']],
       ['explorationMana','mana',['joules','power','mana','immortalPower','multiverseCoefficient']],
       ['immortalPower','immortalPower',['joules','mana','immortalPower','yuanForce','multiverseCoefficient']]

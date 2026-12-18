@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.4.0",
-  "versionCode": 30400,
+  "version": "0.3.4.3",
+  "versionCode": 30403,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.4.0/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.4.3/wis.apk",
     "mirror": null,
-    "sha256": "8f590214d63014d52acfb05fab51e6bacba6b38793f462d5d8a6557c3b503525",
-    "sizeBytes": 6870574
+    "sha256": "e12a8d883e051b2b80fe5aa95c3c89a67211ac59e40b7c3c8d8cc6a43670d6f5",
+    "sizeBytes": 6920168
   },
-  "notes": "武道体系更新至无限盒子。宇宙流新增神体、法则融合、真神之心、一念宇宙。 新增成就「彼岸」。武道体系达到多元时解锁，根据 N² 的数量提升宝物获取。 秘境流新增红尘中仙、不朽不灭、一道之祖、一叶遮天、路尽、他化自在、祭道、祭道之上。 武道能力首次解锁由玩家决定，自动化负责重新购买与升级。优化游戏性能，增加高阶余额校验和本地校验备份。 点击顶部版本号旁的「公告」可查看更新详情和反馈群号。建议更新前备份存档。",
-  "publishedAt": "2026-12-16T07:31:00Z"
+  "notes": "优化高阶结算和武道烙印的计算性能。 修复部分玩家无法切换修炼体系的问题，增加存档应急导出和诊断功能。 加强仙道能力和宝物，调整武道单体宇宙与无限盒子的后期收益。 放弃剩余结算时，未结算的离线时间可等时转为双倍在线收益，本次恢复中的在线积压一并放弃。 建议更新前备份存档。点击版本号旁的「公告」可查看更新和反馈群号。",
+  "publishedAt": "2026-12-18T07:48:13Z"
 }

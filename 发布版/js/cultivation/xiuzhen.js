@@ -18,18 +18,18 @@
     ["spirit", "元神", 1, "mana", "5e50", "法力获取 ^1.05"],
     ["xianForce", "仙力", 2, "mana", "2e60", "依据当前仙灵力获得仙力"],
     ["body", "仙体", 2, "xianForce", "1e5", "根据当前仙力提升J获取。"],
-    ["materialSpirit", "元神实质", 2, "xianForce", "1e6", "根据当前仙力提升仙力获取。"],
-    ["yuanForce", "元力", 3, "xianForce", "2e8", "依据当前仙力获得元力"],
-    ["crystal", "问鼎之晶", 3, "yuanForce", "1e4", "根据当前元力提升元力获取。"],
+    ["materialSpirit", "元神实质", 2, "xianForce", "1e6", "仙力获取 ×(1 + 2 × 仙力)^0.1。"],
+    ["yuanForce", "元力", 3, "xianForce", "2e8", "每秒基础元力为 1000 + (1 + 仙力 / 1e8)^0.75。"],
+    ["crystal", "问鼎之晶", 3, "yuanForce", "1e4", "元力获取 ×(1 + 2.5 × 元力)^0.2。"],
     ["worldAura", "天地元气", 4, "yuanForce", "3e5", "根据当前元力提升元力获取。"],
-    ["rules", "规则掌控", 5, "yuanForce", "3e8", "根据当前元力提升仙灵力、仙力获取。"],
+    ["rules", "规则掌控", 5, "yuanForce", "3e8", "仙灵力与仙力获取 ×(1 + 3 × 元力)^0.2。"],
     ["divineArt", "自创神通", 6, "yuanForce", "3e12", "根据当前元力提升战力获取。"],
     ["emptyGate", "空门之力", 7, "nieForce", "1e4", "依据当前涅力增长单体宇宙系数N；N仅通过能力产生效果。"],
     ["kongNieZhang", "空涅·掌", 7, "nieForce", "1e5", "仙道宝物自然获取进度×10，包含烙印·本源。"],
-    ["innerWorld", "内天地", 8, "nieForce", "2e5", "根据当前涅力提升N获取。"],
+    ["innerWorld", "内天地", 8, "nieForce", "2e5", "根据当前涅力提升 N 获取，双重对数后的指数为 0.5。"],
     ["spiritualGod", "灵神", 8, "nieForce", "3e5", "涅力获取×5。"],
     ["kongLingYuan", "空灵·缘", 8, "nieForce", "1e6", "纵横灵界的自动探寻量与对应自动探寻法力×100。"],
-    ["virtualOrigin", "虚本源", 9, "nieForce", "1e8", "解锁宝物烙印·虚本源"],
+    ["virtualOrigin", "虚本源", 9, "nieForce", "1e8", "解锁烙印·本源。N 获取倍率为 1 + 0.3 × ln(1 + log₁₀(1 + 本源数量))。"],
     ["spokenLaw", "言出法随", 9, "nieForce", "3e8", "根据当前涅力提升J与战力获取倍率。"],
     ["kongXuanSheng", "空玄·生", 9, "nieForce", "1e9", "本源以外的每种已解锁仙道宝物，按当前本源数量和兼修收益修正每秒直接入账。"],
     ["mergeHeaven", "神融天地", 10, "nieForce", "1e12", "根据当前N提升涅力获取。"],
@@ -283,9 +283,9 @@
   }
   // Shared by production sources/effects and the current-effect UI preview.
   const abilityMultiplierRules = Object.freeze({
-    body: ["xianForce", .25], materialSpirit: ["xianForce", .08],
-    crystal: ["yuanForce", .15], worldAura: ["yuanForce", .25],
-    rules: ["yuanForce", .18], divineArt: ["yuanForce", .25]
+    body: ["xianForce", .25], materialSpirit: ["xianForce", .1, 2],
+    crystal: ["yuanForce", .2, 2.5], worldAura: ["yuanForce", .25],
+    rules: ["yuanForce", .2, 3], divineArt: ["yuanForce", .25]
   });
   // Keep the old slope through the former cap, then continue logarithmically.
   // Value and first derivative match at the knee; Decimal math has no hard cap.
@@ -308,13 +308,13 @@
     const pLog = () => B.add(1,logOnePlusRatio(fullAmount(state,"nieForce"),"1e4"));
     const nLog = () => log1p10(fullAmount(state,"universeCoefficient"));
     const oLog=()=>log1p10(WIS.Core.Amount?.enabled()?WIS.Meta.Treasures.quantity(state,'originImprint'):WIS.Meta.Treasures.count(state,'originImprint'));
-    if (key === "innerWorld") {const stock=fullAmount(state,"nieForce"),inner=isQuantity(stock)&&WIS.Core.Amount.wordView(stock).length>1?logOnePlusRatio(stock,"1e4"):log1p10(divided(stock,"1e4"));return B.pow(B.add(1,log1p10(inner)),.25);}
+    if (key === "innerWorld") {const stock=fullAmount(state,"nieForce"),inner=isQuantity(stock)&&WIS.Core.Amount.wordView(stock).length>1?logOnePlusRatio(stock,"1e4"):log1p10(divided(stock,"1e4"));return B.sqrt(B.add(1,log1p10(inner)));}
     if (key === "spiritualGod") return 5;
     if (key === "spokenLaw") return B.pow(pLog(),1.5);
     if (key === "mergeHeaven") return B.pow(B.add(1,B.mul(10,nLog())),.5);
     if (key === "followLaw") return B.add(1,B.mul(.2,ln1p(B.div(nLog(),2))));
     if (key === "zunYang") return B.add(1,B.mul(.35,ln1p(nLog())));
-    if (key === "virtualOrigin") return B.add(1,B.mul(.1,ln1p(oLog())));
+    if (key === "virtualOrigin") return B.add(1,B.mul(.3,ln1p(oLog())));
     if (key === "daoWuYa") return daoWuYaExponent(state);
     if (key === "daoYuan") return 2;
     if (key === "originMultiverse") return B.add(1,B.mul(.5,ln1p(oLog())));
@@ -340,11 +340,14 @@
     if (key === "kongLingYuan") return 100;
     const rule = abilityMultiplierRules[key];
     if (!rule || !has(state, key)) return 1;
-    return powerOnePlusRatio(fullAmount(state,rule[0]),1,rule[1]);
+    const [resource,exponent,weight=1]=rule;
+    const stock=fullAmount(state,resource);
+    const weighted=weight===1 ? stock : isQuantity(stock) ? WIS.Core.Amount.scale(stock,weight) : B.mul(stock,weight);
+    return powerOnePlusRatio(weighted,1,exponent);
   }
-  const yuanCrystalMultiplier = state => WIS.Meta.Treasures.affineValue(state,"yuanCrystal",.002,1);
+  const yuanCrystalMultiplier = state => WIS.Meta.Treasures.affineValue(state,"yuanCrystal",.01,1);
   const immortalAchievementMultiplier = state => WIS.Meta.Achievements?.greatHeavenlyVenerableMultiplier(state) ?? B.ONE;
-  const yuanFromXian = x => powerOnePlusRatio(x,"1e8",.75);
+  const yuanFromXian = x => B.add(1000,powerOnePlusRatio(x,"1e8",.75));
   const thirdStepActive = state => active(state) && !sealed(state) && get(state).realm >= 7;
   const fourthStepActive = state => active(state) && !sealed(state) && get(state).realm >= 11;
   const fifthStepActive = state => active(state) && !sealed(state) && get(state).realm >= 12;
@@ -368,7 +371,7 @@
     const multi=()=>quote('multiverseCoefficientBase',()=>multiverseRate(state));
     if (!thirdStepActive(state)) return { nieForce, universeCoefficient, multiverseCoefficient:multi() };
     nieForce = quote('nieForceBase',()=>{
-      const rate=powerRatio(fullAmount(state,"yuanForce"),"1e16",.25);
+      const rate=B.add(10000,powerRatio(fullAmount(state,"yuanForce"),"1e16",.25));
       const adjusted=B.mul(rate,B.mul(abilityMultiplier(state,"spiritualGod"),abilityMultiplier(state,"mergeHeaven")));
       return B.mul(adjusted,B.mul(abilityMultiplier(state,"eternalMultiverse"),abilityMultiplier(state,"tierNie")));
     });
@@ -409,7 +412,8 @@
     if(WIS.Core.Amount?.enabled()){
       const A=WIS.Core.Amount,F=WIS.Core.FiniteProgress,rate=A.from(frozen.quantityRate??frozen.rate),gain=A.scale(rate,seconds);
       if(!B.eq(A.project(rate),frozen.rate))throw Error('Sheng frozen rate projection mismatch');
-      return WIS.Meta.TreasureLedger.transaction(state,()=>transaction(state,n=>{
+      const closed=WIS.Meta.ClosedTreasures;
+      const apply=award=>transaction(state,n=>{
         // The gain is fixed for this invocation. Canonical Amount identity
         // includes every prior low word; only equal full inputs share work.
         const completed=new Map();let emptyPoint=null;
@@ -417,14 +421,17 @@
           const point=n.shengProgress[key]||(emptyPoint || (emptyPoint = F.create(1))),prior=F.quantity(point);
           let result=completed.get(prior);
           if(!result){const total=A.add(prior,gain),whole=A.integerPart(total);result={whole,fraction:A.subtract(total,whole),point:null};}
-          if(A.compare(result.whole,0)>0)WIS.Meta.Treasures.add(state,key,result.whole,{applyAwardMultiplier:false});
+          if(A.compare(result.whole,0)>0)award(key,result.whole);
           const next=result.point||F.create(1,result.fraction);n.shengProgress[key]=next;
           // Only internally confirmed immutable points can be shared. Other
           // representations keep the original per-field construction path.
           if(F.isCanonical?.(next))result.point=next;
           if(completed.size<shengKeys.length)completed.set(prior,result);
         }
-      }));
+      });
+      if(closed?.enabled(state))return closed.shengTransaction(state,apply);
+      return WIS.Meta.TreasureLedger.transaction(state,()=>apply((key,amount)=>
+        WIS.Meta.Treasures.add(state,key,amount,{applyAwardMultiplier:false})));
     }
     const gain = B.mul(frozen.rate,seconds), F = WIS.Core.FiniteProgress, ledger = L();
     if (!B.isFiniteBN(gain)) throw Error("空玄·生收益无法表示");
@@ -504,7 +511,7 @@
   function prepareResource(e,k,gains){
         const gain = gains[k] ?? B.ZERO;
         if (!B.isFiniteBN(gain) || B.lt(gain, 0)) throw Error("修真道新增收益无效，未提交");
-        let income = WIS.Core.Amount?.enabled()&&gains.quantities?.[k]?WIS.Core.Amount.words(gains.quantities[k]):[gain];
+        let income = WIS.Core.Amount?.enabled()&&gains.quantities?.[k]?WIS.Core.Amount.wordView(gains.quantities[k]):[gain];
         const repeat = gains.repeat?.[k];
         if (repeat) {
           if (!Number.isSafeInteger(repeat.count) || repeat.count < 1 || !B.isFiniteBN(repeat.term) || B.lt(repeat.term,0) ||

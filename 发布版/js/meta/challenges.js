@@ -382,9 +382,9 @@
       lastUpdateAt: Date.now()
     } });
     if (definitions[challengeKey]?.resetBigNumbers) nextState.meta.bigNumbers = WIS.Meta.BigNumbers.fresh();
-    if (requiredCultivationSystem) nextState.cultivation.active = requiredCultivationSystem;
+    if (requiredCultivationSystem && !systemRequirementSatisfied(nextState, definitions[challengeKey]))
+      nextState.cultivation.active = requiredCultivationSystem;
     if (challengeKey === "qiRefiningHundredThousandYears") {
-      nextState.cultivation.active = "immortal";
       nextState.qiRefiningUnlocked = true;
       nextState.currentQiLayer = 1;
     }

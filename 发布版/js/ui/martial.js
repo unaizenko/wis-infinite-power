@@ -426,7 +426,7 @@
       if(pendingQuotes?.owner===owner && pendingQuotes.rules===rules)return;
       cancelPendingQuotes();
       const reusable=lastQuoteBatch?.owner===owner && lastQuoteBatch.rules===rules;
-      if(reusable && (lastQuoteBatch.failed.size===rows.length || now>=lastQuoteBatch.at && now-lastQuoteBatch.at<1000))return;
+      if(reusable && (lastQuoteBatch.failed.size===rows.length || now>=lastQuoteBatch.at && now-lastQuoteBatch.at<3000))return;
       if(!reusable)waitForQuotes(owner,s,stocks);
       startQuotes(s,owner,rules,reusable?lastQuoteBatch.failed:new Set());
     }

@@ -31,5 +31,5 @@
       return detail;
     }catch(_){return null;}
   }
-  WIS.Simulation.SettlementLimit=Object.freeze({advanced,describe,planDiscard,maxForegroundParts:64,waitingClock:0,candidateTimeoutMs:2000,recoveryBudgetMs:100});
+  WIS.Simulation.SettlementLimit=Object.freeze({advanced,describe,planDiscard,maxForegroundParts:64,waitingClock:WIS.Core?.Config?.fixedSettlement?.waitingClockSeconds??0,candidateTimeoutMs:2000,recoveryBudgetMs:100});
 }(window.WIS));

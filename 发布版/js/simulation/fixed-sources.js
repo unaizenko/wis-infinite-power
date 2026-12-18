@@ -37,7 +37,7 @@
   // The supplied domain is a single start snapshot. This entry never advances
   // clocks, buys anything, reads tmp.rates, or integrates through new balances.
   let quantityProfileTaskId=0n;
-  function query(snapshot, {resourcesOnly=false,resourceProfile=null,includeFrozenMartialRates=true,income=null}={}) {
+  function query(snapshot, {resourcesOnly=false,resourceProfile=null,includeFrozenMartialRates=true,income=null,production=null}={}) {
     evaluations++;
     return R.withState(snapshot, () => E.withFrozenState(snapshot, () => {
       const S = WIS.Power.ScaleLogic, I = WIS.Cultivation.ImmortalLogic;
@@ -52,7 +52,7 @@
         throw Error("当前体系尚无固定来源适配；资产和剩余时间保留");
       // Resource-only offline evolution already validated these rates at this
       // exact snapshot. Reuse that profile while sampling progress sources.
-      const evaluated=yield ()=>once('resources',()=>resourceProfile||WIS.Simulation.ResourceGroups.evaluate(snapshot,{factor,income}));
+      const evaluated=yield ()=>once('resources',()=>resourceProfile||WIS.Simulation.ResourceGroups.evaluate(snapshot,{factor,income,production}));
       const {rates,cultivation}=evaluated;
       const profile={kind:"ContinuousRateProfile",...(WIS.Core.Amount?.enabled()?{numericModelVersion:1}:{}),rates,...(evaluated.quantities?{quantities:evaluated.quantities}:{}),cultivation,groups:evaluated.groups.map(g=>g.keys)};
       if(resourcesOnly)return profile;
@@ -111,15 +111,25 @@
   // General fixed-process contract: a resource-limited process cannot run on
   // missing input, even if its nominal output is positive. Duration remains a
   // Decimal until consumption is computed; no positive-underflow -> full-span.
-  function calculateExact(balances,rates,seconds,processes,caps,rateQuantities,income){
+  function calculateExact(balances,rates,seconds,processes,caps,rateQuantities,income,production){
     const A=WIS.Core.Amount;finite(seconds,'seconds');const duration=A.from(seconds),quantities={},debitQuantities={},activeQuantities=[];
     const read=k=>balances.core&&balances.cultivation?WIS.Simulation.ResourceGroups.readExact(balances,k):A.from(balances[k] === undefined ? 0 : balances[k]);
     const minimum=(a,b)=>A.compare(a,b)<=0?a:b,available=(a,b)=>A.compare(a,b)<=0?A.from(0):A.subtract(a,b);
+    // Scope is exactly one sample and duration. Store only a successful
+    // product, never the recovery result chosen for an individual resource.
+    const products=new Map(),zero=A.from(0);
+    function gain(rate,key){
+      const known=products.get(rate);
+      if(known)return known;
+      const value=production ? production.integrate(key,rate,seconds) : A.multiply(rate,duration);
+      products.set(rate,value);
+      return value;
+    }
     for(const key of keys()){
       const projectedRate = finiteOrZero(rates[key], key), fullRate = rateQuantities?.[key];
-      const rate = A.from(fullRate === undefined ? projectedRate : fullRate);
+      const rate = WIS.Simulation.ProductionWindow.precision.transaction(fullRate === undefined ? projectedRate : fullRate);
       if(fullRate!==undefined&&!B.eq(A.project(rate),projectedRate))throw Object.assign(Error('Full and projected source rate disagree: '+key),{code:'formula-representation'});
-      quantities[key]=income&&!processes.length&&key!=="mana"?income(key+"Duration",()=>A.multiply(rate,duration)):A.multiply(rate,duration);debitQuantities[key]=A.from(0);
+      quantities[key]=income&&!processes.length&&key!=="mana"?income(key+"Duration",()=>gain(rate,key)):gain(rate,key);debitQuantities[key]=zero;
     }
     for(const process of processes){let active=duration;
       for(const [key,rate] of Object.entries(process.consume||{})){finite(rate,key);if(B.gt(rate,0))active=minimum(active,A.divide(available(read(key),debitQuantities[key]||0),rate));}
@@ -128,11 +138,11 @@
       for(const [key,rate] of Object.entries(process.produce||{}))quantities[key]=A.add(quantities[key]||0,A.multiply(active,finite(rate,key)));
     }
     for(const [key,cap] of Object.entries(caps))quantities[key]=minimum(quantities[key]||A.from(0),available(A.from(finite(cap,key)),available(read(key),debitQuantities[key]||0)));
-    const projected=map=>Object.fromEntries(Object.entries(map).map(([key,value])=>[key,A.project(value)]));
+    const projected=map=>Object.fromEntries(Object.entries(map).map(([key,value])=>[key,WIS.Simulation.ProductionWindow.precision.display(value)]));
     return {gains:projected(quantities),debits:projected(debitQuantities),active:activeQuantities.map(A.project),quantities,debitQuantities,activeQuantities};
   }
-  function calculate(balances, rates, seconds, processes = [], caps = {}, rateQuantities=null,income=null) {
-    if(WIS.Core.Amount?.enabled())return calculateExact(balances,rates,seconds,processes,caps,rateQuantities,income);
+  function calculate(balances, rates, seconds, processes = [], caps = {}, rateQuantities=null,income=null,production=null) {
+    if(WIS.Core.Amount?.enabled())return calculateExact(balances,rates,seconds,processes,caps,rateQuantities,income,production);
     finite(seconds,"seconds");
     const gains = Object.fromEntries(keys().map(k => [k, finite(B.mul(finiteOrZero(rates[k],k),seconds),k)]));
     const debits = Object.fromEntries(keys().map(k => [k,B.ZERO]));

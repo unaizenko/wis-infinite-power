@@ -193,6 +193,12 @@
         container[`${key}GainResidualTail`] = [];
       }
     }
+    // Dual membership survives a challenge reset, but neither system's run progress does.
+    if (id === "challenge" && overrides.activeChallenge !== "fiveMisfortunes" &&
+        currentDomain.cultivation.additional?.length && !currentDomain.meta.infinity.daluoPath) {
+      result.cultivation.active = currentDomain.cultivation.active;
+      result.cultivation.additional = clone(currentDomain.cultivation.additional);
+    }
     Object.entries(overrides).forEach(([key, value]) => {
       if (key.includes(".")) setPath(result, key, value);
       else {result[key] = clone(value);if(A?.enabled()&&S.statisticKeys.includes(key))delete result.meta.statistics.amountTails[key];}
@@ -231,7 +237,7 @@
     clear: (_state, { nextScatterLevel = 1 }) => [
       "joules", "joulesGainResidual", "power", "powerGainResidual",
       "highestPower", "totalPower", "maxSinglePowerGain", "brickUnlocked", "wallUnlocked",
-      "highestScaleIndex", "runningLevel", "rockLevel", "myStylePurchased", "intuitionPurchased",
+      "highestScaleIndex", "runningLevel", "rockLevel", "rockLevelAtReset", "myStylePurchased", "intuitionPurchased",
       "sonicMovementPurchased", "carbonLimitPurchased", "killingIntentPurchased", "rockStrikePurchased",
       "highSpeedMetabolismPurchased", "enduranceEnhancementPurchased", "bulletTimePurchased",
       "dynamicFocusPurchased", "superPerceptionPurchased", "invulnerablePurchased", "regenerationPurchased",

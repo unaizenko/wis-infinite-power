@@ -8,13 +8,40 @@
     const script=WIS.Simulation.WorkerClient.bundleBlob(bundle);
     return WIS.Simulation.WorkerClient.spawnBlob(script,{name:'wis-pure-math'});
   }
-  // Each job owns its worker and immutable input. No cross-candidate result cache.
+  // Only a completed preview may lend its idle thread to another request.
+  // Inputs, request IDs and callbacks always belong to a single job.
+  const idle=[];
+  function acquire(){
+    const slot=idle.pop();
+    if(!slot)return spawn();
+    clearTimeout(slot.timer);
+    if(slot.bundle===WIS.Simulation.MathWorkerBundle)return slot.worker;
+    slot.worker.terminate();
+    return spawn();
+  }
+  function release(worker){
+    worker.onmessage=worker.onerror=worker.onmessageerror=null;
+    if(idle.length>=2){worker.terminate();return;}
+    const slot={worker,bundle:WIS.Simulation.MathWorkerBundle};
+    idle.push(slot);
+    slot.timer=setTimeout(()=>{
+      const i=idle.indexOf(slot);
+      if(i>=0){idle.splice(i,1);worker.terminate();}
+    },15000);
+  }
   function createWork(kind,snapshot,request={}, {local,isCurrent=()=>true,factory=spawn}={}){
     const id=++serial,build=WIS.Core.Build.buildId,listeners=new Set();
     let phase='new',worker=null,timer=null,packet=null,value,localWork=null,progress=0,error=null;
     const valid=()=>phase!=='cancelled'&&isCurrent();
     const check=()=>{if(!valid())throw Object.assign(Error('计算输入已失效'),{code:'rank-work-stale'});};
-    const stop=()=>{if(timer!==null)clearTimeout(timer);timer=null;worker?.terminate();worker=null;};
+    const reusable=factory===spawn&&(kind==='source-preview'||kind==='breathing-preview');
+    const stop=()=>{
+      if(timer!==null)clearTimeout(timer);
+      timer=null;
+      if(worker&&reusable&&phase==='received')release(worker);
+      else worker?.terminate();
+      worker=null;
+    };
     const wake=()=>{if(valid())for(const listener of [...listeners])listener();};
     const fallback=()=>{stop();phase='local';packet=null;wake();};
     const arm=()=>{if(timer!==null)clearTimeout(timer);const token=setTimeout(()=>{if(timer!==token||phase!=='waiting')return;stop();phase='error';error=Object.assign(Error('计算暂时无进展，请重试'),{code:'math-worker-timeout'});wake();},30000);timer=token;};
@@ -30,7 +57,7 @@
     }
     function start(){
       try{
-        worker=factory();phase='waiting';arm();
+        worker=reusable?acquire():factory();phase='waiting';arm();
         worker.onerror=e=>{e.preventDefault?.();if(phase==='waiting'&&valid())fallback();};
         worker.onmessageerror=()=>{if(phase==='waiting'&&valid())fallback();};
         worker.onmessage=({data:m})=>{
