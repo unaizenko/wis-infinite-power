@@ -218,7 +218,7 @@
     fiveElementsTreasureRollProgress: 0, immortalCrystalRollProgress: 0, minorTribulationExplorationLoad: ZERO,
     activeChallenge: null, activeChallengeElapsedSeconds: 0, discardedElapsedSeconds: 0, threeCorpseChallengesUnlocked: false,
     currentQiLayer: 1, bestQiLayer: 0,
-    hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, hideUnlockedImmortalRealms: false, hideMaxedMartialAbilities: false, offlineFastForwardEnabled: true, autoCloseOfflineDialogEnabled: true, buttonConfirmationEnabled: false, disableAutoOnCultivationReset: true,
+    hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, hideUnlockedImmortalRealms: false, hideMaxedMartialAbilities: false, offlineFastForwardEnabled: true, autoCloseOfflineDialogEnabled: true, ...(WIS.Core.Config.saveVersion>=75?{offlineRewardMode:"inherit",convertFailedOffline:false}:{}), buttonConfirmationEnabled: false, disableAutoOnCultivationReset: true,
     martialAbilityAutomationEnabled: true,
     immortalAbilityAutomationEnabled: true, immortalRealmAutomationEnabled: true,
     scaleUpgradeAutomationEnabled: true, scaleActionAutomationEnabled: true,
@@ -769,6 +769,10 @@
       // The retired player toggle no longer disables the standard settlement path.
       offlineFastForwardEnabled: true,
       autoCloseOfflineDialogEnabled: source.autoCloseOfflineDialogEnabled !== false,
+      ...(config.saveVersion>=75?{
+        offlineRewardMode: ["ask","settle","convert"].includes(source.offlineRewardMode)?source.offlineRewardMode:"inherit",
+        convertFailedOffline: source.convertFailedOffline===true
+      }:{}),
       buttonConfirmationEnabled: source.buttonConfirmationEnabled === true,
       disableAutoOnCultivationReset: source.disableAutoOnCultivationReset !== false,
       martialAbilityAutomationEnabled: source.martialAbilityAutomationEnabled !== false,
@@ -798,7 +802,7 @@
     "core.runtime": ["totalElapsedSeconds", "reincarnationElapsedSeconds", "currentScaleElapsedSeconds", "lastUpdateAt", "randomState", "timeLedger", "compensation"],
     "core.preferences": [
       "hideUnlockedAchievements", "hideCompletedChallenges", "hideUnlockedUpgrades", "hideUnlockedInfinityUpgrades", "hideUnlockedImmortalAbilities", "hideUnlockedImmortalRealms", "hideMaxedMartialAbilities", "martialAbilityAutomationEnabled", "immortalAbilityAutomationEnabled", "immortalRealmAutomationEnabled",
-      "scaleUpgradeAutomationEnabled", "scaleActionAutomationEnabled", "scaleFitnessAutomationEnabled", "scaleRockAutomationEnabled", "fractalAutomationEnabled", "treeUpgradeAutomationEnabled", "treeSuperAutomationEnabled", "treeSuperAutomationMultiplier", "cultivationAutomationTarget", "theme", "offlineFastForwardEnabled", "autoCloseOfflineDialogEnabled", "buttonConfirmationEnabled", "disableAutoOnCultivationReset"
+      "scaleUpgradeAutomationEnabled", "scaleActionAutomationEnabled", "scaleFitnessAutomationEnabled", "scaleRockAutomationEnabled", "fractalAutomationEnabled", "treeUpgradeAutomationEnabled", "treeSuperAutomationEnabled", "treeSuperAutomationMultiplier", "cultivationAutomationTarget", "theme", "offlineFastForwardEnabled", "autoCloseOfflineDialogEnabled", ...(config.saveVersion>=75?["offlineRewardMode","convertFailedOffline"]:[]), "buttonConfirmationEnabled", "disableAutoOnCultivationReset"
     ],
     "powerSystem.systems.scale.progress": ["highestPower", "totalPower", "maxSinglePowerGain", "brickUnlocked", "wallUnlocked", "highestScaleIndex", "superLollipopRollProgress", "fiveSpiritStoneRollProgress"],
     "powerSystem.systems.scale.actions": ["runningLevel", "rockLevel", "rockLevelAtReset", "ghostBackActive"],
@@ -1833,6 +1837,6 @@
   }
 
   const shallowBranch = state => attachLegacyAliases({...state});
-  const presentationPreferenceKeys = Object.freeze(['theme', 'autoCloseOfflineDialogEnabled', 'buttonConfirmationEnabled','disableAutoOnCultivationReset']);
+  const presentationPreferenceKeys = Object.freeze(['theme', 'autoCloseOfflineDialogEnabled','offlineRewardMode','convertFailedOffline', 'buttonConfirmationEnabled','disableAutoOnCultivationReset']);
   WIS.Core.State = Object.freeze({ rockLevelForReset:domain=>validateLoadedRockLevel(domain,true),presentationPreferenceKeys,restoreCheckpointAchievements,recoverResetLedger,normalizeTimeLedger,createLoadNormalizationScope,loadNormalizationId:()=>loadNormalizationScope?.id,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
 }(window.WIS));

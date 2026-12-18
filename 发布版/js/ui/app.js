@@ -362,6 +362,7 @@
     // Presentation survives the next online task; it never blocks simulation.
     let offlineCompletedSummary = null;
     let offlineAbandonPending = false;
+    let attemptedConversion=null;
     let offlineAcknowledgement = null;
 
     const AUTOMATION_GROUPS = Object.freeze([
@@ -765,6 +766,8 @@
     } else if (status?.phase === "paused") {
       title.textContent = activity+"已暂停";
       detail.textContent = "本次打开期间可继续。重开游戏或导入暂停存档时，未结时间可能被舍弃。建议先重试结算。"+(status?.convertibleClockSeconds>0?"仅尚未处理的实际离线时间可以转换为两倍在线收益。":"");
+      if(status.protectedBatchRetry)detail.textContent='历史付款正在受保护重试，不能舍弃或转换。可先导出检查点，再检查修复副本。';
+      else if(status.pauseReason?.error?.code==='closed-form-batch')detail.textContent='宝物付款记录未通过校验。放弃剩余时间无法修复已有记录，请使用修复与导出。';
       rawById("offline-pause-reason").textContent = offlinePauseDescription(status.pauseReason,status.pauseOrigin,source);
     } else if (awaitingOfflineChoice(status)) {
       title.textContent = "选择离线收益";
@@ -862,9 +865,41 @@
     deferredRecoveryStart = null;
   }
 
+  function offlineMode(){
+    return ['ask','settle','convert'].includes(state.offlineRewardMode)?state.offlineRewardMode:
+      state.autoCloseOfflineDialogEnabled===false?'ask':'settle';
+  }
+  function scheduleAutomaticConversion(status){
+    if(!status?.pendingClockSeconds){attemptedConversion=null;return;}
+    if(offlineAbandonPending||!recoveryOwnerAvailable(status)||status.sessionSource!=='offline'||
+       !status.convertibleClockSeconds||status.protectedBatchRetry||status.treasureRecovery?.active)return;
+    const requested=status.awaitingStart&&offlineMode()==='convert';
+    const failed=status.phase==='paused'&&state.convertFailedOffline&&status.pauseOrigin==='current'&&
+      status.pauseReason?.eventCommitted===false&&!status.pauseReason?.reportedProcessedSeconds;
+    if(!requested&&!failed)return;
+    const id=offlineSessionId(status)+'|'+status.phase+'|'+status.pendingClockSeconds;
+    if(attemptedConversion===id)return;
+    attemptedConversion=id;
+    const owner=completionAcknowledgementOwner();
+    window.setTimeout(async()=>{
+      const latest=getCatchUpStatus();
+      if(attemptedConversion!==id||owner!==completionAcknowledgementOwner()||offlineAbandonPending||
+         !recoveryOwnerAvailable(latest)||offlineSessionId(latest)!==offlineSessionId(status))return;
+      offlineAbandonPending=true;
+      try{
+        const result=await context.convertOfflineToCompensation(true);
+        if(result?.converted){
+          offlineCompletedSummary=null;
+          closeOfflineProgressDialog();
+          showNotice('已转换为 '+formatElapsedTime(result.clockSeconds)+' 双倍在线收益额度。',5000);
+        }else showNotice('未能自动转换，请手动选择。剩余时间已保留。',6000);
+      }catch(e){showNotice('自动转换未确认，请检查待结算时间。',6000);}
+      finally{offlineAbandonPending=false;handleOfflineCatchUpStatus(getCatchUpStatus());}
+    },0);
+  }
   function awaitingOfflineChoice(status) {
     return status?.awaitingStart === true && status.convertibleClockSeconds > 0 &&
-      state.autoCloseOfflineDialogEnabled === false && !status.treasureRecovery?.active;
+      offlineMode()!=='settle' && !status.treasureRecovery?.active;
   }
 
   function scheduleRecoveryAfterPaint(status) {
@@ -992,6 +1027,7 @@
     }
     renderOfflineCatchUpStatus(offlineCompletedSummary && !settlementLocked
       ? offlineCompletedSummary : offlineCatchUpStatus);
+    scheduleAutomaticConversion(offlineCatchUpStatus);
     scheduleRecoveryAfterPaint(offlineCatchUpStatus);
 
     if(offlineCatchUpStatus.treasureRecovery?.active){openOfflineProgressDialog();return;}
@@ -1109,7 +1145,9 @@
     byId("save-failure-panel").hidden=!status.unsaved&&!releaseFailed;
     byId("save-failure-message").textContent=releaseFailed
       ? importTransaction.rollbackError?.message || "尚未解除导入冻结，请点击重试保存。"
-      : status.message;
+      : status.unsaved&&WIS.Core.Save.diagnostics().slice(-4).some(d=>d.code==='closed-form-batch'||d.message?.includes('打岩等级超过'))
+        ? '存档记录未通过校验。请勿刷新。打开应急导出，选择内存快照，再检查并修复副本。'
+        : status.message;
     const rescue=rawById('offline-save-rescue');
     if(rescue){
       const stopped=session?.failed?.();
@@ -1438,7 +1476,7 @@
     importSave.pending = true;
     let previous = transaction.previous;
     let switched = false, installed = false, mirrorSaved = true;
-    let protectedOwner = null, progress;
+    let protectedOwner = null, progress, inputText;
     let stage = session ? "hold" : "read";
     const previousSummary = offlineCompletedSummary;
     const timer = createImportTimer();
@@ -1454,6 +1492,7 @@
       }
       stage = "read";
       const text = await progress.wait(readSaveFileText(file));
+      inputText=text;
       if (progress.cancelled || transaction !== importTransaction || transaction.committed) return;
       timer.step("read");
       stage = "parse";
@@ -1484,8 +1523,14 @@
       }
       // Back up the confirmed old state before replacing either progress or pending time.
       stage = "backup";
-      WIS.Core.Save.backup(previous.state, {offlineRecoveryOverride: previous.recovery, pendingTrainingCombo: previous.pendingTrainingCombo, trainingComboPrefix: previous.trainingComboPrefix,
-        capturedAt: transaction.startedAt, preserveExisting: file?.preserveBackup === true});
+      const backupOptions={offlineRecoveryOverride: previous.recovery, pendingTrainingCombo: previous.pendingTrainingCombo, trainingComboPrefix: previous.trainingComboPrefix,
+        capturedAt: transaction.startedAt, preserveExisting: file?.preserveBackup === true};
+      try{WIS.Core.Save.backup(previous.state,backupOptions);}
+      catch(error){
+        if(!session||!['Ambiguous legacy paid batches','打岩等级超过已购强化的历史上限'].includes(error.message))throw error;
+        if(!file?.fromRecovery&&!window.confirm('当前进度不能正常保存。是否先保留一份未经校验的修复前备份，再导入所选存档？取消可保留当前进度。'))throw error;
+        WIS.Core.Save.rescueBackup(previous.state,backupOptions);
+      }
       timer.step("backup");
       stage = "install";
       if (protectedOwner) {
@@ -1602,6 +1647,11 @@
         rollbackUIImportTransaction(transaction, switched ? "import-install-failed" : `import-${stage}-failed`);
         if (!session) achievementPresentation.reset();
         if (transaction.rollbackError) showNotice("导入失败，原进度已恢复到内存，但存档恢复失败，存在未保存进度：" + (transaction.rollbackError.message || transaction.rollbackError), 6000);
+        else if(stage==="prepare"&&inputText&&saveRescue?.offer&&
+                ['Ambiguous legacy paid batches','打岩等级超过已购强化的历史上限'].includes(error?.message)){
+          progress.close();
+          saveRescue.offer(inputText,error);
+        }
         else if(stage==="prepare"&&error?.code==="legacy-payment-deficit"){
           const name=WIS.Meta.Treasures.definitions[error.treasureKey]?.name||"宝物";
           showNotice(`${name}的历史付款与余额不一致，未替换当前进度。请保留原文件。`,8000);
@@ -4640,7 +4690,12 @@
         :'保留各项开关。条件满足后，自动化会继续消耗资源。');
     }
     function bindEvents() {
-      saveRescue=WIS.UI.SaveRescue.bind({session,getState:()=>runtime.getState()});
+      saveRescue=WIS.UI.SaveRescue.bind({session,getState:()=>runtime.getState(),getStatus:getCatchUpStatus,
+        install:text=>{
+          if(!canChangeRecovery())return;
+          closeOfflineProgressDialog();
+          void importSave({text:async()=>text,fromRecovery:true});
+        }});
       document.addEventListener("wis-dialog-opening",cancelActiveHolds);
       window.addEventListener("pointerdown",event=>{
         if (event.isPrimary===false || activeHolds.size) cancelActiveHolds();
@@ -4713,7 +4768,7 @@
       if (readOnlyControl) return;
       // Only these presentation settings may drift while settlement owns a
       // candidate. Import owns the entire session, including its preferences.
-      if (event.target?.closest?.(".theme-options, #auto-close-offline-toggle, #toggle-button-confirmation")) {
+      if (event.target?.closest?.(".theme-options, #auto-close-offline-toggle, #offline-reward-mode, #offline-failure-mode, #toggle-button-confirmation")) {
         if (canChangePreferences()) return;
         event.preventDefault(); event.stopImmediatePropagation(); applyTheme(); return;
       }
@@ -5177,6 +5232,8 @@
     const offlineProgressDialog = byId("offline-progress-dialog");
     let importInput = byId("import-file");
     const renderAutoCloseSetting = () => {
+      byId('offline-reward-mode').value=offlineMode();
+      byId('offline-failure-mode').value=state.convertFailedOffline?'convert':'ask';
       const enabled=state.autoCloseOfflineDialogEnabled!==false;
       const button=byId("auto-close-offline-toggle");
       button.setAttribute("aria-checked",String(enabled));
@@ -5248,9 +5305,27 @@
     byId("close-announcements").addEventListener("click",()=>WIS.UI.Dialog.close(announcements));
     byId("open-settings").addEventListener("click", openSettings);
     byId("offline-open-settings").addEventListener("click", openSettings);
+    for(const id of ['offline-reward-mode','offline-failure-mode']){
+      byId(id).addEventListener('change',async e=>{
+        if(canChangePreferences()){
+          if(id==='offline-reward-mode')await savePreference('offlineRewardMode',e.target.value);
+          else await savePreference('convertFailedOffline',e.target.value==='convert');
+        }
+        renderAutoCloseSetting();
+        handleOfflineCatchUpStatus(getCatchUpStatus());
+      });
+    }
     byId("auto-close-offline-toggle").addEventListener("click", async () => {
       if (!canChangePreferences()) { renderAutoCloseSetting(); return; }
-      await savePreference('autoCloseOfflineDialogEnabled',state.autoCloseOfflineDialogEnabled===false);
+      if(session)await savePreference('autoCloseOfflineDialogEnabled',state.autoCloseOfflineDialogEnabled===false);
+      else {
+        const previous=state.autoCloseOfflineDialogEnabled,mode=state.offlineRewardMode;
+        await savePreferenceChange(()=>{
+          state.offlineRewardMode=offlineMode();
+          state.autoCloseOfflineDialogEnabled=previous===false;
+          return true;
+        },()=>{state.offlineRewardMode=mode;state.autoCloseOfflineDialogEnabled=previous;});
+      }
       renderAutoCloseSetting();
       handleOfflineCatchUpStatus(getCatchUpStatus());
     });
@@ -5299,7 +5374,8 @@
           closeOfflineProgressDialog();
           const loss=result.discardedClockSeconds>0?"已放弃本次在线积压。":"";
           showNotice(loss+"已保留已结算收益，新增 "+formatElapsedTime(result.clockSeconds)+" 双倍在线收益额度。",6000);
-        } else if (result.error) showNotice(`转换失败，原时间与额度已保留：${result.error}`, 6000);
+        } else if (!result?.error) showNotice('暂时无法转换，请检查恢复状态。剩余时间已保留。',6000);
+        else if (result.error) showNotice(`转换失败，原时间与额度已保留：${result.error}`, 6000);
       } catch (error) {
         showNotice(`转换失败：${error?.message || error}`, 6000);
       } finally {

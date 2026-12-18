@@ -451,11 +451,11 @@
   const invalidateOnlineScheduler = () => simulationLoop?.invalidateOnlineScheduler?.();
   const simulateOfflineProgress = (...args) => { invalidateOnlineScheduler(); return session?.active()?session.recovery('simulateOfflineProgress',args).then(receipt=>typeof receipt.value==='string'?receipt.value:''):offlineSimulation.simulateOfflineProgress(...args); };
   const cancelCatchUp = (...args) => { invalidateOnlineScheduler(); return session?.active()?session.recovery('pauseCatchUpByPlayer',args):offlineSimulation.cancelCatchUp(...args); };
-  const abandonCatchUp = (...args) => { invalidateOnlineScheduler(); return session?.active()?session.recovery('abandonCatchUp',args):offlineSimulation.abandonCatchUp(...args); };
-  function convertOfflineToCompensation() {
-    if(session?.active())return session.recovery('convertOfflineToCompensation').then(receipt=>receipt.value);
+  const abandonCatchUp = (...args) => { invalidateOnlineScheduler(); return session?.active()?session.recovery('abandonCatchUp',args).then(r=>r.value):offlineSimulation.abandonCatchUp(...args); };
+  function convertOfflineToCompensation(automatic=false) {
+    if(session?.active())return session.recovery('convertOfflineToCompensation',[automatic]).then(receipt=>receipt.value);
     invalidateOnlineScheduler();
-    return offlineSimulation.convertOfflineToCompensation();
+    return offlineSimulation.convertOfflineToCompensation(automatic);
   }
   const retryCatchUp = (...args) => { invalidateOnlineScheduler(); return session?.active()?session.recovery('retryCatchUp',args):offlineSimulation.retryCatchUp(...args); };
   const startCatchUp = (...args) => { invalidateOnlineScheduler(); return session?.active()?session.recovery('startCatchUp',args):offlineSimulation.startCatchUp(...args); };

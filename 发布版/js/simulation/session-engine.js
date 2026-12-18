@@ -75,6 +75,12 @@
   const coldOnline=(host.historicalOnline??initial.fromSave)===true&&
    initial.pendingAction==null&&!pendingTrainingCombo&&!initial.importHeld;
   const historicalOnline=coldOnline&&!initial.reservation;
+  if(initial.loop&&historicalOnline){
+   // Only the detached cold candidate may receive uniquely proven receipts.
+   // A tie must remain available for manual repair, not prevent rescue access.
+   try{W.Core.ClosedBatchMigration?.checkpoint(h.getState());}
+   catch(e){if(e.reason!=='legacy-batch-tie'&&e.message!=='Ambiguous legacy paid batches')throw e;}
+  }
   if(initial.recovery&&!h.offline.restorePersistenceSnapshot(initial.recovery,0,{checkpoint:false,fromStorage:true,historicalOnline,discardPausedOnLoad:historicalOnline,allowBatchRetry:!initial.reservation&&initial.pendingAction==null&&!pendingTrainingCombo&&!initial.importHeld}))throw Error('unsupported recovery snapshot');
   function publish(){committed={tick:W.tmp.tick,rates:copy(W.tmp.rates)};host.changed();}
   function restore(snapshot){
@@ -285,6 +291,8 @@
   function changePreference(m){
    if(activeAction!==null||loop.isDeferredActionPending())throw Error('请等待当前操作完成');
    const preferences=h.getState().core.preferences;
+   if(m.key==='offlineRewardMode'&&!['ask','settle','convert'].includes(m.value)||
+      m.key==='convertFailedOffline'&&typeof m.value!=='boolean')throw Error('invalid offline preference');
    if(m.key==='treeSuperAutomationMultiplier'){
     const value=W.Core.BigNum.parseFinite(m.value);
     if(!value||value.lt(1))throw Error('invalid automation multiplier');
@@ -297,6 +305,9 @@
     if(reservation)loop.invalidateOnlineScheduler();
     h.offline.invalidateOnlineRecoveryWork();
    }
+   // Freeze the former combined choice in this same durable command.
+   if(m.key==='autoCloseOfflineDialogEnabled'&&preferences.offlineRewardMode==='inherit')
+    preferences.offlineRewardMode=preferences.autoCloseOfflineDialogEnabled===false?'ask':'settle';
    preferences[m.key]=m.value;host.changed();return {status:'done',value:m.value};
   }
   function command(m,id){
@@ -358,7 +369,7 @@
     const result=h.offline[m.method](...(m.args||[]));
     if(result&&typeof result.then==='function'){result.then(value=>{host.completed(id,'done',typeof value==='string'?value:true);publish();},error=>{host.completed(id,'failed',String(error.message||error));publish();});publish();return {status:'pending'};}
     publish();
-    if(m.method==='convertOfflineToCompensation')return {status:'done',value:result};
+    if(m.method==='convertOfflineToCompensation'||m.method==='abandonCatchUp')return {status:'done',value:result};
     return {status:'done',value:typeof result==='boolean'?result:true};
    }
    throw Error('unsupported command');

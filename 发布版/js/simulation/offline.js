@@ -522,7 +522,18 @@
       function abandonCatchUp() { return discardCatchUp('player-abandoned'); }
 
       // Ignore stale conversion clicks once the last offline segment has settled.
-      function convertOfflineToCompensation() {
+      function convertOfflineToCompensation(automatic=false) {
+        // Recheck in the simulation owner. A queued command must not discard
+        // new online debt or a player pause on an automatic request.
+        if(automatic===true){
+          const status=getCatchUpStatus(),prefs=getState().core.preferences;
+          const eligible=status.awaitingStart&&prefs.offlineRewardMode==='convert'||
+            status.phase==='paused'&&status.pauseOrigin==='current'&&prefs.convertFailedOffline===true&&
+            status.pauseReason?.eventCommitted===false&&!status.pauseReason?.reportedProcessedSeconds;
+          if(!eligible||status.sessionSource!=='offline'||status.onlinePendingGameSeconds>0||
+             catchUpTasks.some(t=>t.source!=='offline')||getState().core.runtime.timeLedger.pendingDiscard)
+            return {converted:false,clockSeconds:0};
+        }
         if(!(offlineCreditSeconds()>0))return {converted:false,clockSeconds:0};
         return abandonCatchUp();
       }
@@ -844,7 +855,7 @@
       
 
       function pauseOrDiscardLoadTask(task,diagnostic) {
-        if (retriedBatchHeads.has(task) || batchPaymentPause(diagnostic) || !loadedRecoveryTasks.has(task) || !(task.remainingClockSeconds > 0)) {
+        if (task.source==='offline' || retriedBatchHeads.has(task) || batchPaymentPause(diagnostic) || !loadedRecoveryTasks.has(task) || !(task.remainingClockSeconds > 0)) {
           pauseCatchUp(diagnostic);
           return;
         }
@@ -1148,7 +1159,8 @@
         // A worker handoff or refresh must keep the very same uncommitted head protected.
         // The marker only restricts loss/conversion. It never authorizes a retry.
         if(protectedHead&&head.id===catchUpTasks[0].id) retriedBatchHeads.add(catchUpTasks[0]);
-        const discardSavedPause=discardPausedOnLoad && snapshot.paused===true && !protectedBatchHead() && !batchPaymentPause(snapshot.pauseReason);
+        const failedOffline=head.source==='offline'&&snapshot.pauseReason?.error&&snapshot.pauseReason.reason!=='player-paused';
+        const discardSavedPause=discardPausedOnLoad && !failedOffline && snapshot.paused===true && !protectedBatchHead() && !batchPaymentPause(snapshot.pauseReason);
         const capabilityRecovery=!protectedBatchHead()&&!discardSavedPause&&!processedEvidence&&snapshot.paused===true&&
           snapshot.pauseReason?.eventCommitted!==true&&!(Number(snapshot.pauseReason?.reportedProcessedSeconds)>0)&&
           WIS.Simulation.LegacySettlementCheckpoints.isCapabilityError(snapshot.pauseReason?.error);
@@ -1245,7 +1257,8 @@
         // Do not stack a second wait state on top of that.
         if (catchUpPaused) return false;
         if (reason === "offline-choice") {
-          if (getState().autoCloseOfflineDialogEnabled !== false ||
+          const mode=getState().offlineRewardMode;
+          if ((mode==='settle'||(!['ask','convert'].includes(mode)&&getState().autoCloseOfflineDialogEnabled!==false)) ||
               !catchUpTasks.some(task => task.source === "offline" && task.remainingClockSeconds > 0)) return false;
           presentation = "blocking";
         }

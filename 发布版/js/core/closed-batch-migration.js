@@ -172,5 +172,56 @@
   return state;
  }
  function recovery(recovery){if(recovery?.tasks?.length&&(recovery.numericModelVersion!==2||![3,4,5].includes(recovery.settlementRule)))throw Object.assign(Error('旧结算任务尚未到可转换提交边界；原存档与剩余时间保留，请先用旧开发构建完成或暂停导入'),{code:'CLOSED_RECOVERY_PROTECTED'});}
- W.Core.ClosedBatchMigration=Object.freeze({version:2,historical,upgrade,validate,recovery});
+ // Only an explicit recovery request may reconstruct a tied source. Never
+ // dispatch this from prepare(), a save writer, a tick or a pricing query.
+ function rescueReceipt(meta,key,raw){
+  const rule=W.Meta.TreasureRules[key],spec=raw?.context;
+  if(raw?.version!==1||!rule?.immortal||rule.type!=='exponential'||spec?.type!=='exponential'||
+     spec.key!==key||spec.scale!=null||spec.exponent!=null||raw.sourcePrefix||
+     !raw.fundingTail?.length||meta.treasureProgressPending?.[key]?.length||
+     meta.treasureProgressFinite?.[key]||
+     meta.treasureProgressResidualTail?.[key]?.length||meta.treasureCredits?.[key]||
+     meta.treasureProgressStatus?.[key]?.code!=='closed-form-batch')return null;
+  const origin=key==='originImprint',award=Number(spec.award);
+  if(![1,2].includes(award)&&!(origin&&Number.isSafeInteger(award)&&award>2&&Number.isInteger(Math.log2(award))))return null;
+  const match=(base,q)=>spec.base===String(base)&&spec.q===String(q);
+  if(!match(rule.base,rule.q)&&!match(B.BN(rule.base).sqrt(),B.BN(rule.q).sqrt()))return null;
+  const r=C.readFunding(raw),n=B.parseFinite(meta.treasures[key]),a=B.BN(award);
+  if(n?.layer!==1||!n.gt(r.n0))return null;
+  try{C.restorePayment(r,n);return null;}
+  catch(e){if(e.reason!=='legacy-batch-tie')throw e;}
+  const inverse=n.sub(r.n0).div(a);
+  // Preserve the old inverse when payable. A fractional inverse of a
+  // multi-award imprint can round up past the funds. Require a bracket.
+  const curve=W.Meta.ClosedTreasures.model(null,key,r.n0,a,spec),words=C.fundingWords(r);
+  let m=inverse.ceil();
+  if(!C.coversLedger(words,curve,m,curve.cost(m))){
+   if(!origin||inverse.layer!==0||inverse.floor().eq(m))return null;
+   m=inverse.floor();
+  }
+  if(!m.gt(0)||!r.n0.add(a.mul(m)).floor().eq(n))return null;
+  const cost=curve.cost(m),balance=B.parseFinite(meta.treasureProgress[key]);
+  if(!cost.gt(0)||!balance||!B.max(0,r.funding.sub(cost)).eq(balance)||
+     !C.coversLedger(words,curve,m,cost))return null;
+  const receipt=C.recordPayment(r,{count:n,batches:m});
+  return {...raw,version:receipt.version,paidBatches:receipt.paidBatches};
+ }
+ // Upgrade only uniquely reversible old coordinates on the private cold
+ // candidate. Ambiguity leaves the whole input intact for explicit recovery.
+ function checkpoint(state){
+  if(state.meta?.closedBatchModel!==2||state.meta.challenges?.returnPoint||state.meta.challenges?.activeChallenge)return;
+  const batches=state.meta.treasureBatch||{};
+  const needs=(r,n)=>r?.version===1&&B.BN(n).layer>0&&!B.BN(n).eq(r.n0);
+  if(!Object.keys(batches).some(k=>needs(batches[k],state.meta.treasures[k]))&&
+     !needs(state.explorationRewards?.naturalBatch,state.naturalTreasureLevel)&&
+     state.meta.bigNumbers?.gBatch?.version!==1&&state.meta.bigNumbers?.tree?.batch?.version!==1)return;
+  const draft=W.Core.State.cloneForSimulation(state);
+  draft.meta={...draft.meta,treasureBatch:{...draft.meta.treasureBatch},
+   bigNumbers:{...draft.meta.bigNumbers,tree:{...draft.meta.bigNumbers.tree}}};
+  if(draft.explorationRewards)draft.explorationRewards={...draft.explorationRewards};
+  validate(draft);
+  state.meta=draft.meta;
+  if(draft.explorationRewards)state.explorationRewards=draft.explorationRewards;
+ }
+ W.Core.ClosedBatchMigration=Object.freeze({version:2,rescueReceipt,checkpoint,historical,upgrade,validate,recovery});
 }(window.WIS));

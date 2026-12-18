@@ -604,6 +604,16 @@
     loadError = null;
     resetStatus();
   }
+  function rescueBackup(state,options){
+    const current=assertStorageUnchanged();
+    const text=memoryText(state,options.capturedAt,{...options,rescueSource:'memory'});
+    const key=backupKey()+'-recovery';
+    assertStorageUnchanged(current);
+    const previous=localStorage.getItem(key);
+    if(previous!==null&&previous!==text)throw Error('已有修复前备份，请先导出并保管');
+    localStorage.setItem(key,text);
+    if(localStorage.getItem(key)!==text)throw Error('修复前备份写入失败');
+  }
   function backup(state, options = {}) {
     const current = assertStorageUnchanged();
     // A restore must not replace its own source before the new main save is
@@ -671,6 +681,7 @@
   function remove() {
     localStorage.removeItem(WIS.Core.Config.saveKey);
     clearVerifiedBackups();
+    localStorage.removeItem(backupKey()+'-recovery');
     acknowledgedText = null;
     loadError = null;
     resetStatus();
@@ -800,5 +811,44 @@
     return parsed?.data ?? parsed;
   }
 
-  WIS.Core.Save = Object.freeze({ memoryText,diagnosticCode,towerBindings,verifyBindings,checkedText, verifiedBackups, clearVerifiedBackups, status:()=>({...saveStatus}), subscribeStatus, markPending, confirmExternal, noteFailure, diagnose, diagnostics:()=>diagnostics.map(d=>({...d})), prepare, prepareWork, readWork, validateRecovery, migrateRecovery, backup, backupKey, storageSnapshot, finishStorageTransaction, restoreStorage, persistLive, sessionPolicy, confirmSessionLoad, stageProtectedImport, getLoadError: () => loadError, acceptLoaded, read, readRaw, write, writePrepared, remove, envelope, unwrap, bindOfflineRecovery });
+  // Operate on detached bytes. Neither a marker nor UI consent waives
+  // validation of bindings, policies, inventory, obligations or funding.
+  function repairCopy(text) {
+    const file=JSON.parse(text),data=file.data,meta=data?.meta;
+    let error;
+    try { prepare(file);return {text,keys:[],rock:0}; } catch(e){error=e;}
+    const rockFailure=error.message==='打岩等级超过已购强化的历史上限';
+    if(!rockFailure&&error.message!=='Ambiguous legacy paid batches')throw error;
+    if(file.game!=='WIS-无限战力系统'||file.version!==file.schemaVersion||
+       ![76,77,80,81].includes(file.version)||file.numericModelVersion!==2||
+       meta?.closedBatchModel!==2||meta.challenges?.activeChallenge||meta.challenges?.returnPoint||
+       file.pendingTrainingCombo)throw error;
+    const rescue=file.rescue?.validated===false&&['memory','checkpoint'].includes(file.rescue.source);
+    const legacy=file.settlementRule===4&&file.paymentReceiptVersion===undefined&&file.pricingRuleVersion===undefined;
+    if(!rescue&&!legacy)throw error;
+    const scale=data.powerSystem?.systems?.scale,actions=scale?.actions;
+    let rock=0;
+    if(rockFailure){
+      const level=actions?.rockLevel;
+      if(actions?.rockLevelAtReset!=null&&actions.rockLevelAtReset!==0||
+         !Number.isSafeInteger(level)||!['C7-1','C7-2'].some(k=>meta.infinity?.upgrades?.[k]===true)||
+         meta.achievements?.martialHighEra!==true||meta.achievements?.trueScale2!==true||
+         !['rockStrike','mountainCollapse','earthSplit','destroyCountry'].every(k=>scale.upgrades?.[k+'Purchased']===true)||
+         level<=WIS.Core.Config.rockBaseLevelCap+130||level>WIS.Core.Config.rockBaseLevelCap+185)throw error;
+      actions.rockLevelAtReset=rock=level;
+    }
+    const keys=[];
+    for(const key of WIS.Meta.Treasures.keys){
+      const receipt=WIS.Core.ClosedBatchMigration.rescueReceipt(meta,key,meta.treasureBatch?.[key]);
+      if(receipt){keys.push(key);meta.treasureBatch[key]=receipt;}
+    }
+    if(!keys.length&&!rock)throw error;
+    if(keys.length&&file.version<80)file.version=file.schemaVersion=80;
+    delete file.rescue;
+    const output=JSON.stringify(file),loaded=prepare(JSON.parse(output));
+    checkedText(envelope(loaded.state,false,{offlineRecoveryOverride:loaded.offlineRecovery,
+      pendingTrainingCombo:loaded.pendingTrainingCombo,trainingComboPrefix:loaded.trainingComboPrefix}));
+    return {text:output,keys,rock};
+  }
+  WIS.Core.Save = Object.freeze({ repairCopy,rescueBackup,memoryText,diagnosticCode,towerBindings,verifyBindings,checkedText, verifiedBackups, clearVerifiedBackups, status:()=>({...saveStatus}), subscribeStatus, markPending, confirmExternal, noteFailure, diagnose, diagnostics:()=>diagnostics.map(d=>({...d})), prepare, prepareWork, readWork, validateRecovery, migrateRecovery, backup, backupKey, storageSnapshot, finishStorageTransaction, restoreStorage, persistLive, sessionPolicy, confirmSessionLoad, stageProtectedImport, getLoadError: () => loadError, acceptLoaded, read, readRaw, write, writePrepared, remove, envelope, unwrap, bindOfflineRecovery });
 }(window.WIS));

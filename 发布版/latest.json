@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.4.3",
-  "versionCode": 30403,
+  "version": "0.3.4.4",
+  "versionCode": 30404,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.4.3/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.4.4/wis.apk",
     "mirror": null,
-    "sha256": "e12a8d883e051b2b80fe5aa95c3c89a67211ac59e40b7c3c8d8cc6a43670d6f5",
-    "sizeBytes": 6920168
+    "sha256": "296481c3ab52f4dc8b153e5ad1d74cdb2d39bc989129d19861e88eb6b23a642f",
+    "sizeBytes": 6928868
   },
-  "notes": "优化高阶结算和武道烙印的计算性能。 修复部分玩家无法切换修炼体系的问题，增加存档应急导出和诊断功能。 加强仙道能力和宝物，调整武道单体宇宙与无限盒子的后期收益。 放弃剩余结算时，未结算的离线时间可等时转为双倍在线收益，本次恢复中的在线积压一并放弃。 建议更新前备份存档。点击版本号旁的「公告」可查看更新和反馈群号。",
-  "publishedAt": "2026-12-18T07:54:44Z"
+  "notes": "修复部分旧档因宝物付款批次或打岩记录异常而无法保存、导出的问题。在「应急导出」中选择「检查并修复副本」，核对结果后再导入，原件保留。 新增短分段复制，每段最多 5000 字符，方便在手机上备份。 离线收益可设为每次询问、自动结算或自动转双倍。可设置纯离线结算失败后自动转双倍，以及结算完成后自动关闭弹窗。混有在线积压时仍需手动选择。 建议更新前备份存档。放弃离线结算无法修复已有的存档数据异常。",
+  "publishedAt": "2026-12-18T13:06:32Z"
 }
