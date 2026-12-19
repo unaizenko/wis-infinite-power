@@ -10,6 +10,8 @@
 
 ## 从症状定位
 
+[科幻体系](../docs/science.md) 的数值配置、报价、状态、动作与注册适配集中在 `cultivation/science*.js`。页面控件见 [ui/science.js](ui/science.js)。
+
 | 问题 | 先读 | 继续追踪 |
 | --- | --- | --- |
 | 页面启动、版本或缓存错误 | [构建标识](core/build-config.js)、[配置](core/config.js) | [装配与发布](../docs/release.md) |

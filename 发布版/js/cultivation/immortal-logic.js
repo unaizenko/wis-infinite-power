@@ -3477,7 +3477,7 @@
   }
 
   function applyCultivationSelection(current,systemName) {
-    const id = systemName === "仙道" ? "immortal" : systemName === "武道" ? "martial" : null;
+    const id = systemName === "仙道" ? "immortal" : systemName === "武道" ? "martial" : systemName==="科幻"?"science":null;
     if (!id || cultivationSelectionStatus(current,id) !== "ready") return null;
     runtime.assertMutable();
     const cultivation = {...current.cultivation};
@@ -3489,6 +3489,7 @@
       if (!cultivation.paused.length) delete cultivation.paused;
     }
     current.cultivation = cultivation;
+    if(id==='science')WIS.Cultivation.Science.select(current);
     if(current.meta.infinity?.daluoPath==="pending")current.meta.infinity.daluoPath=id;
     if(cultivation.additional?.length)WIS.Meta.Achievements.record(current,"dualCultivation");
     let granted=false;
@@ -3517,7 +3518,7 @@
 
   function chooseCultivation(systemName,mode="choose") {
     if (mode==="stop") {
-      const id = systemName==="仙道" ? "immortal" : systemName==="武道" ? "martial" : null;
+      const id = systemName==="仙道" ? "immortal" : systemName==="武道" ? "martial" : systemName==="科幻"?"science":null;
       if (!stopAdditionalCultivation(state,id)) return;
       runtime.call("resetCultivationPage");saveState();render();
       showNotice(`已停止兼修${systemName}，进度已保留`);

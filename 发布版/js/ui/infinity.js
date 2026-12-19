@@ -121,7 +121,7 @@
     function renderChallenges(isolate=(key,node,draw)=>draw()){for(const [id,def] of Object.entries(C.challenges)){const card=$(`infinity-challenge-${id}`);isolate(id,card,()=>{card.hidden=!WIS.Meta.Challenges.challengeVisible(id);if(card.hidden)return;
       let status;
       if(id==='daluoCultivation'){
-        const names={immortal:'仙道',martial:'武道'}, n=I.get(s);
+        const names={immortal:'仙道',martial:'武道',science:'科幻'}, n=I.get(s);
         status='已通关：'+(n.daluoVictories.map(key=>names[key]).join('、')||'无')+(n.daluoPath?'　'+(names[n.daluoPath]?'锁定：'+names[n.daluoPath]:'等待选择体系'):'');
       }else status=`${(def.achievementKey||def.rewardKey)?'本轮完成':'完成'}：${s.challengeCompletions[id]||0}/${def.maxCompletions}${I.isChallengeActive(s,id)?id==='infinityRing'?'　进行中':`　当前 ${context.format(s.activeChallengeElapsedSeconds + (def.deadlineSeconds ? s.meta.challenges.discardedElapsedSeconds || 0 : 0),2)}秒`:''}`;
       text(card.querySelector('.infinity-challenge-status'),status);

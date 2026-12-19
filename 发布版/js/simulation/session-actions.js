@@ -142,6 +142,7 @@ const definitions={
     "Cultivation.ImmortalLogic",
     false
   ],
+  "science": [["perform"],"Cultivation.Science",true],
   "martial": [
     [
       "convert",

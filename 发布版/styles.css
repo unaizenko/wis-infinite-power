@@ -489,6 +489,37 @@ button, input, select { font: inherit; }
 .cultivation-tab.active { color: #fff; background: var(--accent); border-color: var(--accent); }
 .cultivation-subpage { display: none; }
 .cultivation-subpage.active { display: block; }
+.sci-milestone-summary { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:10px 16px; background:var(--accent-soft); font-weight:600; }
+.sci-milestone-summary button { padding:6px 10px; font-size:13px; }
+#science-progress .sci-milestone { min-height:0; padding:14px 16px; }
+.sci-milestone .item-content h2 { font-size:var(--fs-md); margin-bottom:4px; }
+.sci-milestone .sci-note { display:block; margin-top:4px; }
+.sci-milestone .sci-badge { padding:5px 10px; font-size:13px; border:1px solid var(--border); border-radius:var(--radius); font-weight:600; }
+.sci-milestone[data-status="active"] .sci-badge { color:var(--text); background:var(--accent-soft); border-color:var(--accent); }
+.sci-milestone[data-status="next"] { background:var(--accent-soft); box-shadow:inset 4px 0 var(--accent); }
+.sci-milestone[data-status="next"] .sci-badge { background:#426b4d; border-color:#426b4d; color:white; }
+.sci-milestone[data-status="locked"] .sci-badge { color:var(--muted); }
+.sci-milestone[data-status="pending"] .sci-badge { border-color:var(--accent); }
+.sci-stats,.sci-tools,.sci-tabs { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.sci-stats { padding:14px; border:1px solid var(--border); border-radius:var(--radius); background:var(--accent-soft); margin:10px 0; }
+.sci-stats strong { font-size:19px; }
+.sci-stats span,.sci-note { font-size:13px; color:var(--muted); overflow-wrap:anywhere; }
+.sci-stats span:last-of-type { margin-left:auto; }
+#science-hide-completed { font-size:13px; padding:7px 10px; }
+#science-hide-completed[aria-pressed="true"] { background:var(--accent); color:var(--surface); }
+.sci-tools { justify-content:flex-end; max-width:100%; }
+.sci-tools button,.sci-select { font-size:13px; min-width:62px; min-height:36px; padding:6px 10px; }
+.sci-tools button.active { background:var(--accent-soft); }
+.sci-select { width:126px; color:var(--text); background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); }
+.sci-row .item-content { min-width:0; overflow-wrap:anywhere; }
+#science-progress .sci-tabs { margin:8px 0; }
+#science-progress .sci-tabs button { flex:1 1 auto; }
+@media (max-width:730px){
+  .item-row.sci-row { display:flex; flex-direction:column; align-items:stretch; gap:6px; }
+  .sci-tools { justify-content:flex-start; }
+  .sci-tools button { min-height:42px; }
+  .sci-stats span:last-of-type, #science-hide-completed { width:100%; }
+}
 .cultivation-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1207,6 +1238,9 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
     align-items:stretch; padding:6px 10px; gap:6px; overflow:visible; max-height:none;
   }
   .resources-focused .resource-row:not(.focus-resource) { display:none; }
+  .resource-panel.resources-focused.focus-with-token { grid-template-columns:repeat(3,minmax(0,1fr)) auto; gap:3px; }
+  .resource-panel.resources-focused.focus-with-token .resource-panel-toggle { grid-column:4; }
+  .resources-focused.focus-with-token .resource-value { max-width:100%; overflow-wrap:anywhere; }
   .resource-panel.resources-focused .focus-resource {
     grid-column:auto; border:0; border-inline-start:2px solid var(--wis-line); border-radius:0;
     display:flex; flex-direction:column; align-items:flex-start; gap:2px; min-width:0; padding:2px 5px;
@@ -1302,6 +1336,8 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
   }
   .resources-focused .focus-resource .resource-value { display:contents; }
   .resources-focused .focus-resource small { flex-basis:100%; }
+  .resource-panel.resources-focused.focus-with-token .focus-resource { flex-flow:column nowrap; align-items:flex-start; justify-content:flex-start; }
+  .resources-focused.focus-with-token .focus-resource small { flex-basis:auto; font-size:11px; }
 
   #martial-ability-acupoints {
     display:grid; grid-template-columns:minmax(0,1fr) 5.4rem; align-items:start; gap:3px 10px; padding:12px;

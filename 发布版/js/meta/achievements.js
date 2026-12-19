@@ -266,6 +266,10 @@
       "ascendImmortal","goldenNature","utmostPurity","greatLuo","selfSeveringSlash","qiPathComplete","infantTransformationImmortal","yuan","greatHeavenlyVenerable","thickEarth"
     ];
     const positions=new Map(order.map((key,i)=>[key,i]));
+    if(WIS.Cultivation.ScienceConfig)WIS.Cultivation.ScienceConfig.achievements.forEach(([name,description,reward],i)=>{
+      const key='sci'+i;
+      definitions.push({key,name,description,reward,system:'科幻',completed:hasAchievement(key)});
+    });
     return definitions.sort((a,b)=>(positions.get(a.key)??order.length)-(positions.get(b.key)??order.length));
   }
 

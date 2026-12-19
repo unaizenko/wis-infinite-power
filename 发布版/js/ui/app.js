@@ -503,7 +503,7 @@
         id: "martial-abilities",
         name: "武道能力自动升级",
         group: "martial",
-        description: "首次解锁由你选择。在线时只自动复购或升级已解锁过的武道能力，费用低的优先。解锁记录跨转生保留。复购长生诀也会清空已有内功和龙象修炼进度。",
+        description: "控制穴窍等武道能力，与自动兑换分开设置。首次解锁由你选择。在线时只自动复购或升级已解锁过的武道能力，费用低的优先。解锁记录跨转生保留。复购长生诀也会清空已有内功和龙象修炼进度。",
         unlockAchievement: "martialHighEra",
         stateKey: "martialAbilityAutomationEnabled"
       }),
@@ -612,7 +612,7 @@
           toggle.className = "automation-toggle";
           if(definition.kind==='selection') {
             toggle.id='cultivation-automation-target';toggle.setAttribute('aria-label','转生后自动选择体系');
-            for(const [value,label] of [['','关闭'],['immortal','仙道'],['martial','武道']]){const option=document.createElement('option');option.value=value;option.textContent=label;toggle.append(option);}
+            for(const [value,label] of [['','关闭'],['immortal','仙道'],['martial','武道'],['science','科幻']]){const option=document.createElement('option');option.value=value;option.textContent=label;toggle.append(option);}
             toggle.addEventListener('change',async()=>{
               if(!definition.isUnlocked()||definition.isDisabled())return;
               const saved=await savePreference('cultivationAutomationTarget',toggle.value);
@@ -727,6 +727,9 @@
     return paused ? '前台在线计时已暂停。' : '前台在线时间另行登记，随后按原倍率结算。';
   }
 
+  function awaitingOfflineChoice(status) {
+    return status?.awaitingStart === true && status.startReason === "reward-selection";
+  }
   function renderOfflineCatchUpStatus(status) {
     renderOnlineCompensation();
     const source=status?.sessionSource||'unknown';
@@ -766,8 +769,12 @@
           (status?.recentFastForward?.noEffectiveMerge ? " · 近期无有效合并，正在按原帧结算" : "") : "");
     }
     const awaitingStart = status?.awaitingStart === true;
+    const choosing = awaitingOfflineChoice(status);
+    const settleButton = rawById("settle-offline-progress");
+    if (settleButton) settleButton.hidden = !choosing;
+    if (wallTime) wallTime.hidden = choosing;
     const pauseButton = rawById("pause-offline-progress");
-    if (pauseButton) pauseButton.hidden = status?.phase !== "running" && !awaitingStart;
+    if (pauseButton) pauseButton.hidden = choosing || (status?.phase !== "running" && !awaitingStart);
     const title = rawById("offline-progress-title");
     const detail = rawById("offline-progress-detail");
     const pausePanel = rawById("offline-pause-panel");
@@ -810,7 +817,18 @@
       abandonButton.textContent = "放弃剩余在线积压";
     }
 
-    if(status?.treasureRecovery?.active){
+    progressBar.hidden = choosing;
+    const times = rawById("offline-progress-times");
+    if (times) times.hidden = choosing;
+    if(choosing){
+      title.textContent = "选择离线收益";
+      percent.textContent = pendingTime(status.convertibleClockSeconds);
+      remaining.textContent = "可转换的离线时间";
+      detail.textContent = "放弃离线收益可获得等时的双倍在线收益。自动产出和自然进度翻倍，计时和操作频率不变。";
+      if(status.onlinePendingGameSeconds>0)
+        detail.textContent += "选择双倍还会放弃 " + pendingTime(status.onlinePendingGameSeconds) + " 在线积压，不计入补偿。";
+      if(conversionHelp)conversionHelp.hidden=true;
+    } else if(status?.treasureRecovery?.active){
       const recovery=status.treasureRecovery;
       title.textContent='正在整理宝物进度';
       const compacting=recovery.phase==='compact';
@@ -926,15 +944,23 @@
       finally{offlineAbandonPending=false;handleOfflineCatchUpStatus(getCatchUpStatus());}
     },0);
   }
+  async function startPresentedRecovery() {
+    try {
+      await context.startCatchUp();
+    } catch (error) {
+      WIS.Core.Save.diagnose("catch-up-start", error);
+      safeOperationNotice(`离线结算启动失败，待结算时间已保留：${error?.message || error}`);
+    }
+  }
   function scheduleRecoveryAfterPaint(status) {
-    if (status?.awaitingStart !== true || status.phase === "paused" ||
+    if (awaitingOfflineChoice(status) || status?.awaitingStart !== true || status.phase === "paused" ||
         !recoveryOwnerAvailable(status) || deferredRecoveryStart) return;
     const pending = { state: runtime.getState(), session: offlineSessionId(status), frame: null, timer: null };
     deferredRecoveryStart = pending;
     const current = () => {
       const latest = getCatchUpStatus();
       return deferredRecoveryStart === pending && runtime.getState() === pending.state &&
-        recoveryOwnerAvailable(latest) && latest.awaitingStart === true &&
+        recoveryOwnerAvailable(latest) && latest.awaitingStart === true && !awaitingOfflineChoice(latest) &&
         latest.phase !== "paused" && offlineSessionId(latest) === pending.session;
     };
     // The first callback precedes paint. A second frame and a later host task
@@ -946,15 +972,7 @@
         pending.timer = window.setTimeout(() => {
           if (!current()) return;
           deferredRecoveryStart = null;
-          try {
-            Promise.resolve(context.startCatchUp()).catch(error => {
-              WIS.Core.Save.diagnose("catch-up-start", error);
-              safeOperationNotice(`离线结算启动失败，待结算时间已保留：${error?.message || error}`);
-            });
-          } catch (error) {
-            WIS.Core.Save.diagnose("catch-up-start", error);
-            safeOperationNotice(`离线结算启动失败，待结算时间已保留：${error?.message || error}`);
-          }
+          void startPresentedRecovery();
         }, 0);
       });
     });
@@ -984,6 +1002,14 @@
     if (!(offlineCatchUpStatus.pendingGameSeconds > 0) && !offlineCatchUpStatus.locked &&
         offlineCatchUpStatus.phase !== 'paused' && !offlineCatchUpStatus.treasureRecovery?.active) {
       const {clockSeconds:clock,gameSeconds:game}=foregroundMetrics();
+      if (typeof session!=='undefined' && session?.recentOnlineLoss?.() && session.foregroundLoad?.()===3) {
+        foregroundNotice=null;
+        notice.hidden=false;
+        rawById('show-paused-catch-up').hidden=true;
+        rawById('convert-quiet-catch-up').hidden=true;
+        setTextIfChanged(rawById('catch-up-notice-text'),'结算负载较高，近期部分在线时间未计入收益');
+        return;
+      }
       if (clock >= 1) {
         const owner = completionAcknowledgementOwner(), now = performance.now();
         if (!foregroundNotice || foregroundNotice.owner !== owner) foregroundNotice = {owner, since:now};
@@ -1029,7 +1055,7 @@
           offlineSessionId(status) !== deferredRecoveryStart.session))) cancelDeferredRecoveryStart();
     // Only presentation is throttled. The latest status and player actions remain
     // immediate, and every phase/lock/recovery/session transition renders at once.
-    const key=[status?.phase,status?.locked,status?.foregroundClockPaused,status?.presentation,status?.sessionSource,status?.startedAt,status?.originalClockSeconds,status?.treasureRecovery?.active].join('|');
+    const key=[status?.phase,status?.startReason,status?.locked,status?.foregroundClockPaused,status?.presentation,status?.sessionSource,status?.startedAt,status?.originalClockSeconds,status?.treasureRecovery?.active].join('|');
     const now=typeof performance!=="undefined"?performance.now():Date.now();
     if(!force&&status?.phase==='running'&&key===offlineProgressRenderKey&&now-offlineProgressRenderedAt<100)return;
     offlineProgressRenderedAt=now;offlineProgressRenderKey=key;
@@ -2358,6 +2384,7 @@
     infinityPage.renderChallenges(isolateCard);
     xiuzhenPage.renderChallenges(isolateCard);
     martialPage.renderChallenges(isolateCard);
+    sciencePage.renderChallenges();
     setTextIfChanged(byId("challenge-active-state"), state.activeChallenge
       ? `当前挑战：${CHALLENGE_DEFINITIONS[state.activeChallenge].name}`
       : "当前未进行挑战");
@@ -2496,14 +2523,20 @@
     }else{
       preferred=["power","joules"];
     }
+    const showToken=!rawById("token-resource").hidden &&
+      (activePage==="actions"&&actionTab==="ordinary-actions" ||
+       activePage==="cultivation"&&displayedCultivation()==="science" ||
+       activePage==="treasures"&&state.cultivation.active==="science");
+    if(showToken)preferred=["joules","power","token"];
     const next=[];
     for(const id of [...preferred,"joules","power"]){
       const value=rawById(id);
       if(!value||value.closest("[hidden]"))continue;
       const row=value.closest(".resource-row");
       if(row&&!next.includes(row))next.push(row);
-      if(next.length===2)break;
+      if(next.length===(showToken?3:2))break;
     }
+    rawById("token-resource").closest(".resource-panel").classList.toggle("focus-with-token",showToken);
     if(next.length===focusedRows.length&&next.every((row,i)=>row===focusedRows[i]))return;
     for(const row of focusedRows)row.classList.remove("focus-resource");
     for(const row of next)row.classList.add("focus-resource");
@@ -2540,6 +2573,14 @@
     setTextIfChanged(byId("joules-rate"), committedRateText("joules",state.joules,gain,rateStatus));
     setTextIfChanged(byId("power-rate"), committedRateText("power",state.power,passivePowerGain,rateStatus));
     setHiddenIfChanged(byId("power-rate"), false);
+    const science=WIS.Cultivation.Science;
+    const sci=science.active(state)&&science.get(state);
+    setHiddenIfChanged(byId("token-resource"),!sci);
+    if(sci){
+      const tokens=BN(sci.token);
+      setTextIfChanged(byId("token"),format(tokens));
+      setTextIfChanged(byId("token-rate"),committedRateText("token",tokens,published?.rates?.tokenPerSecond??null,rateStatus));
+    }
     const manaVisible = immortalCultivationActive() && state.qiRefiningUnlocked;
     const spiritVisible = immortalPowerUnlocked();
     setHiddenIfChanged(byId("mana-resource"), !manaVisible);
@@ -2563,6 +2604,7 @@
   // their normal paint, retry and continuation contract; no ledger is written.
   const currentPreviewOwner = () => context.previewOwner?.() ?? runtime.getState();
   function previewBacklogActive() {
+    if(context.foregroundBusy?.())return true;
     let pending = 0;
     for (const part of runtime.getState().core?.runtime?.timeLedger?.pendingContinuousTime || []) {
       if (part.source === "discard") continue;
@@ -3470,7 +3512,7 @@
     immortalSelected = immortalCultivationActive();
     const cultivationBlocked = state.activeChallenge === "fiveMisfortunes";
     if (activePage === "cultivation") {
-      for (const [name,id] of [["仙道","immortal"],["武道","martial"]]) {
+      for (const [name,id] of [["仙道","immortal"],["武道","martial"],["科幻","science"]]) {
         const card=document.querySelector(`[data-cultivation-card="${name}"]`), button=card.querySelector("button");
         const status=WIS.Cultivation.ImmortalLogic.cultivationSelectionStatus(state,id);
         const canStop=WIS.Cultivation.ImmortalLogic.canStopCultivation(state,id);
@@ -3486,7 +3528,7 @@
       setHiddenIfChanged(byId('cultivation-management'),!unlocked||!cultivationSelected);
       if(unlocked&&cultivationSelected)renderResetAuto(locked);
       renderCultivationResetLabel();
-      for(const [id,target,upgrade] of [['cultivation-reset',null,'C7-1'],['cultivation-switch-immortal','immortal','C7-2'],['cultivation-switch-martial','martial','C7-2']]){
+      for(const [id,target,upgrade] of [['cultivation-reset',null,'C7-1'],['cultivation-switch-immortal','immortal','C7-2'],['cultivation-switch-martial','martial','C7-2'],['cultivation-switch-science','science','C7-2']]){
         setHiddenIfChanged(byId(id),!I.has(state,upgrade)||Boolean(target && state.cultivation.additional?.length));setDisabledIfChanged(byId(id),locked||savingResetAuto||I.cultivationActionStatus(state,target)!=='ready');
       }
     }
@@ -3507,7 +3549,7 @@
     }
     setHiddenIfChanged(byId("cultivation-choices"), cultivationSelected && !canAddSystem);
     setTextIfChanged(byId("cultivation-status"), cultivationSelected
-      ? "已选择：" + selectedIds.map(id => ({immortal:"仙道",martial:"武道"}[id] || id)).join("、")
+      ? "已选择：" + selectedIds.map(id => ({immortal:"仙道",martial:"武道",science:"科幻"}[id] || id)).join("、")
       : cultivationBlocked ? "五弊挑战中无法选择体系" : "尚未选择体系");
     if (renderRealms) {
     nextFoundationCost = foundationCost();
@@ -4031,6 +4073,7 @@
   const infinityPage = WIS.UI.Infinity.create({ ...context, savePreference, performSavedAction, summary, openInfinity, switchPage, rememberScroll, restorePageScroll });
   const bigNumberPage = WIS.UI.BigNumbers.create({ ...context, performSavedAction, bindHoldButton, bindPurchaseClick, isControlVisible: previewVisible, actionTab: () => actionTab, summary });
   const xiuzhenPage = WIS.UI.Xiuzhen.create({ ...context, setTextIfChanged, setHiddenIfChanged, savePreference, performSavedAction, bindPurchaseClick });
+  const sciencePage=WIS.UI.Science.create({...context,performSavedAction,setTextIfChanged});
   const martialPage = WIS.UI.Martial.create({ ...context, showNotice, rememberScroll, restorePageScroll, savePreference, performSavedAction, bindPurchaseClick, cancelPurchaseQueue, setTextIfChanged, setActionFailure, bindHoldButton, isControlVisible: previewVisible, writeSourcePreview });
   function selectActionTab(next) {
     if (next === actionTab || rawById(next+"-tab").hidden) return;
@@ -4062,6 +4105,7 @@
     else if (actionTab === "ordinary-actions") {
       renderPageContent("actions");
       martialPage.renderActions();
+      sciencePage.renderActions();
     } else bigNumberPage.render();
   }
   function renderUpgradesPage() {
@@ -4090,7 +4134,7 @@
   }
 
   function resetSystemName(id) {
-    return id === "immortal" ? "仙道" : id === "martial" ? "武道" : "当前体系";
+    return id === "immortal" ? "仙道" : id === "martial" ? "武道" : id==="science"?"科幻":"当前体系";
   }
 
   function renderCultivationResetLabel() {
@@ -4105,7 +4149,8 @@
     setHiddenIfChanged(byId("cultivation-panel-switch"), !state.cultivation.additional?.length);
     for (const button of document.querySelectorAll("[data-system-panel]")) {
       const shown = button.dataset.systemPanel === selected;
-      const name = button.dataset.systemPanel === "martial" ? "武道" : "仙道";
+      const name=resetSystemName(button.dataset.systemPanel);
+      button.hidden=!WIS.Core.Registries.isCultivationActive(state,button.dataset.systemPanel);
       setTextIfChanged(button,name);
       if (button.getAttribute("aria-pressed") !== String(shown)) button.setAttribute("aria-pressed",String(shown));
       toggleClassIfChanged(button,"active",shown);
@@ -4113,6 +4158,7 @@
     }
     if (selected === "immortal") xiuzhenPage.render({page:activeCultivationPage, writePreview:writeSourcePreview});
     if (selected === "martial") martialPage.renderCultivation();
+    if (selected === "science") sciencePage.render();
   }
   // Keep the queue in DOM order of first request. Repeated confirmations refresh
   // its inputs in place, so a later visible card cannot starve behind the first.
@@ -4303,6 +4349,7 @@
         renderTreasureProgress(rawById(card.progressId), card.key, card.drawText);
     }
     xiuzhenPage.renderTreasures(renderTreasureProgress);
+    sciencePage.renderTreasures();
     WIS.UI.Treasures.updateGroupCounts(byId("treasure-list"));
   }
   function renderAchievementsPage() { renderAchievements(); }
@@ -4972,7 +5019,7 @@
       if (readOnlyControl) return;
       // Only these presentation settings may drift while settlement owns a
       // candidate. Import owns the entire session, including its preferences.
-      if (event.target?.closest?.(".theme-options, #toggle-button-confirmation")) {
+      if (event.target?.closest?.(".theme-options, #toggle-button-confirmation, #toggle-offline-reward-choice")) {
         if (canChangePreferences()) return;
         event.preventDefault(); event.stopImmediatePropagation(); applyTheme(); return;
       }
@@ -5030,7 +5077,7 @@
         if (button.matches("#scatter-rebuild, #reincarnate, #infinity-rebirth, #infinity-respec, #reset-game, #cultivation-reset, #cultivation-switch-immortal, #cultivation-switch-martial, #abandon-offline-progress")) return false;
         if (button.closest(".page")) return true;
         if (button.closest("#settings-dialog, #automation-dialog"))
-          return !button.matches("#toggle-button-confirmation, #close-settings, #open-automation-manager, #close-automation-manager");
+          return !button.matches("#toggle-button-confirmation, #toggle-offline-reward-choice, #close-settings, #open-automation-manager, #close-automation-manager");
         return button.matches("[data-confirm-action], #retry-failed-save, #offline-retry-save, #offline-export-confirmed, #export-unsaved-progress, #retry-offline-progress, #pause-offline-progress, #convert-offline-progress, #convert-quiet-catch-up");
       }
     });
@@ -5293,7 +5340,7 @@
       else startChallenge("blackHole");
     });
     const cultivationControls=document.createElement('section');cultivationControls.id='cultivation-management';cultivationControls.className='infinity-details';cultivationControls.hidden=true;
-    cultivationControls.innerHTML='<h3>体系管理</h3><p>重置会清空本体系的资源、境界、能力和自动化进度。切换时两个体系都会重置。J、战力、大数、宝物、成就、挑战奖励、历史统计和永久奖励保留。</p><div class="reset-auto-row"><span id="cultivation-auto-label">重置或切换后关闭自动化</span><button id="cultivation-auto-toggle" type="button" class="secondary-button settings-toggle" role="switch" aria-labelledby="cultivation-auto-label" aria-describedby="cultivation-auto-help" aria-checked="true">已开启</button></div><p id="cultivation-auto-help"></p><button type="button" id="cultivation-reset">重置当前体系</button> <button type="button" id="cultivation-switch-immortal">切换到仙道</button> <button type="button" id="cultivation-switch-martial">切换到武道</button>';
+    cultivationControls.innerHTML='<h3>体系管理</h3><p>重置会清空本体系的资源、境界、能力和自动化进度。切换时两个体系都会重置。J、战力、大数、宝物、成就、挑战奖励、历史统计和永久奖励保留。</p><div class="reset-auto-row"><span id="cultivation-auto-label">重置或切换后关闭自动化</span><button id="cultivation-auto-toggle" type="button" class="secondary-button settings-toggle" role="switch" aria-labelledby="cultivation-auto-label" aria-describedby="cultivation-auto-help" aria-checked="true">已开启</button></div><p id="cultivation-auto-help"></p><button type="button" id="cultivation-reset">重置当前体系</button> <button type="button" id="cultivation-switch-immortal">切换到仙道</button> <button type="button" id="cultivation-switch-martial">切换到武道</button> <button type="button" id="cultivation-switch-science">切换到科幻</button>';
     rawById('cultivation-choices').after(cultivationControls);
     const resetAutoToggle=rawById('cultivation-auto-toggle');
     resetAutoToggle.addEventListener('click',async()=>{
@@ -5310,7 +5357,7 @@
     rawById("system-tools").addEventListener("toggle", () => {
       if (activePage === "cultivation" && rawById("system-tools").open) runtime.call("renderImmediately","cultivation");
     });
-    for(const [id,target] of [['cultivation-reset',null],['cultivation-switch-immortal','immortal'],['cultivation-switch-martial','martial']])rawById(id).addEventListener('click',()=>{
+    for(const [id,target] of [['cultivation-reset',null],['cultivation-switch-immortal','immortal'],['cultivation-switch-martial','martial'],['cultivation-switch-science','science']])rawById(id).addEventListener('click',()=>{
       const resetSystem=target===null ? cultivationResetTarget() : null;
       const I=actionFacade('infinity',WIS.Meta.Infinity);if(savingResetAuto||getCatchUpStatus().locked||I.cultivationActionStatus(state,target,resetSystem)!=='ready')return;
       const name=resetSystemName(target),resetTarget=resetSystemName(resetSystem);
@@ -5437,22 +5484,27 @@
     const automationDialog = byId("automation-dialog");
     const offlineProgressDialog = byId("offline-progress-dialog");
     let importInput = byId("import-file");
-    const confirmationButton = byId("toggle-button-confirmation");
-    const renderButtonConfirmation = () => {
-      const enabled = state.buttonConfirmationEnabled === true;
-      confirmationButton.setAttribute("aria-checked", String(enabled));
-      confirmationButton.textContent = enabled ? "已开启" : "已关闭";
-    };
-    confirmationButton.addEventListener("click", async () => {
-      if (!canChangePreferences() || confirmationButton.disabled) return;
-      confirmationButton.disabled = true;
-      try {
-        await savePreference("buttonConfirmationEnabled", state.buttonConfirmationEnabled !== true);
-      } finally {
-        confirmationButton.disabled = false;
-        renderButtonConfirmation();
-      }
-    });
+    function bindSettingsSwitch(id, key) {
+      const button = byId(id);
+      const renderSwitch = () => {
+        const enabled = state[key] === true;
+        button.setAttribute("aria-checked", String(enabled));
+        button.textContent = enabled ? "已开启" : "已关闭";
+      };
+      button.addEventListener("click", async () => {
+        if (!canChangePreferences() || button.disabled) return;
+        button.disabled = true;
+        try {
+          await savePreference(key, state[key] !== true);
+        } finally {
+          button.disabled = false;
+          renderSwitch();
+        }
+      });
+      return renderSwitch;
+    }
+    const renderButtonConfirmation = bindSettingsSwitch("toggle-button-confirmation", "buttonConfirmationEnabled");
+    const renderOfflineChoice = bindSettingsSwitch("toggle-offline-reward-choice", "askOfflineReward");
     settingsDialog.addEventListener("close", () => {
       const before = settingsPosition;
       settingsPosition = null;
@@ -5465,6 +5517,7 @@
     const openSettings = () => {
       settingsPosition = { key:scrollKey(), y:window.scrollY };
       renderButtonConfirmation();
+      renderOfflineChoice();
       renderSettlementStatus();
       WIS.UI.Dialog.open(settingsDialog);
     };
@@ -5525,11 +5578,21 @@
       if(!accepted)safeOperationNotice('当前进度已变化或暂不可跳过，请检查剩余时间。');
       else safeOperationNotice('已跳过异常在线片段，其他进度保留。');
     }));
+    const settleButton = byId("settle-offline-progress");
+    settleButton.addEventListener("click", async () => {
+      const status=getCatchUpStatus();
+      if (settleButton.disabled || offlineAbandonPending || !awaitingOfflineChoice(status) || !recoveryOwnerAvailable(status)) return;
+      // Start can resolve only after the whole run. Keep pause available while it runs.
+      settleButton.disabled = true;
+      try { await startPresentedRecovery(); }
+      finally { settleButton.disabled = false; }
+    });
     byId("pause-offline-progress").addEventListener("click", event =>
       changeRecovery(event.currentTarget, () => context.pauseCatchUpByPlayer()));
     for (const id of ["convert-offline-progress", "convert-quiet-catch-up"]) byId(id).addEventListener("click", async () => {
-      if (!canChangeRecovery() || offlineAbandonPending) return;
       const status=getCatchUpStatus();
+      if (!canChangeRecovery() || offlineAbandonPending ||
+          (awaitingOfflineChoice(status) && (settleButton.disabled || !recoveryOwnerAvailable(status)))) return;
       if (!(status.convertibleClockSeconds>0) || status.protectedBatchRetry) return;
       const backlog=status.onlinePendingGameSeconds>0;
       if ((backlog || status.phase==='paused') && !window.confirm(
@@ -5598,7 +5661,13 @@
     let automationQueue=null;
     byId("automation-groups").addEventListener("click", (event) => {
       const button = event.target.closest("button[data-automation-id]");
-      const definition = button ? AUTOMATION_BY_ID.get(button.dataset.automationId) : null;
+      if (button) queueAutomationToggle(button.dataset.automationId);
+    });
+    byId("martial-progress").addEventListener("click", event => {
+      if (event.target.closest("#martial-ability-automation")) queueAutomationToggle("martial-abilities");
+    });
+    function queueAutomationToggle(id) {
+      const definition = AUTOMATION_BY_ID.get(id);
       if (!definition?.setEnabled || !definition.isUnlocked() || definition.isDisabled?.()) return;
       const owner=session?.displayOwner?.();
       const previous=automationQueue;
@@ -5623,12 +5692,13 @@
         const saved=await definition.setEnabled(enabled,acknowledged);
         if(owner!==session?.displayOwner?.())return;
         renderAutomationManager(true);
+        if (id === "martial-abilities" && activePage === "cultivation") martialPage.renderCultivation();
         if(saved&&definition.isEnabled()===enabled)showNotice(definition.name+"已"+(enabled?"开启":"关闭"));
       }
       (previous?previous.then(toggle):toggle())
         .catch(()=>showNotice("自动化设置未确认，请检查开关状态。",4500))
         .finally(acknowledged);
-    });
+    }
     document.querySelectorAll('input[name="theme"]').forEach((input) => {
       input.addEventListener("change", async () => {
         if (!canChangePreferences()) { applyTheme(); return; }

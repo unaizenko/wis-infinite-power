@@ -177,6 +177,7 @@
 
   function resourceSoftcapStageActive(stage, realmLevel = resourceSoftcapRealmLevel(), normalLayer = true, sourceKind = "normal") {
     const martial = WIS.Cultivation.Martial;
+    if(normalLayer&&WIS.Cultivation.Science?.removes(state,stage))return false;
     if (normalLayer && sourceKind === "normal" && martial?.heartRemovesStage(state,stage)) return false;
     if (normalLayer && WIS.Cultivation.Xiuzhen?.softcapRemoved(state, stage)) return false;
     return stage.removedAtRealm === null || realmLevel < stage.removedAtRealm;
@@ -1687,9 +1688,12 @@
     };
   }
 
-  function martialFinalRate(value) {
+  function martialFinalRate(value,training=false) {
     const owner = runtime.getState();
-    return WIS.Core.Penalties.cultivationGain(owner, WIS.Cultivation.Martial.limitPositiveRate(owner, value));
+    const rate=WIS.Core.Penalties.cultivationGain(owner, WIS.Cultivation.Martial.limitPositiveRate(owner, value));
+    const sci=WIS.Cultivation.Science;
+    if(!sci||!sci.get(owner))return rate;
+    return sci.scaleGain(sci.finalGain(owner,rate,training),sci.get(owner).remaining?2:1);
   }
   function quantityRateAt(key,value,profile,settled){
     const A=WIS.Core.Amount,S=WIS.Core.State,Q=WIS.Core.Resources,base=runtime.getState(),q=A.from(value),id='core.'+key;
@@ -1968,7 +1972,7 @@
     const raw=yield ()=>quantityPreSoftcap([source],'power');
     const stock=yield ()=>WIS.Core.Resources.readExact('core.power',state);
     const gain=yield ()=>applyResourceSoftcapProgressive(raw,stock,{googolResource:'power'});
-    return yield ()=>martialFinalRate(gain);
+    return yield ()=>martialFinalRate(gain,true);
   }));}
   function conversionGainUncached() {
     if(WIS.Core.Amount?.enabled())return WIS.Core.Amount.project(conversionGainQuantity());
@@ -1978,7 +1982,7 @@
       ]),
       state.power,
       { googolResource: "power" }
-    ));
+    ),true);
   }
 
   function ghostBrainPotentialPowerBonus() {
@@ -2758,6 +2762,7 @@
     if(whole?WIS.Core.Amount.compare(gained,1)<0:lt(gained,ONE))return;
 
     const previousAchievements = achievementStates();
+    WIS.Cultivation.Science?.train(state,gained);
     WIS.Core.Resources.set("joules", 0);
     if(whole)WIS.Core.Resources.creditExact('core.power',gained,state);else WIS.Core.Resources.add('power',gained);
     WIS.Core.State.addStatistic(state,"totalPower",gained);
@@ -3079,10 +3084,10 @@
       const A=WIS.Core.Amount,Q=WIS.Core.Resources,continuation=!profiles?WIS.Core.Effects.continuationMemo?.(state):null;
       const rate=key=>{const cacheKey='quantity-scale-rate|'+String(factor)+'|'+key;if(continuation?.has(cacheKey))return continuation.get(cacheKey);const amount=Q.readExact('core.'+key,state),value=A.scale(key==='joules'?automaticJSettledQuantityAt(amount,profiles?.joules):automaticPowerSettledQuantityAt(amount,profiles?.power),factor);continuation?.set(cacheKey,value);return value;};
       const quote=key=>income?income(key,()=>rate(key)):rate(key);
-      return {joules:quote('joules'),power:quote('power')};
+      return {joules:quote('joules'),power:state.activeChallenge==='sciForest'?A.from(0):quote('power')};
     }
     return {joules:mul(automaticJSettledPerSecondAt(state.joules,profiles?.joules),factor),
-      power:mul(automaticPowerSettledPerSecondAt(state.power,profiles?.power),factor)};
+      power:state.activeChallenge==='sciForest'?ZERO:mul(automaticPowerSettledPerSecondAt(state.power,profiles?.power),factor)};
   }
   const api = Object.freeze({ createTrainingActionWork,previewSourceQuantity,fitnessJQuantityBonus,
     upgradePreview, withScaleState, automaticJRawQuantityAt,automaticJSettledQuantityAt,automaticPowerRawQuantityAt,automaticPowerSettledQuantityAt,isScaleState: current => state === current, evaluateScaleRates,
@@ -3111,7 +3116,7 @@
     completedChallengeLayers, treasureChanceMultiplier, treasureAwardMultiplier,
     fiveSpiritStoneCount, fiveSpiritStoneChance, fiveSpiritStoneJSource, fiveSpiritStonePowerSource,
     rollFiveSpiritStoneAttempts,
-    automaticJRawPerSecond, automaticJRawPerSecondAt, automaticJSettledPerSecondAt,
+    currentAutomaticPowerSourceGains, automaticJRawPerSecond, automaticJRawPerSecondAt, automaticJSettledPerSecondAt,
     createAutomaticJRateProfile, preSoftcapJGainFromSources,
     automaticPowerRawPerSecond, automaticPowerRawPerSecondAt, automaticPowerSettledPerSecondAt,
     continuousSourceDescriptors:()=>[

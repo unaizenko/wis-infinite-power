@@ -32,6 +32,62 @@
   // The FIFO is the sole owner of uncommitted time. Between commits we can
   // expose exact cumulative continuous credits, never an extra mutable purse.
   // Only the session engine may settle the click and authorize its payment.
+  // Only a new loss, an unfinished reservation or a late, confirmed clock
+  // can start the cooldown. Imported loss totals are historical.
+  let pressureUntil=0,pressureCount=0;
+  const foregroundLoad=()=>monotonic()>=pressureUntil?0:pressureCount>=6?3:pressureCount>=3?2:1;
+  const foregroundBusy=()=>foregroundLoad()>0;
+  let lossUntil=0,lastTiming=null;
+  const recentOnlineLoss=()=>monotonic()<lossUntil;
+  // Ring of confirmed samples, never a source of authoritative time.
+  const samples=new Array(256);
+  let head=0,count=0;
+  function recordTiming(timing,reset){
+   if(reset){head=count=0;lastTiming=null;lossUntil=0;}
+   if(!timing?.online)return;
+   const now=monotonic();
+   lastTiming={...timing,at:now};
+   if(count&&now-samples[(head+255)%256].at<250)return;
+   samples[head]=lastTiming;head=(head+1)%256;count=Math.min(count+1,256);
+  }
+  function onlineMetrics(){
+   const result={load:foregroundLoad(),recentLoss:recentOnlineLoss()};
+   if(!lastTiming)return result;
+   const {online,at,lastAckMs,lastBuildMs,confirmationMs}=lastTiming;
+   let first=lastTiming;
+   for(let i=1;i<=count;i++){
+    const sample=samples[(head+256-i)%256];
+    if(at-sample.at>60000||sample.online.commits>online.commits)break;
+    first=sample;
+   }
+   result.windowMs=at-first.at;
+   for(const k of ['commits','registeredClock','committedClock','discardedClock','dispatchMs','workMs','commitMs','lateStarts','preparationMs','quoteMs','creditMs'])
+    result[k]=online[k]-first.online[k];
+   return {...result,lastAckMs,lastBuildMs,confirmationMs,firstDispatchMs:online.firstDispatchMs,
+    sessionMaxWorkMs:online.maxWorkMs,ackBlockedMs:lastTiming.ackBlockedMs-first.ackBlockedMs,
+    buildMs:lastTiming.buildMs-first.buildMs};
+  }
+  function samplePressure(engine,changedOwner,online){
+   const ledger=engine.snapshot.domain.core?.runtime?.timeLedger,t=engine.loop;
+   if(changedOwner||!foregroundBusy()){pressureCount=0;pressureUntil=0;}
+   if(!ledger||!t||engine.frozen||engine.importHeld||isAway())return;
+   const totalLoss=e=>(e.snapshot.domain.core?.runtime?.timeLedger?.discardedClock||0)+
+    (e.snapshot.domain.core?.runtime?.timeLedger?.pendingDiscard?.clock||0)+
+    (e.loop?.onlineIntervals||[]).reduce((sum,p)=>sum+(p.source==='discard'?p.clock:0),0);
+   // Recovery can retire historical rows while bringing a new slot up.
+   // Only the worker's new admissions count once its telemetry is available.
+   const lost=!changedOwner&&view&&(online
+    ? online.discardedClock>(lastTiming?.online.discardedClock??online.discardedClock)+1e-9
+    : totalLoss(engine)>totalLoss(view)+1e-9);
+   if(lost)lossUntil=monotonic()+5000;
+   const period=W.Core.Config.fixedSettlement?.discreteCadenceSeconds??.1;
+   const age=Number.isFinite(t.lastTickAt)?Math.max(0,Date.now()-t.lastTickAt)*(engine.devSpeed||1)/1000:0;
+   const pending=(t.onlineIntervals||[]).reduce((n,p)=>n+(p.source==='online'?p.clock*p.speed:0),0);
+   if(lost||ledger.pendingDiscard||engine.reservation||age>=period*.75||age+pending>=period){
+    pressureCount=Math.min(6,pressureCount+(lost?3:1));
+    pressureUntil=monotonic()+2000;
+   }
+  }
   let windowOwner=null;
   function stopBalanceWindow(){
    const o=windowOwner;windowOwner=null;
@@ -46,7 +102,7 @@
   }
   function scheduleBalanceWindow(){
    stopBalanceWindow();
-   if(!onBalance||!W.Simulation.MathWorker)return;
+   if(!onBalance||!W.Simulation.MathWorker||foregroundBusy())return;
    const v=view,t=v?.loop,s=v?.snapshot?.domain,rt=s?.core?.runtime,rule=W.Core.Config.fixedSettlement;
    if(rule.version!==6||!rt||!t||!Number.isFinite(t.lastTickAt)||
       !active||closed||held||isAway()||v.frozen||v.importHeld||v.pendingAction||v.reservation||
@@ -84,6 +140,8 @@
    function poll(){
     if(!current())return;
     try{
+     // A delayed callback may already have missed the final paint.
+     if(elapsed()>=until)return stopBalanceWindow();
      if(!o.work)o.work=W.Simulation.MathWorker.createWork('balance-window',v.snapshot.domain,{times,boosted:credit>0},{isCurrent:current});
      const next=o.work.advance();
      if(next.done){
@@ -141,6 +199,8 @@
    const engine=(packed?(decoder||P().decodeValue)(packed):P().decode(frame.payload)).engine;
    lastAck=monotonic();
    if(changedOwner){stopMirror();metrics={};fullAt=null;displayKey=nextDisplayKey;displayOwner={};}
+   samplePressure(engine,changedOwner,frame.timing?.online);
+   recordTiming(frame.timing,changedOwner);
    decodeConfirmed=decoder;view=engine;
    // Snapshot allocation is not a new preview lifecycle. Owner epochs and discrete
    // commits are; old checkpoints without a version conservatively retire work.
@@ -324,7 +384,7 @@
    // it by a few milliseconds. Commands and lifecycle events cancel the wake.
    if(!fromBoundary&&boundaryTimer!==null){
     const now=Date.now(),remaining=boundaryDue-now;
-    if(now-view.loop.lastTickAt>=pulseMs*.75&&remaining>0&&remaining<=Math.min(8,pulseMs/4))return;
+    if(now-view.loop.lastTickAt>=pulseMs*.75&&remaining>0&&remaining<=Math.min(foregroundBusy()?pulseMs*.15:8,pulseMs/4))return;
    }
    cancelBoundary();
    if(!active||held||closed||restarting||wakePaused||nativeInactive||view?.frozen||document.hidden||clockBusy||controller.error())return;
@@ -597,7 +657,7 @@
    saveMetrics:()=>({...metrics,ackAgeMs:lastAck===null?null:Math.round(monotonic()-lastAck),
     pending:!!mirrorJob,workerDisabled,clockBusy,inflight,held}),
    retryPresentation:()=>controller?.retryPresentation(),
-   balanceView,displayOwner:()=>displayOwner,
+   balanceView,foregroundBusy,foregroundLoad,recentOnlineLoss,onlineMetrics,displayOwner:()=>displayOwner,
    recoverySuspended:()=>held||pendingLifecycle.length>0||isAway(),
    hasCheckpoint,checkpointTheme:()=>store?.activeTheme(),isAway,
    start,active:()=>active,readonly,dispatch,

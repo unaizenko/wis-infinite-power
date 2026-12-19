@@ -212,7 +212,7 @@
       quantity.append(count);
       const familyBuy = button("购买本路线", "martial-buy-family", async () => {
         const family = activeFamily, name = families.find(([key]) => key === family)[1];
-        if (locked() || !window.confirm("购买「"+name+"」全部可购能力？优先解锁，再尽量升级。\n将消耗相应资源，跳过占用名额的新内功和长生诀。")) return;
+        if (locked() || !window.confirm("购买「"+name+"」全部可购能力？优先解锁，再尽量升级。\n将消耗相应资源，跳过占用名额的新内功和长生诀。"+(family==="human"?"\n手动购买包括穴窍，即使关闭自动升级也会尽量买满。":""))) return;
         const ok = await perform(s => M.buyFamily(s, family), () => { renderCultivation(); renderActions(); });
         if (!ok) context.showNotice("本路线暂无可批量购买的能力。");
       });
@@ -259,6 +259,12 @@
           }, multi);
           const effect = el("small", "", "martial-ability-effect"), nextEffect = el("small", "", "martial-ability-next");
           row.content.append(effect, nextEffect, requirements);
+          if (a.key === "acupoints") {
+            const toggle = button("", "martial-ability-automation");
+            toggle.className = "secondary-button";
+            toggle.hidden = true;
+            row.content.append(toggle);
+          }
           row.control.append(level, price, reason, buy);
           abilities.push({ definition: a, multi, ...row, effect, nextEffect, level, requirements, price, reason, buy });
         }
@@ -653,6 +659,14 @@
         if (!gated && !maxed) remaining++;
         if (row.article.hidden !== (gated || maxed)) row.article.hidden = gated || maxed;
         if (!context.isControlVisible(row.article)) continue;
+        if (key === "acupoints") {
+          const toggle = $("martial-ability-automation");
+          const enabled = s.martialAbilityAutomationEnabled === true;
+          toggle.hidden = !s.unlockedAchievements.martialHighEra;
+          toggle.disabled = locked();
+          toggle.setAttribute("aria-pressed", String(enabled));
+          setText(toggle, "武道能力自动升级（全部）" + (enabled ? "已开启" : "已关闭"));
+        }
         const v = M.abilityView(s, key);
         setText(row.level, `层级：${v.level}/${v.maxLevel}`);
         row.level.hidden = row.definition.branch === "shengong";

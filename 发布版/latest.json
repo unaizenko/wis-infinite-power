@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.4.6",
-  "versionCode": 30406,
+  "version": "0.4.0.0",
+  "versionCode": 40000,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.4.6/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.4.0.0/wis.apk",
     "mirror": null,
-    "sha256": "6865c1c708b461f68f724cd5f0169744e21adda688af44d3f2da4a874b8d2667",
-    "sizeBytes": 6974336
+    "sha256": "3f8160454e40fcdca5222a5c27046055e003a8c696e51cff9de20938cdb2d77e",
+    "sizeBytes": 7034753
   },
-  "notes": "优化性能、修复bug、加强仙道。削弱了斩三尸难度；成就·大罗提供的增益在前期更多；仙灵力基础获取×5、仙晶收益提升。更新前建议导出存档备份。",
-  "publishedAt": "2026-12-19T10:20:28Z"
+  "notes": "增加科幻体系；修复已知问题。可在设置中开启离线收益询问。更新前建议导出存档备份。",
+  "publishedAt": "2026-12-19T15:56:57Z"
 }

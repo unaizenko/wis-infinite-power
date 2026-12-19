@@ -183,6 +183,12 @@
     next.meta=meta;
     WIS.Cultivation.Xiuzhen.retainRecords(WIS.Cultivation.Xiuzhen.get(next),current);
     next.permanentRootLevel=current.permanentRootLevel;
+    const science=live.cultivation.systems.science;
+    if(science){
+      const restored=next.cultivation.systems.science||WIS.Cultivation.Science.fresh();
+      next.cultivation.systems.science=restored;
+      for(const k of ['remaining','elapsed','claimed','stock','history','prefs'])restored[k]=science[k];
+    }
     preserveChallengeRecords(next,current);
     return next;
   }
@@ -264,6 +270,9 @@
       if (history) result.meta.statistics.martialHistory = history;
       result.cultivation.systems.martial = martial.fresh();
     }
+    const science=currentDomain.cultivation.systems.science;
+    if(science)result.cultivation.systems.science=['challenge','infinity'].includes(id)?
+      WIS.Cultivation.Science.reset(science,id):clone(science);
     preservePlayerRecords(result, currentState);
     const normalized = WIS.Core.State.normalizeDomain(WIS.Core.State.toSerializable(result));
     // Match Save.finishMigration at this committed reset boundary.

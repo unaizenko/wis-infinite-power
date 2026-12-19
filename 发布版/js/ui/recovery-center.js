@@ -37,8 +37,8 @@
   const originalAt=input?.data?.core?.runtime?.lastUpdateAt??input?.data?.lastUpdateAt??input?.lastUpdateAt;
   function overview(result){
    const s=result.state,r=result.offlineRecovery,lost=result.legacyBacklogDiscarded;
-   const systems=['martial','immortal','xiuzhen'].filter(k=>W.Core.Registries.isCultivationActive(s,k))
-    .map(k=>({martial:'武道',immortal:'仙道',xiuzhen:'修真'})[k]);
+   const systems=['martial','immortal','xiuzhen','science'].filter(k=>W.Core.Registries.isCultivationActive(s,k))
+    .map(k=>({martial:'武道',immortal:'仙道',xiuzhen:'修真',science:'科幻'})[k]);
    const warning=lost?'旧版迁移将舍弃待结游戏时间约 '+Number(lost.pendingGameSeconds.toFixed(3))+' 秒'+
     (lost.unquantified?'，另有无法量化的部分':'')+'。':'';
    const date=Number.isFinite(originalAt)&&originalAt>0?new Date(originalAt).toLocaleString():'未知';

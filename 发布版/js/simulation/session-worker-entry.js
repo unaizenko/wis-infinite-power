@@ -20,9 +20,10 @@
  // Never cross a player or lifecycle input or execute anything while a proposal awaits ACK.
  const monotonic=()=>self.performance?.now()||0;
  let proposedAt=0,lastAckMs=0,ackBlockedMs=0,forceCheckpoint=false;
+ let lastBuildMs=0,buildMs=0;
  // On-demand diagnostics stay outside both the checkpoint and the journal.
  W.Simulation.sessionTiming=()=>({revision,pendingRevision:proposal?.revision??null,
-  queued:queue.length,lastAckMs,ackBlockedMs,save:engine?.lastSaveTiming?.()??null});
+  queued:queue.length,lastAckMs,ackBlockedMs,lastBuildMs,buildMs,save:engine?.lastSaveTiming?.()??null});
  // A published proposal prohibits all engine work. Measure candidate silence
  // on the time the session could run, across any number of durable ACK gates.
  const onlineWatchdogNow=()=>(proposal?proposedAt:monotonic())-ackBlockedMs;
@@ -34,10 +35,13 @@
   // Leave the durable journal and the next input boundary intact.
   // Keep the 12 ms yielding cadence. Only defer redundant proposals for
   // the current private reservation, never an action or its completion.
-  // A fast checkpoint can group private work within one period less the last
-  // durable write. A queued clock may join only while the same reservation
-  // remains active. A command or completion always ends the group.
-  const deadline=monotonic()+(slowAck?Math.min(1000,5*lastAckMs):Math.max(60,Math.min(400,500-lastAckMs)));
+  // If publication itself is expensive, allow a busy calculation a short
+  // extension to avoid a second build and ACK just before it completes.
+  // Commands and completions always end the group.
+  const began=monotonic();
+  let lastRest=began;
+  const budget=400+Math.min(200,2*(lastAckMs+lastBuildMs));
+  const deadline=began+(slowAck?Math.max(budget,Math.min(1000,5*lastAckMs)):budget);
   const passive=task=>task.onlineTimer||(task.clock&&(slowAck||engine.hasOnlineReservation?.()));
   function finish(){
    try{if(dirty&&!dead)publish();}catch(e){dead=true;emit({type:'fatal',savePhase:e.savePhase,code:typeof e.code==='string'?e.code:undefined,message:String(e.message||e)});}
@@ -52,7 +56,15 @@
      try{
       if(!group||!dirty||forceCheckpoint||monotonic()>=deadline||
          !engine.canGroupOnlineCheckpoint()||queue.some(next=>!passive(next)))return finish();
-      if(queue.length)return run();
+      if(queue.length){
+       // A sustained private calculation can yield a few ms without
+       // publishing a partial checkpoint. Recheck FIFO after the pause.
+       if(queue[0].onlineTimer&&engine.hasOnlineReservation?.()&&monotonic()-lastRest>=150){
+        lastRest=monotonic();
+        return nativeTimer(()=>{if(monotonic()>=deadline||!queue.every(passive))finish();else run();},3);
+       }
+       return run();
+      }
       if(!timers.size)return finish();
       // A zero-delay continuation can be posted just after MessageChannel.
       // Give it one turn, without waiting for a long scheduled timer.
@@ -86,7 +98,7 @@
  }
  self.clearTimeout=id=>{if(timers.has(id)){if(timers.get(id)!==null)nativeClear(timers.get(id));timers.delete(id);}};
  const host={legacyRewardReplay:()=>replayingRewards,postOnlineTask,onlineWatchdogNow,now:()=>now,setNow:v=>{now=v;},changed(){dirty=true;if(engine&&!running&&!proposal){queue.push(()=>{dirty=true;});kick();}},yield(){return new Promise(resolve=>self.setTimeout(resolve,0));},allowed:kind=>!holds[kind],completed(id,status,value){forceCheckpoint=true;if(receipts[id])receipts[id]={...receipts[id],status,value,...(status==='failed'?{message:String(value)}:{}),completedAt:revision+1};dirty=true;}};
- function publish(){engine.flushTrainingCombo();const completed=Object.keys(receipts).filter(id=>receipts[id].status!=='pending').sort((a,b)=>(receipts[a].completedAt||0)-(receipts[b].completedAt||0)||Number(a)-Number(b));for(const id of completed.slice(0,Math.max(0,completed.length-32)))delete receipts[id];const snapshot=engine.checkpoint();
+ function publish(){const started=monotonic();engine.flushTrainingCombo();const completed=Object.keys(receipts).filter(id=>receipts[id].status!=='pending').sort((a,b)=>(receipts[a].completedAt||0)-(receipts[b].completedAt||0)||Number(a)-Number(b));for(const id of completed.slice(0,Math.max(0,completed.length-32)))delete receipts[id];const snapshot=engine.checkpoint();
  // Retain the endpoint across a crash between replayed commands. Only the
  // original journal prefix may use previous reward rules.
  snapshot.rewardRule=2;
@@ -106,7 +118,10 @@ if(incremental){
  }
  if(encoding==='full')payload=encoded.text;
 }else payload=P.encode(frame);
-proposal={type:'checkpoint',revision:revision+1,payload,...(incremental?{encoding,baseRevision:revision}:{}),receipts:JSON.parse(JSON.stringify(receipts)),...(saveBlob?{saveBlob}:{})};proposedAt=monotonic();emit(proposal);}
+proposal={type:'checkpoint',revision:revision+1,payload,...(incremental?{encoding,baseRevision:revision}:{}),receipts:JSON.parse(JSON.stringify(receipts)),...(saveBlob?{saveBlob}:{})};proposedAt=monotonic();lastBuildMs=Math.max(0,proposedAt-started);buildMs+=lastBuildMs;
+ // Telemetry is not part of the signed payload, save, delta or journal.
+ proposal.timing={lastAckMs,lastBuildMs,ackBlockedMs,buildMs,online:engine.onlineTiming?.()};
+ emit(proposal);}
  function processInput(m){
   const sig=JSON.stringify(m.body),old=receipts[m.seq];
   if(old){if(old.signature!==sig)throw Error('command identity changed');dirty=true;return;}

@@ -93,14 +93,26 @@
  function cached(key,fn){if(!workMemo)return fn();if(workMemo.has(key))return workMemo.get(key);const result=Object.freeze(fn());if(workMemo.size>=2048)workMemo.delete(workMemo.keys().next().value);workMemo.set(key,result);return result;}
  // Pure fixed-point kernel certificates, with no state or formula outputs.
  // The key is the COMPLETE directed input consumed by the existing series.
- const numericCertificates=new Map();let numericCertificateBytes=0;
+ const numericCertificates=new Map(),certificateOrder=new Array(4096);
+ let numericCertificateBytes=0,oldestCertificate=0;
  function numericCertificate(key,compute){
   if(!W.Core.Amount?.enabled())return compute();
-  if(numericCertificates.has(key)){const entry=numericCertificates.get(key);numericCertificates.delete(key);numericCertificates.set(key,entry);return entry.value;}
+  if(numericCertificates.has(key))return numericCertificates.get(key).value;
   const result=compute(); // A suspended/failed/partial job never reaches storage.
   if(typeof result.lo!=='bigint'||typeof result.hi!=='bigint'||result.lo>result.hi)fail('numeric certificate bounds');
   const value=Object.freeze({lo:result.lo,hi:result.hi}),bytes=key.length+String(value.lo).length+String(value.hi).length;
-  if(bytes<=65536){while(numericCertificates.size>=4096||numericCertificateBytes+bytes>2097152){const first=numericCertificates.keys().next().value;numericCertificateBytes-=numericCertificates.get(first).bytes;numericCertificates.delete(first);}numericCertificates.set(key,{value,bytes});numericCertificateBytes+=bytes;}return value;
+  // FIFO avoids repeatedly scanning deleted Map slots on a long hot run.
+  if(bytes<=65536&&!numericCertificates.has(key)){
+   while(numericCertificates.size>=certificateOrder.length||numericCertificateBytes+bytes>2097152){
+    const first=certificateOrder[oldestCertificate];
+    certificateOrder[oldestCertificate]=undefined;
+    oldestCertificate=(oldestCertificate+1)%certificateOrder.length;
+    numericCertificateBytes-=numericCertificates.get(first).bytes;numericCertificates.delete(first);
+   }
+   certificateOrder[(oldestCertificate+numericCertificates.size)%certificateOrder.length]=key;
+   numericCertificates.set(key,{value,bytes});numericCertificateBytes+=bytes;
+  }
+  return value;
  }
  const contexts=new Map();
  function context(places=80){
@@ -204,14 +216,26 @@
       const nextHi=(((termHi*y.hi+S-1n)/S)*nextReciprocal.hi+S-1n)/S;
       answer={lo:sumLo,hi:sumHi+2n*nextHi};break;
      }
-     yield;
+     // As in logMantissaSteps, resume after at most four original terms.
+     if(n%4===0)yield;
     }
    }else for(let n=1;n<places*3+64;n++){
     term=scale(mul(term,y),1n,BigInt(n));sum=add(sum,term);
     if(term.hi<=4n){const next=scale(mul(term,y),1n,BigInt(n+1));answer={lo:sum.lo,hi:sum.hi+2n*next.hi};break;}
     yield;
    }
-   if(!answer)fail('exp series operation capacity');for(let j=0;j<13;j++){answer=mul(answer,answer);yield;}return answer;
+   if(!answer)fail('exp series operation capacity');
+   if(reduced){
+    // Positive interval squaring: retain both directed roundings and bounds
+    // at each original step, without allocating intermediate intervals.
+    let {lo,hi}=answer;
+    for(let j=1;j<=13;j++){
+     lo=bound(lo*lo/S);hi=bound((hi*hi+S-1n)/S);
+     if(j%4===0)yield;
+    }
+    return {lo,hi};
+   }
+   for(let j=0;j<13;j++){answer=mul(answer,answer);yield;}return answer;
   }
   const exp=a=>numericCertificate(places+'|exp-interval|'+a.lo+'/'+a.hi,()=>task(places+'|exp-interval|'+a.lo+'/'+a.hi,function*(){const lo=yield ()=>expPoint(a.lo),hi=yield ()=>expPoint(a.hi);return {lo:lo.lo,hi:hi.hi};}));
   function* isqrt(n){if(n<0n)fail('negative square root');if(n<2n)return n;let x=1n<<BigInt(Math.ceil(n.toString(2).length/2));for(;;){const y=(x+n/x)/2n;if(y>=x)return x;x=y;yield;}}

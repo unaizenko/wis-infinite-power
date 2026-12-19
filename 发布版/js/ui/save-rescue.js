@@ -127,13 +127,15 @@
         const failure=view?.loop?.lastOnlineFailure;
         if(failure)data.settlementFailure={stage:failure.stage,code:String(failure.code||'').slice(0,64),
           stopped:!!view?.settlement?.stopped,retryScheduled:!!view?.settlement?.retryScheduled,
-          overloadDuringFailure:Number(failure.overloadDuringFailure)||0};
+          noProgressMs:Number(failure.noProgressMs)||0,maxSliceMs:Number(failure.maxSliceMs)||0,
+          progress:Number(failure.progress)||0,overloadDuringFailure:Number(failure.overloadDuringFailure)||0};
         if(failure?.phase==='payment-proof')data.payment={phase:failure.phase,at:failure.at,committed:false,automaticRetry:false};
         data.verifiedHistory=S().historyStatus?.();
         const state=getState(),batch=state?.meta?.treasureBatch||{};
         const st=getStatus?.()||{},ledger=state?.core?.runtime?.timeLedger;
         data.pendingTreasureRows=Object.values(state?.meta?.treasureProgressPending||{}).reduce((n,q)=>n+(Array.isArray(q)?q.length:0),0);
         data.foreground=foregroundMetrics?.();
+        data.online=session?.onlineMetrics?.();
         data.preview=WIS.UI.Martial?.previewMetrics?.();
         data.longTasks=longTasks;
         data.recovery={phase:st.phase,awaitingStart:!!st.awaitingStart,locked:!!st.locked,

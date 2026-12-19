@@ -19,6 +19,7 @@ function stateReaderFormat(value){
  if(!checkpoint&&typeof value.initial==='string'){
   try{engine=JSON.parse(value.initial);}catch(_){return 4;} // An opaque initial payload cannot be certified for an older reader.
  }
+ if(g.WIS?.Core?.SaveCompatibility?.scienceFile?.(engine?.snapshot?.domain))return 13;
  if(engine?.settlementRule===6)return 12;
  // A rule-4 client would mistake the stored partial phase for a 100 ms tick.
  if(g.WIS?.Core?.SaveCompatibility?.needsChallengeHistory?.(engine?.snapshot?.domain))return 11;
@@ -35,9 +36,11 @@ function stateReaderFormat(value){
 // Even a plain clock can register more income than an older engine can replay. A
 // command stays guarded until the same transaction publishes its outcome.
 function readableRoot(root){
- return [2,3,4,5,7,8,9,10,11,12].includes(root.format)||root.format===6&&root.rollbackReader===1;
+ return [2,3,4,5,7,8,9,10,11,12,13].includes(root.format)||root.format===6&&root.rollbackReader===1;
 }
 function slotReaderFormat(stateFormat,commands){
+ const scienceInput=v=>v==='science'||v==='科幻'||typeof v==='string'&&/^sci(Answer|Brain|Empire|Forest|Heat|Revolt)$/.test(v);
+ if(commands.journal.some(({body})=>body.group==='science'||scienceInput(body.value)||body.args?.some?.(scienceInput)))return Math.max(stateFormat,13);
  if(commands.journal.some(row=>row.body.group==='challenges'&&row.body.method==='startChallenge'))return Math.max(stateFormat,7);
  if(commands.journal.some(row=>row.body.type==='trainingCombo'))return Math.max(stateFormat,5);
  return Math.max(stateFormat,commands.journal.length?4:2);
@@ -201,20 +204,27 @@ async function open({name,recoverExport=false,existingOnly=false,mode='delta',ma
   const stateFormat=stateReaderFormat(value);
   const root={format:formatAfterUpdate(slot,stateFormat,commands),version:expected+1,...manifest,active:slot,slots:[...manifest.slots]},serial=old.head.serial+1;
   let full=encoding==='full'||mode==='full'||old.head.integrity!=='chain-v1'||old.head.count>=maxRecords,row=null,rowBytes=0;
-  if(!full){
-   const ops=[...wire.map(op=>({...op,path:['checkpoint',...op.path]})),{path:['revision'],value:revision}];
-   const content={previous:serial-1,serial,previousHash:old.head.hash,ops};
-   row={...content,hash:await hash(content)};
-   rowBytes=D.bytes(row);
-   if(old.head.bytes+rowBytes>maxBytes)full=true;
+  // Each digest depends only on the validated packet. Prepare them together,
+  // then keep the same single transaction and durable acknowledgement.
+  async function prepareState(){
+   if(!full){
+    const ops=[...wire.map(op=>({...op,path:['checkpoint',...op.path]})),{path:['revision'],value:revision}];
+    const content={previous:serial-1,serial,previousHash:old.head.hash,ops};
+    const hashText=await hash(content);
+    row={...content,hash:hashText};
+    rowBytes=D.bytes(row);
+    if(old.head.bytes+rowBytes<=maxBytes)return hashText;
+    full=true;
+   }
+   return hash(value);
   }
-  const digest=full?await hash(value):row.hash;
-  const head={serial,baseSerial:full?serial:old.head.baseSerial,count:full?0:old.head.count+1,bytes:full?0:old.head.bytes+rowBytes,hash:digest,integrity:'chain-v1'};
-  const commandRow=commandText!==old.commandText?{value:commands,hash:await hash(commands,commandText)}:null;
-  const exportRow=blob?await prepareExport(blob):null;
+  const [stateHash,commandHash,exportRow]=await Promise.all([prepareState(),
+   commandText!==old.commandText?hash(commands,commandText):null,blob?prepareExport(blob):null]);
+  const head={serial,baseSerial:full?serial:old.head.baseSerial,count:full?0:old.head.count+1,bytes:full?0:old.head.bytes+rowBytes,hash:stateHash,integrity:'chain-v1'};
+  const commandRow=commandHash===null?null:{value:commands,hash:commandHash};
   const prep=performance.now()-start;metrics.prepareMs+=prep;metrics.maxPrepareMs=Math.max(metrics.maxPrepareMs,prep);
   await transaction(expected,root,(s,put)=>{
-   if(full){put({serial,value,hash:digest},key(slot,'base'));for(let i=0;i<old.head.count;i++)s.delete(key(slot,'log/'+i));}
+   if(full){put({serial,value,hash:stateHash},key(slot,'base'));for(let i=0;i<old.head.count;i++)s.delete(key(slot,'log/'+i));}
    else put(row,key(slot,'log/'+old.head.count),rowBytes);
    put(head,key(slot,'head'));if(commandRow)put(commandRow,key(slot,'commands'));if(exportRow)put(exportRow.row,key(slot,'save'),exportRow.size);
   });

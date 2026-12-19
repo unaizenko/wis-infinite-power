@@ -516,7 +516,10 @@
  function workMemo(name){return numericMemo(W.Core.RankExact?.memo(name));}
  function mathWorkMemo(name){return numericMemo(C.memo(name));}
  function releaseWorkMemo(owner){owner?.get(numericMemoKey)?.clear();}
- function inputKey(values){if(!Array.isArray(values)||values.length>4096)return null;const frozen=Object.isFrozen(values);if(frozen&&encodedInputs.has(values))return encodedInputs.get(values);
+ function inputKey(values){if(!Array.isArray(values)||values.length>4096)return null;// Only dense immutable arrays are admitted below. Avoid rescanning their
+  // descriptors on every subsequent lookup.
+  const encoded=encodedInputs.get(values);if(encoded!==undefined)return encoded;
+  const frozen=Object.isFrozen(values);
   // Only internally registered dense immutable strings have no observable
   // accessors. Other frozen arrays still require the descriptor checks.
   if(frozen&&normalizedInputs.get(values)?.words===values){

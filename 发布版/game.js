@@ -353,7 +353,7 @@
       window.clearTimeout(queuedRender);
     }
     queuedRenderForce = force;
-    const delay = force || now < lastRenderAt ? 0 : Math.max(0, RENDER_INTERVAL_MS - (now-lastRenderAt));
+    const delay = force || now < lastRenderAt ? 0 : Math.max(0, renderInterval() - (now-lastRenderAt));
     const handle = window.setTimeout(() => {
       if (queuedRender !== handle) return;
       queuedRender = null;
@@ -361,7 +361,7 @@
       queuedRenderForce = false;
       if (document.hidden) return; // Keep dirty state for the foreground.
       if(renderFailures>=3)return;
-      try{flushRender(Date.now(), { force: urgent });}catch(error){
+      try{if(!flushRender(Date.now(), { force: urgent })&&renderPending)scheduleRender();}catch(error){
         if(!initialLoadComplete)throw error; // Boot must reject an incompatible checkpoint.
         reportRenderFailure(error);
       }
@@ -370,10 +370,11 @@
     return true;
   }
 
+  const renderInterval=()=>RENDER_INTERVAL_MS*(1+(session?.foregroundLoad?.()??(session?.foregroundBusy?.()?1:0)));
   let renderFailures=0, retryFrame=null;
   function flushRender(now = Date.now(), { force = false } = {}) {
     if (!renderPending && !force) return false;
-    if (!force && now >= lastRenderAt && now - lastRenderAt < RENDER_INTERVAL_MS) return false;
+    if (!force && now >= lastRenderAt && now - lastRenderAt < renderInterval()) return false;
     if (queuedRender !== null) window.clearTimeout(queuedRender);
     queuedRender = null;
     queuedRenderForce = false;
@@ -622,7 +623,7 @@
     planetSuppressionSoftcapExponent, formatSoftcapExponent, activeSoftcapStages, removedSoftcapStages,
     achievementDefinitions, achievementsUnlocked, upgradesUnlocked, cultivationUnlocked, treasuresUnlocked,
     challengesUnlocked, statisticsUnlocked, hasAchievement, startChallenge: (...args)=>session?session.dispatch({type:'action',group:'challenges',method:'startChallenge',args}):playerAction(startChallenge)(...args), exitChallenge: (...args)=>session?session.dispatch({type:'action',group:'challenges',method:'exitChallenge',args}):playerAction(exitChallenge)(...args), setLastTickAt,
-    previewOwner, preparePageRender,
+    previewOwner, preparePageRender, foregroundBusy:()=>session?.foregroundBusy?.(),
     getCommittedRates:()=>session?.active()?session.view().publishedRates:simulationLoop?.getCommittedRates(),
     onNativeAppState: active => session?session.nativeActive(active):simulationLoop?.setNativeAppActive(active),
     canChangeForegroundSpeed:()=>simulationLoop?.canChangeForegroundSpeed?.()!==false,

@@ -8,6 +8,7 @@
     const infinity = restored.meta.infinity;
     if (infinity.daluoPath === undefined) infinity.daluoPath = null;
     if (infinity.daluoVictories === undefined) infinity.daluoVictories = [];
+    restored.askOfflineReward = restored.askOfflineReward === true;
     restored.buttonConfirmationEnabled = restored.buttonConfirmationEnabled === true;
     restored.disableAutoOnCultivationReset = restored.disableAutoOnCultivationReset !== false;
     // Older IndexedDB checkpoints predate these filters. The session

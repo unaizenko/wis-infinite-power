@@ -49,7 +49,7 @@
 
   function cultivationAutomationTarget(value) {
     const target=value??"";
-    if(!["","immortal","martial"].includes(target))throw Error("自动选择体系设置无效");
+    if(!["","immortal","martial","science"].includes(target))throw Error("自动选择体系设置无效");
     return target;
   }
 
@@ -224,7 +224,7 @@
     fiveElementsTreasureRollProgress: 0, immortalCrystalRollProgress: 0, minorTribulationExplorationLoad: ZERO,
     activeChallenge: null, activeChallengeElapsedSeconds: 0, discardedElapsedSeconds: 0, threeCorpseChallengesUnlocked: false,
     currentQiLayer: 1, bestQiLayer: 0,
-    hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, hideUnlockedImmortalRealms: false, hideMaxedMartialAbilities: false, offlineFastForwardEnabled: true, ...fixedOfflinePreferences, buttonConfirmationEnabled: false, disableAutoOnCultivationReset: true,
+    hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, hideUnlockedImmortalRealms: false, hideMaxedMartialAbilities: false, offlineFastForwardEnabled: true, ...fixedOfflinePreferences, askOfflineReward: false, buttonConfirmationEnabled: false, disableAutoOnCultivationReset: true,
     martialAbilityAutomationEnabled: true,
     immortalAbilityAutomationEnabled: true, immortalRealmAutomationEnabled: true,
     scaleUpgradeAutomationEnabled: true, scaleActionAutomationEnabled: true,
@@ -312,7 +312,7 @@
       ? A.fromParts(source[key] ?? 0,source.statisticAmountTails?.[key] ?? []) : legacy;
     const reached = (value, threshold) => full ? A.compare(value,threshold) >= 0 : gte(value,threshold);
     const highestScaleIndex = restoredScaleIndex(source,powerBalance);
-    const cultivationSystem = ["仙道", "immortal"].includes(source.cultivationSystem) ? "仙道" : ["武道", "martial"].includes(source.cultivationSystem) ? "武道" : null;
+    const cultivationSystem = ["仙道", "immortal"].includes(source.cultivationSystem) ? "仙道" : ["武道", "martial"].includes(source.cultivationSystem) ? "武道" : ["科幻","science"].includes(source.cultivationSystem) ? "科幻" : null;
     const qiRefiningUnlocked = cultivationSystem === "仙道" && source.qiRefiningUnlocked === true;
     const foundationUnlocked = qiRefiningUnlocked && source.foundationUnlocked === true;
     const goldenCoreUnlocked = foundationUnlocked && source.goldenCoreUnlocked === true;
@@ -775,6 +775,7 @@
       // The retired player toggle no longer disables the standard settlement path.
       offlineFastForwardEnabled: true,
       ...fixedOfflinePreferences,
+      askOfflineReward: source.askOfflineReward === true,
       buttonConfirmationEnabled: source.buttonConfirmationEnabled === true,
       disableAutoOnCultivationReset: source.disableAutoOnCultivationReset !== false,
       martialAbilityAutomationEnabled: source.martialAbilityAutomationEnabled !== false,
@@ -804,7 +805,7 @@
     "core.runtime": ["totalElapsedSeconds", "reincarnationElapsedSeconds", "currentScaleElapsedSeconds", "lastUpdateAt", "randomState", "timeLedger", "compensation"],
     "core.preferences": [
       "hideUnlockedAchievements", "hideCompletedChallenges", "hideUnlockedUpgrades", "hideUnlockedInfinityUpgrades", "hideUnlockedImmortalAbilities", "hideUnlockedImmortalRealms", "hideMaxedMartialAbilities", "martialAbilityAutomationEnabled", "immortalAbilityAutomationEnabled", "immortalRealmAutomationEnabled",
-      "scaleUpgradeAutomationEnabled", "scaleActionAutomationEnabled", "scaleFitnessAutomationEnabled", "scaleRockAutomationEnabled", "fractalAutomationEnabled", "treeUpgradeAutomationEnabled", "treeSuperAutomationEnabled", "treeSuperAutomationMultiplier", "cultivationAutomationTarget", "theme", "offlineFastForwardEnabled", "autoCloseOfflineDialogEnabled", ...(config.saveVersion>=75?["offlineRewardMode","convertFailedOffline"]:[]), "buttonConfirmationEnabled", "disableAutoOnCultivationReset"
+      "scaleUpgradeAutomationEnabled", "scaleActionAutomationEnabled", "scaleFitnessAutomationEnabled", "scaleRockAutomationEnabled", "fractalAutomationEnabled", "treeUpgradeAutomationEnabled", "treeSuperAutomationEnabled", "treeSuperAutomationMultiplier", "cultivationAutomationTarget", "theme", "offlineFastForwardEnabled", "autoCloseOfflineDialogEnabled", ...(config.saveVersion>=75?["offlineRewardMode","convertFailedOffline"]:[]), "buttonConfirmationEnabled", "disableAutoOnCultivationReset", "askOfflineReward"
     ],
     "powerSystem.systems.scale.progress": ["highestPower", "totalPower", "maxSinglePowerGain", "brickUnlocked", "wallUnlocked", "highestScaleIndex", "superLollipopRollProgress", "fiveSpiritStoneRollProgress"],
     "powerSystem.systems.scale.actions": ["runningLevel", "rockLevel", "rockLevelAtReset", "ghostBackActive"],
@@ -1176,8 +1177,8 @@
     });
     Object.defineProperty(domain, "cultivationSystem", {
       configurable: true, enumerable: false,
-      get: () => domain.cultivation.active === "immortal" ? "仙道" : domain.cultivation.active === "martial" ? "武道" : null,
-      set: (value) => { domain.cultivation.active = ["仙道", "immortal"].includes(value) ? "immortal" : ["武道", "martial"].includes(value) ? "martial" : null; }
+      get: () => domain.cultivation.active === "immortal" ? "仙道" : domain.cultivation.active === "martial" ? "武道" : domain.cultivation.active==="science"?"科幻":null,
+      set: (value) => { domain.cultivation.active = ["仙道", "immortal"].includes(value) ? "immortal" : ["武道", "martial"].includes(value) ? "martial" : ["科幻","science"].includes(value)?"science":null; }
     });
     return domain;
   }
@@ -1201,7 +1202,8 @@
     domain.meta.bigNumbers = (yield ()=>(WIS.Meta.BigNumbers?.normalize(flatInput?.bigNumbers) ?? {}));
     domain.cultivation.systems.immortal.xiuzhen = (yield ()=>(WIS.Cultivation.Xiuzhen?.normalize(flatInput?.xiuzhen) ?? {}));
     legacyPaths.forEach(({ write }, key) => write(domain, clone(flat[key])));
-    domain.cultivation.active = ["仙道", "immortal"].includes(flat.cultivationSystem) ? "immortal" : ["武道", "martial"].includes(flat.cultivationSystem) ? "martial" : null;
+    domain.cultivation.active = ["仙道", "immortal"].includes(flat.cultivationSystem) ? "immortal" : ["武道", "martial"].includes(flat.cultivationSystem) ? "martial" : flat.cultivationSystem==="科幻"?"science":null;
+    if(domain.cultivation.active==="science")domain.cultivation.systems.science=WIS.Cultivation.Science.fresh();
     domain.meta.achievements = clone(flat.unlockedAchievements || {});
     domain.meta.highMultiverse = (yield ()=>(WIS.Meta.HighMultiverse.normalize(flatInput?.highMultiverse)));
     domain.meta.infinity = (yield ()=>(WIS.Meta.Infinity.normalize(flatInput?.infinity,domain.meta.achievements.tree3 === true,domain.meta.achievements.rapidUniverseStructure===true)));
@@ -1499,6 +1501,9 @@
     WIS.Meta.UniverseCoefficients.install(domain,normalizedXiuzhen);
     WIS.Meta.UniverseCoefficients.bindLegacyView(domain);
     domain.cultivation.systems.martial = (yield ()=>(WIS.Cultivation.Martial.normalize(source.cultivation?.systems?.martial)));
+    const science=source.cultivation?.systems?.science;
+    if(science!==undefined)domain.cultivation.systems.science=WIS.Cultivation.Science.validate(clone(science));
+    else if(domain.cultivation.active==='science'||source.cultivation?.additional?.includes('science'))throw Error('缺少科幻体系数据');
     const records=source.meta?.challenges;
     if(records?.dragonlessHistory!==undefined){
       const A=WIS.Core.Amount, historical=yield ()=>A.field(records.dragonlessHistory);
@@ -1851,6 +1856,6 @@
   }
 
   const shallowBranch = state => attachLegacyAliases({...state});
-  const presentationPreferenceKeys = Object.freeze(['theme', 'buttonConfirmationEnabled','disableAutoOnCultivationReset']);
+  const presentationPreferenceKeys = Object.freeze(['theme', 'buttonConfirmationEnabled','disableAutoOnCultivationReset','askOfflineReward']);
   WIS.Core.State = Object.freeze({ rockLevelForReset:domain=>validateLoadedRockLevel(domain,true),fixedOfflinePreferences,presentationPreferenceKeys,restoreCheckpointAchievements,recoverResetLedger,normalizeTimeLedger,createLoadNormalizationScope,loadNormalizationId:()=>loadNormalizationScope?.id,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
 }(window.WIS));

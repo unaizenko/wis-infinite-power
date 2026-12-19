@@ -329,6 +329,8 @@
       }
 
       function nextChallengeTimeBoundarySeconds(maxSeconds, state = getState()) {
+        const deadline=state.cultivation.systems.science?.remaining;
+        if(deadline)maxSeconds=Math.min(maxSeconds,deadline);
         const challenge = state.activeChallenge ? CHALLENGE_DEFINITIONS[state.activeChallenge] : null;
         const limit = Number(challenge?.deadlineSeconds || challenge?.timeToLimitSeconds) || 0;
         const current = Math.max(0, Number(clock.add(state.activeChallengeElapsedSeconds,state.meta.challenges.discardedElapsedSeconds||0)) || 0);
@@ -748,6 +750,9 @@
         // Only completed, retained work moves the watchdog. Phase labels alone
         // are diagnostic, including when a private proof has to resume.
         let phase='start',lastCompleted='start',maxSliceMs=0;
+        const costs={preparationMs:0,quoteMs:0,creditMs:0};
+        let costStage=null;
+        const onCostStage=name=>{costStage=name;};
         const onPhase=name=>{phase=name;};
         const completed=name=>{lastCompleted=phase=name;progress++;};
         const diagnostics=()=>{
@@ -803,9 +808,10 @@
             const defer=!boundary.continuous&&deferSeconds+epsilon<cadence;
             
             const amounts=Object.fromEntries(fixedKeys().map(k=>[k,WIS.Simulation.ResourceGroups.read(candidate,k)]));
+            costStage='preparationMs';
             const preparation=prepareCadence(dt,defer,boundary,covered);activePreparation=preparation;
             while(!C.withFactor(covered?2:1,()=>preparation.advance(sliceDeadline)).done)yield;
-            const unit=preparation.result();F.checkUnit(unit);activePreparation=null;completed('prepared');yield;
+            const unit=preparation.result();F.checkUnit(unit);activePreparation=null;completed('prepared');yield;costStage=null;
             // Eligible automation groups keep their borrowed start branch.
             // When only a deferred quote needs it, copy the pricing snapshot
             // once. Treasure and credit posting can then use the private
@@ -816,7 +822,7 @@
             if(draft)candidate=draft.state;R.setState(candidate);
             // The start snapshot stays immutable while commits copy only changed containers.
             const powerPeak={};
-            const iterator=F.commitParts(candidate,unit,{projection:true,numericScope,powerPeak,onNaturalCredit,onCommitProgress:completed,rewardDeadline:()=>sliceDeadline,...(WIS.Core.Amount?.enabled()?{privateResources:callback=>WIS.Core.Resources.withPrivateCandidate(candidate,callback)}:{})});activeCommit=iterator;let part;
+            const iterator=F.commitParts(candidate,unit,{projection:true,numericScope,powerPeak,onNaturalCredit,onCostStage,onCommitProgress:completed,rewardDeadline:()=>sliceDeadline,...(WIS.Core.Amount?.enabled()?{privateResources:callback=>WIS.Core.Resources.withPrivateCandidate(candidate,callback)}:{})});activeCommit=iterator;let part;
             do {part=C.withFactor(covered?2:1,()=>iterator.next());if(!part.done)yield;}while(!part.done);
             activeCommit=null;completed('committed');const value=part.value;
             if(unit.income?.issues.length){
@@ -864,6 +870,7 @@
             result.processedSeconds=clock.add(result.processedSeconds,dt);result.operations+=value.operations;
             result.gainedPearls=add(result.gainedPearls,value.gainedPearls);
             for(const k of fixedKeys())result.resourceGains[k]=add(result.resourceGains[k],value.resourceGains[k]);
+            if(value.resourceGains.token!=null)result.resourceGains.token=add(result.resourceGains.token??ZERO,value.resourceGains.token);
             if(boundary.continuous)result.continuousSegments=(result.continuousSegments||0)+1;else result.compatibilitySubsteps++;
             yield;
             if(timeSegment.atomicCadence===true&&(!sample||cadence===simulationStepSeconds||boundary.reason==='challenge'))break;
@@ -878,7 +885,7 @@
         }
         const iterator=run();
         const closeWork=()=>{closed=true;activePreparation?.cancel();activePreparation=null;try{activeCommit?.return();}finally{activeCommit=null;try{iterator.return();}finally{numericScope?.close();budgetSession?.close();}}};
-        return {checksInputOnAdvance:WIS.Core.Amount?.enabled()===true,advance(deadline){
+        return {localSlices:true,stageCosts:()=>({...costs}),checksInputOnAdvance:WIS.Core.Amount?.enabled()===true,advance(deadline){
           if(closed)throw Error('在线结算段已失效');
           if(!current()){closeWork();throw Object.assign(Error('online candidate input changed'),{code:'rank-work-stale'});}
           sliceDeadline=deadline;let next;
@@ -891,8 +898,13 @@
           const runSlice=()=>withBudget(advanceParts);
           function advanceParts(){
             do {
+              const stage=costStage;
               next=E.withIsolatedState(candidate,()=>iterator.next());
               const end=monotonicNow();
+              // Charge only synchronous work. Host waits between slices and
+              // checkpoint ACKs have independent clocks.
+              const category=costStage||stage;
+              if(category)costs[category]+=Math.max(0,end-lastBoundary);
               longestPart=Math.max(longestPart,end-lastBoundary);
               lastBoundary=end;
               if(next.done||end>=deadline)return;

@@ -1,6 +1,6 @@
 (function defineSimulationLoop(WIS) {
   'use strict';
-  const clockAndDisplayKeys=new Set(['timeLedger','lastUpdateAt','discardedElapsedSeconds','discardedRunElapsed','theme','hideUnlockedAchievements','hideCompletedChallenges','hideUnlockedUpgrades','hideUnlockedInfinityUpgrades','hideUnlockedImmortalAbilities','hideUnlockedImmortalRealms','hideMaxedMartialAbilities','autoCloseOfflineDialogEnabled','offlineRewardMode','convertFailedOffline','buttonConfirmationEnabled','disableAutoOnCultivationReset']);
+  const clockAndDisplayKeys=new Set(['timeLedger','lastUpdateAt','discardedElapsedSeconds','discardedRunElapsed','theme','hideUnlockedAchievements','hideCompletedChallenges','hideUnlockedUpgrades','hideUnlockedInfinityUpgrades','hideUnlockedImmortalAbilities','hideUnlockedImmortalRealms','hideMaxedMartialAbilities','autoCloseOfflineDialogEnabled','offlineRewardMode','convertFailedOffline','buttonConfirmationEnabled','disableAutoOnCultivationReset','askOfflineReward']);
   function onlineFailureKey(state){
     const {core,powerSystem,cultivation,meta}=state;
     return JSON.stringify({core,powerSystem,cultivation,meta},(key,value)=>clockAndDisplayKeys.has(key)?undefined:value);
@@ -43,6 +43,11 @@
     }
     let insideActionBoundary=false;
     let onlineWork=null,onlineFailure=null,publishedSinceRender=false;
+    // Session-only counters. Registration counts new arrivals, never replayed
+    // rows. A parked discard is already counted and must not be counted twice.
+    const timing={registeredClock:0,committedClock:0,discardedClock:0,lateStarts:0,
+      commits:0,firstDispatchMs:0,workMs:0,maxWorkMs:0,dispatchMs:0,commitMs:0,preparationMs:0,quoteMs:0,creditMs:0};
+    const onlineTiming=()=>({...timing});
     let discardFailure=null,timeoutFailures=0,lastOnlineFailure=null;
     // Only a same-build checkpoint may re-arm a stopped reservation. Exported diagnostics never pause imports.
     function rememberFailure(stage,error,retryDelayMs=0,noProgressMs=null,detail=null){
@@ -225,6 +230,14 @@
       if(Number.isFinite(work)&&work>0){
         if(elapsed>(owner.lastSample??0)){owner.lastSample=elapsed;owner.lastSampleAt=now;}
         stalledMs=Math.max(work,now-Math.max(sinceProgress,owner.lastSampleAt??sinceProgress));
+      }
+      // A local iterator cannot advance until it gets a host turn. Reclaim
+      // its undelivered wake once, retaining the same FIFO owner. An empty
+      // advance or a second missed turn still hits the normal watchdog.
+      if(stalledMs>=limit.candidateTimeoutMs&&owner.job.localSlices===true&&
+         !owner.dispatched&&!owner.reawakened&&elapsed===0){
+        owner.reawakened=true;owner.lastProgressAt=now;timing.lateStarts++;
+        cancelOnlineContinuation();return;
       }
       if(stalledMs>=limit.candidateTimeoutMs)
         stopFailedWork(Object.assign(Error('在线计算暂时无进展，将自动重试'),{code:'online-candidate-timeout'}),stalledMs);
@@ -428,7 +441,23 @@
     // entries, including a protected action prefix, retain their original claim.
     function admittedForegroundClock(seconds,speed,reserveFirst,heartbeat){
       let reservedClock=0;
-      if(onlineWork)reservedClock=clockMath.divide(onlineWork.seconds,onlineWork.part.speed);
+      if(onlineWork){
+        reservedClock=clockMath.divide(onlineWork.seconds,onlineWork.part.speed);
+        // A discard can split one cadence into two reservations. Repeating
+        // the short reservation + a full waiting period puts every following
+        // discard at the same interior point. Admit through the next complete
+        // boundary only when this real heartbeat already funds it. No marker
+        // moves and the total stays within one cadence plus one waiting period.
+        if(heartbeat&&reserveFirst&&speed===1&&limit.waitingClock===stepSeconds&&
+           onlineIntervals[1]?.source==='discard'&&onlineWork.part===onlineIntervals[0]&&
+           onlineIntervals.every(p=>p.speed===1&&!p.legacyPricing&&
+             (p.source==='online'||p.source==='discard'&&p.reason==='online-overload'))){
+          const cadence=currentCadence();
+          if(reservedClock+epsilon<cadence&&cadence<=stepSeconds&&
+             clockMath.add(onlineAccumulator,seconds)>=clockMath.add(cadence,limit.waitingClock))
+            reservedClock=cadence;
+        }
+      }
       else if(reserveFirst&&typeof context.prepareOnlineWork==='function'&&!hasDiscardBarrier()){
         // A single logical cadence may span several rates or compensation intervals.
         let remainingGame=currentCadence();
@@ -477,6 +506,7 @@
       const limited=heartbeat?seconds:covered;
       const admitted=bounded&&limited>0?admittedForegroundClock(limited,speed,reserveFirst,heartbeat):limited;
       const paid=Math.min(covered,admitted),lost=clockMath.subtract(limited,admitted);
+      timing.registeredClock+=seconds;timing.discardedClock+=Math.max(0,lost);
       function appendOnline(clock,compensationEligible){
         if(!(clock>0))return;
         const tail=onlineIntervals[onlineIntervals.length-1];
@@ -612,7 +642,13 @@
             try {
               if(!onlineWork){onlineWork={part,generation:schedulerGeneration,seconds,startedAt:onlineWatchdogNow(),job:context.prepareOnlineWork(seconds,{source:'online',...(part.legacyPricing?{legacyPricing:true}:{}),compensationEligible:part.compensationEligible,clockRatio:1/part.speed,logicalTickRemaining:cadence,atomicCadence:!batch,...(batch?{sampleScaleRates:true}:{})})};watchOnlineReady(onlineWork);break;}
               // One resume per candidate and host task; give the browser a turn before retrying.
-              const owner=onlineWork,next=owner.job.advance(sliceStartedAt+onlineSliceBudgetMs);
+              const owner=onlineWork;
+              if(!owner.dispatched){
+                owner.dispatched=true;
+                timing.firstDispatchMs=Math.max(0,onlineWatchdogNow()-owner.startedAt);
+                timing.dispatchMs+=timing.firstDispatchMs;
+              }
+              const next=owner.job.advance(sliceStartedAt+onlineSliceBudgetMs);
               if(!next.done)break;
               // Discard only a speculative input cut. A real cadence, discard,
               // training barrier or recovery must retain normal commit order.
@@ -621,7 +657,11 @@
                  context.rejectUnpayablePrefix?.(next.token,queuedAction.order)){
                 cancelOnlineWork();cancelDeferredAction("unpayable");break;
               }
+              const stages=owner.job.stageCosts?.(),cost=owner.job.elapsedWorkMs?.()||0,installAt=monotonicNow();
               result=context.advanceGameStep(owner.seconds,true,{foreground:true,preparedOnlineSegment:next.token});onlineWork=null;detachOnlineReady(owner);
+              timing.commitMs+=Math.max(0,monotonicNow()-installAt);
+              if(stages)for(const k of ['preparationMs','quoteMs','creditMs'])timing[k]+=stages[k];
+              timing.workMs+=cost;timing.maxWorkMs=Math.max(cost,timing.maxWorkMs);
             } catch(error){
               if(error?.code==='rank-work-stale'){cancelOnlineWork();break;}
               stopFailedWork(error,null,false);blocked=true;break;
@@ -642,6 +682,7 @@
           publishCommittedRates(result,committedIdentity,'online');
           progressed=true;steps++;publishedSinceRender=true;timeoutFailures=0;lastOnlineFailure=null;
           const clock=clockMath.divide(processed,part.speed);
+          timing.commits++;timing.committedClock+=clock;
           part.clock=Math.max(0,clockMath.subtract(part.clock,clock));
           onlineAccumulator=Math.max(0,clockMath.subtract(onlineAccumulator,clock));
           if(part.clock<=epsilon)takeHead();
@@ -707,10 +748,10 @@
     function scheduleOnlineContinuation(){
       if(continuationHandle!==null)return false;if(!hasRunnableOnlineWork(false)){closeContinuationChannel();return false;}
       const generation=schedulerGeneration;
-      continuationHandle=queueOnlineTask(()=>{
+      const handle=continuationHandle=queueOnlineTask(()=>{
         // A cancelled callback may already be queued. It must not clear the
         // current generation's handle or cancel a newly acquired action owner.
-        if(generation!==schedulerGeneration)return;
+        if(generation!==schedulerGeneration||continuationHandle!==handle)return;
         continuationHandle=null;
         if(importHold||isHidden()){cancelOnlineWork();cancelDeferredAction('inactive-host');closeContinuationChannel();return;}
         const result=drainOnlineSlice(false);
@@ -758,6 +799,11 @@
       // Recovery owns the entire FIFO; online entries retain ONLINE_EXACT.
       if(onlineIntervals.some(part=>part.source==='offline'))handoffPendingRecovery();
       writeLedger({awaySince:null,registeredUntil:now,boundaryAt:now});lastTickAt=now;
+      // Only newly registered wall time can prompt. Never re-prompt for a
+      // resumed checkpoint, a short switch of apps or an online-only prefix.
+      if(getState().askOfflineReward===true && seconds>=WIS.Core.Config.offlineNoticeMinSeconds &&
+         offline.getCatchUpStatus().convertibleClockSeconds>0)
+        offline.holdCatchUpUntilUserStart('reward-selection');
       if(isHidden()){writeLedger({awaySince:now});offline.suspendForAway();}
       else offline.returnFromAway(start);
       return seconds;
@@ -998,7 +1044,7 @@
         ...(onlineFailure?{retryScheduled:onlineFailure.retryAt!==undefined,overloadDuringFailure:lastOnlineFailure?.overloadDuringFailure||0}:{}),pendingDiscard:ledger().pendingDiscard||onlineIntervals.find(p=>p.source==='discard')||null}),
       isDeferredActionPending:()=>!!deferredAction||!!queuedAction,
       isImportHoldActive:()=>!!importHold,
-      lastOnlineFailure:()=>lastOnlineFailure&&{...lastOnlineFailure},
+      onlineTiming,lastOnlineFailure:()=>lastOnlineFailure&&{...lastOnlineFailure},
       snapshot:()=>({lastTickAt,onlineAccumulator,tickRemaining,...(onlineFailure?{candidatePaused:true,timeoutFailures}:{}),...(lastOnlineFailure?{lastOnlineFailure:{...lastOnlineFailure}}:{}),...(trainingPrefix!==null?{trainingComboPrefix:trainingPrefix}:{}),onlineIntervals:onlineIntervals.map(part=>({...part}))}),
       restore,restoreAfterActionReset,
       getUnprocessedOnlineClockSeconds:()=>onlineAccumulator,

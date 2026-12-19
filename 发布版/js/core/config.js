@@ -97,6 +97,7 @@
   ].map(([name, threshold, strength, growth, removedAtRealm, removedBy]) => Object.freeze({ name, threshold: BN(threshold), strength, growth, removedAtRealm, removedBy })));
 
   const challenges = Object.freeze({
+    ...WIS.Cultivation.ScienceConfig?.challengeMap,
     martialDragon:Object.freeze({name:'化龙',system:'martial',catalogSystem:'武道',martialPrerequisite:'dragonTransform',unlockAchievementKey:'martialDragon',maxCompletions:1,targetMartialAbility:'dragonTransform',targetMartialAbilityLevel:1,resourceName:'仅秘境流能力生效且可购买；保留基础转换',rewardDescription:'持有的体越多，化龙九变给打岩的倍率越高'}),
     martialHeartless:Object.freeze({name:'无心',system:'martial',catalogSystem:'武道',unlockAchievementKey:'martialGrandHarmony',maxCompletions:1,targetMartialScale:6,resourceName:'心的加成和支撑失效',rewardDescription:'炼心不再消耗气、体'}),
     martialSoulWound:Object.freeze({name:'神伤',system:'martial',catalogSystem:'武道',unlockAchievementKey:'martialGrandHarmony',maxCompletions:1,targetMartialScale:7,resourceName:'神魂获取指数为 0.5',rewardDescription:'神魂兑换不再消耗气、体、心'}),
@@ -170,7 +171,7 @@
   ]);
 
   WIS.Core.Config = Object.freeze({
-    saveKey: "wis-infinite-power-save-v2", gameVersion: "0.3.4.6", saveVersion: 76,
+    saveKey: "wis-infinite-power-save-v2", gameVersion: "0.4.0.0", saveVersion: 76,
     closedBatchVersion: 2,
     costs, realms, scales, softcaps, challenges, scatterRetainedUpgradeTiers, reincarnationRoots, breathingRealms,
     rockBaseLevelCap: 10, minorTribulationBaseTriggerLoad: 150,

@@ -263,7 +263,7 @@
       attachReturnPoint(h.getState());
      }
      const result=A.invoke(m);
-     if(m.group==='xiuzhen')W.Meta.Challenges.checkActiveChallengeCompletion();
+     if(m.group==='xiuzhen'||m.group==='science')W.Meta.Challenges.checkActiveChallengeCompletion();
      completeAction();
      detachReturnPoint();
      return {status:'done',value:result===false?false:true};
@@ -404,7 +404,7 @@
    throw Error('unsupported command');
   }
   return Object.freeze({
-   lastSaveTiming:()=>saveTiming&&{...saveTiming},
+   onlineTiming:loop.onlineTiming,lastSaveTiming:()=>saveTiming&&{...saveTiming},
    hasOnlineReservation:()=>reservation!==null,
    canGroupOnlineCheckpoint:()=>!frozen&&!importHold&&activeAction===null&&!pendingTrainingCombo&&
     !loop.isDeferredActionPending()&&loop.getUnprocessedOnlineClockSeconds()>1e-10&&

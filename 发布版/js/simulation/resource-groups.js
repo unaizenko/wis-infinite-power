@@ -40,7 +40,8 @@
             if(Object.keys(output).some(key=>!group.keys.includes(key)))throw Error('ResourceGroup 越权输出 '+group.id);
             stage={output,entries:[],quantity:null};pending?.set(group,stage);
           }
-          while(stage.entries.length<group.keys.length){const key=group.keys[stage.entries.length],raw=stage.output[key];
+          while(stage.entries.length<group.keys.length){const key=group.keys[stage.entries.length],raw=snapshot.cultivation.systems.science?.remaining&&group.id!=='scale'
+              ?WIS.Cultivation.Science.scaleGain(stage.output[key],2):stage.output[key];
             if(quantities&&raw==null)throw Object.assign(Error('ResourceGroup 缺失产出 '+key),{code:'formula-representation'});
             const quantity=quantities?(stage.quantity || (stage.quantity = WIS.Core.Amount.from(raw))):null,value=quantity?WIS.Core.Amount.project(quantity):raw;
             if(value==null||!B.isFiniteBN(value)||B.lt(value,0))throw Object.assign(Error('ResourceGroup 非有限产出 '+key),{code:'formula-representation'});
@@ -76,7 +77,7 @@
     return S.evaluateScaleRates(c.factor,c.fastProfile?.groups.scale,c.income);
   }});
   register({id:'immortal',outputs:['mana','immortalPower'],dynamicResources:['joules','power','mana','immortalPower','yuanForce','multiverseCoefficient'],outputDependencies:{mana:['joules','power','mana','immortalPower','multiverseCoefficient'],immortalPower:['joules','mana','immortalPower','yuanForce','multiverseCoefficient']},mapSignature:s=>softcapSignature(s,['mana','immortalPower']),legacyCommit:true,rate(s,c){
-    if(s.cultivation.active&&!['immortal','martial'].includes(s.cultivation.active))throw Error('未支持的修行 ResourceGroup');
+    if(s.cultivation.active&&!['immortal','martial','science'].includes(s.cultivation.active))throw Error('未支持的修行 ResourceGroup');
     const values=c.memo('immortal-sources',()=>WIS.Core.Registries.isCultivationActive(s,"immortal")?WIS.Cultivation.ImmortalLogic.fixedAutomaticSources(c.factor,c.income):{mana:B.ZERO,passiveMana:B.ZERO,explorationMana:B.ZERO,immortalPower:B.ZERO,explorationAmount:B.ZERO,circulation:false});
     return WIS.Core.Amount?.enabled()?{mana:values.quantities?.mana??WIS.Core.Amount.from(values.mana),immortalPower:values.quantities?.immortalPower??WIS.Core.Amount.from(values.immortalPower)}:{mana:values.mana,immortalPower:values.immortalPower};
   }});

@@ -8,7 +8,7 @@
     Object.freeze({ key: "普通", label: "普通", description: "不限定修行体系" }),
     Object.freeze({ key: "仙道", label: "仙道", description: "仙道体系内容" }),
     Object.freeze({ key: "武道", label: "武道", description: "武道体系内容" }),
-    Object.freeze({ key: "科技", label: "科技", description: "科技体系内容" }),
+    Object.freeze({ key: "科幻", label: "科幻", description: "科幻体系内容" }),
     Object.freeze({ key: "异能", label: "异能", description: "异能体系内容" }),
     Object.freeze({ key: "职业者", label: "职业者", description: "职业者体系内容" }),
     Object.freeze({ key: "神秘学", label: "神秘学", description: "神秘学体系内容" })

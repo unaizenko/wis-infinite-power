@@ -69,7 +69,7 @@
   const rank = value => Math.min(realms.length, Math.max(0, Math.floor(Number(value) || 0)));
   // Statistics are independent of current-run unlock/achievement qualification.
   const lifetimeRealmLevel = n => Math.max(rank(n.lifetimeHighestRealm), rank(n.highestRealm), rank(n.realm), rank(n.history?.realm));
-  const reachedInfiniteBox = state => lifetimeRealmLevel(get(state)) >= tenthRealm || !!WIS.Cultivation.Martial?.level(state,'beyondDao');
+  const reachedInfiniteBox = state => WIS.Cultivation.ScienceUniverse?.stage(state)===3 || lifetimeRealmLevel(get(state)) >= tenthRealm || !!WIS.Cultivation.Martial?.level(state,'beyondDao');
   // Lifetime scale is a display classification, independent of current-run activity.
   function statisticsScaleName(state, lifetime = true) {
     const n = get(state), level = lifetime ? lifetimeRealmLevel(n) : rank(n.realm);

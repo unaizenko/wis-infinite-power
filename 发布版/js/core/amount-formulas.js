@@ -130,6 +130,17 @@
  // Native exponents are shared by all production systems. Reduce their exact
  // binary fraction once, without rounding decimal strings or layered inputs.
  const nativeFractions=new Map();
+ // Preserve both original binary components for increment proofs.
+ const increments=new Map();
+ function incrementFraction(p){
+  let q=increments.get(p);
+  if(!q){
+   q=Object.freeze(C.binaryFraction(p));
+   if(increments.size>=128)increments.delete(increments.keys().next().value);
+   increments.set(p,q);
+  }
+  return q;
+ }
  function productionFraction(exponent,literal){
   const native=typeof exponent==='number',known=native&&nativeFractions.get(exponent);
   if(known)return known;
@@ -160,7 +171,7 @@
    if(q.n<0n)fail('negative power unsupported','amount-formula-domain');
    return {operation,value:A.from(args[0]),exponent,q,divisor:operation==='powerRatio'||operation==='powerOnePlusRatio'?A.from(args[2]):A.from(1)};
   }
-  if(operation==='powerIncrement'){const exponent=capturedExponent(args[2]),q=typeof exponent==='number'?C.binaryFraction(exponent):rational(String(exponent));return {operation,value:A.from(args[0]),delta:A.from(args[1]),exponent,q};}
+  if(operation==='powerIncrement'){const exponent=capturedExponent(args[2]),q=typeof exponent==='number'?incrementFraction(exponent):rational(String(exponent));return {operation,value:A.from(args[0]),delta:A.from(args[1]),exponent,q};}
   if(operation==='powerWithExponent')return {operation,value:A.from(args[0]),exponentValue:A.from(args[1])};
   if(operation==='log10')return {operation,value:A.from(args[0])};
   if(operation==='logOnePlusRatio'||operation==='logRatio')return {operation,value:A.from(args[0]),divisor:A.from(args[1])};
@@ -279,6 +290,9 @@
    const policy=W.Core.Runtime?.getMathPolicy?.(),coordinate=B.coordinateArithmetic.active(),enabled=A.enabled();
    // Fixed arity production queries use the same complete owner-local IDs
    // as the general encoder. No traversal of Amount or Decimal objects.
+   if(input.operation==='powerIncrement'&&typeof input.exponent==='number'&&Number.isFinite(input.exponent)){
+    return 'increment|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner)+'/'+formulaIdentity(input.delta,owner)+'^'+input.exponent;
+   }
    if(input.operation==='logOnePlusRatio'||input.operation==='logRatio'){
     return input.operation+'|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner)+'/'+formulaIdentity(input.divisor,owner);
    }

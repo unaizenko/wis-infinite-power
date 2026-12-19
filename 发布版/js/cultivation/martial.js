@@ -425,10 +425,14 @@
         const current=yield ()=>complete(stocks,target);
         const flags={frozen:!!frozenStart};
         const gain=A?.enabled()
-          ? yield* WIS.Cultivation.MartialAmount.naturalAwardStages(stocks,target,base,flags.frozen,conservative)
+          ? yield* WIS.Cultivation.MartialAmount.naturalAwardStages(stocks,target,base,flags.frozen,conservative,current)
           : yield ()=>ordinaryChangShengGain({kinds:1,base,current,thresholds:conversionThresholds(stocks,target)},1,flags);
         if(gain==null)return null;
         const adjusted=yield ()=>humanGain(gain,humanGainRule(stocks,target));
+        // The link owns one immutable pre-credit endpoint until its proof
+        // completes. Frozen rewards keep their distinct start-stock rule.
+        if(options&&!flags.frozen&&A?.enabled())
+          return yield WIS.Core.Penalties.prepareGoogolGain(target,current,adjusted,basis);
         return yield ()=>WIS.Core.Penalties.settleGoogolGain(target,current,adjusted,basis,flags);
       }
       function* linked(key,source){
@@ -828,6 +832,7 @@
     return halfPremium ? B.div(B.add(m,mean),2) : mean;
   }
   function* quoteParts(s,key,purpose,options) {
+    options?.onCostStage?.('quoteMs');
     const amounts=WIS.Cultivation.MartialAmount,A=WIS.Core.Amount;
     if(options&&key==='soul'&&soulBlocked(s))return amounts.emptyPreview(key,'挑战中无法获得神魂');
     try {
@@ -964,6 +969,7 @@
     return immediate(conversionParts(s,key,p,nextCursor,null));
   }
   function* conversionParts(s,key,p,nextCursor,options) {
+    options?.onCostStage?.('creditMs');
     const n=p.rewardedSoul || normalize(get(s));
     if(nextCursor!==null)consumeCadence(n,nextCursor);
     const core=p.rewardedSoul ? null : applyConversion(s,n,key,p);
@@ -1356,7 +1362,8 @@
       }
     }
 
-    const purchased = s.martialAbilityAutomationEnabled && achievement(s,"martialHighEra") && buyCheapestAbility(s);
+    const purchased = s.core.preferences.martialAbilityAutomationEnabled === true &&
+      achievement(s,"martialHighEra") && buyCheapestAbility(s);
     return trained || converted || Boolean(purchased);
   }
   function automaticInputAvailable(s,key) {

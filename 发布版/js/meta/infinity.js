@@ -37,7 +37,7 @@
     if(raw?.version===1){
       if(raw.ringChallengeActive!=null&&typeof raw.ringChallengeActive!=='boolean')throw Error('圆环之理挑战状态无效');
       n.ringChallengeActive=raw.ringChallengeActive===true;
-      const paths=['immortal','martial'];
+      const paths=['immortal','martial','science'];
       n.daluoPath=raw.daluoPath??null;
       if(n.daluoPath!==null && (n.ringChallengeActive || !['pending',...paths].includes(n.daluoPath)))throw Error('大罗兼修锁定状态无效');
       const victories=raw.daluoVictories??[];
@@ -82,11 +82,11 @@
     WIS.Core.Effects?.invalidate();return true;}
   function cultivationActionStatus(s,target=null,resetSystem=null){
     const current=s.cultivation?.active;
-    if(!['immortal','martial'].includes(current))return 'unselected';
+    if(!['immortal','martial','science'].includes(current))return 'unselected';
     const infinity=get(s);
     if(s.activeChallenge||infinity?.ringChallengeActive||(infinity?.daluoPath && target!==infinity.daluoPath))return 'challenge';
     if(resetSystem!==null && (target!==null || !WIS.Core.Registries.isCultivationActive(s,resetSystem)))return 'invalid-target';
-    if(target!==null&&!['immortal','martial'].includes(target))return 'invalid-target';
+    if(target!==null&&!['immortal','martial','science'].includes(target))return 'invalid-target';
     if(target!==null && WIS.Core.Registries.isCultivationActive(s,target))return 'same-system';
     return has(s,target===null?'C7-1':'C7-2')?'ready':'locked';
   }
@@ -101,6 +101,10 @@
     const retainResourceHistory=(next,old)=>{for(const [key,entry] of Object.entries(next||{}))for(const [field,value] of Object.entries(old?.[key]||{}))if(/^(total|spent|peak)(Residual|$)/.test(field))entry[field]=value;};
     for(const id of new Set([current,...(target===null?[]:[target])])){
       const old=copy.cultivation.systems[id],next=fresh.cultivation.systems[id];
+      if(id==='science'){
+        copy.cultivation.systems.science=WIS.Cultivation.Science.reset(old,'cultivation',disableAuto===true);
+        continue;
+      }
       if(old.history)next.history=old.history;
       if(old.persistent)next.persistent=old.persistent;
       retainResourceHistory(next.resources,old.resources);
@@ -123,6 +127,7 @@
       copy.cultivation.systems[id]=next;
     }
     if(target!==null)copy.cultivation.active=target;
+    if(target==='science'||current==='science'&&target===null)WIS.Cultivation.Science.select(copy);
     if(target==='immortal')WIS.Cultivation.ImmortalLogic.grantMahayanaReincarnationEffects(copy);
     // Retained treasures confer permanent qualifications; match load immediately.
     const cultivation=S.normalizeDomain(S.toSerializable(copy)).cultivation;
@@ -172,6 +177,12 @@
     const A=WIS.Core.Amount,F=WIS.Core.AmountFormulas,whole=A?.enabled();
     const factor=i=>B.add(1,B.pow(whole?F.logOnePlusRatio(N.quantity(s,i)):B.log10(B.add(N.amount(s,i),C.fractalLogOffset)),C.fractalPower));
     let m=B.BN(lateTempoMultiplier(s,4));
+    const x=s.cultivation.systems.science;
+    if(x?.remaining)m=B.mul(m,2);
+    if(x&&WIS.Cultivation.Science.active(s)){
+      if(x.tech.E0)m=B.mul(m,1.25**x.locks);
+      if(x.tech.E1)m=B.mul(m,1+.2*WIS.Cultivation.ScienceEconomy.kinds(x));
+    }
     if(rewardUnlocked(s,'trueG1'))m=B.mul(m,C.fractalReward);
     if(order===0&&has(s,'C3'))m=B.mul(m,whole?F.power(A.add(1,WIS.Meta.UniverseCoefficients.quantity(s,'universeCoefficient')),4):B.pow(B.add(1,WIS.Meta.UniverseCoefficients.amount(s,'universeCoefficient')),4));
     if(order>0&&has(s,'D2-1'))m=B.mul(m,factor(order-1));
@@ -228,7 +239,7 @@
       return B.mul(total,B.add(1,B.mul(weight,log)));
     },tempo);
   }
-  const treeGainMultiplier=s=>B.mul(has(s,'D2-2')?WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.power(WIS.Core.Amount.add(1,WIS.Core.Amount.divide(ranks().rankQuantity(ranks().get(s).gIndex),C.gTreeDivisor)),C.gTreePower):B.pow(B.add(1,B.div(exact()?projected(ranks().get(s).gIndex):ranks().get(s).gIndex,C.gTreeDivisor)),C.gTreePower):1,lateTempoMultiplier(s,6)*(rewardUnlocked(s,'trueTree3')?C.treeReward:1));
+  const treeGainMultiplier=s=>B.mul((s.cultivation.systems.science?.remaining?2:1)*(s.cultivation.systems.science?.tech.E2&&WIS.Cultivation.Science.active(s)?1+.05*WIS.Cultivation.Science.victories(s):1),B.mul(has(s,'D2-2')?WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.power(WIS.Core.Amount.add(1,WIS.Core.Amount.divide(ranks().rankQuantity(ranks().get(s).gIndex),C.gTreeDivisor)),C.gTreePower):B.pow(B.add(1,B.div(exact()?projected(ranks().get(s).gIndex):ranks().get(s).gIndex,C.gTreeDivisor)),C.gTreePower):1,lateTempoMultiplier(s,6)*(rewardUnlocked(s,'trueTree3')?C.treeReward:1)));
   function effects(s){return [
     {id:'infinityJ',name:'无限节奏',group:'无限',target:'joules',layer:'regionMultiplier',value:tempoMultiplier(s)},
     {id:'infinityPower',name:'无限节奏',group:'无限',target:'power',layer:'regionMultiplier',value:tempoMultiplier(s)},
@@ -256,25 +267,30 @@
     const stock=WIS.Meta.Treasures.count(s,'cosmicWill');
     return B.add(1,B.log10(B.add(C.fastLogOffset,B.log10(B.add(stock,C.fastStockOffset)))));
   }
-  function previewRebirth(s,{respec=false,challengeKey=null}={},n=get(s)) {
+  function previewRebirth(s,{respec=false,challengeKey=null,terminal=false}={},n=get(s)) {
     const rank=WIS.Meta.BigNumbers.get(s).tree.rank;
+    const reached=ranks().rankCompare(rank,C.minimumTree)>=0;
+    const allowed=challengeKey!=null?(!respec&&challengeEntryAllowed(s,challengeKey)):
+      n.unlocked&&(respec?n.upgradesUnlocked:reached);
+    // Expiry can force the reset, never the eligibility for a payout.
+    const noPoints=!reached||C.challenges[challengeKey]?.ringReset||(terminal&&!allowed);
     let multiplier=B.BN(has(s,'B2')?C.pointMultiplier:1);
     multiplier=B.mul(B.mul(multiplier,rapidPointMultiplier(s)),WIS.Meta.Achievements.multiverseAchievementMultiplier(s,"infiniteMultiverse"));
     // The permanent curve uses this run's TREE rank. Infinity Power stays additive before multipliers.
     if(amountModel()){
       const A=amount(),Q=WIS.Core.RankBudget.Q,L=WIS.Core.AmountLedger,value=Q.fromRank(rank),base=WIS.Meta.Achievements.has(s,'seventhTree')?Q.add(Q.decimal(3),Q.divide(Q.multiply(Q.subtract(value,Q.decimal(3)),Q.subtract(value,Q.decimal(2))),Q.decimal(2))):value;
-      const fullBase=A.fromParts(0,L.fromQ(base)),points=C.challenges[challengeKey]?.ringReset||ranks().rankCompare(rank,C.minimumTree)<0?A.from(0):A.integerPart(A.multiply(A.add(fullBase,WIS.Meta.Achievements.has(s,'infinityPower')?3:0),multiplier));
+      const fullBase=A.fromParts(0,L.fromQ(base)),points=noPoints?A.from(0):A.integerPart(A.multiply(A.add(fullBase,WIS.Meta.Achievements.has(s,'infinityPower')?3:0),multiplier));
       const earned=A.add(countQuantity(A.field(n,'totalPointsEarned')),points),candidateCap=has(s,'B1-1')?A.scale(earned,C.treasureCap):A.from(C.treasureCap),cap=A.compare(candidateCap,C.treasureCap)>=0?candidateCap:A.from(C.treasureCap),refund=respec?(n.purchaseLedger||[]).reduce((v,row)=>A.add(v,paidQuantity(row)),A.from(0)):A.from(0);
-      return {allowed:challengeKey!=null?(!respec&&challengeEntryAllowed(s,challengeKey)):n.unlocked&&(respec?n.upgradesUnlocked:ranks().rankCompare(rank,C.minimumTree)>=0),points:A.project(points),cap:A.project(cap),refund:A.project(refund),quantities:{points,cap,refund},rebirthCount:n.rebirthCount};
+      return {allowed,points:A.project(points),cap:A.project(cap),refund:A.project(refund),quantities:{points,cap,refund},rebirthCount:n.rebirthCount};
     }
     let base;
     if(exact()&&!safeRank(rank)){
       const Q=WIS.Core.RankBudget.Q;const value=Q.fromRank(rank);
       base=Q.project(WIS.Meta.Achievements.has(s,'seventhTree')?Q.add(Q.decimal(3),Q.divide(Q.multiply(Q.subtract(value,Q.decimal(3)),Q.subtract(value,Q.decimal(2))),Q.decimal(2))):value);
     }else base=WIS.Meta.Achievements.has(s,'seventhTree')?B.add(3,B.div(B.mul(B.sub(rank,3),B.sub(rank,2)),2)):B.BN(rank);
-    const points=C.challenges[challengeKey]?.ringReset||ranks().rankCompare(rank,C.minimumTree)<0?B.BN(0):B.mul(B.add(base,WIS.Meta.Achievements.has(s,'infinityPower')?3:0),multiplier).floor();
+    const points=noPoints?B.BN(0):B.mul(B.add(base,WIS.Meta.Achievements.has(s,'infinityPower')?3:0),multiplier).floor();
     const earned=B.add(n.totalPointsEarned,points),cap=has(s,'B1-1')?B.max(C.treasureCap,B.mul(C.treasureCap,earned)):B.BN(C.treasureCap);
-    return {allowed:challengeKey!=null?(!respec&&challengeEntryAllowed(s,challengeKey)):n.unlocked&&(respec?n.upgradesUnlocked:ranks().rankCompare(rank,C.minimumTree)>=0),points,cap,refund:respec?ledgerTotal(n):B.BN(0),rebirthCount:n.rebirthCount};
+    return {allowed,points,cap,refund:respec?ledgerTotal(n):B.BN(0),rebirthCount:n.rebirthCount};
   }
   function silverSeaQuantityRate(s){const A=amount();if(!WIS.Meta.Achievements.has(s,'silverSea')||WIS.Meta.HighMultiverse.currentOrder(s)==='0')return A.from(0);const value=previewRebirth(s);return value.allowed?A.divide(value.quantities.points,100):A.from(0);}
   function silverSeaRate(s) {
@@ -309,15 +325,25 @@
       silverSeaProgress:{version:1,requirement:"1",remaining:String(remaining),carry:String(carry)}};
     s.meta={...s.meta,infinity:next};return whole;
   }
+  // A serialized UI command cannot impersonate a settlement boundary.
+  const deadline=Symbol('science deadline');
+  function prepareTerminal(s,seconds){
+    const remaining=s.cultivation.systems.science?.remaining;
+    if(!(remaining>0&&Math.abs(remaining-seconds)<=1e-8))throw Error('终末契约未到期');
+    return prepareRebirth(s,{terminal:deadline});
+  }
   function prepareRebirth(s,options={}) {
     WIS.Core.Runtime.assertMutable();const old=normalize(get(s),s.unlockedAchievements.tree3===true),v=previewRebirth(s,options,old);
-    if(!v.allowed)throw Error('当前不能无限转生');
+    const terminal=options.terminal===deadline;
+    if(options.terminal&&!terminal)throw Error('终末清算仅允许由到期结算触发');
+    if(!terminal&&!v.allowed)throw Error('当前不能无限转生');
     if(options.expectedRebirthCount!=null&&options.expectedRebirthCount!==old.rebirthCount)throw Error('无限周目已改变');
-    if(old.rebirthCount>=Number.MAX_SAFE_INTEGER)throw Error('无限转生次数超出安全范围');
+    if(v.allowed&&old.rebirthCount>=Number.MAX_SAFE_INTEGER)throw Error('无限转生次数超出安全范围');
     if(C.challenges[options.challengeKey]?.ringReset) {
       // An outer challenge must allow the inner system challenges needed for realm 7.
       const next=WIS.Core.State.fresh();
       next.core.runtime.compensation=WIS.Simulation.Compensation.copyForRebirth(s);
+      if(s.cultivation.systems.science)next.cultivation.systems.science=WIS.Cultivation.Science.reset(s.cultivation.systems.science,'outer');
       next.unlockedAchievements={...s.unlockedAchievements};
       WIS.Core.Reset.applyChallengePlan(next,s,'outer');
       if(s.meta.martialQualifications.shatterVoid)next.meta.martialQualifications.shatterVoid=true;
@@ -347,11 +373,17 @@
       if(amountModel()){const A=amount(),stock=A.fromParts(0,WIS.Meta.TreasureLedger.stock(s,key)),kept=A.compare(stock,v.quantities.cap)<=0?stock:v.quantities.cap;WIS.Meta.TreasureLedger.write(next,key,A.words(kept),true);}
       else {const kept=B.min(WIS.Meta.Treasures.count(s,key),v.cap);WIS.Meta.TreasureLedger.write(next,key,[kept],true);}
     }
-    next.meta.infinity={...old,...(amountModel()?{...amount().fieldParts(amount().add(amount().field(old,'points'),v.quantities.points),'points'),...amount().fieldParts(amount().add(amount().field(old,'totalPointsEarned'),v.quantities.points),'totalPointsEarned')}:{points:B.add(old.points,v.points),totalPointsEarned:B.add(old.totalPointsEarned,v.points)}),rebirthCount:old.rebirthCount+1,unlocked:true,upgradesUnlocked:true,runElapsed:retained?old.runElapsed:0,discardedRunElapsed:retained?old.discardedRunElapsed:0};
+    next.meta.infinity={...old,...(amountModel()?{...amount().fieldParts(amount().add(amount().field(old,'points'),v.quantities.points),'points'),...amount().fieldParts(amount().add(amount().field(old,'totalPointsEarned'),v.quantities.points),'totalPointsEarned')}:{points:B.add(old.points,v.points),totalPointsEarned:B.add(old.totalPointsEarned,v.points)}),rebirthCount:old.rebirthCount+(v.allowed?1:0),unlocked:old.unlocked||v.allowed,upgradesUnlocked:old.upgradesUnlocked||v.allowed,runElapsed:retained?old.runElapsed:0,discardedRunElapsed:retained?old.discardedRunElapsed:0};
+    if(terminal){
+      next.meta.infinity.daluoPath=null;next.meta.infinity.ringChallengeActive=false;
+      next.activeChallenge=null;delete next.meta.challenges.returnPoint;
+    }
+    const science=next.cultivation.systems.science;
+    if(science&&!retained)science.stock=science.stock.map(n=>B.gt(n,v.cap)?Number(v.cap):n);
     if(challengeEntry){next.activeChallenge=options.challengeKey;next.activeChallengeElapsedSeconds=0;next.meta.challenges.discardedElapsedSeconds=0;}
     if(options.respec){if(amountModel())Object.assign(next.meta.infinity,amount().fieldParts(amount().add(amount().field(next.meta.infinity,'points'),v.quantities.refund),'points'));else next.meta.infinity.points=B.add(next.meta.infinity.points,v.refund);next.meta.infinity.upgrades={};next.meta.infinity.purchaseLedger=[];}
     if(has(next,'C2') && next.cultivationAutomationTarget)
-      WIS.Cultivation.ImmortalLogic.applyCultivationSelection(next,next.cultivationAutomationTarget==='immortal'?'仙道':'武道');
+      WIS.Cultivation.ImmortalLogic.applyCultivationSelection(next,next.cultivationAutomationTarget==='immortal'?'仙道':next.cultivationAutomationTarget==='science'?'科幻':'武道');
     // Old time and pending work belong to the old run. Runtime cancels their generations on install.
     if(!retained){const ledger=s.core.runtime.timeLedger;next.core.runtime.timeLedger={...WIS.Core.State.fresh().core.runtime.timeLedger,discardedClock:ledger.discardedClock,discardedGame:ledger.discardedGame,lastDiscard:ledger.lastDiscard};}
     next.core.runtime.compensation=WIS.Simulation.Compensation.copyForRebirth(s);
@@ -365,5 +397,5 @@
     return next;
   }
   WIS.Meta.Infinity=Object.freeze({cultivationActionStatus,prepareCultivationAction,changeCultivation,fresh,normalize,get,quantity,investedQuantity,silverSeaQuantityRate,has,hasInfinityUpgrade:has,status,purchase,invested,previewRebirth,silverSeaRate,awardSilverSea,prepareRebirth,
-    commitRebirth,completed,rewardUnlocked,isInfinityChallenge,isChallengeActive,challengeEntryAllowed,recordChallengeReward,rapidChallengeStepSeconds,rapidPointMultiplier,tempoMultiplier,lateTempoMultiplier,dynamicTempo,softcapWeakening,interpolate,fractalGainMultiplier,gDivisorFactor,gBaseRequirement,gRequirementBeforeRank,gRequirementDivisor,gRequirementAfterRank,gRankPolynomial,gRequirement,gSpeedMultiplier,treeGainMultiplier,effects});
+    prepareTerminal,commitRebirth,completed,rewardUnlocked,isInfinityChallenge,isChallengeActive,challengeEntryAllowed,recordChallengeReward,rapidChallengeStepSeconds,rapidPointMultiplier,tempoMultiplier,lateTempoMultiplier,dynamicTempo,softcapWeakening,interpolate,fractalGainMultiplier,gDivisorFactor,gBaseRequirement,gRequirementBeforeRank,gRequirementDivisor,gRequirementAfterRank,gRankPolynomial,gRequirement,gSpeedMultiplier,treeGainMultiplier,effects});
 }(window.WIS));

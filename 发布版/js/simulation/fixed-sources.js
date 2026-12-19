@@ -18,10 +18,11 @@
   // Shared final X/Y source query: no treasure enumeration, income or clocks.
   function xiuzhenRates(snapshot, factor = WIS.Simulation.Compensation.factor()) {
     if (snapshot === R.state) snapshot = R.getState();
-    if (!["martial","immortal"].includes(snapshot.cultivation.active) || !snapshot.cultivation.systems.immortal.xiuzhen)
+    if (!["martial","immortal","science"].includes(snapshot.cultivation.active) || !snapshot.cultivation.systems.immortal.xiuzhen)
       return Object.fromEntries(WIS.Cultivation.Xiuzhen.resourceKeys.map(k=>[k,B.ZERO]));
     return R.withState(snapshot, () => E.withFrozenState(snapshot, () => {
       const raw = WIS.Meta.UniverseCoefficients.rates(snapshot);
+      if(snapshot.cultivation.systems.science?.remaining)factor*=2;
       return Object.fromEntries(WIS.Cultivation.Xiuzhen.resourceKeys.map(key => [key,finite(B.mul(raw[key],factor),key)]));
     }));
   }
@@ -48,7 +49,7 @@
       const once=(key,compute)=>{if(!entry)return compute();if(entry.values.has(key))return entry.values.get(key);const value=compute();entry.values.set(key,value);return value;};
       const steps=function*(){
       const scale = snapshot.powerSystem.active === "scale", immortal = WIS.Core.Registries.isCultivationActive(snapshot,"immortal");
-      if (snapshot.powerSystem.active && !scale || snapshot.cultivation.active && !immortal && snapshot.cultivation.active !== "martial")
+      if (snapshot.powerSystem.active && !scale || snapshot.cultivation.active && !immortal && !["martial","science"].includes(snapshot.cultivation.active))
         throw Error("当前体系尚无固定来源适配；资产和剩余时间保留");
       // Resource-only offline evolution already validated these rates at this
       // exact snapshot. Reuse that profile while sampling progress sources.
@@ -82,15 +83,20 @@
           award: finite(T.getTreasureAwardMultiplier(snapshot,key),key) };
       }));
       const XP=WIS.Cultivation.ExplorationProgress, cap=yield ()=>once('natural-cap',()=>XP.capWords(snapshot));
+      const contract=!!snapshot.cultivation.systems.science?.remaining;
+      const produced=(k,v)=>{
+        const amount=WIS.Simulation.Compensation.scale(k,v,factor);
+        return contract?WIS.Cultivation.Science.scaleGain(amount,2):amount;
+      };
       const silverSeaQuantityRate=whole?yield ()=>once('silver-sea-quantity',()=>{
-        const quote=()=>WIS.Simulation.Compensation.scale('silverSea',WIS.Meta.Infinity.silverSeaQuantityRate(snapshot),factor);
+        const quote=()=>produced('silverSea',WIS.Meta.Infinity.silverSeaQuantityRate(snapshot));
         return income?income('silverSea',quote):quote();
       }):null;
-      const silverSeaRate=yield ()=>once('silver-sea-rate',()=>whole?A.project(silverSeaQuantityRate):WIS.Simulation.Compensation.scale('silverSea',WIS.Meta.Infinity.silverSeaRate(snapshot),factor));
+      const silverSeaRate=yield ()=>once('silver-sea-rate',()=>whole?A.project(silverSeaQuantityRate):produced('silverSea',WIS.Meta.Infinity.silverSeaRate(snapshot)));
       const sheng=yield ()=>once('sheng',()=>{
         const source=X.captureSheng(snapshot);
-        if(factor===1||!source.keys.length)return source;
-        const value=WIS.Simulation.Compensation.scale('sheng',source.quantityRate??source.rate,factor);
+        if(!contract&&factor===1||!source.keys.length)return source;
+        const value=produced('sheng',source.quantityRate??source.rate);
         return source.quantityRate?{...source,quantityRate:value,rate:A.project(value)}:{...source,rate:value};
       }),changSheng=yield ()=>once('chang-sheng',()=>income?income('changShengSource',()=>WIS.Cultivation.Martial.captureChangSheng(snapshot,{includeFrozenRates:false}),()=>({kinds:0})):WIS.Cultivation.Martial.captureChangSheng(snapshot,{includeFrozenRates:includeFrozenMartialRates}));
       const martialPassive=yield ()=>once('martial-passive',()=>WIS.Cultivation.Martial.capturePassive(snapshot,{includeFrozenRates:includeFrozenMartialRates,income}));

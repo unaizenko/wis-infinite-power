@@ -203,6 +203,7 @@
     const path=state.meta.infinity.daluoPath;
     if(path && path!=="pending" && forcedSystem && forcedSystem!==path)return false;
     if (state.cultivation.active && !systemRequirementSatisfied(state, challenge)) return false;
+    if(challenge.system==='science')return state.activeChallenge===challengeKey||WIS.Meta.Achievements.has(state,challenge.unlockAchievementKey);
     if (challenge.system === "martial") {
       // Entry upgrades are distinct from one-time purchase requirements.
       if (state.activeChallenge !== challengeKey && challenge.infinityUpgrade &&
@@ -254,7 +255,7 @@
   function canRestoreChallenge(key) {
     const def = definitions[key];
     // Historical rulesets cannot write the protected recovery envelope.
-    return WIS.Core.Config.saveVersion >= 76 && !!def && def.resetLevel !== "infinity" && !def.manualCompletion;
+    return WIS.Core.Config.saveVersion >= 76 && !!def && def.system!=="science" && def.resetLevel !== "infinity" && !def.manualCompletion;
   }
 
   function exitLabel(current, key) {
@@ -329,7 +330,7 @@
     if (!canRestoreChallenge(key) || point?.key !== key || typeof point.text !== "string" ||
         point.id !== returnId(key, point.text)) throw Error("挑战恢复记录与当前挑战不符");
     const base = WIS.Simulation.WorkerProtocol.decode(point.text);
-    if (![76,77,80,81,82].includes(base?.schemaVersion) || base.version !== base.schemaVersion ||
+    if (![76,77,80,81,82,83].includes(base?.schemaVersion) || base.version !== base.schemaVersion ||
         base.encoding !== "sparse-v1" || base.offlineRecovery !== undefined ||
         base.data?.meta?.challenges?.returnPoint !== undefined || base.data?.meta?.challenges?.activeChallenge)
       throw Error("挑战恢复记录格式无效");
@@ -389,6 +390,11 @@
     if (definitions[challengeKey]?.resetBigNumbers) nextState.meta.bigNumbers = WIS.Meta.BigNumbers.fresh();
     if (requiredCultivationSystem && !systemRequirementSatisfied(nextState, definitions[challengeKey]))
       nextState.cultivation.active = requiredCultivationSystem;
+    if(requiredCultivationSystem==='science'){
+      nextState.cultivation.active='science';
+      delete nextState.cultivation.additional;delete nextState.cultivation.paused;
+      WIS.Cultivation.Science.select(nextState);
+    }
     if (challengeKey === "qiRefiningHundredThousandYears") {
       nextState.qiRefiningUnlocked = true;
       nextState.currentQiLayer = 1;
@@ -419,7 +425,7 @@
     const recoverable = canRestoreChallenge(challengeKey);
     const rule = recoverable
       ? (challenge.resetBigNumbers?"大数进度也将重置。":"")+"放弃时仅恢复入场重置的内容，完成后保留当前进度。"
-      : "退出时直接结算纪录，不恢复原进度。";
+      : challenge.system==='science'?'退出时保留本轮进度，不发通关奖励。':"退出时直接结算纪录，不恢复原进度。";
     const outerRule = recoverable && (state.meta.infinity.ringChallengeActive || state.meta.infinity.daluoPath)
       ? "外层无限挑战结束后将无法恢复。" : "";
     if (!window.confirm(`开启「${challenge.name}」${runLabel}将重置行动、强化与体系进度，本轮散功、转世次数归零。${rule}${outerRule}确定开启吗？`)) return false;
@@ -556,7 +562,7 @@
       notify(first?'大罗兼修完成：兼修指数 +0.05':'大罗兼修完成：该体系的奖励已获得');
       ringCompleted=true;
     }
-    if (WIS.Meta.Infinity.isChallengeActive(state,'infinityRing') && (WIS.Cultivation.Xiuzhen.get(state).realm >= 7 || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state))) {
+    if (WIS.Meta.Infinity.isChallengeActive(state,'infinityRing') && (WIS.Cultivation.Xiuzhen.get(state).realm >= 7 || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state) || WIS.Cultivation.ScienceUniverse?.stage(state)>=1)) {
       begin();
       state.meta.infinity.ringChallengeActive=false;
       delete state.meta.challenges.returnPoint;
@@ -569,7 +575,8 @@
     const challengeKey = state.activeChallenge;
     const challenge = CHALLENGE_DEFINITIONS[challengeKey];
     if (!challenge || !systemActive(state, challengeKey) || challenge.manualCompletion) return ringCompleted;
-    let targetReached = challenge.system === "martial" ? martialGoalReached(state, challenge)
+    let targetReached = challenge.system==='science'?WIS.Cultivation.Science.goal(state,challengeKey)
+      : challenge.system === "martial" ? martialGoalReached(state, challenge)
       : challenge.targetYuanForce ?
       resourceReached(state,"cultivation.immortal.yuanForce",challenge.targetYuanForce) && resourceReached(state,"core.joules",challenge.targetJAndPower) && resourceReached(state,"core.power",challenge.targetJAndPower)
       : challenge.targetG ? WIS.Meta.BigNumbers.rankCompare(WIS.Meta.BigNumbers.get(state).gIndex,challenge.targetG)>=0
@@ -609,6 +616,7 @@
     const previousCompletions = challengeCompletionCount(challengeKey);
     const achievementAlreadyEarned = challenge.rewardKey?WIS.Meta.Infinity.rewardUnlocked(state,challengeKey):challenge.achievementKey && WIS.Meta.Achievements.has(state, challenge.achievementKey);
     state.challengeCompletions[challengeKey] = Math.min(challenge.maxCompletions, previousCompletions + 1);
+    if(challenge.system==='science')WIS.Cultivation.Science.record(state,WIS.Cultivation.Science.get(state));
     if (challenge.achievementKey) WIS.Meta.Achievements.record(state, challenge.achievementKey);
     if (challenge.rewardKey) WIS.Meta.Infinity.recordChallengeReward(state,challengeKey);
     delete state.meta.challenges.returnPoint;

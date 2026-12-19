@@ -219,8 +219,7 @@
     const sign=words.length===0?0:plain||words.every(w=>/^[1-9]\d*e-?\d+$/.test(w))?1:L.strict.sign(words);if(sign<0)fail('quantity balance is negative','amount-negative');
     if(sign===0&&words.length){const value=zeroAmount||make([]);if(memo)memo.set(key,value);return value;}
     let parts=null;
-    const projection=()=>WIS.Core.CertifiedRankMath.withWork(()=>{
-      if(parts)return parts;
+    const projection=()=>parts||WIS.Core.CertifiedRankMath.withWork(()=>{
       const table=projectionTable(words,key);
       if(table&&(parts=table.read(key)))return parts;
       let main=L.value(words);

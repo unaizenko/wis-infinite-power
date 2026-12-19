@@ -90,16 +90,7 @@
     highMultiverseInitialQuantity:s=>WIS.Meta.UniverseCoefficients.quantity(s,'multiverseCoefficient'),
     highMultiverseInitialCoefficient:s=>WIS.Meta.UniverseCoefficients.amount(s,'multiverseCoefficient'),
     highMultiverseRate:M.highMultiverseRawRate,
-    planAutomaticGain:()=>({}),commitAutomaticGain(state,plan){
-      const n=plan?.xiuzhen, Q=WIS.Core.Resources,A=WIS.Core.Amount;
-      if(n)for(const key of WIS.Meta.UniverseCoefficients.keys){
-        const gain=n.quantities?.[key]??n[key]??0;
-        if(A?.enabled()){
-          if(A.compare(gain,0)>0)Q.creditExact('meta.universe.'+key,gain,state);
-        }else if(B.gt(gain,0))Q.add('meta.universe.'+key,gain,state);
-      }
-      return {mana:B.ZERO,immortalPower:B.ZERO};
-    },
+    planAutomaticGain:()=>({}),commitAutomaticGain:WIS.Meta.UniverseCoefficients.commitAutomaticGain,
     getManaPerSecond:()=>B.ZERO,performAction:(id,...args)=>M.convert(WIS.Core.Runtime.getState(),id,...args),
     buyAbility:id=>M.buy(WIS.Core.Runtime.getState(),id),autoUpgrade:()=>0,autoBreakthrough:()=>0,
     update:()=>false,reset:type=>WIS.Core.Reset.describe(type),resetTransient:()=>{},

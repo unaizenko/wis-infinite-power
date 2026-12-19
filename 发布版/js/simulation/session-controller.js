@@ -65,6 +65,7 @@ function create({factory,store,build,onView=()=>{},onError=()=>{},onSlow=()=>{},
   if(m.type==='fatal'){stopWorker(o,{code:m.code,savePhase:m.savePhase,message:m.message||'Worker error'});return;}
   if(m.type==='status'){o.silence=0;return;}
   if(m.type!=='checkpoint')return;
+  const receivedAt=g.performance?.now?.()??0;
   o.silence=0;o.committing++;
   void queue(async()=>{if(owner!==o||o.fatal)return;const s=data.slots[o.slot];try{
    if(m.revision<s.revision)return;if(m.revision===s.revision){
@@ -107,7 +108,8 @@ function create({factory,store,build,onView=()=>{},onError=()=>{},onSlow=()=>{},
    packedBySlot.set(o.slot,{revision:m.revision,value:x});
    o.lastWire={payload:m.payload,encoding,baseRevision:m.baseRevision};
    highWatermarks.set(o.slot,{revision:m.revision,high:x.high});o.confirmedHigh=x.high;
-   display=Object.freeze({slot:o.slot,epoch:o.epoch,revision:m.revision,get payload(){return text();}});error=null;
+   const timing=Object.freeze({...m.timing,confirmationMs:Math.max(0,(g.performance?.now?.()??0)-receivedAt)});
+   display=Object.freeze(Object.defineProperty({slot:o.slot,epoch:o.epoch,revision:m.revision,get payload(){return text();}},'timing',{value:timing}));error=null;
    // The durable revision and its owner are installed. The worker can resume
    // while the main thread decodes and presents the same immutable checkpoint.
    send(o,{type:'ack',revision:m.revision});

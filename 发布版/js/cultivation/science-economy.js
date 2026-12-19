@@ -1,0 +1,108 @@
+(function defineScienceEconomy(W) {
+  'use strict';
+  // Decimal pairs [coefficient, scale]. Persistent amounts are canonical strings.
+  // Purchases never subtract a projected Decimal from an accumulated balance.
+  function parts(value) {
+    const m=/^(\d+)(?:\.(\d+))?(?:e\+?(-?\d+))?$/i.exec(String(value));
+    if(!m||Math.abs(Number(m[3]||0))>4096) throw Error('Token 数值超出十进制结算范围');
+    const n=BigInt(m[1]+(m[2]||'')),d=(m[2]||'').length-Number(m[3]||0);
+    return d<0?[n*10n**BigInt(-d),0]:[n,d];
+  }
+  function format(n,d=0){
+    if(n<0n)throw Error('Token 余额不足');
+    if(!d||!n)return String(n);
+    const t=String(n).padStart(d+1,'0');
+    return (t.slice(0,-d)+'.'+t.slice(-d)).replace(/0+$/,'').replace(/\.$/,'');
+  }
+  const decimal=value=>format(...parts(value));
+  function align(a,b,op){
+    const [x,i]=parts(a),[y,j]=parts(b),d=Math.max(i,j);
+    return op(x*10n**BigInt(d-i),y*10n**BigInt(d-j),d);
+  }
+  const add=(a,b)=>align(a,b,(x,y,d)=>format(x+y,d));
+  const sub=(a,b)=>align(a,b,(x,y,d)=>format(x-y,d));
+  const cmp=(a,b)=>align(a,b,(x,y)=>x>y?1:x<y?-1:0);
+  function mul(a,b){
+    const [x,i]=parts(a),[y,j]=parts(b);
+    return format(x*y,i+j);
+  }
+  function integer(n){
+    const [v,d]=parts(n);
+    if(d)throw Error('等级必须为整数');
+    return v;
+  }
+  const cap=x=>10n*(BigInt(x.limit)+1n);
+  const batchSize=(x,k)=>BigInt(x[k])<1000000000n?2048:512;
+  const kinds=x=>x.stock.filter(v=>v>0).length;
+  const effective=(x,i)=>i>=6&&x.tech.P17&&x.stock.slice(6).every(Boolean)?Math.max(...x.stock.slice(6)):x.stock[i];
+  function price(x,id){
+    const row=W.Cultivation.ScienceConfig.byId[id],n=x.tech[id]||0;
+    if(!row||n>=row[3])return null;
+    let cost=integer(row[4])*(id==='T1'?10000n:id==='T2'?100n:2n)**BigInt(n);
+    if(n&&['G18','M17'].includes(id))cost=10n**43n;
+    if(id==='G20')cost=BigInt(8+4*n)*10n**42n;
+    if(n&&x.tech.M15&&/^[GMP]/.test(id))cost=cost*4n/5n;
+    return String(cost);
+  }
+  // Integer enclosure of (n / 1000)^(3/20). Logarithms use the atanh
+  // expansion after range reduction to [1,2]. No floating price decisions.
+  function root20(y){
+    let a=1n<<BigInt(Math.ceil(y.toString(2).length/20));
+    for(;;){
+      const b=(19n*a+y/a**19n)/20n;
+      if(b>=a)return a;
+      a=b;
+    }
+  }
+  function lnRatio(n,d,u){
+    const z=u*(n-d)/(n+d),zz=z*z/u;
+    let t=z,sum=0n;
+    for(let k=1n;t;k+=2n){sum+=t/k;t=t*zz/u;}
+    return sum*2n;
+  }
+  function logFactor(n,u){
+    if(n<=1000000000n)return [u,u];
+    if(n>=10n**20n)return [122n*u/100n,122n*u/100n];
+    const digits=n.toString().length-1,base=10n**BigInt(digits);
+    if(n===base){const q=u+BigInt(digits-9)*u/50n;return [q,q];}
+    let d=base,k=0n;
+    while(2n*d<=n){d*=2n;k++;}
+    const two=lnRatio(2n,1n,u),ten=3n*two+lnRatio(10n,8n,u);
+    const log=BigInt(digits-9)*u+(k*two+lnRatio(n,d,u))*u/ten;
+    // z <= 1/3. Even at 256 decimal places the discarded tail and
+    // accumulated fixed-point errors are below 10^5 units.
+    return [u+log/50n-100000n,u+log/50n+100000n];
+  }
+  function cost(x,key,heat=false){
+    const n=BigInt(x[key]),l=BigInt(x.limit),t=x.tech;
+    let a=n*(155n*302500n+3100n*(n<550n?n*n:302500n)),b=302500n;
+    const ratio=(v,w=100n)=>{a*=v;b*=w;};
+    ratio(key==='acc'?60n:key==='power'&&l>=1200n?18n:20n);
+    if(l>=50n)ratio(t.M03?95n:97n);
+    else if(n<BigInt(x.old[key]))ratio(t.M03?35n:45n);
+    if(key!=='acc'){
+      if(t.M11)ratio(98n);
+      if(t.G17)ratio(90n,90n+BigInt(effective(x,9)));
+      ratio(400n,400n+BigInt(x.stock[3]));
+      if(heat&&x.overclock)ratio(130n);
+    }
+    const round=(v,w)=>(2n*v+w)/(2n*w);
+    if(n<=1000n)return round(a,b);
+    // Before the logarithmic surcharge, an inexpensive estimate can propose
+    // the nearest integer. Both half-integer boundaries are proved with
+    // integer powers, including exact ties. An unsuccessful guess falls back.
+    if(n<=1000000000n){
+      const q=BigInt(Math.round(Number(a)/Number(b)*(Number(n)/1000)**.15));
+      const target=(2n*a)**20n*n**3n;
+      const above=k=>(k*b)**20n*1000000000n>target;
+      if(!above(2n*q-1n)&&above(2n*q+1n))return q;
+    }
+    for(const precision of [40n,96n,256n]){
+      const u=10n**precision,y=n**3n*u**20n/1000000000n,r=root20(y);
+      const [lo,hi]=logFactor(n,u),value=round(a*r*lo,b*u*u);
+      if(value===round(a*(r**20n===y?r:r+1n)*hi,b*u*u))return value;
+    }
+    throw Error('设备单价无法确认，已保留余额');
+  }
+  W.Cultivation.ScienceEconomy=Object.freeze({decimal,integer,add,sub,cmp,mul,price,cost,cap,batchSize,kinds,effective});
+}(window.WIS));

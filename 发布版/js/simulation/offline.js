@@ -366,7 +366,8 @@
               (task.source === 'discard' || task.source === 'online' && task.historicalOnline !== undefined)),
           calculation:getCalculationProgress(),
           treasureRecovery:treasureRecoveryJob?.status()||treasureRecoveryResult,
-          locked: !!treasureRecoveryJob || phase === "paused" || (phase === "running"&&presentation==='blocking'&&!inlineOnline),
+          locked: !!treasureRecoveryJob || (catchUpAwaitingStart && catchUpStartReason === "reward-selection" &&
+            pendingCatchUpSeconds > epsilon) || phase === "paused" || (phase === "running"&&presentation==='blocking'&&!inlineOnline),
           // The runner remains idle during handoff/paint even though the UI
           // already presents recovery. Game time and income stay suspended.
           awaitingStart: catchUpAwaitingStart && pendingCatchUpSeconds > epsilon,
@@ -1293,6 +1294,7 @@
         // Older snapshots have no such field, so they restore as "not waiting"
         // and keep their previous behaviour. A restored pause owns the wait.
         catchUpAwaitingStart = snapshot.awaitingStart === true && snapshot.startReason !== "offline-choice" && !catchUpPaused &&
+          (snapshot.startReason !== "reward-selection" || (getState().askOfflineReward===true && !paymentLocked() && offlineCreditSeconds()>0)) &&
           pendingCatchUpSeconds > epsilon;
         catchUpStartReason = catchUpAwaitingStart
           ? (typeof snapshot.startReason === "string" && snapshot.startReason ? snapshot.startReason : "import")
@@ -1345,7 +1347,7 @@
         if (catchUpPaused) return false;
         // A confirmed partial skip promises settlement of the suffix even
         // if the process closes between the checkpoint and the first paint.
-        if (catchUpAwaitingStart && catchUpStartReason === "skip-online") return true;
+        if (catchUpAwaitingStart && (catchUpStartReason === "skip-online" || catchUpStartReason === "reward-selection")) return true;
         if (reason === "offline-choice") return false;
         catchUpAwaitingStart = true;
         catchUpStartReason = String(reason || "import");
@@ -1539,7 +1541,7 @@
               // but preserve its already committed partial-tick position.
               const historicalDuration=historicalOnlineDuration(task);
               const frozenHistorical=historicalDuration>0;
-              const bridgeSeconds = Math.min(task.remainingGameSeconds, frozenHistorical?historicalDuration:task.source === "offline"
+              const bridgeSeconds = Math.min(getState().cultivation.systems.science?.remaining||Infinity,task.remainingGameSeconds, frozenHistorical?historicalDuration:task.source === "offline"
                 ? (task.macroPlan || (task.macroPlan = {kind:'checkpoint',frozenOffline:true,seconds:task.remainingGameSeconds,frames:[],depth:0,strength:0,hardBoundary:false})).seconds
                 : context.prepareOnlineWork&&task.randomMode==="state" ? onlineBridgeSeconds(task)
                 : task.logicalTickRemaining > epsilon ? task.logicalTickRemaining : simulationStepSeconds);

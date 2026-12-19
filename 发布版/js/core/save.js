@@ -34,7 +34,11 @@
     }
     return false;
   }
+  function scienceFile(domain){
+    return !!(domain?.cultivation?.systems?.science||domain?.core?.preferences?.cultivationAutomationTarget==='science');
+  }
   function readerFormat(domain, recovery) {
+    if(scienceFile(domain))return 13;
     if (needsChallengeHistory(domain)) return 11;
     if (needsNaturalPages(domain)) return 9;
     if (needsPaidReader(domain)) return 8;
@@ -70,7 +74,7 @@
     return ordered ? 3 : 2;
   }
   WIS.Core.SaveCompatibility = Object.freeze({
-    readerFormat, needsPaidReader, needsNaturalPages, needsChallengeHistory,
+    readerFormat, scienceFile, needsPaidReader, needsNaturalPages, needsChallengeHistory,
     requiresNewReader: (domain, recovery) => readerFormat(domain, recovery) > 2
   });
 }(window.WIS));
@@ -477,6 +481,10 @@
     if (!isRecord(parsed) || (parsed.game !== undefined && parsed.game !== "WIS-无限战力系统"))
       throw Error("不是WIS存档");
     verifyBindings(parsed);
+    if(WIS.Core.SaveCompatibility.scienceFile(parsed.data??parsed)){
+      if(parsed.schemaVersion!==83||parsed.version!==83||![76,77,78,79,80,81,82].includes(parsed.scienceBaseVersion))throw Error('科幻存档版本不匹配');
+      parsed={...parsed,version:parsed.scienceBaseVersion,schemaVersion:parsed.scienceBaseVersion};
+    }
     const version=Number(parsed.schemaVersion??parsed.version??36);
     const historyFile=version===82;
     if(historyFile!==WIS.Core.SaveCompatibility.needsChallengeHistory(parsed.data??parsed)||
@@ -854,6 +862,7 @@
       if(WIS.Core.Config.saveVersion>=76 && (key==='martialAbilityAutomationEnabled' ||
           key==='automation' && value===martialAutomation)) return value;
       // Required numerical context must not be reconstructed from fresh defaults.
+      if(key==='science'&&value===data.cultivation.systems.science)return value;
       if(key==='returnPoint' && value===meta.challenges.returnPoint)return value;
       if(key==='martialConversionAchievementsVersion')return value;
       if(key==='rankBasis'&&WIS.Core.Config.saveVersion>=74)return value;
@@ -907,6 +916,7 @@
     const point = state.meta.challenges.returnPoint;
     if (point !== undefined && (!point?.key || point.key !== state.activeChallenge || typeof point.text !== 'string'))
       throw Error('缺少当前挑战的恢复记录');
+    const sci=WIS.Core.SaveCompatibility.scienceFile(state);
     const historyFile=WIS.Core.SaveCompatibility.needsChallengeHistory(state);
     const fileVersion = WIS.Core.SaveCompatibility.needsNaturalPages(state) ? 81 :
       WIS.Core.SaveCompatibility.needsPaidReader(state) ? 80 : point ? 79 : pending ? 78 : baseSchemaVersion;
@@ -915,8 +925,9 @@
     return {
       game: "WIS-无限战力系统",
       encoding: "sparse-v1",
-      schemaVersion: historyFile?82:fileVersion,
-      version: historyFile?82:fileVersion,
+      schemaVersion: sci?83:historyFile?82:fileVersion,
+      version: sci?83:historyFile?82:fileVersion,
+      ...(sci?{scienceBaseVersion:historyFile?82:fileVersion}:{}),
       ...(historyFile?{challengeBaseVersion:fileVersion}:{}),
       ...(pending ? {pendingTrainingCombo:true,trainingComboPrefix,baseSchemaVersion} : {}),
       ...(WIS.Core.Amount?.enabled()?{numericModelVersion:state.meta.closedBatchModel===2?2:1,numericTailPolicyVersion:WIS.Core.AmountProducts.tailPolicy.version,numericEconomyPolicyVersion:WIS.Core.AmountProducts.economyPolicy.version,...(state.meta.closedBatchModel===2?{settlementRule:WIS.Core.Config.fixedSettlement.version,imprintPriceVersion:1,pricingRuleVersion:2,paymentReceiptVersion:2}:{})}:{}),

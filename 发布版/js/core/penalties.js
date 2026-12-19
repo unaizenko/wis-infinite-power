@@ -218,14 +218,14 @@
 
   // The smooth projected cost at tower magnitudes is suitable for a secant
   // estimate. This returns a hint only; it cannot certify an affordable gain.
-  function projectedHeartMagnitude(highMag,budgetMag,price){
+  function projectedGainMagnitude(layer,highMag,budgetMag,price){
     const B=WIS.Core.BigNum;
     const needed=mag=>{
-      const amount=B.Decimal.fromComponents(1,2,mag);
+      const amount=B.Decimal.fromComponents(1,layer,mag);
       const cost=B.div(amount,price(amount));
-      return cost.sign>0 && cost.layer===2?cost.mag:NaN;
+      return cost.sign>0 && cost.layer===layer?cost.mag:NaN;
     };
-    let previous=highMag-1, guess=highMag;
+    let previous=layer===1?highMag*.99:highMag-.01, guess=highMag;
     let previousCost=needed(previous),cost=needed(guess);
     for(let i=0;i<4 && cost!==previousCost;i++){
       const next=guess+(budgetMag-cost)*(guess-previous)/(cost-previousCost);
@@ -350,10 +350,13 @@
           else right=index-1n;
           return fits;
         };
-        if(resource==='heart' && layer===2 && projectedBudget.layer===2 && highMag>18 && highMag<1e6){
-          // Interpolate in the log-log coordinate of the projected budget.
+        if(projectedBudget.layer===layer && ((layer===2 && highMag>15 && highMag<1e6) ||
+           (layer===1 && highMag>1e5 && highMag<9e15))){
+          // The secant only shortens the projected search. Even a discontinuous
+          // B6 price or a failed hint leaves the original exact checks below.
+          // Use the exponent for layer one and the log-log coordinate for layer two.
           // Actual affordability and full-quantity neighbours remain authoritative.
-          const upper=projectedHeartMagnitude(highMag,projectedBudget.mag,projectedPrice);
+          const upper=projectedGainMagnitude(layer,highMag,projectedBudget.mag,projectedPrice);
           bits.setFloat64(0,upper);
           const seed=signBit+bits.getBigUint64(0);
           if(seed>=left && seed<=right){

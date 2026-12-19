@@ -269,10 +269,13 @@
  // The first funded Newton point can be the final gain even with a
  // distant upper bound. Only stop if no higher publishable point fits.
  // Never replace the bounded Newton trajectory with an analytic root.
- function* naturalFloor(s,budget,low,high){
+ function* verifiedFloor(s,budget,low,high){
   try{
    const v=yield ()=>A.project(low);
-   if(v.layer!==1||v.mag<100||v.mag>1e15||(yield ()=>low.tail.length))return false;
+   // A published layer-one point above 10^16 stays on the same grid
+   // on both sides. Both segment monomials have positive exponents and
+   // coefficients, so their summed price increases even for r < 1.
+   if(v.layer!==1||v.mag<(s.natural?100:16)||v.mag>1e15||(yield ()=>low.tail.length))return false;
    const bits=new DataView(new ArrayBuffer(8));
    bits.setFloat64(0,v.mag);
    bits.setBigUint64(0,bits.getBigUint64(0)+1n);
@@ -423,9 +426,9 @@
     // Corrections too small for the Decimal coordinate step to its predecessor.
     newtonCandidate=yield ()=>{const value=positive(next)?publish(next):next;return B.eq(A.project(value),A.project(high))?previous(high):value;};
    }
-   if(s.natural&&!checkedFloor&&newtonCandidate===low&&i>=3){
+   if(!checkedFloor&&newtonCandidate===low&&i>=(s.natural?3:1)){
     checkedFloor=true;
-    if(yield* naturalFloor(s,budget,low,high))return yield ()=>publish(low);
+    if(yield* verifiedFloor(s,budget,low,high))return yield ()=>publish(low);
    }
    let next=newtonCandidate;
    if(yield ()=>A.compare(next,low)<=0||A.compare(next,high)>=0)next=yield ()=>publish(A.scale(A.add(low,high),.5));
@@ -694,10 +697,15 @@
     }else base=yield ()=>balanced(s,key,start,investment,exponent);
    }
   }
-  return yield ()=>{
+  const adjusted=yield ()=>{
    const boosted=m.applyDragonlessReward(s,key,m.humanGain(m.powerGain(base,m.gainExponent(s,key)),m.humanGainRule(s,key)));
-   const adjusted=W.Core.Penalties.cultivationGain(s,boosted);
-   const priced=W.Core.Penalties.settleGoogolGain(key,start,adjusted,s);
+   return W.Core.Penalties.cultivationGain(s,boosted);
+  };
+  // The private quote owns an unchanged pre-conversion state across slices.
+  // Keep its completed price probes until this quote is closed or committed.
+  const priced=yield (privateAttempt?W.Core.Penalties.prepareGoogolGain(key,start,adjusted,s):
+   ()=>W.Core.Penalties.settleGoogolGain(key,start,adjusted,s));
+  return yield ()=>{
    // Subtract only after all modifiers. Boosting a gap can overshoot the
    // target or leave another payable gap after every click.
    const reached=free && A.compare(priced,current)<=0;
@@ -1018,8 +1026,8 @@
  function naturalAward(s,key,base,frozen,conservative=false){
   return finishStages(naturalAwardStages(s,key,base,frozen,conservative));
  }
- function* naturalAwardStages(s,key,base,frozen,conservative=false){
-  const current=yield ()=>stock(s,key);
+ function* naturalAwardStages(s,key,base,frozen,conservative=false,quotedStock){
+  const current=quotedStock??(yield ()=>stock(s,key));
   if(conservative)return yield ()=>conservativeGain({base,current,thresholds:thresholds(s,key)},1,true);
   if((yield ()=>A.project(current).layer)>=3){
    const inputs=yield ()=>integralInputs(s,key,base,1,q(1));

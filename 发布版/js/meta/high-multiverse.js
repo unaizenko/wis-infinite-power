@@ -47,7 +47,8 @@
     const primary=WIS.Core.Registries.getSettlementCultivation(s);
     if(primary?.highMultiverseEligible?.(s))return primary;
     const martial=WIS.Cultivation.MartialSystem;
-    return martial?.highMultiverseEligible(s)?martial:primary;
+    return martial?.highMultiverseEligible(s)?martial:
+      WIS.Cultivation.ScienceSystem?.highMultiverseEligible(s)?WIS.Cultivation.ScienceSystem:primary;
   }
   const eligible=s=>producer(s)?.highMultiverseEligible?.(s)===true;
   function visible(s){
@@ -57,14 +58,14 @@
   function active(s){return visible(s)&&eligible(s);}
   function highestVisible(s){
     if(visible(s))return key;
-    if(WIS.Meta.UniverseCoefficients.martialMultiverse(s))return 'multiverseCoefficient';
+    if(WIS.Cultivation.ScienceUniverse?.stage(s)>=2||WIS.Meta.UniverseCoefficients.martialMultiverse(s))return 'multiverseCoefficient';
     const X=WIS.Cultivation.Xiuzhen;
     if(WIS.Core.Registries.isCultivationActive(s,"immortal") && X.available(s)){
       const realm=X.get(s).realm;
       if(realm>=11)return 'multiverseCoefficient';
       if(realm>=7)return 'universeCoefficient';
     }
-    return WIS.Meta.UniverseCoefficients.martialSingleUniverse(s) ? 'universeCoefficient' : null;
+    return WIS.Cultivation.ScienceUniverse?.stage(s)>=1||WIS.Meta.UniverseCoefficients.martialSingleUniverse(s) ? 'universeCoefficient' : null;
   }
   function currentOrder(s){
     const resource=highestVisible(s);
@@ -191,6 +192,9 @@
       multiplier=M.coefficientBoost(s,key);
     }
     const decay=WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.powerRatio(WIS.Core.Amount.add(WIS.Core.Amount.field(get(s)),10),10,.5):B.pow(B.add(1,B.div(amount(s),10)),.5);
+    if(system.id!=='science'&&WIS.Cultivation.ScienceUniverse?.stage(s)>=2){
+      gain=B.add(B.mul(gain,multiplier),weaken(WIS.Cultivation.ScienceUniverse.base(s,2),get(s).order));multiplier=B.ONE;
+    }
     const rate=WIS.Core.StableProductQuotient.evaluate([gain,multiplier],[decay]);
     const achievements=WIS.Meta.Achievements;
     return WIS.Core.Penalties.cultivationGain(s,achievements.applyInfiniteBoxReward(rate,achievements.infiniteBoxExponent(s)));
@@ -248,9 +252,9 @@
   const amount=(s,key)=>key===WIS.Meta.HighMultiverse.key?WIS.Meta.HighMultiverse.amount(s):WIS.Core.BigNum.BN(entry(s,key).amount);
   const martialSingleUniverse = s => (WIS.Cultivation.Martial?.level(s,'fiveRealms') ?? 0) > 0;
   const martialMultiverse=s=>!!WIS.Cultivation.Martial?.level(s,'daoAncestor');
-  const multiverseActive=s=>martialMultiverse(s)||WIS.Cultivation.Xiuzhen.fourthStepActive(s);
-  const infiniteBoxActive=s=>!!WIS.Cultivation.Martial?.level(s,'beyondDao')||WIS.Cultivation.Xiuzhen.tenthStepActive(s);
-  const singleUniverseActive = s => WIS.Cultivation.Xiuzhen.thirdStepActive(s) || martialSingleUniverse(s);
+  const multiverseActive=s=>WIS.Cultivation.ScienceUniverse?.stage(s)>=2||martialMultiverse(s)||WIS.Cultivation.Xiuzhen.fourthStepActive(s);
+  const infiniteBoxActive=s=>WIS.Cultivation.ScienceUniverse?.stage(s)===3||!!WIS.Cultivation.Martial?.level(s,'beyondDao')||WIS.Cultivation.Xiuzhen.tenthStepActive(s);
+  const singleUniverseActive = s => WIS.Cultivation.ScienceUniverse?.stage(s)>=1||WIS.Cultivation.Xiuzhen.thirdStepActive(s) || martialSingleUniverse(s);
   function rates(s,income=null,production=null) {
     const X=WIS.Cultivation.Xiuzhen;
     const immortal=WIS.Core.Registries.isCultivationActive(s,"immortal");
@@ -266,7 +270,18 @@
       add('multiverseCoefficient','daoAncestor',M.multiverseRate);
       add('infiniteBoxCoefficient','beyondDao',M.infiniteBoxRate);
     }
+    WIS.Cultivation.ScienceUniverse?.contribute(s,result);
     return result;
   }
-  WIS.Meta.UniverseCoefficients=Object.freeze({keys,shared,entry,quantity,amount,install,bindLegacyView,rates,martialSingleUniverse,singleUniverseActive,martialMultiverse,multiverseActive,infiniteBoxActive});
+  function commitAutomaticGain(state,plan){
+    const n=plan?.xiuzhen, B=WIS.Core.BigNum,Q=WIS.Core.Resources,A=WIS.Core.Amount;
+    if(n)for(const key of keys){
+      const gain=n.quantities?.[key]??n[key]??0;
+      if(A?.enabled()){
+        if(A.compare(gain,0)>0)Q.creditExact('meta.universe.'+key,gain,state);
+      }else if(B.gt(gain,0))Q.add('meta.universe.'+key,gain,state);
+    }
+    return {mana:B.ZERO,immortalPower:B.ZERO};
+  }
+  WIS.Meta.UniverseCoefficients=Object.freeze({keys,shared,entry,quantity,amount,install,bindLegacyView,rates,commitAutomaticGain,martialSingleUniverse,singleUniverseActive,martialMultiverse,multiverseActive,infiniteBoxActive});
 }(window.WIS));

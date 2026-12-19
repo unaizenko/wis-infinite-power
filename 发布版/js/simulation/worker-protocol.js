@@ -4,16 +4,18 @@
   // object or a rounded display string. Ordinary JSON saves remain compatible.
   function pack(value, checkpoint) {
     if(typeof value==='string'){
-      if(checkpoint?.deferText)checkpoint.minimumLength+=value.length;
+      if(checkpoint?.deferText)checkpoint.minimumLength+=value.length+2;
       return value;
     }
     if(value?.kind==='wis-amount')return WIS.Core.Amount.serialize(WIS.Core.Amount.read(value));
     if(WIS.Core.BigNum.isDecimal(value)) {
       if(!value.isFinite()||value.isNan())throw Error('Worker Decimal 非有限');
+      if(checkpoint?.deferText)checkpoint.minimumLength+=20; // {"$wisDecimal":[0,0,0]}
       return {$wisDecimal:[value.sign || 0,value.layer || 0,value.mag || 0]};
     }
     if(Array.isArray(value)){
       if(!checkpoint)return value.map(item=>pack(item));
+      if(checkpoint.deferText)checkpoint.minimumLength+=2+Math.max(0,value.length-1);
       const result=[];
       for(let i=0;i<value.length;i++)result.push(pack(value[i],checkpoint) ?? null);
       return result;
@@ -29,7 +31,11 @@
       const result=Object.create(null);
       for(const key of Object.keys(value)){
         const item=pack(value[key],checkpoint);
-        if(item!==undefined)result[key]=item;
+        if(item!==undefined){
+          // Quotes and colon only. Escaping, commas and braces add more.
+          if(checkpoint.deferText)checkpoint.minimumLength+=key.length+3;
+          result[key]=item;
+        }
       }
       return result;
     }
@@ -47,7 +53,7 @@
       const text=JSON.stringify(packed);
       return {text,packed:mode.customJSON?JSON.parse(text):packed,minimumLength:text?.length||0};
     }
-    // Unescaped string contents alone bound the full JSON length from below.
+    // Structural lower bound permits small deltas without stringifying the full state.
     let text;
     return {packed,minimumLength:mode.minimumLength,get text(){return text??(text=JSON.stringify(packed));}};
   }
