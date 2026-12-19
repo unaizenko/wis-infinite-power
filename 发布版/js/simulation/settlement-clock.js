@@ -35,7 +35,29 @@
     if(!Number.isFinite(value)||value<0||value>limit)throw Error('结算节拍剩余时间非法');
     return legacy&&value>0 ? add(value,subtract(period,limit)) : value;
   }
-  WIS.Simulation.SettlementClock=Object.freeze({add,subtract,multiply,divide,remaining,restorePhase,
+  // V5 already used a half-second outer period. Keep the old source pricing
+  // only for its unfinished phase and pre-existing online FIFO entries.
+  function inheritPricing(runtime,rule) {
+    const period=WIS.Core.Config.fixedSettlement.discreteCadenceSeconds;
+    if(runtime.legacyPricing!=null && runtime.legacyPricing!==true)throw Error("无效的旧节拍标记");
+    if(runtime.incomeWindow!==undefined){
+      if(rule!==6)throw Error("旧规则不支持分拍计价");
+      WIS.Simulation.FixedSources.validateWindow(runtime);
+    }
+    if(rule!==5 || WIS.Core.Config.fixedSettlement.version<6)return;
+    if(runtime.onlineCadenceRemaining>0 && runtime.onlineCadenceRemaining<period)runtime.legacyPricing=true;
+    for(const part of runtime.timeLedger?.pendingContinuousTime||[])if(part.source==="online")part.legacyPricing=true;
+  }
+  function balanceWindow(elapsed,remaining){
+    const interval=WIS.Core.Config.fixedSettlement.balanceIntervalSeconds;
+    if(!Number.isFinite(elapsed)||!Number.isFinite(remaining)||elapsed<=0||remaining<=0)return 0;
+    if(elapsed>=remaining)return remaining;
+    const period=WIS.Core.Config.fixedSettlement.discreteCadenceSeconds;
+    const start=subtract(period,remaining),end=add(start,elapsed);
+    const integral=Number.isSafeInteger(ticks(end))?Math.floor(ticks(end)/ticks(interval)):Math.floor(end/interval);
+    return Math.max(0,Math.min(elapsed,subtract(multiply(interval,integral),start)));
+  }
+  WIS.Simulation.SettlementClock=Object.freeze({inheritPricing,balanceWindow,add,subtract,multiply,divide,remaining,restorePhase,
     nextWindow(available,cadence,barrier=false){
      if(!Number.isFinite(available)||available<0||!(cadence>0)||!Number.isFinite(cadence))throw Error('经济时间非法');
      return available>=cadence?cadence:barrier||cadence-available<=1e-10?available:0;

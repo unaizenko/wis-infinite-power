@@ -12,8 +12,7 @@
     const element=(tag,cls,text)=>{const el=document.createElement(tag);if(cls)el.className=cls;if(text)el.textContent=text;return el;};
     async function rebirth(respec){const v=I.previewRebirth(s,{respec});if(!v.allowed)return;
       const expectedRebirthCount=displayedRun;
-      const retained=WIS.Meta.Achievements.has(s,'eternalWitness');
-      if(!window.confirm(`${respec?'重置无限强化并进行一次无限转生':'无限转生'}：本轮获得 ${f(v.points)} 无限点数，将重置行动、普通强化及体系进度，${`每种宝物最多保留 ${f(v.cap)}${retained?'；一证永证保留体系挑战':''}`}${respec?`；清空无限强化，返还 ${f(v.refund)} 实际支付点数`:''}；高阶多元阶位和历史最高记录保留，当前库存清零。${WIS.Simulation.Compensation.eligibleAtEnqueue(s)?'剩余双倍时间保留。':''}${s.meta.challenges.returnPoint?'本次转生将结束挑战，之后无法恢复挑战前的进度。':''}确定继续吗？`))return;
+      if(!window.confirm(`${respec?'重置无限强化并进行一次无限转生':'无限转生'}：本轮获得 ${f(v.points)} 无限点数，将重置行动、普通强化及体系进度，每种宝物最多保留 ${f(v.cap)}${respec?`；清空无限强化，返还 ${f(v.refund)} 实际支付点数`:''}；高阶多元阶位和历史最高记录保留，当前库存清零。${WIS.Simulation.Compensation.eligibleAtEnqueue(s)?'剩余双倍时间保留。':''}${s.meta.challenges.returnPoint?'本次转生将结束挑战，之后无法恢复挑战前的进度。':''}${WIS.Core.Reset.challengeSummary(s,"infinity")}确定继续吗？`))return;
       try{await R.call('infinityRebirth',{respec,expectedRebirthCount});repaint();}catch(error){console.error(error);R.call('showNotice',`无限转生未完成：${error.message}`);}
     }
     function renderActions(){
@@ -49,7 +48,7 @@
       text($('infinity-gain'),'本次转生 +'+f(v.points)+' 无限点数');
       $('infinity-silver-sea').hidden=!WIS.Meta.Achievements.has(s,'silverSea');
       if(!$('infinity-silver-sea').hidden)text($('infinity-silver-sea'),'银海：+'+context.format(WIS.Simulation.Compensation.preview(s,'silverSea',I.silverSeaRate(s)),2)+' 无限点数/秒');
-      text($('infinity-preview'),'重置行动、普通强化与体系进度。保留高阶多元阶位和历史最高，清空当前高阶库存。每种宝物最多保留 '+f(v.cap)+(WIS.Meta.Achievements.has(s,'eternalWitness')?'。':'，挑战按无限强化规则重置。'));
+      text($('infinity-preview'),'重置行动、普通强化与体系进度。保留高阶多元阶位和历史最高，清空当前高阶库存。每种宝物最多保留 '+f(v.cap)+'。'+WIS.Core.Reset.challengeSummary(s,'infinity'));
       $('infinity-rebirth').disabled=!v.allowed;
       $('infinity-requirement').hidden=v.allowed;
       text($('infinity-requirement'),'需要当前 TREE ≥ TREE(3)');
@@ -119,7 +118,7 @@
       $('infinity-buy').hidden=status==='purchased';
       $('infinity-buy').disabled=status!=='available';
     }
-    function renderChallenges(){for(const [id,def] of Object.entries(C.challenges)){const card=$(`infinity-challenge-${id}`);card.hidden=!WIS.Meta.Challenges.challengeVisible(id);if(card.hidden)continue;
+    function renderChallenges(isolate=(key,node,draw)=>draw()){for(const [id,def] of Object.entries(C.challenges)){const card=$(`infinity-challenge-${id}`);isolate(id,card,()=>{card.hidden=!WIS.Meta.Challenges.challengeVisible(id);if(card.hidden)return;
       let status;
       if(id==='daluoCultivation'){
         const names={immortal:'仙道',martial:'武道'}, n=I.get(s);
@@ -132,7 +131,7 @@
         : def.achievementKey
         ? earned?'对应成就已获得':`首次完成：${def.rewardDescription}`
         : `奖励：${def.rewardDescription}`);
-      const button=card.querySelector('button');text(button,I.isChallengeActive(s,id)?WIS.Meta.Challenges.exitLabel(s,id):((def.achievementKey||def.rewardKey)?earned:s.challengeCompletions[id])?'重复挑战（无额外奖励）':'开启挑战');button.disabled=!I.isChallengeActive(s,id)&&!WIS.Meta.Challenges.challengeStartable(id);}}
+      const button=card.querySelector('button');text(button,I.isChallengeActive(s,id)?WIS.Meta.Challenges.exitLabel(s,id):((def.achievementKey||def.rewardKey)?earned:s.challengeCompletions[id])?'重复挑战（无额外奖励）':'开启挑战');button.disabled=!I.isChallengeActive(s,id)&&!WIS.Meta.Challenges.challengeStartable(id);});}}
     function bind(){
       const tab=element('button','','无限');tab.id='infinity-tab';tab.type='button';tab.setAttribute('role','tab');$('big-number-tabs').append(tab);
       tab.setAttribute('aria-controls','infinity-panel');
@@ -155,7 +154,7 @@
       up.innerHTML='<h2>无限强化</h2><p id="infinity-points"></p><div class="infinity-branches" id="infinity-branches" role="tablist"></div><div class="infinity-tree" id="infinity-tree"></div><p id="infinity-filter-empty" hidden>本分支强化已全部解锁。</p><p id="infinity-invested"></p><button type="button" id="infinity-respec">重置无限强化并转生</button>';
       for(const [parent,id,key] of [[ordinary,'toggle-upgrade-filter','hideUnlockedUpgrades'],[up,'toggle-infinity-upgrade-filter','hideUnlockedInfinityUpgrades']]){
         const filter=element('button','secondary-button','隐藏已解锁强化');filter.id=id;filter.type='button';filter.setAttribute('aria-pressed','false');parent.prepend(filter);
-        filter.addEventListener('click',async()=>{if(context.session)await context.session.preference(key,!s[key]);else s[key]=!s[key];context.saveState();repaint();});
+        filter.addEventListener('click',async()=>{await context.savePreference(key,!s[key]);repaint();});
       }
       const dialog=element('dialog','settings-dialog infinity-details');
       dialog.id='infinity-details';dialog.setAttribute('aria-labelledby','infinity-node-name');

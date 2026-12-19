@@ -103,19 +103,19 @@
     martialEmperor:Object.freeze({name:'大帝劫',system:'martial',catalogSystem:'武道',martialPrerequisite:'emperorTribulation',purchaseInfinityUpgrade:'C1',maxCompletions:1,targetMartialPower:scales.find(s=>s.name==='宇宙结构').powerLiteral,resourceName:'气、体、心和神魂的获取量受到压制（获取指数 0.75）',rewardDescription:'解锁秘境流·5境合一'}),
     martialSeverDao:Object.freeze({name:'仙三斩道',system:'martial',catalogSystem:'武道',martialPrerequisite:'immortalPlatform',unlockAchievementKey:'martialImmortalPlatform',maxCompletions:1,targetMartialPower:scales.find(s=>s.name==='地表').powerLiteral,resourceName:'J 和战力的正向获取速率下降，原速率越高，受到的削弱比例越大',rewardDescription:'心对登仙台神魂兑换指数的加成提升 60%'}),
     martialSunMoon: Object.freeze({name:'眀还日月，暗反虚空',system:'martial',catalogSystem:'武道',martialPrerequisite:'shatterVoid',sparseCompletion:true,maxCompletions:1,targetMartialScale:10,resourceName:'四项武道收益各除以 1 + log10(1 + 该项库存)/4',rewardDescription:'气、体、心、神魂的获取指数 ×1.15'}),
-    martialDragonless: Object.freeze({name:'无龙心法（未完成）',system:'martial',catalogSystem:'武道',unlockAchievementKey:'martialSingleUniverse',repeatable:true,manualCompletion:true,sparseCompletion:true,maxCompletions:1,resourceName:'挑战中无法获得神魂，主动退出时按当前心结算',rewardDescription:'气、体、心、神魂获取 ×[1 + log10(1 + 历次退出时最高的心)]'}),
+    martialDragonless: Object.freeze({name:'无龙心法',system:'martial',catalogSystem:'武道',unlockAchievementKey:'martialSingleUniverse',repeatable:true,manualCompletion:true,sparseCompletion:true,maxCompletions:1,resourceName:'挑战中无法获得神魂，主动退出时按当前心结算',rewardDescription:'气、体、心、神魂获取 ×[1 + log10(1 + 当前有效最高心)]'}),
     martialAutumn: Object.freeze({name:'秋风未动蝉先觉',system:'martial',catalogSystem:'武道',martialPrerequisite:'shenJin',unlockAchievementKey:'martialGodBody',maxCompletions:1,targetMartialBody:20000,targetMartialHeart:2000,targetMartialJ:3.033e16,targetMartialPower:3.033e15,resourceName:'心不再弱化或解除普通J/战力量级软上限；其它心效果保持',rewardDescription:'心获取×50'}),
     martialStealHeaven: Object.freeze({ name:"盗天机", system:"martial", catalogSystem:"武道", martialPrerequisite:"stealHeaven", maxCompletions:1, targetMartialHeart:30, resourceName:"关闭全部心对普通J/战力软上限的解除与弱化", rewardDescription:"依据当前心指数提升气、体获取，指数渐近上限1.15；解锁自动炼心" }),
     martialIntentQi: Object.freeze({ name:"意与气合", system:"martial", catalogSystem:"武道", martialPrerequisite:"innerHarmony", maxCompletions:1, targetMartialQi:100, targetMartialJ:1e9, resourceName:"禁用气的独立J来源", rewardDescription:"气的独立J来源×3；完成成就·内三合的条件之一" }),
     martialHeartIntent: Object.freeze({ name:"心与意合", system:"martial", catalogSystem:"武道", martialPrerequisite:"innerHarmony", maxCompletions:1, targetMartialHeart:40, resourceName:"心转换效率×0.5", rewardDescription:"心转换效率×2；完成成就·内三合的条件之一" }),
     martialQiPower: Object.freeze({ name:"气与力合", system:"martial", catalogSystem:"武道", martialPrerequisite:"innerHarmony", maxCompletions:1, targetMartialQi:200, targetMartialBody:200, targetMartialJ:4.184e9, targetMartialPower:4.184e8, resourceName:"按J/10与战力的对数差压低领先侧气或体获取，最低×0.1", rewardDescription:"完成成就·内三合的条件之一" }),
-    martialMeridians: Object.freeze({ name:"任督二脉", system:"martial", catalogSystem:"武道", martialPrerequisite:"innate", maxCompletions:1, targetMartialQi:500, targetMartialBody:500, targetMartialHeart:120, resourceName:"内功仅有1槽", rewardDescription:"内功槽位+2；获得成就·先天，气获取×2" }),
+    martialMeridians: Object.freeze({ name:"任督二脉", system:"martial", catalogSystem:"武道", martialPrerequisite:"innate", maxCompletions:1, targetMartialQi:500, targetMartialBody:500, targetMartialHeart:120, resourceName:"内功仅有1槽", rewardDescription:"内功槽位+2；获得成就·先天，凝气兑换效率×2" }),
     ...WIS.Meta.InfinityConfig.challenges,
     mortalTransformation: Object.freeze({ name: "化凡", maxCompletions: 1, targetAdvancedRealmLevel: 2,
       system: "immortal", catalogSystem: "仙道", unlockAchievementKey: "qiPathComplete" }),
     yinVoidYangReal: Object.freeze({ name: "阴虚阳实", maxCompletions: 1, targetXiuzhenRealm: 3,
       system: "immortal", catalogSystem: "仙道" }),
-    heavenlyFiveDeclines: Object.freeze({ name: "天人五衰", maxCompletions: 1, targetYuanForce: "1e20", targetJAndPower: "3e68", softcapPressure: .5, system: "immortal", catalogSystem: "仙道" }),
+    heavenlyFiveDeclines: Object.freeze({ name: "天人五衰", infinityUpgrade: "C1", maxCompletions: 1, targetYuanForce: "1e20", targetJAndPower: "3e68", softcapPressure: .5, system: "immortal", catalogSystem: "仙道" }),
     innateDeficiency: Object.freeze({ name: "福", maxCompletions: 3, limitExponents: [0.85, 0.7, 0.55], rewardExponents: [1.05, 1.08, 1.15], requiredScaleIndices: [2, 3, 4], resourceName: "J", rewardSourceName: "健身" }),
     powerless: Object.freeze({ name: "禄", maxCompletions: 3, limitExponents: [0.85, 0.72, 0.6], rewardExponents: [1.05, 1.08, 1.12], requiredScaleIndices: [3, 4, 5], resourceName: "战力", rewardSourceName: "锻炼" }),
     longevity: Object.freeze({ name: "寿", maxCompletions: 3, limitExponents: [0.8, 0.75, 0.69], rewardMultipliers: [10, 25, 100], requiredScaleIndices: [4, 5, 6], resourceName: "J与战力", timeToLimitSeconds: 600, unlockAchievementKey: "trueScale4" }),
@@ -123,8 +123,8 @@
     completeRealm: Object.freeze({ name: "完全境界", maxCompletions: 3, sourceExponents: [0.85, 0.75, 0.65], rewardExponents: [1.1, 1.15, 1.2], requiredScaleIndex: 9, resourceName: "非极意战力来源", rewardSourceName: "极意", unlockAchievementKey: "trueScale8" }),
     moonless: Object.freeze({ name: "无月", maxCompletions: 3, sourceExponents: [0.85, 0.75, 0.65], rewardExponents: [1.05, 1.08, 1.15], requiredScaleIndex: 9, resourceName: "非打岩战力来源", rewardSourceName: "打岩", unlockAchievementKey: "trueScale9" }),
     planetSuppression: Object.freeze({ name: "星球压制", maxCompletions: 1, requiredScaleIndex: 10, resourceName: "额外爆星级动态软上限", unlockAchievementKey: "trueScale10" }),
-    severEvilCorpse: Object.freeze({ name: "斩恶尸", maxCompletions: 1, requiredScaleIndex: 11, resourceName: "J、战力、法力与仙灵力", system: "immortal", catalogSystem: "仙道", threeCorpseOrder: 1, minimumDynamicExponent: 0.81 }),
-    severGoodCorpse: Object.freeze({ name: "斩善尸", maxCompletions: 1, limitExponents: [0.81], rewardExponents: [1.02], requiredScaleIndex: 11, resourceName: "J、战力、法力与仙灵力", system: "immortal", catalogSystem: "仙道", threeCorpseOrder: 2 }),
+    severEvilCorpse: Object.freeze({ name: "斩恶尸", maxCompletions: 1, requiredScaleIndex: 11, resourceName: "J、战力、法力与仙灵力", system: "immortal", catalogSystem: "仙道", threeCorpseOrder: 1, minimumDynamicExponent: 0.85 }),
+    severGoodCorpse: Object.freeze({ name: "斩善尸", maxCompletions: 1, limitExponents: [0.82], rewardExponents: [1.02], requiredScaleIndex: 11, resourceName: "J、战力、法力与仙灵力", system: "immortal", catalogSystem: "仙道", threeCorpseOrder: 2 }),
     severSelfCorpse: Object.freeze({ name: "斩自我尸", maxCompletions: 1, targetAdvancedRealmLevel: 9, resourceName: "法则失效；仙灵力额外倒数指数", system: "immortal", catalogSystem: "仙道", threeCorpseOrder: 3 }),
     solarPower: Object.freeze({
       name: "太阳之力", maxCompletions: 1, requiredScaleIndex: 11,
@@ -170,7 +170,7 @@
   ]);
 
   WIS.Core.Config = Object.freeze({
-    saveKey: "wis-infinite-power-save-v2", gameVersion: "0.3.4.4", saveVersion: 76,
+    saveKey: "wis-infinite-power-save-v2", gameVersion: "0.3.4.6", saveVersion: 76,
     closedBatchVersion: 2,
     costs, realms, scales, softcaps, challenges, scatterRetainedUpgradeTiers, reincarnationRoots, breathingRealms,
     rockBaseLevelCap: 10, minorTribulationBaseTriggerLoad: 150,
@@ -180,7 +180,7 @@
       predictor:Object.freeze({observationLimit:12,maxMapSteps:1048576,conditionLimit:1e8,fitTolerance:.025,
         mapStepTiers:Object.freeze([16,64,256,1024]),consecutiveRejects:2,cooldownSeconds:300,profitWindow:8})
     }),
-    fixedSettlement: Object.freeze({ version: 5, offlineSeconds: 60, workBudgetMs: 9, discreteCadenceSeconds: 0.5, waitingClockSeconds: 0.5, onlineBatchSeconds: 0.5, onlineSeconds: 1, onlineBacklogSeconds: 2, onlineCollectionSeconds: 0.2, historicalOnlineMinSeconds: 2 }),
+    fixedSettlement: Object.freeze({ version: 6, offlineSeconds: 60, workBudgetMs: 9, discreteCadenceSeconds: 0.5, balanceIntervalSeconds: 0.1, legacySampleSeconds: 0.1, waitingClockSeconds: 0.5, onlineBatchSeconds: 0.5, onlineSeconds: 1, onlineBacklogSeconds: 2, onlineCollectionSeconds: 0.2, historicalOnlineMinSeconds: 2 }),
     googolPenalty: Object.freeze({
       threshold: BN("1e100"),
       defaultStrength: BN(1),
@@ -193,10 +193,12 @@
       greatLuoTimeScaleSeconds: 10 * 60,
       stellarChallengePowerMultiplier: 15,
       galaxyChallengeJMultiplier: 75,
-      immortalCrystal: Object.freeze({ baseChance: TREASURE_RULES.immortalCrystal.baseChance, perItemAdditive: 0.001, decayScale: TREASURE_RULES.immortalCrystal.scale, decayExponent: -TREASURE_RULES.immortalCrystal.exponent }),
+      immortalCrystal: Object.freeze({ baseChance: TREASURE_RULES.immortalCrystal.baseChance, perItemAdditive: 0.002, decayScale: TREASURE_RULES.immortalCrystal.scale, decayExponent: -TREASURE_RULES.immortalCrystal.exponent }),
       goldenNatureExponentPerDoubling: 0.025,
       utmostPuritySoftcapLossCoefficient: 0.08,
-      greatLuoManaExponentPerDoubling: 0.035
+      greatLuoManaExponentPerDoubling: 0.125,
+      greatLuoSlowdownSeconds: 30 * 60,
+      greatLuoLateExponentPerDoubling: 0.025
     }),
     exploration: Object.freeze({
       baseMana: BN(50), minimumPowerCost: BN(1e6), standardPowerCost: BN(1e7), costExponentScale: 0.08,
@@ -207,6 +209,7 @@
     immortalPower: Object.freeze({
       unlockAdvancedRealmLevel: 6,
       manaScale: BN(1e20),
+      baseMultiplier: 5,
       manaExponent: 0.5,
       realmProgressStep: 0.01,
       manaSuppressionStrength: 0.3,
@@ -300,7 +303,7 @@
         lawCrystalMaximumBonus: 0.20,
         lawCrystalSaturation: 1,
         selfCorpseScale: BN(1e16),
-        selfCorpseCoefficient: 0.08
+        selfCorpseCoefficient: 0.071
       }),
       daoAncestor: Object.freeze({
         timeLawCoefficient: 0.12,

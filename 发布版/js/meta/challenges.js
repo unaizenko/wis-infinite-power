@@ -60,8 +60,9 @@
   function evilCorpseRawLimitExponent(state, resourceKey) {
     const scale = evilCorpseResourceScales[resourceKey];
     if (!gt(scale, ZERO)) return ONE;
-    const magnitude = resourceMagnitude(state[resourceKey], scale);
-    return div(ONE, add(ONE, mul("0.501", pow(magnitude, "0.13"))));
+    const stock = maxBN(ZERO, state[resourceKey]);
+    const loss = sub(ONE, definitions.severEvilCorpse.minimumDynamicExponent);
+    return sub(ONE, mul(loss, sqrt(div(stock, add(stock, scale)))));
   }
   function evilCorpseAdjustedLimitExponent(state, resourceKey) {
     return maxBN(
@@ -212,7 +213,9 @@
     }
     if(challengeKey==='daluoCultivation')return WIS.Meta.Achievements.has(state,challenge.unlockAchievementKey);
     if(challenge.resetLevel==='infinity')return WIS.Meta.Infinity.isChallengeActive(state,challengeKey)||(WIS.Meta.Infinity.get(state).unlocked&&WIS.Meta.Infinity.has(state,challenge.infinityUpgrade));
-    if(challenge.infinityUpgrade&&!WIS.Meta.Infinity.has(state,challenge.infinityUpgrade))return false;
+    // Entry upgrades must not strand an already active challenge from an older save.
+    if (state.activeChallenge !== challengeKey && challenge.infinityUpgrade &&
+        !WIS.Meta.Infinity.has(state, challenge.infinityUpgrade)) return false;
     if (challengeKey === "mortalTransformation" && (state.activeChallenge === challengeKey || completionCount(state, challengeKey) > 0)) return true;
     if (challengeKey === "yinVoidYangReal") return WIS.Meta.Achievements.has(state, "infantTransformationImmortal");
     if (challengeKey === "heavenlyFiveDeclines") return state.activeChallenge === challengeKey || WIS.Cultivation.Xiuzhen.get(state).realm >= 6;
@@ -326,7 +329,7 @@
     if (!canRestoreChallenge(key) || point?.key !== key || typeof point.text !== "string" ||
         point.id !== returnId(key, point.text)) throw Error("挑战恢复记录与当前挑战不符");
     const base = WIS.Simulation.WorkerProtocol.decode(point.text);
-    if (![76,77,80,81].includes(base?.schemaVersion) || base.version !== base.schemaVersion ||
+    if (![76,77,80,81,82].includes(base?.schemaVersion) || base.version !== base.schemaVersion ||
         base.encoding !== "sparse-v1" || base.offlineRecovery !== undefined ||
         base.data?.meta?.challenges?.returnPoint !== undefined || base.data?.meta?.challenges?.activeChallenge)
       throw Error("挑战恢复记录格式无效");
@@ -335,8 +338,10 @@
     // the ordinary save reader, including the paid inventory proof.
     if(point.will!==undefined){
       WIS.Meta.ClosedTreasures.installWill(base.data.meta,readWill(point));
-      if(base.schemaVersion<80&&WIS.Core.SaveCompatibility.needsPaidReader(base.data))
-        base.version=base.schemaVersion=80;
+      if(WIS.Core.SaveCompatibility.needsPaidReader(base.data)){
+        if(base.schemaVersion===82&&base.challengeBaseVersion<80)base.challengeBaseVersion=80;
+        else if(base.schemaVersion<80)base.version=base.schemaVersion=80;
+      }
     }
     return base;
   }
@@ -402,7 +407,7 @@
     if(challenge.resetLevel==='infinity') {
       const I=WIS.Meta.Infinity,v=I.previewRebirth(state,{challengeKey});if(!v.allowed)return false;
       const retainedClock=WIS.Simulation.Compensation.eligibleAtEnqueue(state)?'剩余双倍时间保留。':'';
-      if(challenge.ringReset?!window.confirm(`开启无限挑战「${challenge.name}」将保留累计游玩时间、成就、无限点数、无限强化、自动化开关和手动升级记录，清空其他游戏进度（包括宝物和挑战记录）；不获得本次转生点数。可在挑战期间进行其他挑战及转生。退出不恢复原进度。${retainedClock}确定开启吗？`):!window.confirm(`开启无限挑战「${challenge.name}」将进行一次无限转生，获得 ${formatInfinityPoints(v.points)} 无限点数，重置行动、强化与体系进度，并按无限转生规则保留宝物和强化。挑战计时从0开始。退出不恢复原进度。${retainedClock}确定开启吗？`))return false;
+      if(challenge.ringReset?!window.confirm(`开启无限挑战「${challenge.name}」将保留累计游玩时间、成就、无限点数、无限强化、自动化开关和手动升级记录，清空其他游戏进度（包括宝物和挑战记录）；不获得本次转生点数。${WIS.Core.Reset.challengeSummary(state,"outer")}可在挑战期间进行其他挑战及转生。退出不恢复原进度。${retainedClock}确定开启吗？`):!window.confirm(`开启无限挑战「${challenge.name}」将进行一次无限转生，获得 ${formatInfinityPoints(v.points)} 无限点数，重置行动、强化与体系进度，并按无限转生规则保留宝物和强化。${WIS.Core.Reset.challengeSummary(state,"infinity")}挑战计时从0开始。退出不恢复原进度。${retainedClock}确定开启吗？`))return false;
       try {runtime.call('infinityRebirth',{challengeKey,expectedRebirthCount:v.rebirthCount});switchPage('challenges');render();showNotice(`已开启无限挑战：${challenge.name}`);return true;}
       catch(error){console.error(`WIS infinite challenge start failed: ${challengeKey}`,error);showNotice('无限挑战启动失败，进度已保留');return false;}
     }
@@ -472,27 +477,61 @@
       render();showNotice(`已退出挑战：${name}`);return true;
     }
     if (state.meta.challenges.returnPoint) return abandonChallenge(challengeKey);
-    const challengeName = CHALLENGE_DEFINITIONS[challengeKey].name;
-    if (challengeKey === 'martialDragonless') {
-      const martial=WIS.Cultivation.Martial, A=WIS.Core.Amount, heart=martial.quantity(state,'heart');
-      if (A.compare(heart,martial.dragonlessBestHeart(state))>0) {
-        state.meta.challenges.dragonlessBestHeart=A.fieldParts(heart);
-        state.challengeCompletions[challengeKey]=1;
+    const name=definitions[challengeKey].name;
+    commitTransition((begin)=>{
+      begin();
+      if (challengeKey === 'martialDragonless') {
+        const martial=WIS.Cultivation.Martial, A=WIS.Core.Amount, heart=martial.quantity(state,'heart');
+        const improved=A.compare(heart,martial.dragonlessBestHeart(state))>0;
+        if (improved) {
+          state.meta.challenges.dragonlessBestHeart=A.fieldParts(heart);
+        }
+        // A legacy save may have a record but no current win. Require a real
+        // positive exit instead of manufacturing a star-spirit layer on import.
+        if(improved||(!WIS.Core.Reset.legacyRewardReplay()&&A.compare(heart,0)>0))state.challengeCompletions[challengeKey]=1;
       }
-    }
-    if (challengeKey === "qiRefiningHundredThousandYears") {
-      state.bestQiLayer = Math.max(state.bestQiLayer, state.currentQiLayer);
-      if (state.currentQiLayer >= CHALLENGE_DEFINITIONS[challengeKey].targetQiLayer) {
-        state.challengeCompletions[challengeKey] = 1;
+      if (challengeKey === "qiRefiningHundredThousandYears") {
+        state.bestQiLayer = Math.max(state.bestQiLayer, state.currentQiLayer);
+        if (state.currentQiLayer >= CHALLENGE_DEFINITIONS[challengeKey].targetQiLayer) {
+          state.challengeCompletions[challengeKey] = 1;
+        }
       }
-    }
-    delete state.meta.challenges.returnPoint;
-    state.activeChallenge = null;
-    state.activeChallengeElapsedSeconds = 0;state.meta.challenges.discardedElapsedSeconds=0;
-    WIS.Core.Effects.invalidate();
-    saveState();
+      delete state.meta.challenges.returnPoint;
+      state.activeChallenge = null;
+      state.activeChallengeElapsedSeconds = 0;state.meta.challenges.discardedElapsedSeconds=0;
+      WIS.Core.Effects.invalidate();
+      return true;
+    });
     render();
-    showNotice(`已退出挑战：${challengeName}`);
+    showNotice(`已退出挑战：${name}`);
+    return true;
+  }
+
+  // Capture only on a winning/expiry edge. A nested win has ONE checkpoint.
+  // These hooks are synchronous. The session worker separately owns durable ACKs.
+  function commitTransition(run) {
+    let before;
+    const notices=[];
+    function begin(){
+      if(before)return;
+      const meta=runtime.getState().meta;
+      before={challenges:{...meta.challenges,challengeCompletions:{...meta.challenges.challengeCompletions}},
+        infinity:{...meta.infinity,daluoVictories:[...(meta.infinity.daluoVictories||[])]},
+        achievements:{...meta.achievements},martialQualifications:{...meta.martialQualifications}};
+    }
+    let changed;
+    try {
+      changed=run(begin,text=>notices.push(text));
+      if(before){
+        WIS.Core.Effects.invalidate();
+        if(saveState()===false)throw Error("挑战结算保存失败");
+      }
+    }catch(error){
+      if(before){Object.assign(runtime.getState().meta,before);WIS.Core.Effects.invalidate();}
+      throw error;
+    }
+    for(const message of notices)showNotice(message);
+    return changed;
   }
 
   function resourceReached(current,id,target) {
@@ -500,24 +539,30 @@
     return Amount?.enabled() ? Amount.compare(Resources.readExact(id,current),target)>=0 : gte(Resources.get(id,current),target);
   }
 
-  function checkActiveChallengeCompletion({ offlineIncome } = {}) {
+  function checkActiveChallengeCompletion(options) {
+    if(!state.activeChallenge&&!state.meta.infinity.ringChallengeActive&&!state.meta.infinity.daluoPath)return false;
+    return commitTransition((begin,notify)=>resolveCompletions(options,begin,notify));
+  }
+  function resolveCompletions({ offlineIncome } = {},begin,notify) {
     let ringCompleted=false;
     const infinity=state.meta.infinity, path=infinity.daluoPath;
     if(path && path===state.cultivation.active && WIS.Meta.UniverseCoefficients.infiniteBoxActive(state)){
+      begin();
       const first=!infinity.daluoVictories.includes(path);
       if(first)infinity.daluoVictories.push(path);
       infinity.daluoPath=null;
       delete state.meta.challenges.returnPoint;
-      WIS.Core.Effects.invalidate();saveState();
-      showNotice(first?'大罗兼修完成：兼修指数 +0.05':'大罗兼修完成：该体系的奖励已获得');
+      WIS.Core.Effects.invalidate();
+      notify(first?'大罗兼修完成：兼修指数 +0.05':'大罗兼修完成：该体系的奖励已获得');
       ringCompleted=true;
     }
     if (WIS.Meta.Infinity.isChallengeActive(state,'infinityRing') && (WIS.Cultivation.Xiuzhen.get(state).realm >= 7 || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state))) {
+      begin();
       state.meta.infinity.ringChallengeActive=false;
       delete state.meta.challenges.returnPoint;
       state.challengeCompletions.infinityRing=1;
       WIS.Meta.Achievements.record(state,'eternalWitness');
-      WIS.Core.Effects.invalidate();saveState();showNotice('挑战成功：圆环之理，获得普通成就·一证永证');
+      WIS.Core.Effects.invalidate();notify('挑战成功：圆环之理，获得普通成就·一证永证');
       ringCompleted=true;
     }
     if (!state.activeChallenge) return ringCompleted;
@@ -557,9 +602,10 @@
     }
     if (challenge.deadlineSeconds && (observedElapsed > challenge.deadlineSeconds + 1e-9 ||
         (!targetReached && observedElapsed >= challenge.deadlineSeconds - 1e-9))) {
-      state.activeChallenge=null;state.activeChallengeElapsedSeconds=0;state.meta.challenges.discardedElapsedSeconds=0;WIS.Core.Effects.invalidate();saveState();showNotice(`挑战失败：${challenge.name}（超时）`);return true;
+      begin();state.activeChallenge=null;state.activeChallengeElapsedSeconds=0;state.meta.challenges.discardedElapsedSeconds=0;WIS.Core.Effects.invalidate();notify(`挑战失败：${challenge.name}（超时）`);return true;
     }
     if (!targetReached) return ringCompleted;
+    begin();
     const previousCompletions = challengeCompletionCount(challengeKey);
     const achievementAlreadyEarned = challenge.rewardKey?WIS.Meta.Infinity.rewardUnlocked(state,challengeKey):challenge.achievementKey && WIS.Meta.Achievements.has(state, challenge.achievementKey);
     state.challengeCompletions[challengeKey] = Math.min(challenge.maxCompletions, previousCompletions + 1);
@@ -569,8 +615,7 @@
     state.activeChallenge = null;
     state.activeChallengeElapsedSeconds = 0;state.meta.challenges.discardedElapsedSeconds=0;
     WIS.Core.Effects.invalidate();
-    saveState();
-    showNotice(previousCompletions >= challenge.maxCompletions || achievementAlreadyEarned
+    notify(previousCompletions >= challenge.maxCompletions || achievementAlreadyEarned
       ? `重复挑战成功：${challenge.name}（无额外奖励）`
       : `挑战成功：${challenge.name} ${state.challengeCompletions[challengeKey]} / ${challenge.maxCompletions}`);
     return true;

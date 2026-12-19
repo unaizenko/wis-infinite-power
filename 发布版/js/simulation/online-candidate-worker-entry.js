@@ -4,7 +4,7 @@
   let active=null;
   function close(){const owner=active;active=null;if(!owner)return;if(owner.timer!==null)clearTimeout(owner.timer);owner.job?.close?.();}
   const post=(owner,type,fields)=>self.postMessage({type,protocol:1,build,requestId:owner.id,...fields});
-  function failed(owner,error){if(active!==owner)return;const detail=owner.job?.diagnostics?.();close();post(owner,'error',{detail,capacityReason:error.capacityReason,message:String(error.message||error),code:error.code||'online-candidate-failed'});}
+  function failed(owner,error){if(active!==owner)return;const detail=owner.job?.diagnostics?.();close();post(owner,'error',{detail,reason:error.reason,capacityReason:error.capacityReason,message:String(error.message||error),code:error.code||'online-candidate-failed'});}
   function advance(owner){
     if(active!==owner)return;owner.timer=null;
     try{

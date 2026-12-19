@@ -1,6 +1,30 @@
 (function defineUIApp(WIS) {
   "use strict";
 
+  // Mobile engines are inconsistent here: some lack Blob.prototype.text, some
+  // expose it but reject for file-backed blobs. FileReader is the compatible
+  // fallback. Text stays UTF-8; numbers stay strings for Save.prepare/BigNum.
+  async function readSaveFileText(source) {
+    if (!source) throw Error("没有选择存档文件");
+    if (typeof source.text === "function") {
+      try { return String(await source.text()); } catch (error) {
+        const blobBacked = typeof window.Blob === "function" && source instanceof window.Blob;
+        if (!blobBacked || typeof window.FileReader !== "function") throw error;
+        WIS.Core.Save.diagnose("import-blob-text", error);
+      }
+    }
+    if (typeof window.FileReader !== "function") throw Error("当前浏览器不支持读取本地存档文件");
+    return await new Promise((resolve, reject) => {
+      const reader = new window.FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ""));
+      reader.onerror = () => reject(reader.error || Error("文件读取失败"));
+      reader.onabort = () => reject(Error("文件读取被中断"));
+      try { reader.readAsText(source, "UTF-8"); } catch (error) { reject(error); }
+    });
+  }
+
+  WIS.UI.readSaveFileText=readSaveFileText;
+
   function advancedRealmAbilityIndexesForLevel(level, realmCount) {
     const safeRealmCount = Math.max(0, Math.floor(Number(realmCount) || 0));
     const end = Math.min(safeRealmCount - 1, Math.max(2, Math.floor(Number(level) || 0)));
@@ -90,11 +114,20 @@
     const runtime = WIS.Core.Runtime;
     const state = runtime.state;
     const session=context.session;
+    // Buffer explicit purchase gestures only. The session still owns every
+    // price, payment, clock boundary and acknowledgement.
+    const purchaseButtons = new WeakMap();
+    const purchaseQueue = [];
+    const maxWaitingPurchases = 6;
+    let submittingPurchase = null;
     let saveRescue;
     let trainingCombo = null;
-    async function savePreferenceChange(apply, restore) {
+    async function savePreferenceChange(apply, restore, onApplied) {
       try {
         if (!await apply()) return false;
+        // Once the session owns the change, later commands need not wait for
+        // the storage mirror. Local-only changes still serialize rollback.
+        if(session)onApplied?.();
       } catch (error) {
         showNotice(error.message, 6000);
         return false;
@@ -109,13 +142,21 @@
         return false;
       }
     }
-    function savePreference(key, value) {
+    function savePreference(key, value, onApplied) {
       const previous = state[key];
       return savePreferenceChange(async () => {
-        if (session) await session.preference(key, value);
+        if (session) {
+          const accepted=session.preferenceReceipt
+            ? (await session.preferenceReceipt(key,value)).status==='done'
+            : (await session.preference(key,value),state[key]===value);
+          if (!accepted) {
+            showNotice("设置未生效，请等待当前操作结束后重试。", 4500);
+            return false;
+          }
+        }
         else state[key] = value;
         return true;
-      }, () => { state[key] = previous; });
+      }, () => { state[key] = previous; }, onApplied);
     }
     const actionFacade=(group,value)=>session?session.facade(group,value):value;
     const {
@@ -123,9 +164,29 @@
       max: maxBN, abs: absBN, sum: sumBN, gt: gtBN, gte: gteBN, lt: ltBN, eq: eqBN,
       isFiniteBN, isNaNBN, toNumber: bnToNumber
     } = WIS.Core.BigNum;
-    const canAffordPower = (cost) => WIS.Core.Resources.canAfford("power", cost);
-    const canAffordMana = (cost) => WIS.Core.Resources.canAffordSystem("immortal", "mana", cost);
-    const canAffordImmortalPower = (cost) => WIS.Core.Resources.canAffordSystem("immortal", "immortalPower", cost);
+    const balanceValue = key => {
+      const row=session?.balanceView?.();
+      return row?.[key] ? WIS.Core.Amount.project(row[key]) : state[key];
+    };
+    // Presentation only. The session always re-prices the actual transaction.
+    const enoughByWindow = (key,cost) => {
+      const amount=session?.balanceView?.()?.[key];
+      return !!amount && WIS.Core.Amount.compare(amount,cost)>=0;
+    };
+    const canAffordPower = cost => WIS.Core.Resources.canAfford("power",cost)||enoughByWindow("power",cost);
+    const balanceButtons = new Map();
+    function updateBalanceButton(button,eligible,key,cost){
+      if(!button||button===skippedRenderElement)return;
+      const enough=eligible&&(key==="power"?canAffordPower(cost):
+        WIS.Core.Resources.canAffordSystem("immortal",key,cost)||enoughByWindow(key,cost));
+      if(eligible&&!enough)balanceButtons.set(button,{key,cost});else balanceButtons.delete(button);
+      setDisabledIfChanged(button,!enough);
+    }
+    function updatePowerButton(button,eligible,cost){
+      updateBalanceButton(button,eligible,"power",cost);
+    }
+    const manaQuote=cost=>({key:"mana",cost});
+    const immortalPowerQuote=cost=>({key:"immortalPower",cost});
     
     const { saveState, simulateOfflineProgress, cancelCatchUp, retryCatchUp, acknowledgeCatchUp, getCatchUpStatus, subscribeCatchUpStatus, notifyNewAchievements, freshDefaultState, formatCompact, format, formatCost, multiplyEffects, multiplierEffectValue, multiplyEffectGroups, calculateSourceGain, calculateRegionGain, formatMultiplierGroups, formatElapsedTime, formatGameCalendar, resourceSoftcapExponent, planetSuppressionSoftcapExponent, formatSoftcapExponent: formatSoftcapExponentWith, activeSoftcapStages, removedSoftcapStages, achievementDefinitions, achievementsUnlocked, upgradesUnlocked, cultivationUnlocked, treasuresUnlocked, challengesUnlocked, statisticsUnlocked, hasAchievement, startChallenge, exitChallenge, setLastTickAt, beginImportTransaction, commitImportTransaction, rollbackImportTransaction, captureForegroundTime } = context;
   const CONFIG = WIS.Core.Config;
@@ -360,7 +421,6 @@
     let importPickerAway = false;
     let offlineDialogDelayTimer = null;
     // Presentation survives the next online task; it never blocks simulation.
-    let offlineCompletedSummary = null;
     let offlineAbandonPending = false;
     let attemptedConversion=null;
     let offlineAcknowledgement = null;
@@ -383,7 +443,7 @@
         description,
         isUnlocked: () => hasAchievement(unlockAchievement),
         isEnabled: () => state[stateKey] !== false,
-        setEnabled: value => savePreference(stateKey, value)
+        setEnabled: (value, onApplied) => savePreference(stateKey, value, onApplied)
       });
 
     const AUTOMATION_DEFINITIONS = Object.freeze([
@@ -437,7 +497,7 @@
         ['numbers-tree-super','自动进入超构造','D7-3','treeSuperAutomationEnabled','在线时满足超构造解锁条件，且当前进入倍率达到设定值时自动进入。拥有D8后超构造期间也产出树构造点。拥有D10时，此开关同时控制连续推进；关闭后完成当前TREE目标便停止，保留剩余进度。']
       ].map(([id,name,node,key,description])=>Object.freeze({id,name,group:'numbers',description,
         isUnlocked:()=>WIS.Meta.Infinity.has(state,node),isEnabled:()=>state[key]===true,
-        isDisabled:()=>Boolean(getCatchUpStatus().locked),setEnabled: value => savePreference(key, value)
+        isDisabled:()=>Boolean(getCatchUpStatus().locked),setEnabled: (value, onApplied) => savePreference(key, value, onApplied)
       })),
       createStoredAutomation({
         id: "martial-abilities",
@@ -455,12 +515,12 @@
         isUnlocked: () => WIS.Core.Registries.isCultivationActive(state,"martial") && WIS.Cultivation.Martial.automaticUnlocked(state, key),
         isEnabled: () => Boolean(WIS.Cultivation.Martial.get(state).automation[key]),
         isDisabled: () => Boolean(getCatchUpStatus().locked),
-        setEnabled: enabled => {
+        setEnabled: (enabled, onApplied) => {
           const martial = WIS.Cultivation.Martial;
           const previous = martial.get(state).automation[key];
           return savePreferenceChange(
             () => actionFacade('martial', martial).setAutomation(state, key, enabled),
-            () => martial.setAutomation(state, key, previous)
+            () => martial.setAutomation(state, key, previous), onApplied
           );
         }
       }))
@@ -623,9 +683,13 @@
     // single offline step first. The offline offer has its own confirmation.
     if (offlineAbandonPending || typeof context.abandonCatchUp !== "function" ||
         (current?.awaitingStart !== true && !["running", "paused"].includes(current?.phase))) return;
+    if(current.protectedBatchRetry){
+      safeOperationNotice("付款未核实，放弃离线无法修复凭证。请先导出检查点并检查副本。");
+      return;
+    }
     const seconds = Math.max(0, Number(current.pendingClockSeconds) || 0);
     const remaining = seconds > 0 && seconds < 1 ? Number(seconds).toPrecision(3) + "秒" : formatElapsedTime(seconds);
-    if (!window.confirm(`确定要放弃本次恢复尚待处理的 ${remaining} 现实时间吗？\n这段时间及其收益将永久舍弃。已结算的资源、宝物和另行登记的在线时间均会保留。`)) return;
+    if (!window.confirm(`确定要放弃本次恢复尚待处理的 ${remaining} 现实时间吗？\n这段时间及其收益将永久舍弃。${current.onlinePendingGameSeconds>0?'其中包含在线积压，不会换取补偿。':''}已结算的资源、宝物和另行登记的在线时间均会保留。`)) return;
     offlineAbandonPending = true;
     renderOfflineCatchUpStatus(getCatchUpStatus());
     try {
@@ -636,7 +700,6 @@
         showNotice("未能放弃剩余结算，原有待结算时间已保留。请检查存档状态后重试。", 6000);
         return;
       }
-      offlineCompletedSummary = null;
       void acknowledgeCompletedRecovery(latest);
       closeOfflineProgressDialog();
       showNotice("已放弃本次恢复的剩余时间。已结算收益和另行登记的在线时间均已保留。", 6000);
@@ -705,15 +768,9 @@
     const awaitingStart = status?.awaitingStart === true;
     const pauseButton = rawById("pause-offline-progress");
     if (pauseButton) pauseButton.hidden = status?.phase !== "running" && !awaitingStart;
-    const startButton = rawById("start-offline-progress");
-    if (startButton) {
-      startButton.hidden = !awaitingOfflineChoice(status);
-      startButton.disabled = startButton.hidden || offlineAbandonPending;
-    }
     const title = rawById("offline-progress-title");
     const detail = rawById("offline-progress-detail");
     const pausePanel = rawById("offline-pause-panel");
-    const closeButton = rawById("close-offline-progress");
     const abandonActions = rawById("offline-abandon-actions");
     const abandonButton = rawById("abandon-offline-progress");
     const progressBar = rawById("offline-progress-bar");
@@ -722,7 +779,7 @@
     const originalTotal = rawById("offline-progress-original-total");
     const originalProcessed = rawById("offline-progress-original-processed");
     const originalPending = rawById("offline-progress-original-pending");
-    if (!title || !detail || !pausePanel || !closeButton || !progressBar || !percent ||
+    if (!title || !detail || !pausePanel || !progressBar || !percent ||
         !remaining || !originalTotal || !originalProcessed || !originalPending) return;
 
     progressBar.setAttribute("aria-label",activity+"进度");
@@ -740,8 +797,12 @@
       Math.max(0, Number(status?.originalPendingClockSeconds) || 0)
     );
     pausePanel.hidden = status?.phase !== "paused";
+    const skip=rawById("skip-online-head");
+    if(skip){
+      skip.hidden=!status?.skipOnline;
+      if(status?.skipOnline)skip.textContent="仅跳过 "+status.skipOnline.clock+" 秒异常在线积压";
+    }
     if(status?.phase!=="paused")rawById("offline-pause-reason").textContent="";
-    closeButton.hidden = status?.phase !== "completed" || status?.treasureRecovery?.active === true;
     if (abandonActions) abandonActions.hidden = status?.protectedBatchRetry === true || (!awaitingStart && !["running", "paused"].includes(status?.phase));
     if (abandonButton) {
       abandonButton.disabled = status?.convertibleClockSeconds > 0 || status?.protectedBatchRetry === true || offlineAbandonPending || typeof context.abandonCatchUp !== "function";
@@ -760,18 +821,20 @@
       setText('offline-progress-intro','正在恢复历史宝物来源。游戏时间、补偿额度和原有收益均保留，整理完成后自动继续。');
       detail.textContent=compacting?'正在按原始获取和奖励倍率整理连续来源。':`剩余 ${recovery.remainingBlocks} 个结算段。`;
       if(wallTime)wallTime.textContent=foreground;
-      if(abandonActions)abandonActions.hidden=true;
-      if(pauseButton)pauseButton.hidden=true;
+      if(abandonActions)abandonActions.hidden=false;
+      if(abandonButton)abandonButton.hidden=true;
+      if(pauseButton)pauseButton.hidden=false;
       for(const id of ['convert-offline-progress','offline-conversion-help']){const element=rawById(id);if(element)element.hidden=true;}
     } else if (status?.phase === "paused") {
       title.textContent = activity+"已暂停";
-      detail.textContent = "本次打开期间可继续。重开游戏或导入暂停存档时，未结时间可能被舍弃。建议先重试结算。"+(status?.convertibleClockSeconds>0?"仅尚未处理的实际离线时间可以转换为两倍在线收益。":"");
-      if(status.protectedBatchRetry)detail.textContent='历史付款正在受保护重试，不能舍弃或转换。可先导出检查点，再检查修复副本。';
+      detail.textContent = (status.pauseOrigin==="player"||status.playerRetained
+        ? "暂停进度保存成功后，重新打开游戏或导入该存档仍可继续结算。"
+        : "待结算时间已暂停。可重试，或检查存档副本。关闭提示不会继续结算。")+(status?.convertibleClockSeconds>0?"仅尚未处理的实际离线时间可以转换为两倍在线收益。":"");
+      if(status.skipOnline)detail.textContent='可以单独跳过本次异常在线片段。之后还有 '+Number((status.skipOnline.remaining-status.skipOnline.clock).toFixed(6))+' 秒，确认跳过后继续结算。';
+      if(status.skipBlockedReason)detail.textContent+=' '+status.skipBlockedReason+'，暂不可跳过。';
+      if(status.protectedBatchRetry)detail.textContent='宝物付款尚未核实，不能舍弃或转换。可先导出检查点，再检查副本或重试。';
       else if(status.pauseReason?.error?.code==='closed-form-batch')detail.textContent='宝物付款记录未通过校验。放弃剩余时间无法修复已有记录，请使用修复与导出。';
       rawById("offline-pause-reason").textContent = offlinePauseDescription(status.pauseReason,status.pauseOrigin,source);
-    } else if (awaitingOfflineChoice(status)) {
-      title.textContent = "选择离线收益";
-      detail.textContent = "开始结算离线收益，或将剩余离线时间转为双倍在线收益。";
     } else if (status?.phase === "completed") {
       title.textContent = activity+"完成";
       detail.textContent = "";
@@ -780,6 +843,8 @@
       detail.textContent = online?"在线积压按当前可安全结算区间追赶；系统会在境界、自动化、宝物等状态变化点自动切段。在线时间不可转换为离线补偿。":
         "系统正在结算上方所列的恢复时间和收益。";
     }
+    if(status.pendingDiscardClockSeconds>0)
+      detail.textContent+=" 另有 "+Number(status.pendingDiscardClockSeconds.toFixed(3))+" 秒已标记舍弃，不计入可转换时间。";
   }
 
   function offlineDialogWaitMs(status) {
@@ -788,8 +853,6 @@
     return Number(status?.originalClockSeconds) >= CONFIG.offlineNoticeMinSeconds ? 0 : 2000;
   }
 
-  const offlineSummarySeen = new Set();
-  let offlineSummaryFrame = null;
   const offlineSessionId = status => `${status?.sessionSource}|${status?.startedAt}|${status?.originalClockSeconds}`;
   function shouldShowOfflineProgress(status) {
     return status?.phase === 'running' && status.presentation === 'blocking' &&
@@ -804,9 +867,6 @@
     if (status?.awaitingStart === true) return true;
     return status?.presentation === 'blocking' && status?.pendingGameSeconds > 0 &&
       offlineDialogWaitMs(status) <= 300;
-  }
-  function clearOfflineSummaryPresentation() {
-    window.cancelAnimationFrame(offlineSummaryFrame); offlineSummaryFrame = null;
   }
   function recoveryOwnerAvailable(status) {
     const view = session?.view?.();
@@ -831,30 +891,8 @@
     }
   }
 
-  function dismissOfflineSummary() {
-    clearOfflineSummaryPresentation();
-    const summary = offlineCompletedSummary;
-    if (summary) offlineSummarySeen.add(offlineSessionId(summary));
-    offlineCompletedSummary = null;
-    const latest = getCatchUpStatus();
-    if (latest.phase === 'completed' && (!summary || offlineSessionId(latest) === offlineSessionId(summary) || latest.sessionSource === 'online'))
-      void acknowledgeCompletedRecovery(latest);
+  function refreshRecoveryStatus() {
     handleOfflineCatchUpStatus(getCatchUpStatus());
-  }
-  function presentOfflineSummary() {
-    openOfflineProgressDialog();
-    if (offlineSummaryFrame !== null) return;
-    const summary = offlineCompletedSummary, id = offlineSessionId(summary);
-    // Mark the manual report as seen after paint; game simulation keeps running.
-    offlineSummaryFrame = window.requestAnimationFrame(() => {
-      offlineSummaryFrame = window.requestAnimationFrame(() => {
-        offlineSummaryFrame = null;
-        if (offlineCompletedSummary !== summary || getCatchUpStatus().locked || document.hidden ||
-            !rawById('offline-progress-dialog')?.open || rawById('close-offline-progress')?.hidden) return;
-        offlineSummarySeen.add(id);
-        if (offlineSummarySeen.size > 32) offlineSummarySeen.delete(offlineSummarySeen.values().next().value);
-      });
-    });
   }
 
   let deferredRecoveryStart = null;
@@ -865,18 +903,9 @@
     deferredRecoveryStart = null;
   }
 
-  function offlineMode(){
-    return ['ask','settle','convert'].includes(state.offlineRewardMode)?state.offlineRewardMode:
-      state.autoCloseOfflineDialogEnabled===false?'ask':'settle';
-  }
   function scheduleAutomaticConversion(status){
     if(!status?.pendingClockSeconds){attemptedConversion=null;return;}
-    if(offlineAbandonPending||!recoveryOwnerAvailable(status)||status.sessionSource!=='offline'||
-       !status.convertibleClockSeconds||status.protectedBatchRetry||status.treasureRecovery?.active)return;
-    const requested=status.awaitingStart&&offlineMode()==='convert';
-    const failed=status.phase==='paused'&&state.convertFailedOffline&&status.pauseOrigin==='current'&&
-      status.pauseReason?.eventCommitted===false&&!status.pauseReason?.reportedProcessedSeconds;
-    if(!requested&&!failed)return;
+    if(offlineAbandonPending||!recoveryOwnerAvailable(status)||!WIS.Simulation.Offline.canAutoConvertFailure(status))return;
     const id=offlineSessionId(status)+'|'+status.phase+'|'+status.pendingClockSeconds;
     if(attemptedConversion===id)return;
     attemptedConversion=id;
@@ -884,12 +913,12 @@
     window.setTimeout(async()=>{
       const latest=getCatchUpStatus();
       if(attemptedConversion!==id||owner!==completionAcknowledgementOwner()||offlineAbandonPending||
-         !recoveryOwnerAvailable(latest)||offlineSessionId(latest)!==offlineSessionId(status))return;
+         !recoveryOwnerAvailable(latest)||offlineSessionId(latest)!==offlineSessionId(status)||
+         !WIS.Simulation.Offline.canAutoConvertFailure(latest))return;
       offlineAbandonPending=true;
       try{
         const result=await context.convertOfflineToCompensation(true);
         if(result?.converted){
-          offlineCompletedSummary=null;
           closeOfflineProgressDialog();
           showNotice('已转换为 '+formatElapsedTime(result.clockSeconds)+' 双倍在线收益额度。',5000);
         }else showNotice('未能自动转换，请手动选择。剩余时间已保留。',6000);
@@ -897,20 +926,15 @@
       finally{offlineAbandonPending=false;handleOfflineCatchUpStatus(getCatchUpStatus());}
     },0);
   }
-  function awaitingOfflineChoice(status) {
-    return status?.awaitingStart === true && status.convertibleClockSeconds > 0 &&
-      offlineMode()!=='settle' && !status.treasureRecovery?.active;
-  }
-
   function scheduleRecoveryAfterPaint(status) {
     if (status?.awaitingStart !== true || status.phase === "paused" ||
-        !recoveryOwnerAvailable(status) || awaitingOfflineChoice(status) || deferredRecoveryStart) return;
+        !recoveryOwnerAvailable(status) || deferredRecoveryStart) return;
     const pending = { state: runtime.getState(), session: offlineSessionId(status), frame: null, timer: null };
     deferredRecoveryStart = pending;
     const current = () => {
       const latest = getCatchUpStatus();
       return deferredRecoveryStart === pending && runtime.getState() === pending.state &&
-        recoveryOwnerAvailable(latest) && !awaitingOfflineChoice(latest) && latest.awaitingStart === true &&
+        recoveryOwnerAvailable(latest) && latest.awaitingStart === true &&
         latest.phase !== "paused" && offlineSessionId(latest) === pending.session;
     };
     // The first callback precedes paint. A second frame and a later host task
@@ -937,7 +961,21 @@
   }
 
   let offlineProgressRenderedAt=-Infinity, offlineProgressRenderKey=null;
-  let foregroundNotice = null;
+  let foregroundNotice = null, queueSample=null;
+  function foregroundMetrics() {
+    const owner=completionAcknowledgementOwner(),ledger=state.core.runtime.timeLedger;
+    const discarded=ledger.discardedClock||0;
+    if(!queueSample||queueSample.owner!==owner||discarded<queueSample.baseline)
+      queueSample={owner,baseline:discarded,peak:0};
+    let clockSeconds=0,gameSeconds=0,queuedDiscardSeconds=0;
+    for(const part of ledger.pendingContinuousTime||[]){
+      if(part.source==='online'){clockSeconds+=part.clock;gameSeconds+=part.clock*part.speed;}
+      if(part.source==='discard')queuedDiscardSeconds+=part.clock;
+    }
+    queueSample.peak=Math.max(clockSeconds,queueSample.peak);
+    return {clockSeconds,gameSeconds,peakClockSeconds:queueSample.peak,queuedDiscardSeconds,
+      discardedSinceFirstSample:discarded-queueSample.baseline,page:activePage};
+  }
   function renderCatchUpNotice(offlineCatchUpStatus) {
     const notice = rawById("catch-up-notice");
     if (!notice) return;
@@ -945,11 +983,7 @@
     // ledger read-only; do not transfer time or change settlement precision.
     if (!(offlineCatchUpStatus.pendingGameSeconds > 0) && !offlineCatchUpStatus.locked &&
         offlineCatchUpStatus.phase !== 'paused' && !offlineCatchUpStatus.treasureRecovery?.active) {
-      let clock = 0, game = 0;
-      for (const part of state.core.runtime.timeLedger.pendingContinuousTime || []) {
-        if (part.source !== 'online') continue;
-        clock += part.clock; game += part.clock * part.speed;
-      }
+      const {clockSeconds:clock,gameSeconds:game}=foregroundMetrics();
       if (clock >= 1) {
         const owner = completionAcknowledgementOwner(), now = performance.now();
         if (!foregroundNotice || foregroundNotice.owner !== owner) foregroundNotice = {owner, since:now};
@@ -990,7 +1024,7 @@
     if (offlineAcknowledgement && (status?.phase !== "completed" ||
         offlineAcknowledgement.owner !== completionAcknowledgementOwner() ||
         offlineAcknowledgement.id !== offlineSessionId(status))) offlineAcknowledgement = null;
-    if (status?.awaitingStart !== true || status.phase === "paused" || awaitingOfflineChoice(status) ||
+    if (status?.awaitingStart !== true || status.phase === "paused" ||
         (deferredRecoveryStart && (runtime.getState() !== deferredRecoveryStart.state ||
           offlineSessionId(status) !== deferredRecoveryStart.session))) cancelDeferredRecoveryStart();
     // Only presentation is throttled. The latest status and player actions remain
@@ -1009,24 +1043,7 @@
       if (settlementLocked) appShell.setAttribute("aria-busy", "true");
       else appShell.removeAttribute("aria-busy");
     }
-    const completedOnline=offlineCatchUpStatus.phase==='completed'&&offlineCatchUpStatus.sessionSource==='online';
-    const autoCloseCompleted=state.autoCloseOfflineDialogEnabled!==false;
-    if (autoCloseCompleted && offlineCompletedSummary) {
-      clearOfflineSummaryPresentation();
-      offlineCompletedSummary = null;
-    }
-    // Source is session provenance, never inferred from duration or presentation.
-    // A newer non-online report replaces the previous report. Online-only work
-    // may temporarily cover it but cannot replace it, even when blocking.
-    if(offlineCatchUpStatus.phase==='completed'&&!completedOnline&&
-        !autoCloseCompleted&&
-        !offlineSummarySeen.has(offlineSessionId(offlineCatchUpStatus))&&
-        offlineSessionId(offlineCompletedSummary)!==offlineSessionId(offlineCatchUpStatus)) {
-      clearOfflineSummaryPresentation();
-      offlineCompletedSummary=Object.freeze({...offlineCatchUpStatus});
-    }
-    renderOfflineCatchUpStatus(offlineCompletedSummary && !settlementLocked
-      ? offlineCompletedSummary : offlineCatchUpStatus);
+    renderOfflineCatchUpStatus(offlineCatchUpStatus);
     scheduleAutomaticConversion(offlineCatchUpStatus);
     scheduleRecoveryAfterPaint(offlineCatchUpStatus);
 
@@ -1034,13 +1051,7 @@
     const quiet = offlineCatchUpStatus.presentation !== "blocking" && offlineCatchUpStatus.phase !== "paused" &&
       offlineCatchUpStatus.awaitingStart !== true;
     renderCatchUpNotice(offlineCatchUpStatus);
-    if (offlineCompletedSummary && !settlementLocked) {
-      presentOfflineSummary();
-      // Small online steps still finish/acknowledge normally beneath the report.
-      if (completedOnline) void acknowledgeCompletedRecovery(offlineCatchUpStatus);
-      return;
-    }
-    if (quiet || completedOnline || (autoCloseCompleted && offlineCatchUpStatus.phase==='completed')) {
+    if (quiet || offlineCatchUpStatus.phase === 'completed') {
       closeOfflineProgressDialog();
       void acknowledgeCompletedRecovery(offlineCatchUpStatus);
       return;
@@ -1102,14 +1113,17 @@
     if (!status?.stopped) return;
     const reasonCode = status?.reason;
     const detail = status?.message || (reasonCode === 'online-candidate-timeout' ? '计算超时'
+      : reasonCode === 'closed-form-batch' ? '宝物付款尚未核实，本步未提交。可检查或导出存档副本'
       : reasonCode === 'online-no-progress' ? '计算未能推进' : '');
     const reason = detail && reasonCode && detail !== reasonCode ? detail + '（' + reasonCode + '）' : detail || reasonCode;
-    setTextIfChanged(node,'自动结算已停止，待结时间已保留。' + (reason ? '原因：' + reason + '。' : ''));
+    const retry=status.retryScheduled?'稍后自动重试。':'可手动重试或导出检查点。';
+    const loss=status.overloadDuringFailure>0?'暂停期间另有 '+Number(status.overloadDuringFailure.toFixed(3))+' 秒按在线过载规则舍弃。':'';
+    setTextIfChanged(node,'自动结算已停止，待结时间已保留。' + (reason ? '原因：' + reason + '。' : '')+retry+loss);
   }
   function performSavedAction(action, update, afterCommit) {
     if(session)return (async()=>{
       if(!beforePlayerAction()||!context.canPerformSavedAction())return false;
-      try{const result=await action();if(result===false)return false;update();render({forceGlobal:true,forcePage:true});return true;}
+      try{const result=await action();if(result===false)return false;update();runtime.call("renderAfterAction",activePage);return true;}
       catch(error){WIS.Core.Save.diagnose('operation',error);safeOperationNotice(error.message);return false;}
     })();
     if (!beforePlayerAction()) return false;
@@ -1141,6 +1155,13 @@
   }
 
   function renderSaveStatus(status=WIS.Core.Save.status()) {
+    const info=WIS.Core.Save.historyStatus?.(),label=rawById("verified-save-status");
+    if(label&&info){
+      const warning=info.mode==='legacy'?'空间不足，仍用旧格式轮换备份。':
+        info.mode==='failed'?'本次校验备份未更新，请另行导出存档。':'';
+      label.hidden=!warning&&!info.updatedAt;
+      label.textContent=warning+(info.updatedAt?'本次运行最近更新于 '+new Date(info.updatedAt).toLocaleTimeString():'');
+    }
     const releaseFailed=importTransaction?.phase==="release-failed";
     byId("save-failure-panel").hidden=!status.unsaved&&!releaseFailed;
     byId("save-failure-message").textContent=releaseFailed
@@ -1188,8 +1209,8 @@
     byId("save-export-text").value = text;
     byId("save-export-text-panel").hidden = true;
     // The generated envelope puts its schema before the potentially large game state.
-    const fileVersion = kind === "save" && /"schemaVersion"\s*:\s*(77|78|79|80|81)\s*[,}]/.exec(text.slice(0, 200))?.[1];
-    byId("save-export-status").textContent = fileVersion === "81"
+    const fileVersion = kind === "save" && /"schemaVersion"\s*:\s*(77|78|79|80|81|82)\s*[,}]/.exec(text.slice(0, 200))?.[1];
+    byId("save-export-status").textContent = fileVersion === "82" ? "这份存档含独立的挑战历史纪录，请用支持格式 82 的新版导入。" : fileVersion === "81"
       ? "这份存档含天材地宝分页账本，请用支持格式 81 的新版导入。"
       : fileVersion === "80"
       ? "这份存档含大数批量购买记录，请使用支持格式 80 的新版导入。"
@@ -1238,28 +1259,6 @@
       status.textContent = "导出未完成：" + error.message + "。可重试通用文件类型、分享，或复制下方完整文本。";
       byId("save-export-text-panel").hidden = false;
     } finally { exportOperationBusy = false; }
-  }
-
-  // Mobile engines are inconsistent here: some lack Blob.prototype.text, some
-  // expose it but reject for file-backed blobs. FileReader is the compatible
-  // fallback. Text stays UTF-8; numbers stay strings for Save.prepare/BigNum.
-  async function readSaveFileText(source) {
-    if (!source) throw Error("没有选择存档文件");
-    if (typeof source.text === "function") {
-      try { return String(await source.text()); } catch (error) {
-        const blobBacked = typeof window.Blob === "function" && source instanceof window.Blob;
-        if (!blobBacked || typeof window.FileReader !== "function") throw error;
-        WIS.Core.Save.diagnose("import-blob-text", error);
-      }
-    }
-    if (typeof window.FileReader !== "function") throw Error("当前浏览器不支持读取本地存档文件");
-    return await new Promise((resolve, reject) => {
-      const reader = new window.FileReader();
-      reader.onload = () => resolve(String(reader.result ?? ""));
-      reader.onerror = () => reject(reader.error || Error("文件读取失败"));
-      reader.onabort = () => reject(Error("文件读取被中断"));
-      try { reader.readAsText(source, "UTF-8"); } catch (error) { reject(error); }
-    });
   }
 
   // Development diagnostics only, never surfaced to players: attribute a real
@@ -1337,16 +1336,39 @@
     return true;
   }
 
+  function monitorImportRelease(transaction) {
+    const dialog=rawById("import-release");
+    if(!dialog||typeof dialog.showModal!=='function')return ()=>{};
+    const message=rawById("import-release-message");
+    let elapsed=0,previous=performance.now(),visible=!document.hidden;
+    function update(){
+      const now=performance.now();
+      if(visible&&!document.hidden)elapsed+=now-previous;
+      previous=now;visible=!document.hidden;
+      if(!visible||transaction!==importTransaction||elapsed<250)return;
+      if(!dialog.open)dialog.showModal();
+      message.textContent='已请求取消，正在核实原存档并解除冻结。'+
+       (elapsed>=30000?'仍未收到存储回执，结果未知。请保留页面并先导出副本。':
+        elapsed>=8000?'仍在等待存储回执，可先检查或导出副本。':
+        elapsed>=2000?'请勿重复导入或关闭页面。':'');
+    }
+    dialog.oncancel=e=>e.preventDefault();
+    const timer=window.setInterval(update,250);
+    return ()=>{window.clearInterval(timer);dialog.oncancel=null;if(dialog.open)dialog.close();};
+  }
+
   function rollbackUIImportTransaction(transaction = importTransaction, reason = "import-cancel") {
     if(session){
       if(!transaction||transaction!==importTransaction||transaction.committed||transaction.phase==="releasing")return false;
+      if(!transaction.ready){importTransaction=null;if(reason==='import-user-cancel')showNotice('已取消检查，当前进度未改变。',2200);return true;}
       session.noteImportCancellation?.(reason);
       transaction.phase="releasing";
       transaction.retirePicker?.();
+      const endWait=monitorImportRelease(transaction);
       void transaction.ready.then(async result=>{
         const released=await session.rollbackImport(reason);
         return {result,released};
-      }).then(({result,released})=>{
+      }).finally(endWait).then(({result,released})=>{
         if(importTransaction!==transaction)return;
         importTransaction=null;
         handleOfflineCatchUpStatus(getCatchUpStatus());
@@ -1423,16 +1445,27 @@
     const dialog = rawById("import-progress-dialog");
     const cancel = rawById("cancel-import");
     const elapsed = rawById("import-elapsed");
+    const wait=rawById("import-wait"),inspect=rawById("import-inspect");
+    let phaseMs=0,previous=performance.now(),visible=!document.hidden;
     const steps = [...dialog.querySelectorAll("li")];
     const started = performance.now();
     let current = -1, cancelled = false, closed = false, interrupt;
     const stopped = new Promise(resolve => { interrupt = resolve; });
     const updateTime = () => {
+      const now=performance.now();
+      if(visible&&!document.hidden)phaseMs+=now-previous;
+      previous=now;visible=!document.hidden;
+      if(wait&&inspect){
+        wait.hidden=current!==4||phaseMs<2000;
+        inspect.hidden=wait.hidden||phaseMs<8000;
+        if(!wait.hidden)wait.textContent=phaseMs>=30000?'存储回执尚未返回，切换结果未知。请保留页面，先导出副本。':
+          phaseMs>=8000?'正在核实保存结果。可先检查或导出副本。':'正在核实保存结果，请勿重复操作。';
+      }
       elapsed.textContent = "已耗时 " + ((performance.now() - started) / 1000).toFixed(1) + " 秒";
     };
     function advance(index) {
       if (index <= current) return;
-      current = index;
+      current = index;phaseMs=0;previous=performance.now();
       steps.forEach((step, i) => {
         step.dataset.status = i < index ? "done" : i === index ? "current" : "waiting";
         if (i === index) step.setAttribute("aria-current", "step");
@@ -1469,8 +1502,12 @@
   }
 
   async function importSave(file) {
-    if (importSave.pending) { showNotice("正在导入，请等待当前操作完成。"); return; }
-    const transaction = importTransaction || beginUIImportTransaction("reading");
+    if (importSave.pending || ["releasing","release-failed"].includes(importTransaction?.phase)) { showNotice("正在导入，请等待当前操作完成。"); return; }
+    // A preflight candidate has no authority over the live session. Only
+    // freeze after its last validation, before capturing a fresh backup.
+    const lateHold=session&&file?.preflight&&!importTransaction;
+    const transaction = lateHold ? (importTransaction={token:++importSequence,phase:'reading',
+      owner:session.displayOwner(),startedAt:Date.now(),committed:false}) : importTransaction || beginUIImportTransaction("reading");
     if (!transaction) { showNotice("无法开始导入：另一个导入事务尚未结束。", 4000); return; }
     transaction.phase = "reading";
     importSave.pending = true;
@@ -1478,12 +1515,11 @@
     let switched = false, installed = false, mirrorSaved = true;
     let protectedOwner = null, progress, inputText;
     let stage = session ? "hold" : "read";
-    const previousSummary = offlineCompletedSummary;
     const timer = createImportTimer();
     traceImportLifecycle("read-start", { token: transaction.token });
     try {
       progress = openImportProgress(transaction);
-      if (session) {
+      if (session&&!lateHold) {
         const ready=await progress.wait(transaction.ready);
         if(progress.cancelled)return;
         if(!ready.ok)throw ready.error;
@@ -1516,6 +1552,19 @@
       }prepared=work.result();}
       finally{work.cancel();}
       timer.step("prepare");
+      const lost=prepared.legacyBacklogDiscarded;
+      const migrationNotice=lost&&(lost.pendingGameSeconds||lost.unquantified)?
+        "。旧版迁移已舍弃约 "+Number(lost.pendingGameSeconds.toFixed(3))+" 秒待结游戏时间"+(lost.unquantified?"，另有无法量化的部分":""):"";
+      if(lateHold){
+        if(session.displayOwner()!==transaction.owner)throw Error('检查期间进度已切换');
+        cancelActiveHolds();cancelDeferredRecoveryStart();cancelExplorationPreviewWorks();
+        stage="hold";transaction.startedAt=Date.now();
+        transaction.ready=session.beginImport().then(previous=>({ok:true,previous}),error=>({ok:false,error}));
+        const ready=await progress.wait(transaction.ready);
+        if(progress.cancelled||importTransaction!==transaction)return;
+        if(!ready.ok)throw ready.error;
+        previous=transaction.previous=ready.previous;
+      }
       progress.advance(4);
       if (!session && WIS.Core.Save.getLoadError()) {
         stage = "hold";
@@ -1555,19 +1604,15 @@
           showNotice("新存档已写入，界面尚未恢复。请重试保存以载入新进度。",6000);
           return;
         }
-        clearOfflineSummaryPresentation();
-        offlineCompletedSummary=null;
-        offlineSummarySeen.clear();
         markCostGroupsDirty();markGlobalDirty();markPagesDirty();applyTheme();
         ensureImportedPageUnlocked();
         WIS.UI.Dialog.close(byId("settings-dialog"));handleOfflineCatchUpStatus(getCatchUpStatus());render({forceGlobal:true,forcePage:true});
         const restoredStatus=getCatchUpStatus();
         const notice=restoredStatus.phase==="paused"?"存档已导入，剩余时间已保留，可手动重试。":
           restoredStatus.pendingGameSeconds>0&&prepared.offlineRecovery?.paused?"存档已导入，正在继续上次未完成的结算。":"存档已导入";
-        showNotice(mirrorSaved?notice:"存档已导入，兼容副本尚未确认。请重试保存。",mirrorSaved?1400:6000);return;
+        showNotice((mirrorSaved?notice:"存档已导入，兼容副本尚未确认。请重试保存")+migrationNotice,mirrorSaved&&!migrationNotice?1400:6000);return;
       }
       switched = true;
-      offlineCompletedSummary = null;
       // Retires any previous import/recovery session: generation bump, queue
       // clear, runner/promise release and the awaiting-start gate all reset, so
       // no old runner or wait state can be inherited by the new save.
@@ -1619,9 +1664,9 @@
         render({ forceGlobal: true, forcePage: true });
       }
       timer.step("render");
-      showNotice(!pending ? "存档已导入"
+      showNotice((!pending ? "存档已导入"
         : paused ? "存档已读取，离线结算保留为暂停状态，可在离线窗口重试"
-        : "存档已读取，正在恢复离线进度", pending ? 6000 : 1400);
+        : "存档已读取，正在恢复离线进度")+migrationNotice, pending||migrationNotice ? 6000 : 1400);
       if (!paused) notifyNewAchievements();
       timer.step("present");
       timer.finish();
@@ -1643,12 +1688,11 @@
         WIS.Core.Save.noteFailure(error, error.message);
         showNotice(error.message, 6000);
       } else {
-        offlineCompletedSummary = previousSummary;
         rollbackUIImportTransaction(transaction, switched ? "import-install-failed" : `import-${stage}-failed`);
         if (!session) achievementPresentation.reset();
         if (transaction.rollbackError) showNotice("导入失败，原进度已恢复到内存，但存档恢复失败，存在未保存进度：" + (transaction.rollbackError.message || transaction.rollbackError), 6000);
         else if(stage==="prepare"&&inputText&&saveRescue?.offer&&
-                ['Ambiguous legacy paid batches','打岩等级超过已购强化的历史上限'].includes(error?.message)){
+                (error.code==='recovery-invalid'||['Ambiguous legacy paid batches','打岩等级超过已购强化的历史上限'].includes(error?.message))){
           progress.close();
           saveRescue.offer(inputText,error);
         }
@@ -1683,7 +1727,6 @@
       const fresh = WIS.Core.Save.envelope(freshDefaultState(), false, {offlineRecoveryOverride:null});
       return importSave({text: async () => JSON.stringify(fresh), preserveBackup:true});
     }
-    offlineCompletedSummary = null;
     if(session){
       try{await session.beginImport();await session.importPrepared({state:freshDefaultState(),offlineRecovery:null});WIS.Core.Save.clearVerifiedBackups();pageScroll.clear();activePage="actions";activeCultivationPage="realms";markGlobalDirty();markPagesDirty();applyTheme();switchPage("actions");
         WIS.UI.Dialog.close(byId("settings-dialog"));
@@ -1904,7 +1947,7 @@
     const button = byId(buttonId);
     toggleClassIfChanged(row, "purchased", purchased);
     setTextIfChanged(button, purchased ? "已升级" : "升级");
-    setDisabledIfChanged(button, purchased || !prerequisiteMet || !canAffordPower(cost));
+    updatePowerButton(button, !purchased && prerequisiteMet, cost);
   }
 
   function updateOneTimeUnlock(rowId, buttonId, unlocked, affordable) {
@@ -1912,7 +1955,11 @@
     const button = byId(buttonId);
     toggleClassIfChanged(row, "purchased", unlocked);
     setTextIfChanged(button, unlocked ? "已解锁" : "解锁");
-    setDisabledIfChanged(button, unlocked || !affordable);
+    if(affordable?.key)updateBalanceButton(button,!unlocked,affordable.key,affordable.cost);
+    else {
+      balanceButtons.delete(button);
+      setDisabledIfChanged(button,unlocked||!affordable);
+    }
   }
 
   function updateSortCost(rowId, cost, completed = false) {
@@ -1980,7 +2027,7 @@
       const button = rawById(id);
       if (!button || button.dataset.lazyBound === "true") return;
       button.dataset.lazyBound = "true";
-      bindHoldButton(id, () => session?session.withManual({kind:'immortal',key},action):recordManualProgress(manualImmortalAbilityHistory,key,action));
+      bindPurchaseButton(id, () => session?session.withManual({kind:'immortal',key},action):recordManualProgress(manualImmortalAbilityHistory,key,action), key.endsWith('Level'));
     });
   }
 
@@ -2136,7 +2183,24 @@
     achievementsDirty = false;
   }
 
-  function renderChallenge(challengeKey, idPrefix) {
+  const previewFailures=new Set();
+  // Only isolate read-only cards. Session actions and settlement must still fail closed.
+  function renderChallenge(challengeKey,idPrefix){
+    isolateCard(challengeKey,byId(idPrefix+'-challenge'),()=>drawChallenge(challengeKey,idPrefix));
+  }
+  function isolateCard(challengeKey,card,draw){
+    try{
+      draw();
+      previewFailures.delete(challengeKey);
+    }catch(error){
+      card.hidden=true;
+      if(!previewFailures.has(challengeKey)){
+        WIS.Core.Save.diagnose('challenge-preview',error);
+        previewFailures.add(challengeKey);
+      }
+    }
+  }
+  function drawChallenge(challengeKey, idPrefix) {
     const challenge = CHALLENGE_DEFINITIONS[challengeKey];
     const completed = challengeCompletionCount(challengeKey);
     const finished = completed >= challenge.maxCompletions;
@@ -2154,14 +2218,14 @@
       const currentLayer = Math.max(1, state.currentQiLayer);
       const recordedBest = Math.max(0, state.bestQiLayer);
       const projectedBest = active ? Math.max(recordedBest, currentLayer) : recordedBest;
-      setTextIfChanged(byId(`${idPrefix}-progress`), `历史最高：炼气${format(recordedBest, 0)}层${finished ? "（目标已达成）" : ""}`);
+      setTextIfChanged(byId(`${idPrefix}-progress`), `历史最高：炼气${format(Math.max(recordedBest,state.meta.challenges.qiLayerHistory||0),0)}层 · 有效 ${format(recordedBest, 0)}层${finished ? "（目标已达成）" : ""}`);
       byId(`${idPrefix}-limit`).hidden = !active;
       setTextIfChanged(byId(`${idPrefix}-limit`), active
         ? `本轮炼气${format(currentLayer, 0)}层；下一层要求 ${format(qiLayerRequirement(currentLayer + 1))} 法力`
         : "");
       setTextIfChanged(byId(`${idPrefix}-reward`), active
-        ? `若现在退出，永久吐纳法力倍率 ×${format(qiChallengeReward(projectedBest))}`
-        : `退出按最高层结算，永久吐纳法力倍率 ×${format(qiChallengeReward(recordedBest))}`);
+        ? `若现在退出，有效吐纳法力倍率 ×${format(qiChallengeReward(projectedBest))}`
+        : `退出按最高层结算，有效吐纳法力倍率 ×${format(qiChallengeReward(recordedBest))}`);
       setTextIfChanged(button, active ? WIS.Meta.Challenges.exitLabel(state, challengeKey) : finished ? "重复挑战（可刷新最高层）" : "开启挑战");
       button.disabled = state.activeChallenge !== null && !active;
       return;
@@ -2194,11 +2258,10 @@
         ["法力", "mana"],
         ["仙灵力", "immortalPower"]
       ].map(([name, resourceKey]) => {
-        const rawExponent = WIS.Meta.Challenges.evilCorpseRawLimitExponent(state, resourceKey);
         const actualExponent = WIS.Meta.Challenges.evilCorpseAdjustedLimitExponent(state, resourceKey);
-        return `${name}：原始 ^${rawExponent.toFixed(5)} → 后期下限 ^${minimumExponent.toFixed(5)} → 实际 ^${actualExponent.toFixed(5)}`;
+        return `${name} ^${actualExponent.toFixed(5)}`;
       });
-      setTextIfChanged(byId(`${idPrefix}-limit`), `${active ? "当前" : "按当前资源预览"}：${resourceExponents.join("；")}`);
+      setTextIfChanged(byId(`${idPrefix}-limit`), `${active ? "当前" : "按当前资源预览"}：${resourceExponents.join("；")}（下限 ^${minimumExponent.toFixed(2)}）`);
     } else if (challengeKey === "solarPower") {
       const jExponent = WIS.Meta.Challenges.solarPowerLimitExponent(state, "joules");
       const powerExponent = WIS.Meta.Challenges.solarPowerLimitExponent(state, "power");
@@ -2260,7 +2323,7 @@
         : challengeKey === "severGoodCorpse"
           ? `当前奖励：仙灵力区域 ^${completed > 0 ? Number(challenge.rewardExponents[0]).toFixed(3) : "1.000"}`
           : challengeKey === "severSelfCorpse"
-            ? "奖励：永久取得突破道祖资格"
+            ? "奖励：满足本轮突破道祖的挑战条件"
             : challengeKey === "planetSuppression"
               ? completed > 0
                 ? `当前奖励：J区域 ^${WIS.Core.Effects.value("planetSuppressionJReward", state).toFixed(5)}；战力区域 ^${WIS.Core.Effects.value("planetSuppressionPowerReward", state).toFixed(5)}`
@@ -2292,14 +2355,14 @@
     const filter = byId("toggle-challenge-filter");
     setTextIfChanged(filter, state.hideCompletedChallenges ? "显示全部挑战" : "隐藏已完成挑战");
     filter.setAttribute("aria-pressed", String(state.hideCompletedChallenges));
-    infinityPage.renderChallenges();
-    xiuzhenPage.renderChallenges();
-    martialPage.renderChallenges();
+    infinityPage.renderChallenges(isolateCard);
+    xiuzhenPage.renderChallenges(isolateCard);
+    martialPage.renderChallenges(isolateCard);
     setTextIfChanged(byId("challenge-active-state"), state.activeChallenge
       ? `当前挑战：${CHALLENGE_DEFINITIONS[state.activeChallenge].name}`
       : "当前未进行挑战");
     setTextIfChanged(byId("exit-hidden-challenge"), WIS.Meta.Challenges.exitLabel(state, state.activeChallenge));
-    byId("exit-hidden-challenge").hidden = !state.activeChallenge || WIS.Meta.Challenges.challengeVisible(state.activeChallenge);
+
     renderChallenge("innateDeficiency", "innate-deficiency");
     renderChallenge("powerless", "powerless");
     renderChallenge("longevity", "longevity");
@@ -2314,6 +2377,12 @@
     renderChallenge("galaxy", "galaxy");
     renderChallenge("blackHole", "black-hole");
     renderChallenge("qiRefiningHundredThousandYears", "qi-refining-hundred-thousand-years");
+    const errorNotice=rawById('challenge-preview-error');
+    if(errorNotice){
+      errorNotice.hidden=!previewFailures.size;
+      errorNotice.textContent=previewFailures.size?'暂时无法显示 '+[...previewFailures].map(k=>CHALLENGE_DEFINITIONS[k].name).join('、')+'，可切换页面重试。结算不受此显示错误影响。':'';
+    }
+    byId("exit-hidden-challenge").hidden = !state.activeChallenge || (!previewFailures.has(state.activeChallenge)&&WIS.Meta.Challenges.challengeVisible(state.activeChallenge));
     WIS.UI.Cards.updateCatalogGroupCounts(byId("challenge-list"), "挑战");
     byId("challenge-list").querySelectorAll(":scope > [data-catalog-system-group]").forEach(group => {
       const cards = [...group.querySelectorAll("[data-challenge-key]")];
@@ -2449,8 +2518,8 @@
     const passivePowerGain = published?.rates?.powerPerSecond ?? null;
     const passiveManaGain = published?.rates?.manaPerSecond ?? null;
     const passiveImmortalPowerGain = published?.rates?.immortalPowerPerSecond ?? null;
-    setTextIfChanged(byId("joules"), format(state.joules));
-    setTextIfChanged(byId("power"), format(state.power));
+    setTextIfChanged(byId("joules"), format(balanceValue("joules")));
+    setTextIfChanged(byId("power"), format(balanceValue("power")));
     const singleUniverseScale = WIS.Meta.UniverseCoefficients.singleUniverseActive(state);
     const fourthStepScale = WIS.Meta.UniverseCoefficients.multiverseActive(state);
     const highMultiverseScale = WIS.Meta.HighMultiverse.active(state);
@@ -2476,12 +2545,12 @@
     setHiddenIfChanged(byId("mana-resource"), !manaVisible);
     setHiddenIfChanged(byId("immortal-power-resource"), !spiritVisible);
     if (manaVisible) {
-      setTextIfChanged(byId("mana"), format(state.mana));
+      setTextIfChanged(byId("mana"), format(balanceValue("mana")));
       setTextIfChanged(byId("mana-rate"), committedRateText("mana",state.mana,passiveManaGain,rateStatus));
       setHiddenIfChanged(byId("mana-rate"), false);
     }
     if (spiritVisible) {
-      setTextIfChanged(byId("immortal-power"), format(state.immortalPower));
+      setTextIfChanged(byId("immortal-power"), format(balanceValue("immortalPower")));
       setTextIfChanged(byId("immortal-power-rate"), committedRateText("immortal-power",state.immortalPower,passiveImmortalPowerGain,rateStatus));
       setHiddenIfChanged(byId("immortal-power-rate"), false);
     }
@@ -3000,8 +3069,34 @@
       setTextIfChanged(byId("next-power-j"), cachedTraining?.error ? "暂时无法计算下一档需求。" :
         nextPowerJ === undefined ? "正在计算下一档需求…" : `下一点基础战力所需：${format(nextPowerJ, 0)} J`);
       const busy = context.isDeferredActionPending?.() === true;
-      const view = WIS.UI.ActionView.training({ enough: trainingBaseReady, busy, waitingForHistory: busy && offlineCatchUpStatus.historicalOnlinePending, previewGain: cachedTraining?.records?.[0]?.final });
+      const view = WIS.UI.ActionView.training({ enough: trainingBaseReady || enoughByWindow("joules",10), busy, waitingForHistory: busy && offlineCatchUpStatus.historicalOnlinePending, previewGain: cachedTraining?.records?.[0]?.final });
       renderTrainingControl(view);
+  }
+  // The latest installed balance can change before the next page render.
+  // Leave the preview boundary to the full renderer so its cache is invalidated once.
+  function refreshBalanceWindow() {
+    if(!session?.balanceView?.() || document.hidden || !runtime.canPresentState() ||
+       offlineCatchUpStatus.locked || importTransaction || importSave.pending ||
+       context.isDeferredActionPending?.() || session.recoverySuspended?.())return;
+    for(const [id,key] of [["joules","joules"],["power","power"],["mana","mana"],["immortal-power","immortalPower"]]){
+      const node=rawById(id);
+      if(node&&previewVisible(node))setTextIfChanged(node,format(balanceValue(key)));
+    }
+    for(const [button,{key,cost}] of balanceButtons){
+      if(!button.isConnected){balanceButtons.delete(button);continue;}
+      if(button.disabled&&previewVisible(button)&&enoughByWindow(key,cost))setDisabledIfChanged(button,false);
+    }
+    refreshTrainingControl();
+  }
+  function refreshTrainingControl() {
+    if (activePage !== "actions" || actionTab !== "ordinary-actions" || document.hidden ||
+        importTransaction || importSave.pending || session?.recoverySuspended?.() || offlineCatchUpStatus.locked || !runtime.canPresentState() ||
+        context.isDeferredActionPending?.()) return;
+    const button = rawById("train-button");
+    if (!button || trainingBaseAffordable === null) return;
+    const enough = WIS.Core.Resources.canAfford("core.joules", 10, runtime.getState()) || enoughByWindow("joules",10);
+    if (button.disabled === enough || button.getAttribute("aria-busy") === "true")
+      renderTrainingControl(WIS.UI.ActionView.training({enough, busy:false}));
   }
   function renderTrainingControl(view) {
     const button = byId("train-button"), busy = String(view.reasonCode === "busy");
@@ -3071,28 +3166,16 @@
     return view;
   }
   function renderPageContent(pageName) {
-    const renderActions = pageName === "actions";
-    const renderUpgrades = pageName === "upgrades";
-    const renderCultivation = pageName === "cultivation";
-    const showImmortal = renderCultivation && displayedCultivation() === "immortal";
-    const renderRealms = showImmortal && activeCultivationPage === "realms";
-    const renderAbilities = showImmortal && activeCultivationPage === "abilities";
-    const renderStatistics = pageName === "statistics";
-    let nextFoundationCost;
-    let nextGoldenCoreCost;
-    let nextQiSpellCost;
-    let nextLongevityCost;
-    let nextFoundationSpellCost;
-    let nextGoldenCoreLongevityCost;
-    let nextLongevity800Cost;
-    let nextHeavenlyTreasureCost;
-    let nextMysticHeavenlyTreasureCost;
-    let nextImmortalApertureCost;
-    let nextTrueSpiritTransformationCost;
-    let immortalSelected;
-    let actionLevels;
+    if(pageName==="actions")renderActionContent();
+    else if(pageName==="upgrades")renderUpgradeContent();
+    else if(pageName==="cultivation")renderCultivationContent();
+    else if(pageName==="statistics")renderStatisticsContent();
+    sortCostGroups();
+  }
 
-    if (renderActions) {
+  function renderActionContent() {
+    let actionLevels;
+    {
       // A missing presentation result must not lock out explicit training.
       // The action's cooperative work proves final gain before spending;
       // automatic first previews continue to yield to online debt.
@@ -3109,21 +3192,7 @@
       writeSourcePreview("conversion-preview", "training", false);
       renderTrainingPreviewControls(trainingBaseReady);
     }
-    if (renderUpgrades) {
-      const gym = gymMultiplier();
-      const exercise = exerciseMultiplier();
-      const transcendent = transcendentMultiplier();
-      const gymPotential = mulBN(gymPotentialMultiplier(), sonicMovementMultiplier());
-      const exercisePotential = mulBN(exercisePotentialMultiplier(), extremeExerciseEffectMultiplier());
-      const transcendentPotential = transcendentPotentialMultiplier();
-    setPreviewText(byId("gym-preview"), () => `${state.gymPurchased ? "当前：" : "解锁后："}J 获取 ×${format(state.gymPurchased ? gym : gymPotential, 2)}`);
-    setPreviewText(byId("exercise-preview"), () => `${state.exercisePurchased ? "当前：" : "解锁后："}J 获取 ×${format(state.exercisePurchased ? exercise : exercisePotential, 2)}`);
-    setPreviewText(byId("transcendent-preview"), () => `${state.transcendentPurchased ? "当前：" : "解锁后："}战力获取 ×${format(WIS.Cultivation.Martial.huntianValue(state,1,state.transcendentPurchased ? transcendent : transcendentPotential), 2)}`);
-    writeSourcePreview("focus-preview", "focus", true);
-    renderBaseMultiplier("breathing-method", "跑步", state.breathingMethodPurchased, "kuHai");
-    renderBaseMultiplier("extreme-exercise", "运动", state.extremeExercisePurchased, "mingQuan");
-    }
-    if (renderActions) {
+    {
       const levelView = actionLevels = actionLevelPresentationSnapshot();
       const { fitnessCap, nextRunningCost } = levelView;
     setTextIfChanged(byId("running-level"), levelView.fitnessText);
@@ -3131,26 +3200,10 @@
     setTextIfChanged(byId("running-cost"), levelView.runningCostText);
     toggleClassIfChanged(byId("running-action"), "at-cap", state.runningLevel >= fitnessCap);
     setTextIfChanged(byId("buy-running"), state.runningLevel >= fitnessCap ? "已达上限" : "升级");
-    setDisabledIfChanged(byId("buy-running"), state.runningLevel >= fitnessCap || !canAffordPower(nextRunningCost));
+    updatePowerButton(byId("buy-running"), state.runningLevel < fitnessCap, nextRunningCost);
     setHiddenIfChanged(byId("running-action"), ltBN(state.totalPower, 1));
     }
-    if (renderUpgrades) {
-    setHiddenIfChanged(byId("brick-upgrades"), !state.brickUnlocked && state.scatterRetentionLevel < 2);
-    setHiddenIfChanged(byId("wall-upgrades"), !state.wallUnlocked && state.scatterRetentionLevel < 3);
-    setHiddenIfChanged(byId("house-upgrades"), state.highestScaleIndex < 3);
-    setHiddenIfChanged(byId("building-upgrades"), state.highestScaleIndex < 4);
-    setHiddenIfChanged(byId("street-upgrades"), state.highestScaleIndex < 5);
-    setHiddenIfChanged(byId("city-upgrades"), state.highestScaleIndex < 6);
-    setHiddenIfChanged(byId("country-upgrades"), state.highestScaleIndex < 7);
-    setHiddenIfChanged(byId("continent-upgrades"), state.highestScaleIndex < 8);
-    setHiddenIfChanged(byId("surface-upgrades"), state.highestScaleIndex < 9);
-    setHiddenIfChanged(byId("star-upgrades"), state.highestScaleIndex < 10);
-    setHiddenIfChanged(byId("stellar-upgrades"), state.highestScaleIndex < 11);
-    setHiddenIfChanged(byId("galaxy-upgrades"), state.highestScaleIndex < 12);
-    setHiddenIfChanged(byId("supercluster-upgrades"), state.highestScaleIndex < 13);
-    setHiddenIfChanged(byId("cosmic-upgrades"), state.highestScaleIndex < 14);
-    }
-    if (renderActions) {
+    {
       const levelView = actionLevels;
       const { rockCap, nextRockCost } = levelView;
     setHiddenIfChanged(byId("rock-action"), !state.wallUnlocked);
@@ -3166,9 +3219,64 @@
     setTextIfChanged(byId("rock-cost"), levelView.rockCostText);
     toggleClassIfChanged(byId("rock-action"), "at-cap", state.rockLevel >= rockCap);
     setTextIfChanged(byId("buy-rock"), state.rockLevel >= rockCap ? "已达上限" : "升级");
-    setDisabledIfChanged(byId("buy-rock"), state.rockLevel >= rockCap || !canAffordPower(nextRockCost));
+    updatePowerButton(byId("buy-rock"), state.rockLevel < rockCap, nextRockCost);
     }
-    if (renderUpgrades) {
+    {
+    const immortalActionsActive=immortalCultivationActive();
+    const breathingVisible=immortalActionsActive && state.qiRefiningUnlocked;
+    const explorationVisible=immortalActionsActive && state.goldenCoreUnlocked;
+    setHiddenIfChanged(byId("immortal-actions"), !breathingVisible && !explorationVisible);
+    setHiddenIfChanged(byId("breathing-action"), !breathingVisible);
+    setHiddenIfChanged(byId("exploration-action"), !explorationVisible);
+    if (breathingVisible && previewVisible(byId("breathing-preview"))) {
+      const breathingElement = byId("breathing-preview");
+      renderBreathingPreviewResult(explorationPreviewSnapshot('breathing',breathingElement),breathingElement);
+    }
+    if (explorationVisible) {
+    const explorationBusy=context.isDeferredActionPending?.()===true;
+    setTextIfChanged(byId("exploration-button"),explorationBusy?"计算中…":"探寻");
+    byId("exploration-button").setAttribute("aria-busy",explorationBusy?"true":"false");
+    setTextIfChanged(byId("exploration-cost"), "消耗当前 10% 战力，至少消耗 1M");
+    // A stale low-yield preview must never prevent a newly valid live action.
+    // The formal action is the authority for gain and payment eligibility.
+    setDisabledIfChanged(byId("exploration-button"), !Immortal.explorationEnabled() ||
+      ltBN(explorationPowerCost(), EXPLORATION_MINIMUM_POWER_COST));
+    }
+    }
+  }
+
+  function renderUpgradeContent() {
+    {
+      const gym = gymMultiplier();
+      const exercise = exerciseMultiplier();
+      const transcendent = transcendentMultiplier();
+      const gymPotential = mulBN(gymPotentialMultiplier(), sonicMovementMultiplier());
+      const exercisePotential = mulBN(exercisePotentialMultiplier(), extremeExerciseEffectMultiplier());
+      const transcendentPotential = transcendentPotentialMultiplier();
+    setPreviewText(byId("gym-preview"), () => `${state.gymPurchased ? "当前：" : "解锁后："}J 获取 ×${format(state.gymPurchased ? gym : gymPotential, 2)}`);
+    setPreviewText(byId("exercise-preview"), () => `${state.exercisePurchased ? "当前：" : "解锁后："}J 获取 ×${format(state.exercisePurchased ? exercise : exercisePotential, 2)}`);
+    setPreviewText(byId("transcendent-preview"), () => `${state.transcendentPurchased ? "当前：" : "解锁后："}战力获取 ×${format(WIS.Cultivation.Martial.huntianValue(state,1,state.transcendentPurchased ? transcendent : transcendentPotential), 2)}`);
+    writeSourcePreview("focus-preview", "focus", true);
+    renderBaseMultiplier("breathing-method", "跑步", state.breathingMethodPurchased, "kuHai");
+    renderBaseMultiplier("extreme-exercise", "运动", state.extremeExercisePurchased, "mingQuan");
+    }
+    {
+    setHiddenIfChanged(byId("brick-upgrades"), !state.brickUnlocked && state.scatterRetentionLevel < 2);
+    setHiddenIfChanged(byId("wall-upgrades"), !state.wallUnlocked && state.scatterRetentionLevel < 3);
+    setHiddenIfChanged(byId("house-upgrades"), state.highestScaleIndex < 3);
+    setHiddenIfChanged(byId("building-upgrades"), state.highestScaleIndex < 4);
+    setHiddenIfChanged(byId("street-upgrades"), state.highestScaleIndex < 5);
+    setHiddenIfChanged(byId("city-upgrades"), state.highestScaleIndex < 6);
+    setHiddenIfChanged(byId("country-upgrades"), state.highestScaleIndex < 7);
+    setHiddenIfChanged(byId("continent-upgrades"), state.highestScaleIndex < 8);
+    setHiddenIfChanged(byId("surface-upgrades"), state.highestScaleIndex < 9);
+    setHiddenIfChanged(byId("star-upgrades"), state.highestScaleIndex < 10);
+    setHiddenIfChanged(byId("stellar-upgrades"), state.highestScaleIndex < 11);
+    setHiddenIfChanged(byId("galaxy-upgrades"), state.highestScaleIndex < 12);
+    setHiddenIfChanged(byId("supercluster-upgrades"), state.highestScaleIndex < 13);
+    setHiddenIfChanged(byId("cosmic-upgrades"), state.highestScaleIndex < 14);
+    }
+    {
       const huntian = (tier,value,base=1) => WIS.Cultivation.Martial.huntianValue(state,tier,value,base);
       const waterPotential = huntian(2,waterPotentialJMultiplier());
       const naturalStrengthPotential = huntian(2,naturalStrengthPotentialMultiplier());
@@ -3259,30 +3367,104 @@
     setPreviewText(byId("subtle-preview"), () => `${state.subtlePurchased ? "当前：" : "解锁后："}集中来源 ^${format(huntian(6,1.05),3)}`);
     setPreviewText(byId("sky-split-preview"), () => `${state.skySplitPurchased ? "当前：" : "解锁后："}鬼脑来源倍率 ×${format(huntian(6,skySplitPotentialMultiplier()), 2)}`);
     }
-    if (renderActions) {
-    const immortalActionsActive=immortalCultivationActive();
-    const breathingVisible=immortalActionsActive && state.qiRefiningUnlocked;
-    const explorationVisible=immortalActionsActive && state.goldenCoreUnlocked;
-    setHiddenIfChanged(byId("immortal-actions"), !breathingVisible && !explorationVisible);
-    setHiddenIfChanged(byId("breathing-action"), !breathingVisible);
-    setHiddenIfChanged(byId("exploration-action"), !explorationVisible);
-    if (breathingVisible && previewVisible(byId("breathing-preview"))) {
-      const breathingElement = byId("breathing-preview");
-      renderBreathingPreviewResult(explorationPreviewSnapshot('breathing',breathingElement),breathingElement);
+    {
+    updateOneTimeUpgrade("exercise-upgrade", "buy-exercise", state.exercisePurchased, EXERCISE_COST);
+    updateOneTimeUpgrade("gym-upgrade", "buy-gym", state.gymPurchased, GYM_COST);
+    updateOneTimeUpgrade("transcendent-upgrade", "buy-transcendent", state.transcendentPurchased, TRANSCENDENT_COST, state.brickUnlocked);
+    updateOneTimeUpgrade("focus-upgrade", "buy-focus", state.focusPurchased, FOCUS_COST, state.brickUnlocked);
+    updateOneTimeUpgrade("breathing-method-upgrade", "buy-breathing-method", state.breathingMethodPurchased, BREATHING_METHOD_COST, state.brickUnlocked);
+    updateOneTimeUpgrade("extreme-exercise-upgrade", "buy-extreme-exercise", state.extremeExercisePurchased, EXTREME_EXERCISE_COST, state.brickUnlocked);
+    updateOneTimeUpgrade("water-upgrade", "buy-water", state.waterPurchased, WATER_COST, state.wallUnlocked);
+    updateOneTimeUpgrade("ghost-brain-upgrade", "buy-ghost-brain", state.ghostBrainPurchased, GHOST_BRAIN_COST, state.wallUnlocked);
+    updateOneTimeUpgrade("natural-strength-upgrade", "buy-natural-strength", state.naturalStrengthPurchased, NATURAL_STRENGTH_COST, state.wallUnlocked);
+    updateOneTimeUpgrade("mental-power-upgrade", "buy-mental-power", state.mentalPowerPurchased, MENTAL_POWER_COST, state.wallUnlocked);
+    updateOneTimeUpgrade("life-power-upgrade", "buy-life-power", state.lifePowerPurchased, LIFE_POWER_COST, state.wallUnlocked);
+    updateOneTimeUpgrade("my-style-upgrade", "buy-my-style", state.myStylePurchased, MY_STYLE_COST);
+    updateOneTimeUpgrade("intuition-upgrade", "buy-intuition", state.intuitionPurchased, INTUITION_COST);
+    updateOneTimeUpgrade("ghost-back-upgrade", "buy-ghost-back", state.ghostBackPurchased, GHOST_BACK_COST, state.highestScaleIndex >= 3);
+    updateOneTimeUpgrade("sonic-movement-upgrade", "buy-sonic-movement", state.sonicMovementPurchased, SONIC_MOVEMENT_COST);
+    updateOneTimeUpgrade("carbon-limit-upgrade", "buy-carbon-limit", state.carbonLimitPurchased, CARBON_LIMIT_COST, state.highestScaleIndex >= 3);
+    updateOneTimeUpgrade("killing-intent-upgrade", "buy-killing-intent", state.killingIntentPurchased, KILLING_INTENT_COST, state.highestScaleIndex >= 3);
+    updateOneTimeUpgrade("rock-strike-upgrade", "buy-rock-strike", state.rockStrikePurchased, ROCK_STRIKE_COST, state.highestScaleIndex >= 4);
+    updateOneTimeUpgrade("high-speed-metabolism-upgrade", "buy-high-speed-metabolism", state.highSpeedMetabolismPurchased, HIGH_SPEED_METABOLISM_COST, state.highestScaleIndex >= 4);
+    updateOneTimeUpgrade("endurance-enhancement-upgrade", "buy-endurance-enhancement", state.enduranceEnhancementPurchased, ENDURANCE_ENHANCEMENT_COST, state.highestScaleIndex >= 4);
+    updateOneTimeUpgrade("bullet-time-upgrade", "buy-bullet-time", state.bulletTimePurchased, BULLET_TIME_COST, state.highestScaleIndex >= 4);
+    updateOneTimeUpgrade("dynamic-focus-upgrade", "buy-dynamic-focus", state.dynamicFocusPurchased, DYNAMIC_FOCUS_COST, state.highestScaleIndex >= 4);
+    updateOneTimeUpgrade("super-perception-upgrade", "buy-super-perception", state.superPerceptionPurchased, SUPER_PERCEPTION_COST, state.highestScaleIndex >= 5);
+    updateOneTimeUpgrade("invulnerable-upgrade", "buy-invulnerable", state.invulnerablePurchased, INVULNERABLE_COST, state.highestScaleIndex >= 5);
+    updateOneTimeUpgrade("regeneration-upgrade", "buy-regeneration", state.regenerationPurchased, REGENERATION_COST, state.highestScaleIndex >= 5);
+    updateOneTimeUpgrade("superpower-upgrade", "buy-superpower", state.superpowerPurchased, SUPERPOWER_COST, state.highestScaleIndex >= 5);
+    updateOneTimeUpgrade("super-speed-thinking-upgrade", "buy-super-speed-thinking", state.superSpeedThinkingPurchased, SUPER_SPEED_THINKING_COST, state.highestScaleIndex >= 5);
+    updateOneTimeUpgrade("mountain-collapse-upgrade", "buy-mountain-collapse", state.mountainCollapsePurchased, MOUNTAIN_COLLAPSE_COST, state.highestScaleIndex >= 5);
+    updateOneTimeUpgrade("hyper-regeneration-upgrade", "buy-hyper-regeneration", state.hyperRegenerationPurchased, HYPER_REGENERATION_COST, state.highestScaleIndex >= 6 && state.regenerationPurchased);
+    updateOneTimeUpgrade("superpower-evolution-upgrade", "buy-superpower-evolution", state.superpowerEvolutionPurchased, SUPERPOWER_EVOLUTION_COST, state.highestScaleIndex >= 6 && state.superpowerPurchased);
+    updateOneTimeUpgrade("earth-split-upgrade", "buy-earth-split", state.earthSplitPurchased, EARTH_SPLIT_COST, state.highestScaleIndex >= 6 && state.mountainCollapsePurchased);
+    updateOneTimeUpgrade("mental-domain-upgrade", "buy-mental-domain", state.mentalDomainPurchased, MENTAL_DOMAIN_COST, state.highestScaleIndex >= 6 && state.ghostBrainPurchased);
+    updateOneTimeUpgrade("godspeed-upgrade", "buy-godspeed", state.godspeedPurchased, GODSPEED_COST, state.highestScaleIndex >= 6 && state.sonicMovementPurchased);
+    updateOneTimeUpgrade("subtle-upgrade", "buy-subtle", state.subtlePurchased, SUBTLE_COST, state.highestScaleIndex >= 6 && state.focusPurchased);
+    updateOneTimeUpgrade("sky-split-upgrade", "buy-sky-split", state.skySplitPurchased, SKY_SPLIT_COST, state.highestScaleIndex >= 6 && state.mentalDomainPurchased);
+    updateOneTimeUpgrade("biological-quantification-upgrade", "buy-biological-quantification", state.biologicalQuantificationPurchased, BIOLOGICAL_QUANTIFICATION_COST, state.highestScaleIndex >= 7);
+    updateOneTimeUpgrade("ghost-man-transformation-upgrade", "buy-ghost-man-transformation", state.ghostManTransformationPurchased, GHOST_MAN_TRANSFORMATION_COST, state.highestScaleIndex >= 7);
+    updateOneTimeUpgrade("destroy-country-upgrade", "buy-destroy-country", state.destroyCountryPurchased, DESTROY_COUNTRY_COST, state.highestScaleIndex >= 7);
+    updateOneTimeUpgrade("human-ghost-transformation-upgrade", "buy-human-ghost-transformation", state.humanGhostTransformationPurchased, HUMAN_GHOST_TRANSFORMATION_COST, state.highestScaleIndex >= 7);
+    updateOneTimeUpgrade("killing-intent-substance-upgrade", "buy-killing-intent-substance", state.killingIntentSubstancePurchased, KILLING_INTENT_SUBSTANCE_COST, state.highestScaleIndex >= 7);
+    updateOneTimeUpgrade("energy-cycle-upgrade", "buy-energy-cycle", state.energyCyclePurchased, ENERGY_CYCLE_COST, state.highestScaleIndex >= 7);
+    updateOneTimeUpgrade("mountain-shatter-upgrade", "buy-mountain-shatter", state.mountainShatterPurchased, MOUNTAIN_SHATTER_COST, state.highestScaleIndex >= 7);
+    updateOneTimeUpgrade("bioenergy-upgrade", "buy-bioenergy", state.bioenergyPurchased, BIOENERGY_COST, state.highestScaleIndex >= 7);
+    updateOneTimeUpgrade("elementalization-upgrade", "buy-elementalization", state.elementalizationPurchased, ELEMENTALIZATION_COST, state.highestScaleIndex >= 8);
+    updateOneTimeUpgrade("killing-intent-perception-upgrade", "buy-killing-intent-perception", state.killingIntentPerceptionPurchased, KILLING_INTENT_PERCEPTION_COST, state.highestScaleIndex >= 8);
+    updateOneTimeUpgrade("killing-intent-wave-upgrade", "buy-killing-intent-wave", state.killingIntentWavePurchased, KILLING_INTENT_WAVE_COST, state.highestScaleIndex >= 8);
+    updateOneTimeUpgrade("ultimate-intent-upgrade", "buy-ultimate-intent", state.ultimateIntentPurchased, ULTIMATE_INTENT_COST, state.highestScaleIndex >= 8);
+    updateOneTimeUpgrade("brain-domain-development-upgrade", "buy-brain-domain-development", state.brainDomainDevelopmentPurchased, BRAIN_DOMAIN_DEVELOPMENT_COST, state.highestScaleIndex >= 8);
+    updateOneTimeUpgrade("continent-split-upgrade", "buy-continent-split", state.continentSplitPurchased, CONTINENT_SPLIT_COST, state.highestScaleIndex >= 8);
+    updateOneTimeUpgrade("continent-collapse-upgrade", "buy-continent-collapse", state.continentCollapsePurchased, CONTINENT_COLLAPSE_COST, state.highestScaleIndex >= 8);
+    updateOneTimeUpgrade("wave-eye-upgrade", "buy-wave-eye", state.waveEyePurchased, WAVE_EYE_COST, state.highestScaleIndex >= 9);
+    updateOneTimeUpgrade("elemental-awakening-upgrade", "buy-elemental-awakening", state.elementalAwakeningPurchased, ELEMENTAL_AWAKENING_COST, state.highestScaleIndex >= 9);
+    updateOneTimeUpgrade("moonfall-upgrade", "buy-moonfall", state.moonfallPurchased, MOONFALL_COST, state.highestScaleIndex >= 9);
+    updateOneTimeUpgrade("flow-state-upgrade", "buy-flow-state", state.flowStatePurchased, FLOW_STATE_COST, state.highestScaleIndex >= 9);
+    updateOneTimeUpgrade("selfhood-upgrade", "buy-selfhood", state.selfhoodPurchased, SELFHOOD_COST, state.highestScaleIndex >= 9);
+    updateOneTimeUpgrade("freedom-upgrade", "buy-freedom", state.freedomPurchased, FREEDOM_COST, state.highestScaleIndex >= 9);
+    updateOneTimeUpgrade("chicxulub-meteorite-upgrade", "buy-chicxulub-meteorite", state.chicxulubMeteoritePurchased, CHICXULUB_METEORITE_COST, state.highestScaleIndex >= 9);
+    updateOneTimeUpgrade("planet-will-upgrade", "buy-planet-will", state.planetWillPurchased, PLANET_WILL_COST, state.highestScaleIndex >= 10);
+    updateOneTimeUpgrade("star-spirit-upgrade", "buy-star-spirit", state.starSpiritPurchased, STAR_SPIRIT_COST, state.highestScaleIndex >= 10);
+    updateOneTimeUpgrade("star-shatter-upgrade", "buy-star-shatter", state.starShatterPurchased, STAR_SHATTER_COST, state.highestScaleIndex >= 10);
+    updateOneTimeUpgrade("space-quake-upgrade", "buy-space-quake", state.spaceQuakePurchased, SPACE_QUAKE_COST, state.highestScaleIndex >= 10);
+    updateOneTimeUpgrade("selfless-upgrade", "buy-selfless", state.selflessPurchased, SELFLESS_COST, state.highestScaleIndex >= 10);
+    updateOneTimeUpgrade("supernatural-fire-upgrade", "buy-supernatural-fire", state.supernaturalFirePurchased, SUPERNATURAL_FIRE_COST, state.highestScaleIndex >= 10);
+    updateOneTimeUpgrade("five-spirit-stone-upgrade", "buy-five-spirit-stone", state.fiveSpiritStonePurchased, FIVE_SPIRIT_STONE_COST, state.highestScaleIndex >= 10);
+    updateOneTimeUpgrade("self-suppression-upgrade", "buy-self-suppression", state.selfSuppressionPurchased, SELF_SUPPRESSION_COST, state.highestScaleIndex >= 10);
+    updateOneTimeUpgrade("stellar-furnace-upgrade", "buy-stellar-furnace", state.stellarFurnacePurchased, STELLAR_FURNACE_COST, state.highestScaleIndex >= 11);
+    updateOneTimeUpgrade("stellar-treasure-seeking-upgrade", "buy-stellar-treasure-seeking", state.stellarTreasureSeekingPurchased, STELLAR_TREASURE_SEEKING_COST, state.highestScaleIndex >= 11);
+    updateOneTimeUpgrade("gravitational-collapse-upgrade", "buy-gravitational-collapse", state.gravitationalCollapsePurchased, GRAVITATIONAL_COLLAPSE_COST, state.highestScaleIndex >= 11);
+    updateOneTimeUpgrade("galactic-return-upgrade", "buy-galactic-return", state.galacticReturnPurchased, GALACTIC_RETURN_COST, state.highestScaleIndex >= 12);
+    updateOneTimeUpgrade("stellar-sea-gift-upgrade", "buy-stellar-sea-gift", state.stellarSeaGiftPurchased, STELLAR_SEA_GIFT_COST, state.highestScaleIndex >= 12);
+    updateOneTimeUpgrade("stellar-resonance-upgrade", "buy-stellar-resonance", state.stellarResonancePurchased, STELLAR_RESONANCE_COST, state.highestScaleIndex >= 12);
+    updateOneTimeUpgrade("great-attractor-upgrade", "buy-great-attractor", state.greatAttractorPurchased, GREAT_ATTRACTOR_COST, state.highestScaleIndex >= 13);
+    updateOneTimeUpgrade("large-scale-adaptation-upgrade", "buy-large-scale-adaptation", state.largeScaleAdaptationPurchased, LARGE_SCALE_ADAPTATION_COST, state.highestScaleIndex >= 13);
+    updateOneTimeUpgrade("supercluster-collapse-upgrade", "buy-supercluster-collapse", state.superclusterCollapsePurchased, SUPERCLUSTER_COLLAPSE_COST, state.highestScaleIndex >= 13);
+    updateOneTimeUpgrade("cosmic-web-upgrade", "buy-cosmic-web", state.cosmicWebPurchased, COSMIC_WEB_COST, state.highestScaleIndex >= 14);
+    updateOneTimeUpgrade("scale-unification-upgrade", "buy-scale-unification", state.scaleUnificationPurchased, SCALE_UNIFICATION_COST, state.highestScaleIndex >= 14);
+    updateOneTimeUpgrade("spacetime-framework-upgrade", "buy-spacetime-framework", state.spacetimeFrameworkPurchased, SPACETIME_FRAMEWORK_COST, state.highestScaleIndex >= 14);
     }
-    if (explorationVisible) {
-    const explorationBusy=context.isDeferredActionPending?.()===true;
-    setTextIfChanged(byId("exploration-button"),explorationBusy?"计算中…":"探寻");
-    byId("exploration-button").setAttribute("aria-busy",explorationBusy?"true":"false");
-    setTextIfChanged(byId("exploration-cost"), "消耗当前 10% 战力，至少消耗 1M");
-    // A stale low-yield preview must never prevent a newly valid live action.
-    // The formal action is the authority for gain and payment eligibility.
-    setDisabledIfChanged(byId("exploration-button"), !Immortal.explorationEnabled() ||
-      ltBN(explorationPowerCost(), EXPLORATION_MINIMUM_POWER_COST));
-    }
-    }
+  }
 
-    if (renderCultivation) {
+  function renderCultivationContent() {
+    const showImmortal = displayedCultivation() === "immortal";
+    const renderRealms = showImmortal && activeCultivationPage === "realms";
+    const renderAbilities = showImmortal && activeCultivationPage === "abilities";
+    let nextFoundationCost;
+    let nextGoldenCoreCost;
+    let nextQiSpellCost;
+    let nextLongevityCost;
+    let nextFoundationSpellCost;
+    let nextGoldenCoreLongevityCost;
+    let nextLongevity800Cost;
+    let nextHeavenlyTreasureCost;
+    let nextMysticHeavenlyTreasureCost;
+    let nextImmortalApertureCost;
+    let nextTrueSpiritTransformationCost;
+    let immortalSelected;
+    {
     if (renderingStructure) ensureAdvancedRealmAbilityGroups();
     const cultivationSelected = Boolean(state.cultivation.active);
     immortalSelected = immortalCultivationActive();
@@ -3431,7 +3613,7 @@
     setTextIfChanged(byId("qi-spell-level"), `当前：${state.qiSpellLevel}/3级；本能力战力获取 ×${qiSpellPowerMultiplier().toFixed(2)}`);
     setTextIfChanged(byId("qi-spell-cost"), state.qiSpellLevel >= 3 ? "已达到等级上限" : `消耗 ${formatCost(nextQiSpellCost)} 法力`);
     setTextIfChanged(byId("buy-qi-spell"), state.qiSpellLevel >= 3 ? "已达上限" : "升级");
-    setDisabledIfChanged(byId("buy-qi-spell"), !state.qiRefiningUnlocked || state.qiSpellLevel >= 3 || !canAffordMana(nextQiSpellCost));
+    updateBalanceButton(byId("buy-qi-spell"), !(!state.qiRefiningUnlocked || state.qiSpellLevel >= 3), "mana", nextQiSpellCost);
     setPreviewText(byId("technique-preview"), () => `${state.techniqueUnlocked ? "当前：" : "解锁后："}法力 ×1.50；J ×1.50`);
     writeSourcePreview("circulation-preview", "circulation", true);
     setPreviewText(byId("mana-liquefaction-preview"), () => state.manaLiquefactionUnlocked
@@ -3443,12 +3625,12 @@
     setTextIfChanged(byId("longevity-level"), `当前：${state.longevityLevel}/2级；健身上限 +${state.longevityLevel * 10}；本能力健身倍率 ×${additiveLevelMultiplier(state.longevityLevel, 2).toFixed(2)}`);
     setTextIfChanged(byId("longevity-cost"), state.longevityLevel >= 2 ? "已达到等级上限" : `消耗 ${formatCost(nextLongevityCost)} 法力`);
     setTextIfChanged(byId("buy-longevity"), state.longevityLevel >= 2 ? "已达上限" : "升级");
-    setDisabledIfChanged(byId("buy-longevity"), !state.foundationUnlocked || state.longevityLevel >= 2 || !canAffordMana(nextLongevityCost));
+    updateBalanceButton(byId("buy-longevity"), !(!state.foundationUnlocked || state.longevityLevel >= 2), "mana", nextLongevityCost);
     toggleClassIfChanged(byId("foundation-spell-ability"), "purchased", state.foundationSpellLevel >= 3);
     setTextIfChanged(byId("foundation-spell-level"), `当前：${state.foundationSpellLevel}/3级；本能力战力获取 ×${foundationSpellPowerMultiplier().toFixed(2)}`);
     setTextIfChanged(byId("foundation-spell-cost"), state.foundationSpellLevel >= 3 ? "已达到等级上限" : `消耗 ${formatCost(nextFoundationSpellCost)} 法力`);
     setTextIfChanged(byId("buy-foundation-spell"), state.foundationSpellLevel >= 3 ? "已达上限" : "升级");
-    setDisabledIfChanged(byId("buy-foundation-spell"), !state.foundationUnlocked || state.foundationSpellLevel >= 3 || !canAffordMana(nextFoundationSpellCost));
+    updateBalanceButton(byId("buy-foundation-spell"), !(!state.foundationUnlocked || state.foundationSpellLevel >= 3), "mana", nextFoundationSpellCost);
     setHiddenIfChanged(byId("golden-core-abilities"), !state.goldenCoreUnlocked && !retainedAbilitiesVisible);
     const nascentSoulRequirement = advancedRealmCost(0);
     const nascentSoulUnlocked = state.advancedRealmLevel >= 1;
@@ -3489,7 +3671,7 @@
     setTextIfChanged(byId("longevity-800-level"), `当前：${state.longevity800Level}/4级；健身上限 +${state.longevity800Level * 10}；本能力健身倍率 ×${additiveLevelMultiplier(state.longevity800Level, 8).toFixed(2)}`);
     setTextIfChanged(byId("longevity-800-cost"), state.longevity800Level >= 4 ? "已达到等级上限" : `消耗 ${formatCost(nextLongevity800Cost)} 法力`);
     setTextIfChanged(byId("buy-longevity-800"), state.longevity800Level >= 4 ? "已达上限" : "升级");
-    setDisabledIfChanged(byId("buy-longevity-800"), state.advancedRealmLevel < 1 || state.longevity800Level >= 4 || !canAffordMana(nextLongevity800Cost));
+    updateBalanceButton(byId("buy-longevity-800"), !(state.advancedRealmLevel < 1 || state.longevity800Level >= 4), "mana", nextLongevity800Cost);
     const naturalProgress = WIS.Cultivation.ExplorationProgress.view(state);
     const naturalTreasureCap = naturalProgress.cap;
     toggleClassIfChanged(byId("natural-treasure-ability"), "purchased", naturalProgress.atCap);
@@ -3505,7 +3687,7 @@
     setTextIfChanged(byId("golden-core-longevity-level"), `当前：${state.goldenCoreLongevityLevel}/2级；健身上限 +${state.goldenCoreLongevityLevel * 10}；本能力健身倍率 ×${additiveLevelMultiplier(state.goldenCoreLongevityLevel, 4).toFixed(2)}`);
     setTextIfChanged(byId("golden-core-longevity-cost"), state.goldenCoreLongevityLevel >= 2 ? "已达到等级上限" : `消耗 ${formatCost(nextGoldenCoreLongevityCost)} 法力`);
     setTextIfChanged(byId("buy-golden-core-longevity"), state.goldenCoreLongevityLevel >= 2 ? "已达上限" : "升级");
-    setDisabledIfChanged(byId("buy-golden-core-longevity"), !state.goldenCoreUnlocked || state.goldenCoreLongevityLevel >= 2 || !canAffordMana(nextGoldenCoreLongevityCost));
+    updateBalanceButton(byId("buy-golden-core-longevity"), !(!state.goldenCoreUnlocked || state.goldenCoreLongevityLevel >= 2), "mana", nextGoldenCoreLongevityCost);
     setPreviewText(byId("mana-solidification-preview"), () => state.manaSolidificationUnlocked
       ? "当前：法力 ×0.90；战力 ×1.15；吐纳 J 曲线指数 +0.4"
       : "解锁后：法力 ×0.90；战力 ×1.15；吐纳 J 曲线指数 +0.4");
@@ -3592,7 +3774,7 @@
     setTextIfChanged(byId("immortal-aperture-level"), `当前：${state.immortalApertureLevel}/${currentImmortalApertureCap}级；仙灵力 ×${immortalApertureMultiplier().toFixed(3)}`);
     setTextIfChanged(byId("immortal-aperture-cost"), state.immortalApertureLevel >= currentImmortalApertureCap ? "已达到当前等级上限" : `消耗 ${formatCost(nextImmortalApertureCost)} 仙灵力`);
     setTextIfChanged(byId("buy-immortal-aperture"), state.immortalApertureLevel >= currentImmortalApertureCap ? "已达当前上限" : "升级");
-    setDisabledIfChanged(byId("buy-immortal-aperture"), state.advancedRealmLevel < 6 || state.immortalApertureLevel >= currentImmortalApertureCap || !canAffordImmortalPower(nextImmortalApertureCost));
+    updateBalanceButton(byId("buy-immortal-aperture"), !(state.advancedRealmLevel < 6 || state.immortalApertureLevel >= currentImmortalApertureCap), "immortalPower", nextImmortalApertureCost);
     setPreviewText(byId("xuan-immortal-body-preview"), () => `${state.xuanImmortalBodyUnlocked ? "当前：" : "解锁后："}梵圣真魔功 ^1.40`);
     const lawPreviewMultiplier = state.lawUnlocked
       ? lawImmortalPowerMultiplier()
@@ -3603,7 +3785,7 @@
     setPreviewText(byId("flawless-jade-body-preview"), () => `五衰基础 ^${celestialFiveDeclineBaseExponent().toFixed(3)} → 实际 ^${celestialFiveDeclineExponent().toFixed(3)}`);
     setPreviewText(byId("soul-qualitative-change-preview"), () => `${state.soulQualitativeChangeUnlocked ? "当前" : "解锁后"}：吐纳来源 ×${format(soulQualitativeChangeMultiplier(), 3)}`);
     const advancedAbilityAvailability = (cost, requiredLevel, prerequisite = true) =>
-      state.advancedRealmLevel >= requiredLevel && prerequisite && canAffordImmortalPower(cost);
+      state.advancedRealmLevel >= requiredLevel && prerequisite && immortalPowerQuote(cost);
     updateOneTimeUnlock("immortal-aperture-ii-ability", "unlock-immortal-aperture-ii", state.immortalApertureIIUnlocked, advancedAbilityAvailability(ADVANCED_IMMORTAL_ABILITY_COSTS.immortalApertureII, 7));
     updateOneTimeUnlock("spirit-domain-ability", "unlock-spirit-domain", state.spiritDomainUnlocked, advancedAbilityAvailability(ADVANCED_IMMORTAL_ABILITY_COSTS.spiritDomain, 7));
     updateOneTimeUnlock("threads-of-law-ability", "unlock-threads-of-law", state.threadsOfLawUnlocked, advancedAbilityAvailability(ADVANCED_IMMORTAL_ABILITY_COSTS.threadsOfLaw, 7));
@@ -3655,12 +3837,12 @@
     setTextIfChanged(byId("mystic-heavenly-treasure-level"), `当前：${state.mysticHeavenlyTreasureLevel}/3级；已解锁：${["无", "仙道·幻天镜", "仙道·幻天镜、仙道·玄天圣树", "仙道·幻天镜、仙道·玄天圣树、仙道·玄天斩灵剑"][state.mysticHeavenlyTreasureLevel]}`);
     setTextIfChanged(byId("mystic-heavenly-treasure-cost"), state.mysticHeavenlyTreasureLevel >= 3 ? "已达到等级上限" : `消耗 ${formatCost(nextMysticHeavenlyTreasureCost)} 法力`);
     setTextIfChanged(byId("buy-mystic-heavenly-treasure"), state.mysticHeavenlyTreasureLevel >= 3 ? "已达上限" : "升级");
-    setDisabledIfChanged(byId("buy-mystic-heavenly-treasure"), state.mysticHeavenlyTreasureLevel >= 3 || state.advancedRealmLevel < 5 || !canAffordMana(nextMysticHeavenlyTreasureCost));
+    updateBalanceButton(byId("buy-mystic-heavenly-treasure"), !(state.mysticHeavenlyTreasureLevel >= 3 || state.advancedRealmLevel < 5), "mana", nextMysticHeavenlyTreasureCost);
     toggleClassIfChanged(byId("heavenly-treasure-ability"), "purchased", state.heavenlyTreasureLevel >= 3);
     setTextIfChanged(byId("heavenly-treasure-level"), `当前：${state.heavenlyTreasureLevel}/3级；已解锁：${["无", "仙道·虚天鼎", "仙道·虚天鼎、仙道·八灵尺", "仙道·虚天鼎、仙道·八灵尺、仙道·万妖幡"][state.heavenlyTreasureLevel]}`);
     setTextIfChanged(byId("heavenly-treasure-cost"), state.heavenlyTreasureLevel >= 3 ? "已达到等级上限" : `消耗 ${formatCost(nextHeavenlyTreasureCost)} 法力`);
     setTextIfChanged(byId("buy-heavenly-treasure"), state.heavenlyTreasureLevel >= 3 ? "已达上限" : "升级");
-    setDisabledIfChanged(byId("buy-heavenly-treasure"), state.heavenlyTreasureLevel >= 3 || !canAffordMana(nextHeavenlyTreasureCost));
+    updateBalanceButton(byId("buy-heavenly-treasure"), !(state.heavenlyTreasureLevel >= 3), "mana", nextHeavenlyTreasureCost);
     const currentScatterEffectLevel = effectiveScatterRebuildLevel();
     const reachedMahayanaThisRun = Immortal.hasReachedMahayanaThisRun();
     const scatterRebuildAvailable = Immortal.canScatterAndRebuild();
@@ -3698,7 +3880,79 @@
     setDisabledIfChanged(byId("reincarnate"), !reincarnationAvailable);
     }
     }
-    if (renderStatistics) {
+    if (renderingStructure) renderCultivationPage();
+    if (renderRealms) {
+    updateOneTimeUnlock("qi-refining-stage", "unlock-qi-refining", state.qiRefiningUnlocked, immortalSelected && {key:"power",cost:QI_REFINING_COST});
+    updateOneTimeUnlock("foundation-stage", "unlock-foundation", state.foundationUnlocked, state.qiRefiningUnlocked && manaQuote(nextFoundationCost));
+    if (qiRefiningChallengeActive()) {
+      setTextIfChanged(byId("unlock-foundation"), "提升炼气层数");
+      updateBalanceButton(byId("unlock-foundation"),true,"mana",nextFoundationCost);
+    }
+    updateOneTimeUnlock("golden-core-stage", "unlock-golden-core", state.goldenCoreUnlocked, state.foundationUnlocked && manaQuote(nextGoldenCoreCost));
+    }
+    if (renderAbilities) {
+    updateOneTimeUnlock("immortal-life-ability", "unlock-immortal-life", state.immortalLifeUnlocked, state.qiRefiningUnlocked && manaQuote(IMMORTAL_LIFE_COST));
+    updateOneTimeUnlock(
+      "circulation-stage",
+      "unlock-circulation",
+      circulationEffective(),
+      state.foundationUnlocked && !qiRefiningChallengeActive() && manaQuote(CIRCULATION_COST)
+    );
+    if (qiRefiningChallengeActive() && !state.circulationUnlocked) {
+      setTextIfChanged(byId("unlock-circulation"), "炼气十万年：临时解锁");
+    }
+    updateOneTimeUnlock("mana-liquefaction-ability", "unlock-mana-liquefaction", state.manaLiquefactionUnlocked, state.foundationUnlocked && manaQuote(MANA_LIQUEFACTION_COST));
+    updateOneTimeUnlock("technique-ability", "unlock-technique", state.techniqueUnlocked, state.foundationUnlocked && manaQuote(TECHNIQUE_COST));
+    updateOneTimeUnlock("mana-solidification-ability", "unlock-mana-solidification", state.manaSolidificationUnlocked, state.goldenCoreUnlocked && manaQuote(MANA_SOLIDIFICATION_COST));
+    updateOneTimeUnlock("minor-technique-ability", "unlock-minor-technique", state.minorTechniqueUnlocked, state.goldenCoreUnlocked && manaQuote(MINOR_TECHNIQUE_COST));
+    updateOneTimeUnlock("magic-treasure-ability", "unlock-magic-treasure", state.magicTreasureUnlocked, state.goldenCoreUnlocked && manaQuote(MAGIC_TREASURE_COST));
+    updateOneTimeUnlock("material-control-ability", "unlock-material-control", state.materialControlUnlocked, state.advancedRealmLevel >= 1 && manaQuote(MATERIAL_CONTROL_COST));
+    updateOneTimeUnlock("flying-escape-ability", "unlock-flying-escape", state.flyingEscapeUnlocked, state.advancedRealmLevel >= 1 && manaQuote(FLYING_ESCAPE_COST));
+    updateOneTimeUnlock("divine-sense-ability", "unlock-divine-sense", state.divineSenseUnlocked, state.advancedRealmLevel >= 1 && manaQuote(DIVINE_SENSE_COST));
+    updateOneTimeUnlock("great-cultivator-ability", "unlock-great-cultivator", state.greatCultivatorUnlocked, state.advancedRealmLevel >= 1 && manaQuote(GREAT_CULTIVATOR_COST));
+    updateOneTimeUnlock("second-nascent-soul-ability", "unlock-second-nascent-soul", state.secondNascentSoulUnlocked, state.advancedRealmLevel >= 1 && manaQuote(SECOND_NASCENT_SOUL_COST));
+    updateOneTimeUnlock("undying-primordial-spirit-ability", "unlock-undying-primordial-spirit", state.undyingPrimordialSpiritUnlocked, state.advancedRealmLevel >= 6 && immortalPowerQuote(UNDYING_PRIMORDIAL_SPIRIT_COST));
+    updateOneTimeUnlock("xuan-immortal-body-ability", "unlock-xuan-immortal-body", state.xuanImmortalBodyUnlocked, state.advancedRealmLevel >= 6 && immortalPowerQuote(XUAN_IMMORTAL_BODY_COST));
+    updateOneTimeUnlock("law-ability", "unlock-law", state.lawUnlocked, state.advancedRealmLevel >= 6 && immortalPowerQuote(LAW_COST));
+    updateOneTimeUnlock("spirit-world-ascension-ability", "unlock-spirit-world-ascension", state.spiritWorldAscensionUnlocked, state.advancedRealmLevel >= 2 && manaQuote(SPIRIT_WORLD_ASCENSION_COST));
+    updateOneTimeUnlock("aura-control-ability", "unlock-aura-control", state.auraControlUnlocked, state.advancedRealmLevel >= 2 && manaQuote(AURA_CONTROL_COST));
+    updateOneTimeUnlock("equal-heaven-longevity-ability", "unlock-equal-heaven-longevity", state.equalHeavenLongevityUnlocked, state.advancedRealmLevel >= 2 && manaQuote(EQUAL_HEAVEN_LONGEVITY_COST));
+    updateOneTimeUnlock("five-elements-ability", "unlock-five-elements", state.fiveElementsUnlocked, state.advancedRealmLevel >= 2 && manaQuote(FIVE_ELEMENTS_COST));
+    updateOneTimeUnlock("abundant-aura-ability", "unlock-abundant-aura", state.abundantAuraUnlocked, state.advancedRealmLevel >= 2 && manaQuote(ABUNDANT_AURA_COST));
+    updateOneTimeUnlock("brahma-demon-art-ability", "unlock-brahma-demon-art", state.brahmaDemonArtUnlocked, state.advancedRealmLevel >= 3 && manaQuote(BRAHMA_DEMON_ART_COST));
+    const trueSpiritTransformationMaxed = state.trueSpiritTransformationLevel >= 5;
+    const trueSpiritTransformationRow = byId("true-spirit-transformation-ability");
+    const trueSpiritTransformationButton = byId("unlock-true-spirit-transformation");
+    toggleClassIfChanged(trueSpiritTransformationRow, "purchased", trueSpiritTransformationMaxed);
+    trueSpiritTransformationRow.dataset.sortCost = String(trueSpiritTransformationMaxed
+      ? Number.MAX_SAFE_INTEGER
+      : nextTrueSpiritTransformationCost);
+    setTextIfChanged(trueSpiritTransformationButton, trueSpiritTransformationMaxed ? "已达上限" : "升级");
+    updateBalanceButton(trueSpiritTransformationButton, !(trueSpiritTransformationMaxed ||
+      state.advancedRealmLevel < 3), "mana", nextTrueSpiritTransformationCost);
+    updateOneTimeUnlock("silver-tadpole-script-ability", "unlock-silver-tadpole-script", state.silverTadpoleScriptUnlocked, state.advancedRealmLevel >= 3 && manaQuote(SILVER_TADPOLE_SCRIPT_COST));
+    updateOneTimeUnlock("void-refining-to-qi-ability", "unlock-void-refining-to-qi", state.voidRefiningToQiUnlocked, state.advancedRealmLevel >= 3 && manaQuote(VOID_REFINING_TO_QI_COST));
+    updateOneTimeUnlock("immortal-realm-divine-ability", "unlock-immortal-realm-divine", state.immortalRealmDivineAbilityUnlocked, state.advancedRealmLevel >= 3 && manaQuote(IMMORTAL_REALM_DIVINE_ABILITY_COST));
+    updateOneTimeUnlock("spirit-refining-art-ability", "unlock-spirit-refining-art", state.spiritRefiningArtUnlocked, state.advancedRealmLevel >= 3 && manaQuote(SPIRIT_REFINING_ART_COST));
+    updateOneTimeUnlock("perfected-technique-ability", "unlock-perfected-technique", state.perfectedTechniqueUnlocked, state.advancedRealmLevel >= 4 && manaQuote(PERFECTED_TECHNIQUE_COST));
+    updateOneTimeUnlock("heaven-earth-aura-ability", "unlock-heaven-earth-aura", state.heavenEarthAuraUnlocked, state.advancedRealmLevel >= 4 && manaQuote(HEAVEN_EARTH_AURA_COST));
+    updateOneTimeUnlock("divine-ability-mastery-ability", "unlock-divine-ability-mastery", state.divineAbilityMasteryUnlocked, state.advancedRealmLevel >= 4 && manaQuote(DIVINE_ABILITY_MASTERY_COST));
+    updateOneTimeUnlock("dual-infant-unity-ability", "unlock-dual-infant-unity", state.dualInfantUnityUnlocked, state.advancedRealmLevel >= 4 && manaQuote(DUAL_INFANT_UNITY_COST));
+    updateOneTimeUnlock("aura-into-body-ability", "unlock-aura-into-body", state.auraIntoBodyUnlocked, state.advancedRealmLevel >= 4 && manaQuote(AURA_INTO_BODY_COST));
+    updateOneTimeUnlock("external-incarnation-ability", "unlock-external-incarnation", state.externalIncarnationUnlocked, state.advancedRealmLevel >= 4 && manaQuote(EXTERNAL_INCARNATION_COST));
+    updateOneTimeUnlock("demon-realm-journey-ability", "unlock-demon-realm-journey", state.demonRealmJourneyUnlocked, state.advancedRealmLevel >= 4 && manaQuote(DEMON_REALM_JOURNEY_COST));
+    updateOneTimeUnlock("return-to-origin-ability", "unlock-return-to-origin", state.returnToOriginUnlocked, state.advancedRealmLevel >= 4 && manaQuote(RETURN_TO_ORIGIN_COST));
+    updateOneTimeUnlock("natal-magic-treasure-ability", "unlock-natal-magic-treasure", state.natalMagicTreasureUnlocked, state.advancedRealmLevel >= 5 && manaQuote(NATAL_MAGIC_TREASURE_COST));
+    updateOneTimeUnlock("perfected-technique-completion-ability", "unlock-perfected-technique-completion", state.perfectedTechniqueCompletionUnlocked, state.advancedRealmLevel >= 5 && manaQuote(PERFECTED_TECHNIQUE_COMPLETION_COST));
+    updateOneTimeUnlock("roam-spirit-world-ability", "unlock-roam-spirit-world", state.roamSpiritWorldUnlocked, state.advancedRealmLevel >= 5 && manaQuote(ROAM_SPIRIT_WORLD_COST));
+    updateOneTimeUnlock("descend-realm-ability", "unlock-descend-realm", state.descendRealmUnlocked, state.advancedRealmLevel >= 5 && manaQuote(DESCEND_REALM_COST));
+    updateOneTimeUnlock("nascent-soul-completion-ability", "unlock-nascent-soul-completion", state.nascentSoulCompletionUnlocked, state.advancedRealmLevel >= 5 && manaQuote(NASCENT_SOUL_COMPLETION_COST));
+    updateOneTimeUnlock("spirit-travel-void-ability", "unlock-spirit-travel-void", state.spiritTravelVoidUnlocked, state.advancedRealmLevel >= 5 && manaQuote(SPIRIT_TRAVEL_VOID_COST));
+    updateOneTimeUnlock("golden-seal-script-ability", "unlock-golden-seal-script", state.goldenSealScriptUnlocked, state.advancedRealmLevel >= 5 && manaQuote(GOLDEN_SEAL_SCRIPT_COST));
+    }
+  }
+
+  function renderStatisticsContent() {
     const current = !byId("statistics-current-panel").hidden;
     const immortalActive = WIS.Core.Registries.isCultivationActive(state,"immortal");
     const hasPrivateResources = renderXiuzhenStatistics(current);
@@ -3760,157 +4014,6 @@
       setTextIfChanged(byId("statistics-current-total-immortal-power"), format(state.currentRebirthTotalImmortalPower));
       setTextIfChanged(byId("statistics-current-elapsed-time"), formatElapsedTime(state.reincarnationElapsedSeconds));
     }
-    }
-    if (renderCultivation && renderingStructure) renderCultivationPage();
-    if (renderUpgrades) {
-    updateOneTimeUpgrade("exercise-upgrade", "buy-exercise", state.exercisePurchased, EXERCISE_COST);
-    updateOneTimeUpgrade("gym-upgrade", "buy-gym", state.gymPurchased, GYM_COST);
-    updateOneTimeUpgrade("transcendent-upgrade", "buy-transcendent", state.transcendentPurchased, TRANSCENDENT_COST, state.brickUnlocked);
-    updateOneTimeUpgrade("focus-upgrade", "buy-focus", state.focusPurchased, FOCUS_COST, state.brickUnlocked);
-    updateOneTimeUpgrade("breathing-method-upgrade", "buy-breathing-method", state.breathingMethodPurchased, BREATHING_METHOD_COST, state.brickUnlocked);
-    updateOneTimeUpgrade("extreme-exercise-upgrade", "buy-extreme-exercise", state.extremeExercisePurchased, EXTREME_EXERCISE_COST, state.brickUnlocked);
-    updateOneTimeUpgrade("water-upgrade", "buy-water", state.waterPurchased, WATER_COST, state.wallUnlocked);
-    updateOneTimeUpgrade("ghost-brain-upgrade", "buy-ghost-brain", state.ghostBrainPurchased, GHOST_BRAIN_COST, state.wallUnlocked);
-    updateOneTimeUpgrade("natural-strength-upgrade", "buy-natural-strength", state.naturalStrengthPurchased, NATURAL_STRENGTH_COST, state.wallUnlocked);
-    updateOneTimeUpgrade("mental-power-upgrade", "buy-mental-power", state.mentalPowerPurchased, MENTAL_POWER_COST, state.wallUnlocked);
-    updateOneTimeUpgrade("life-power-upgrade", "buy-life-power", state.lifePowerPurchased, LIFE_POWER_COST, state.wallUnlocked);
-    updateOneTimeUpgrade("my-style-upgrade", "buy-my-style", state.myStylePurchased, MY_STYLE_COST);
-    updateOneTimeUpgrade("intuition-upgrade", "buy-intuition", state.intuitionPurchased, INTUITION_COST);
-    updateOneTimeUpgrade("ghost-back-upgrade", "buy-ghost-back", state.ghostBackPurchased, GHOST_BACK_COST, state.highestScaleIndex >= 3);
-    updateOneTimeUpgrade("sonic-movement-upgrade", "buy-sonic-movement", state.sonicMovementPurchased, SONIC_MOVEMENT_COST);
-    updateOneTimeUpgrade("carbon-limit-upgrade", "buy-carbon-limit", state.carbonLimitPurchased, CARBON_LIMIT_COST, state.highestScaleIndex >= 3);
-    updateOneTimeUpgrade("killing-intent-upgrade", "buy-killing-intent", state.killingIntentPurchased, KILLING_INTENT_COST, state.highestScaleIndex >= 3);
-    updateOneTimeUpgrade("rock-strike-upgrade", "buy-rock-strike", state.rockStrikePurchased, ROCK_STRIKE_COST, state.highestScaleIndex >= 4);
-    updateOneTimeUpgrade("high-speed-metabolism-upgrade", "buy-high-speed-metabolism", state.highSpeedMetabolismPurchased, HIGH_SPEED_METABOLISM_COST, state.highestScaleIndex >= 4);
-    updateOneTimeUpgrade("endurance-enhancement-upgrade", "buy-endurance-enhancement", state.enduranceEnhancementPurchased, ENDURANCE_ENHANCEMENT_COST, state.highestScaleIndex >= 4);
-    updateOneTimeUpgrade("bullet-time-upgrade", "buy-bullet-time", state.bulletTimePurchased, BULLET_TIME_COST, state.highestScaleIndex >= 4);
-    updateOneTimeUpgrade("dynamic-focus-upgrade", "buy-dynamic-focus", state.dynamicFocusPurchased, DYNAMIC_FOCUS_COST, state.highestScaleIndex >= 4);
-    updateOneTimeUpgrade("super-perception-upgrade", "buy-super-perception", state.superPerceptionPurchased, SUPER_PERCEPTION_COST, state.highestScaleIndex >= 5);
-    updateOneTimeUpgrade("invulnerable-upgrade", "buy-invulnerable", state.invulnerablePurchased, INVULNERABLE_COST, state.highestScaleIndex >= 5);
-    updateOneTimeUpgrade("regeneration-upgrade", "buy-regeneration", state.regenerationPurchased, REGENERATION_COST, state.highestScaleIndex >= 5);
-    updateOneTimeUpgrade("superpower-upgrade", "buy-superpower", state.superpowerPurchased, SUPERPOWER_COST, state.highestScaleIndex >= 5);
-    updateOneTimeUpgrade("super-speed-thinking-upgrade", "buy-super-speed-thinking", state.superSpeedThinkingPurchased, SUPER_SPEED_THINKING_COST, state.highestScaleIndex >= 5);
-    updateOneTimeUpgrade("mountain-collapse-upgrade", "buy-mountain-collapse", state.mountainCollapsePurchased, MOUNTAIN_COLLAPSE_COST, state.highestScaleIndex >= 5);
-    updateOneTimeUpgrade("hyper-regeneration-upgrade", "buy-hyper-regeneration", state.hyperRegenerationPurchased, HYPER_REGENERATION_COST, state.highestScaleIndex >= 6 && state.regenerationPurchased);
-    updateOneTimeUpgrade("superpower-evolution-upgrade", "buy-superpower-evolution", state.superpowerEvolutionPurchased, SUPERPOWER_EVOLUTION_COST, state.highestScaleIndex >= 6 && state.superpowerPurchased);
-    updateOneTimeUpgrade("earth-split-upgrade", "buy-earth-split", state.earthSplitPurchased, EARTH_SPLIT_COST, state.highestScaleIndex >= 6 && state.mountainCollapsePurchased);
-    updateOneTimeUpgrade("mental-domain-upgrade", "buy-mental-domain", state.mentalDomainPurchased, MENTAL_DOMAIN_COST, state.highestScaleIndex >= 6 && state.ghostBrainPurchased);
-    updateOneTimeUpgrade("godspeed-upgrade", "buy-godspeed", state.godspeedPurchased, GODSPEED_COST, state.highestScaleIndex >= 6 && state.sonicMovementPurchased);
-    updateOneTimeUpgrade("subtle-upgrade", "buy-subtle", state.subtlePurchased, SUBTLE_COST, state.highestScaleIndex >= 6 && state.focusPurchased);
-    updateOneTimeUpgrade("sky-split-upgrade", "buy-sky-split", state.skySplitPurchased, SKY_SPLIT_COST, state.highestScaleIndex >= 6 && state.mentalDomainPurchased);
-    updateOneTimeUpgrade("biological-quantification-upgrade", "buy-biological-quantification", state.biologicalQuantificationPurchased, BIOLOGICAL_QUANTIFICATION_COST, state.highestScaleIndex >= 7);
-    updateOneTimeUpgrade("ghost-man-transformation-upgrade", "buy-ghost-man-transformation", state.ghostManTransformationPurchased, GHOST_MAN_TRANSFORMATION_COST, state.highestScaleIndex >= 7);
-    updateOneTimeUpgrade("destroy-country-upgrade", "buy-destroy-country", state.destroyCountryPurchased, DESTROY_COUNTRY_COST, state.highestScaleIndex >= 7);
-    updateOneTimeUpgrade("human-ghost-transformation-upgrade", "buy-human-ghost-transformation", state.humanGhostTransformationPurchased, HUMAN_GHOST_TRANSFORMATION_COST, state.highestScaleIndex >= 7);
-    updateOneTimeUpgrade("killing-intent-substance-upgrade", "buy-killing-intent-substance", state.killingIntentSubstancePurchased, KILLING_INTENT_SUBSTANCE_COST, state.highestScaleIndex >= 7);
-    updateOneTimeUpgrade("energy-cycle-upgrade", "buy-energy-cycle", state.energyCyclePurchased, ENERGY_CYCLE_COST, state.highestScaleIndex >= 7);
-    updateOneTimeUpgrade("mountain-shatter-upgrade", "buy-mountain-shatter", state.mountainShatterPurchased, MOUNTAIN_SHATTER_COST, state.highestScaleIndex >= 7);
-    updateOneTimeUpgrade("bioenergy-upgrade", "buy-bioenergy", state.bioenergyPurchased, BIOENERGY_COST, state.highestScaleIndex >= 7);
-    updateOneTimeUpgrade("elementalization-upgrade", "buy-elementalization", state.elementalizationPurchased, ELEMENTALIZATION_COST, state.highestScaleIndex >= 8);
-    updateOneTimeUpgrade("killing-intent-perception-upgrade", "buy-killing-intent-perception", state.killingIntentPerceptionPurchased, KILLING_INTENT_PERCEPTION_COST, state.highestScaleIndex >= 8);
-    updateOneTimeUpgrade("killing-intent-wave-upgrade", "buy-killing-intent-wave", state.killingIntentWavePurchased, KILLING_INTENT_WAVE_COST, state.highestScaleIndex >= 8);
-    updateOneTimeUpgrade("ultimate-intent-upgrade", "buy-ultimate-intent", state.ultimateIntentPurchased, ULTIMATE_INTENT_COST, state.highestScaleIndex >= 8);
-    updateOneTimeUpgrade("brain-domain-development-upgrade", "buy-brain-domain-development", state.brainDomainDevelopmentPurchased, BRAIN_DOMAIN_DEVELOPMENT_COST, state.highestScaleIndex >= 8);
-    updateOneTimeUpgrade("continent-split-upgrade", "buy-continent-split", state.continentSplitPurchased, CONTINENT_SPLIT_COST, state.highestScaleIndex >= 8);
-    updateOneTimeUpgrade("continent-collapse-upgrade", "buy-continent-collapse", state.continentCollapsePurchased, CONTINENT_COLLAPSE_COST, state.highestScaleIndex >= 8);
-    updateOneTimeUpgrade("wave-eye-upgrade", "buy-wave-eye", state.waveEyePurchased, WAVE_EYE_COST, state.highestScaleIndex >= 9);
-    updateOneTimeUpgrade("elemental-awakening-upgrade", "buy-elemental-awakening", state.elementalAwakeningPurchased, ELEMENTAL_AWAKENING_COST, state.highestScaleIndex >= 9);
-    updateOneTimeUpgrade("moonfall-upgrade", "buy-moonfall", state.moonfallPurchased, MOONFALL_COST, state.highestScaleIndex >= 9);
-    updateOneTimeUpgrade("flow-state-upgrade", "buy-flow-state", state.flowStatePurchased, FLOW_STATE_COST, state.highestScaleIndex >= 9);
-    updateOneTimeUpgrade("selfhood-upgrade", "buy-selfhood", state.selfhoodPurchased, SELFHOOD_COST, state.highestScaleIndex >= 9);
-    updateOneTimeUpgrade("freedom-upgrade", "buy-freedom", state.freedomPurchased, FREEDOM_COST, state.highestScaleIndex >= 9);
-    updateOneTimeUpgrade("chicxulub-meteorite-upgrade", "buy-chicxulub-meteorite", state.chicxulubMeteoritePurchased, CHICXULUB_METEORITE_COST, state.highestScaleIndex >= 9);
-    updateOneTimeUpgrade("planet-will-upgrade", "buy-planet-will", state.planetWillPurchased, PLANET_WILL_COST, state.highestScaleIndex >= 10);
-    updateOneTimeUpgrade("star-spirit-upgrade", "buy-star-spirit", state.starSpiritPurchased, STAR_SPIRIT_COST, state.highestScaleIndex >= 10);
-    updateOneTimeUpgrade("star-shatter-upgrade", "buy-star-shatter", state.starShatterPurchased, STAR_SHATTER_COST, state.highestScaleIndex >= 10);
-    updateOneTimeUpgrade("space-quake-upgrade", "buy-space-quake", state.spaceQuakePurchased, SPACE_QUAKE_COST, state.highestScaleIndex >= 10);
-    updateOneTimeUpgrade("selfless-upgrade", "buy-selfless", state.selflessPurchased, SELFLESS_COST, state.highestScaleIndex >= 10);
-    updateOneTimeUpgrade("supernatural-fire-upgrade", "buy-supernatural-fire", state.supernaturalFirePurchased, SUPERNATURAL_FIRE_COST, state.highestScaleIndex >= 10);
-    updateOneTimeUpgrade("five-spirit-stone-upgrade", "buy-five-spirit-stone", state.fiveSpiritStonePurchased, FIVE_SPIRIT_STONE_COST, state.highestScaleIndex >= 10);
-    updateOneTimeUpgrade("self-suppression-upgrade", "buy-self-suppression", state.selfSuppressionPurchased, SELF_SUPPRESSION_COST, state.highestScaleIndex >= 10);
-    updateOneTimeUpgrade("stellar-furnace-upgrade", "buy-stellar-furnace", state.stellarFurnacePurchased, STELLAR_FURNACE_COST, state.highestScaleIndex >= 11);
-    updateOneTimeUpgrade("stellar-treasure-seeking-upgrade", "buy-stellar-treasure-seeking", state.stellarTreasureSeekingPurchased, STELLAR_TREASURE_SEEKING_COST, state.highestScaleIndex >= 11);
-    updateOneTimeUpgrade("gravitational-collapse-upgrade", "buy-gravitational-collapse", state.gravitationalCollapsePurchased, GRAVITATIONAL_COLLAPSE_COST, state.highestScaleIndex >= 11);
-    updateOneTimeUpgrade("galactic-return-upgrade", "buy-galactic-return", state.galacticReturnPurchased, GALACTIC_RETURN_COST, state.highestScaleIndex >= 12);
-    updateOneTimeUpgrade("stellar-sea-gift-upgrade", "buy-stellar-sea-gift", state.stellarSeaGiftPurchased, STELLAR_SEA_GIFT_COST, state.highestScaleIndex >= 12);
-    updateOneTimeUpgrade("stellar-resonance-upgrade", "buy-stellar-resonance", state.stellarResonancePurchased, STELLAR_RESONANCE_COST, state.highestScaleIndex >= 12);
-    updateOneTimeUpgrade("great-attractor-upgrade", "buy-great-attractor", state.greatAttractorPurchased, GREAT_ATTRACTOR_COST, state.highestScaleIndex >= 13);
-    updateOneTimeUpgrade("large-scale-adaptation-upgrade", "buy-large-scale-adaptation", state.largeScaleAdaptationPurchased, LARGE_SCALE_ADAPTATION_COST, state.highestScaleIndex >= 13);
-    updateOneTimeUpgrade("supercluster-collapse-upgrade", "buy-supercluster-collapse", state.superclusterCollapsePurchased, SUPERCLUSTER_COLLAPSE_COST, state.highestScaleIndex >= 13);
-    updateOneTimeUpgrade("cosmic-web-upgrade", "buy-cosmic-web", state.cosmicWebPurchased, COSMIC_WEB_COST, state.highestScaleIndex >= 14);
-    updateOneTimeUpgrade("scale-unification-upgrade", "buy-scale-unification", state.scaleUnificationPurchased, SCALE_UNIFICATION_COST, state.highestScaleIndex >= 14);
-    updateOneTimeUpgrade("spacetime-framework-upgrade", "buy-spacetime-framework", state.spacetimeFrameworkPurchased, SPACETIME_FRAMEWORK_COST, state.highestScaleIndex >= 14);
-    }
-    if (renderRealms) {
-    updateOneTimeUnlock("qi-refining-stage", "unlock-qi-refining", state.qiRefiningUnlocked, immortalSelected && canAffordPower(QI_REFINING_COST));
-    updateOneTimeUnlock("foundation-stage", "unlock-foundation", state.foundationUnlocked, state.qiRefiningUnlocked && canAffordMana(nextFoundationCost));
-    if (qiRefiningChallengeActive()) {
-      setTextIfChanged(byId("unlock-foundation"), "提升炼气层数");
-      setDisabledIfChanged(byId("unlock-foundation"), !canAffordMana(nextFoundationCost));
-    }
-    updateOneTimeUnlock("golden-core-stage", "unlock-golden-core", state.goldenCoreUnlocked, state.foundationUnlocked && canAffordMana(nextGoldenCoreCost));
-    }
-    if (renderAbilities) {
-    updateOneTimeUnlock("immortal-life-ability", "unlock-immortal-life", state.immortalLifeUnlocked, state.qiRefiningUnlocked && canAffordMana(IMMORTAL_LIFE_COST));
-    updateOneTimeUnlock(
-      "circulation-stage",
-      "unlock-circulation",
-      circulationEffective(),
-      state.foundationUnlocked && !qiRefiningChallengeActive() && canAffordMana(CIRCULATION_COST)
-    );
-    if (qiRefiningChallengeActive() && !state.circulationUnlocked) {
-      setTextIfChanged(byId("unlock-circulation"), "炼气十万年：临时解锁");
-    }
-    updateOneTimeUnlock("mana-liquefaction-ability", "unlock-mana-liquefaction", state.manaLiquefactionUnlocked, state.foundationUnlocked && canAffordMana(MANA_LIQUEFACTION_COST));
-    updateOneTimeUnlock("technique-ability", "unlock-technique", state.techniqueUnlocked, state.foundationUnlocked && canAffordMana(TECHNIQUE_COST));
-    updateOneTimeUnlock("mana-solidification-ability", "unlock-mana-solidification", state.manaSolidificationUnlocked, state.goldenCoreUnlocked && canAffordMana(MANA_SOLIDIFICATION_COST));
-    updateOneTimeUnlock("minor-technique-ability", "unlock-minor-technique", state.minorTechniqueUnlocked, state.goldenCoreUnlocked && canAffordMana(MINOR_TECHNIQUE_COST));
-    updateOneTimeUnlock("magic-treasure-ability", "unlock-magic-treasure", state.magicTreasureUnlocked, state.goldenCoreUnlocked && canAffordMana(MAGIC_TREASURE_COST));
-    updateOneTimeUnlock("material-control-ability", "unlock-material-control", state.materialControlUnlocked, state.advancedRealmLevel >= 1 && canAffordMana(MATERIAL_CONTROL_COST));
-    updateOneTimeUnlock("flying-escape-ability", "unlock-flying-escape", state.flyingEscapeUnlocked, state.advancedRealmLevel >= 1 && canAffordMana(FLYING_ESCAPE_COST));
-    updateOneTimeUnlock("divine-sense-ability", "unlock-divine-sense", state.divineSenseUnlocked, state.advancedRealmLevel >= 1 && canAffordMana(DIVINE_SENSE_COST));
-    updateOneTimeUnlock("great-cultivator-ability", "unlock-great-cultivator", state.greatCultivatorUnlocked, state.advancedRealmLevel >= 1 && canAffordMana(GREAT_CULTIVATOR_COST));
-    updateOneTimeUnlock("second-nascent-soul-ability", "unlock-second-nascent-soul", state.secondNascentSoulUnlocked, state.advancedRealmLevel >= 1 && canAffordMana(SECOND_NASCENT_SOUL_COST));
-    updateOneTimeUnlock("undying-primordial-spirit-ability", "unlock-undying-primordial-spirit", state.undyingPrimordialSpiritUnlocked, state.advancedRealmLevel >= 6 && canAffordImmortalPower(UNDYING_PRIMORDIAL_SPIRIT_COST));
-    updateOneTimeUnlock("xuan-immortal-body-ability", "unlock-xuan-immortal-body", state.xuanImmortalBodyUnlocked, state.advancedRealmLevel >= 6 && canAffordImmortalPower(XUAN_IMMORTAL_BODY_COST));
-    updateOneTimeUnlock("law-ability", "unlock-law", state.lawUnlocked, state.advancedRealmLevel >= 6 && canAffordImmortalPower(LAW_COST));
-    updateOneTimeUnlock("spirit-world-ascension-ability", "unlock-spirit-world-ascension", state.spiritWorldAscensionUnlocked, state.advancedRealmLevel >= 2 && canAffordMana(SPIRIT_WORLD_ASCENSION_COST));
-    updateOneTimeUnlock("aura-control-ability", "unlock-aura-control", state.auraControlUnlocked, state.advancedRealmLevel >= 2 && canAffordMana(AURA_CONTROL_COST));
-    updateOneTimeUnlock("equal-heaven-longevity-ability", "unlock-equal-heaven-longevity", state.equalHeavenLongevityUnlocked, state.advancedRealmLevel >= 2 && canAffordMana(EQUAL_HEAVEN_LONGEVITY_COST));
-    updateOneTimeUnlock("five-elements-ability", "unlock-five-elements", state.fiveElementsUnlocked, state.advancedRealmLevel >= 2 && canAffordMana(FIVE_ELEMENTS_COST));
-    updateOneTimeUnlock("abundant-aura-ability", "unlock-abundant-aura", state.abundantAuraUnlocked, state.advancedRealmLevel >= 2 && canAffordMana(ABUNDANT_AURA_COST));
-    updateOneTimeUnlock("brahma-demon-art-ability", "unlock-brahma-demon-art", state.brahmaDemonArtUnlocked, state.advancedRealmLevel >= 3 && canAffordMana(BRAHMA_DEMON_ART_COST));
-    const trueSpiritTransformationMaxed = state.trueSpiritTransformationLevel >= 5;
-    const trueSpiritTransformationRow = byId("true-spirit-transformation-ability");
-    const trueSpiritTransformationButton = byId("unlock-true-spirit-transformation");
-    toggleClassIfChanged(trueSpiritTransformationRow, "purchased", trueSpiritTransformationMaxed);
-    trueSpiritTransformationRow.dataset.sortCost = String(trueSpiritTransformationMaxed
-      ? Number.MAX_SAFE_INTEGER
-      : nextTrueSpiritTransformationCost);
-    setTextIfChanged(trueSpiritTransformationButton, trueSpiritTransformationMaxed ? "已达上限" : "升级");
-    setDisabledIfChanged(trueSpiritTransformationButton, trueSpiritTransformationMaxed ||
-      state.advancedRealmLevel < 3 || !canAffordMana(nextTrueSpiritTransformationCost));
-    updateOneTimeUnlock("silver-tadpole-script-ability", "unlock-silver-tadpole-script", state.silverTadpoleScriptUnlocked, state.advancedRealmLevel >= 3 && canAffordMana(SILVER_TADPOLE_SCRIPT_COST));
-    updateOneTimeUnlock("void-refining-to-qi-ability", "unlock-void-refining-to-qi", state.voidRefiningToQiUnlocked, state.advancedRealmLevel >= 3 && canAffordMana(VOID_REFINING_TO_QI_COST));
-    updateOneTimeUnlock("immortal-realm-divine-ability", "unlock-immortal-realm-divine", state.immortalRealmDivineAbilityUnlocked, state.advancedRealmLevel >= 3 && canAffordMana(IMMORTAL_REALM_DIVINE_ABILITY_COST));
-    updateOneTimeUnlock("spirit-refining-art-ability", "unlock-spirit-refining-art", state.spiritRefiningArtUnlocked, state.advancedRealmLevel >= 3 && canAffordMana(SPIRIT_REFINING_ART_COST));
-    updateOneTimeUnlock("perfected-technique-ability", "unlock-perfected-technique", state.perfectedTechniqueUnlocked, state.advancedRealmLevel >= 4 && canAffordMana(PERFECTED_TECHNIQUE_COST));
-    updateOneTimeUnlock("heaven-earth-aura-ability", "unlock-heaven-earth-aura", state.heavenEarthAuraUnlocked, state.advancedRealmLevel >= 4 && canAffordMana(HEAVEN_EARTH_AURA_COST));
-    updateOneTimeUnlock("divine-ability-mastery-ability", "unlock-divine-ability-mastery", state.divineAbilityMasteryUnlocked, state.advancedRealmLevel >= 4 && canAffordMana(DIVINE_ABILITY_MASTERY_COST));
-    updateOneTimeUnlock("dual-infant-unity-ability", "unlock-dual-infant-unity", state.dualInfantUnityUnlocked, state.advancedRealmLevel >= 4 && canAffordMana(DUAL_INFANT_UNITY_COST));
-    updateOneTimeUnlock("aura-into-body-ability", "unlock-aura-into-body", state.auraIntoBodyUnlocked, state.advancedRealmLevel >= 4 && canAffordMana(AURA_INTO_BODY_COST));
-    updateOneTimeUnlock("external-incarnation-ability", "unlock-external-incarnation", state.externalIncarnationUnlocked, state.advancedRealmLevel >= 4 && canAffordMana(EXTERNAL_INCARNATION_COST));
-    updateOneTimeUnlock("demon-realm-journey-ability", "unlock-demon-realm-journey", state.demonRealmJourneyUnlocked, state.advancedRealmLevel >= 4 && canAffordMana(DEMON_REALM_JOURNEY_COST));
-    updateOneTimeUnlock("return-to-origin-ability", "unlock-return-to-origin", state.returnToOriginUnlocked, state.advancedRealmLevel >= 4 && canAffordMana(RETURN_TO_ORIGIN_COST));
-    updateOneTimeUnlock("natal-magic-treasure-ability", "unlock-natal-magic-treasure", state.natalMagicTreasureUnlocked, state.advancedRealmLevel >= 5 && canAffordMana(NATAL_MAGIC_TREASURE_COST));
-    updateOneTimeUnlock("perfected-technique-completion-ability", "unlock-perfected-technique-completion", state.perfectedTechniqueCompletionUnlocked, state.advancedRealmLevel >= 5 && canAffordMana(PERFECTED_TECHNIQUE_COMPLETION_COST));
-    updateOneTimeUnlock("roam-spirit-world-ability", "unlock-roam-spirit-world", state.roamSpiritWorldUnlocked, state.advancedRealmLevel >= 5 && canAffordMana(ROAM_SPIRIT_WORLD_COST));
-    updateOneTimeUnlock("descend-realm-ability", "unlock-descend-realm", state.descendRealmUnlocked, state.advancedRealmLevel >= 5 && canAffordMana(DESCEND_REALM_COST));
-    updateOneTimeUnlock("nascent-soul-completion-ability", "unlock-nascent-soul-completion", state.nascentSoulCompletionUnlocked, state.advancedRealmLevel >= 5 && canAffordMana(NASCENT_SOUL_COMPLETION_COST));
-    updateOneTimeUnlock("spirit-travel-void-ability", "unlock-spirit-travel-void", state.spiritTravelVoidUnlocked, state.advancedRealmLevel >= 5 && canAffordMana(SPIRIT_TRAVEL_VOID_COST));
-    updateOneTimeUnlock("golden-seal-script-ability", "unlock-golden-seal-script", state.goldenSealScriptUnlocked, state.advancedRealmLevel >= 5 && canAffordMana(GOLDEN_SEAL_SCRIPT_COST));
-    }
-    sortCostGroups();
   }
 
   let actionTab = "ordinary-actions";
@@ -3925,10 +4028,10 @@
     actionTab = "infinity";
     switchPage("actions");
   }
-  const infinityPage = WIS.UI.Infinity.create({ ...context, performSavedAction, summary, openInfinity, switchPage, rememberScroll, restorePageScroll });
-  const bigNumberPage = WIS.UI.BigNumbers.create({ ...context, performSavedAction, bindHoldButton, isControlVisible: previewVisible, actionTab: () => actionTab, summary });
-  const xiuzhenPage = WIS.UI.Xiuzhen.create({ ...context, setTextIfChanged, setHiddenIfChanged, savePreference, performSavedAction });
-  const martialPage = WIS.UI.Martial.create({ ...context, showNotice, rememberScroll, restorePageScroll, savePreference, performSavedAction, setTextIfChanged, setActionFailure, bindHoldButton, isControlVisible: previewVisible, writeSourcePreview });
+  const infinityPage = WIS.UI.Infinity.create({ ...context, savePreference, performSavedAction, summary, openInfinity, switchPage, rememberScroll, restorePageScroll });
+  const bigNumberPage = WIS.UI.BigNumbers.create({ ...context, performSavedAction, bindHoldButton, bindPurchaseClick, isControlVisible: previewVisible, actionTab: () => actionTab, summary });
+  const xiuzhenPage = WIS.UI.Xiuzhen.create({ ...context, setTextIfChanged, setHiddenIfChanged, savePreference, performSavedAction, bindPurchaseClick });
+  const martialPage = WIS.UI.Martial.create({ ...context, showNotice, rememberScroll, restorePageScroll, savePreference, performSavedAction, bindPurchaseClick, cancelPurchaseQueue, setTextIfChanged, setActionFailure, bindHoldButton, isControlVisible: previewVisible, writeSourcePreview });
   function selectActionTab(next) {
     if (next === actionTab || rawById(next+"-tab").hidden) return;
     rememberScroll();
@@ -4321,6 +4424,7 @@
 
   function clearPresentationCaches() {
     cancelExplorationPreviewWorks();
+    previewFailures.clear();
     debugPreviewWork?.cancel();
     explorationPreviews.clear();
     heavyPreviewCache=new WeakMap();
@@ -4383,12 +4487,100 @@
     if (rawById("automation-dialog")?.open) renderAutomationManager();
   }
 
+  function showPurchaseCount(button, delta) {
+    const count = Number(button.dataset.purchasePending || 0) + delta;
+    if (count > 0) {
+      button.dataset.purchasePending = String(count);
+      button.setAttribute("aria-busy", "true");
+    } else {
+      delete button.dataset.purchasePending;
+      button.removeAttribute("aria-busy");
+    }
+  }
+  function cancelPurchaseQueue() {
+    if (submittingPurchase) submittingPurchase.cancelled = true;
+    for (const pending of purchaseQueue.splice(0)) {
+      showPurchaseCount(pending.button, -1);
+      pending.resolve(false);
+    }
+  }
+  function purchaseOwnerCurrent(item) {
+    return !item.cancelled && item.owner === session.displayOwner() && item.page === activePage &&
+      item.challenge === state.activeChallenge && item.rebirth === state.meta.infinity.rebirthCount &&
+      item.cultivation === state.cultivation.active && !document.hidden && !session.isAway?.() &&
+      !session.failed?.() && !session.recoverySuspended?.() && !importTransaction && !importSave.pending &&
+      !offlineCatchUpStatus.locked && context.canPerformSavedAction?.() !== false;
+  }
+  function canBufferPurchase(button) {
+    return submittingPurchase && purchaseButtons.has(button) && !state.buttonConfirmationEnabled &&
+      purchaseOwnerCurrent(submittingPurchase);
+  }
+  async function runPurchases() {
+    while (purchaseQueue.length) {
+      const item = submittingPurchase = purchaseQueue.shift();
+      try {
+        if (!purchaseOwnerCurrent(item) || !beforePlayerAction()) {
+          cancelPurchaseQueue();
+          item.resolve(false);
+        } else if (item.button.disabled || !item.button.isConnected || (item.waited && !previewVisible(item.button))) {
+          item.resolve(false);
+        } else {
+          item.resolve(await item.execute());
+        }
+      } catch (error) {
+        cancelPurchaseQueue();
+        item.reject(error);
+      } finally {
+        showPurchaseCount(item.button, -1);
+        submittingPurchase = null;
+      }
+    }
+  }
+  function submitPurchase(button, execute) {
+    if (submittingPurchase) {
+      if (!canBufferPurchase(button)) return false;
+      if (!purchaseButtons.get(button).repeatable &&
+          (submittingPurchase.button === button || purchaseQueue.some(p => p.button === button))) return false;
+      if (purchaseQueue.length >= maxWaitingPurchases) {
+        showNotice("购买队列已满，请稍候再试。", 1400);
+        return false;
+      }
+    }
+    return new Promise((resolve,reject) => {
+      // Direct activation keeps its existing admission rules. A delayed gesture
+      // must still belong to a visible control when its turn arrives.
+      purchaseQueue.push({button,execute,resolve,reject,waited:!!submittingPurchase,owner:session.displayOwner(),page:activePage,
+        challenge:state.activeChallenge,rebirth:state.meta.infinity.rebirthCount,cultivation:state.cultivation.active});
+      showPurchaseCount(button, 1);
+      if (!submittingPurchase) void runPurchases();
+    });
+  }
+  function bindPurchaseClick(button, action, repeatable = false) {
+    if (!session) {
+      button.addEventListener("click", action);
+      return;
+    }
+    purchaseButtons.set(button, {repeatable});
+    button.addEventListener("click", () => {
+      const result = submitPurchase(button, action);
+      result?.catch?.(error => safeOperationNotice(error.message));
+    });
+  }
+
+  function bindPurchaseButton(id, action, repeatable = false) {
+    if (!session) return bindHoldButton(id, action);
+    const button = byId(id);
+    purchaseButtons.set(button, {repeatable});
+    return bindHoldButton(button, action, {purchase:true,canRepeat:()=>repeatable});
+  }
+
   const activeHolds = new Set();
   function cancelActiveHolds() {
+    cancelPurchaseQueue();
     for (const stop of activeHolds) stop();
   }
 
-  function bindHoldButton(id, action, { repeatAction = action, canRepeat = () => true, cooperative = false, managedCommit = false, waitForRepeat = null, onPending = null } = {}) {
+  function bindHoldButton(id, action, { repeatAction = action, canRepeat = () => true, cooperative = false, managedCommit = false, purchase = false, waitForRepeat = null, onPending = null } = {}) {
     const commit = work => () => {
       if (managedCommit) return work();
       if (!beforePlayerAction(cooperative)) return false;
@@ -4410,6 +4602,11 @@
     action = commit(action);
     repeatAction = commit(repeatAction);
     const button = typeof id === "string" ? byId(id) : id;
+    if (purchase) {
+      if (!purchaseButtons.has(button)) purchaseButtons.set(button, {repeatable:true});
+      const execute = action;
+      action = repeatAction = () => submitPurchase(button, execute);
+    }
     let gesture = 0;
     let delayTimer = null;
     let repeatTimer = null;
@@ -4625,7 +4822,7 @@
   }
 
   function bindManualScaleUpgrade(id, key, action) {
-    bindHoldButton(id, () => session?session.withManual({kind:'scale',key},action):recordManualProgress(manualScaleUpgradeHistory,key,action));
+    bindPurchaseButton(id, () => session?session.withManual({kind:'scale',key},action):recordManualProgress(manualScaleUpgradeHistory,key,action), key === 'mindDivisionLevel');
   }
 
   function bindManualImmortalAbility(id, key, action) {
@@ -4633,11 +4830,11 @@
       registerAdvancedAbilityBinding(id, key, action);
       return;
     }
-    bindHoldButton(id, () => session?session.withManual({kind:'immortal',key},action):recordManualProgress(manualImmortalAbilityHistory,key,action));
+    bindPurchaseButton(id, () => session?session.withManual({kind:'immortal',key},action):recordManualProgress(manualImmortalAbilityHistory,key,action), key.endsWith('Level'));
   }
 
   function bindManualRealmBreakthrough(id, action) {
-    bindHoldButton(id, () => session?session.withManual({kind:'realm'},action):recordManualRealmBreakthrough(action));
+    bindPurchaseButton(id, () => session?session.withManual({kind:'realm'},action):recordManualRealmBreakthrough(action));
   }
 
   // 高级境界能力首次达到对应境界时创建，事件绑定在节点创建后补齐。
@@ -4690,13 +4887,20 @@
         :'保留各项开关。条件满足后，自动化会继续消耗资源。');
     }
     function bindEvents() {
-      saveRescue=WIS.UI.SaveRescue.bind({session,getState:()=>runtime.getState(),getStatus:getCatchUpStatus,
+      WIS.UI.RecoveryCenter?.bind({session,busy:()=>!!importTransaction||!!importSave.pending,install(text){
+        if(!canChangeRecovery())return;
+        closeOfflineProgressDialog();
+        void importSave({text:async()=>text,fromRecovery:true,preflight:true});
+      }});
+      saveRescue=WIS.UI.SaveRescue.bind({session,foregroundMetrics,getState:()=>runtime.getState(),getStatus:getCatchUpStatus,
         install:text=>{
           if(!canChangeRecovery())return;
           closeOfflineProgressDialog();
           void importSave({text:async()=>text,fromRecovery:true});
         }});
       document.addEventListener("wis-dialog-opening",cancelActiveHolds);
+      window.addEventListener("blur",cancelPurchaseQueue);
+      document.addEventListener("visibilitychange",()=>{if(document.hidden)cancelPurchaseQueue();});
       window.addEventListener("pointerdown",event=>{
         if (event.isPrimary===false || activeHolds.size) cancelActiveHolds();
       },true);
@@ -4753,12 +4957,12 @@
       failure: error => showNotice(error.message, 6000)
     });
     const blockInteractionDuringCatchUp = (event, awaitingConfirmation = false) => {
-      if (event.target?.closest?.("#import-progress-dialog")) return;
+      if (event.target?.closest?.("#import-progress-dialog, #recovery-center, [data-open-recovery]")) return;
       // Free practice never settles resources and remains available during a busy action.
       if (event.target?.closest?.("#training-combo-practice") && comboAvailable()) return;
       // Recovery actions bypass ordinary gameplay admission, but must never
       // mutate the session captured by an active import transaction.
-      const recoveryControl = event.target?.closest?.("#retry-render, #retry-online-settlement, #start-offline-progress, #pause-offline-progress, #retry-offline-progress, #abandon-offline-progress, #convert-offline-progress, #convert-quiet-catch-up, #close-offline-progress, #retry-failed-save, #offline-retry-save");
+      const recoveryControl = event.target?.closest?.("#retry-render, #retry-online-settlement, #skip-online-head, #pause-offline-progress, #retry-offline-progress, #abandon-offline-progress, #convert-offline-progress, #convert-quiet-catch-up, #retry-failed-save, #offline-retry-save");
       if (recoveryControl) {
         if (recoveryControl.matches('#retry-failed-save, #offline-retry-save') && importTransaction?.phase==='release-failed') return;
         if (canChangeRecovery()) return;
@@ -4768,12 +4972,14 @@
       if (readOnlyControl) return;
       // Only these presentation settings may drift while settlement owns a
       // candidate. Import owns the entire session, including its preferences.
-      if (event.target?.closest?.(".theme-options, #auto-close-offline-toggle, #offline-reward-mode, #offline-failure-mode, #toggle-button-confirmation")) {
+      if (event.target?.closest?.(".theme-options, #toggle-button-confirmation")) {
         if (canChangePreferences()) return;
         event.preventDefault(); event.stopImmediatePropagation(); applyTheme(); return;
       }
       const importing = importTransaction !== null;
       const sessionReplacementControl = event.target?.closest?.("#import-save, #import-file, #restore-save-backup, #reset-game");
+      // Only another registered purchase can join this session’s purchase queue.
+      if (!awaitingConfirmation && canBufferPurchase(event.target?.closest?.("button"))) return;
       // A rejected control must not settle pending time inside an import hold.
       if (!awaitingConfirmation && !importing && !sessionReplacementControl && !event.target?.closest?.("[data-page], [data-cultivation-page], summary") && ["pointerdown", "click", "keydown"].includes(event.type) && event.target?.closest?.("button, input, select, [role='button']") && !beforePlayerAction(!!event.target?.closest?.("#breathing-button, #exploration-button") || WIS.Core.Amount?.enabled()===true && !!event.target?.closest?.("#train-button"))) {
         event.preventDefault(); event.stopImmediatePropagation(); return;
@@ -4813,7 +5019,7 @@
       unavailable: () => showNotice("该操作已变化，请重新选择。"),
       captureApproval: (button, event) => trainingCombo.approval(button, event),
       needsConfirmation(button) {
-        if(button.closest('[data-save-rescue], #rescue-dialog, #export-verified-save, #export-protected-save'))return false;
+        if(button.closest('[data-open-recovery], #recovery-center, #skip-online-head, [data-save-rescue], #rescue-dialog, #export-verified-save, #export-protected-save'))return false;
         if (button.id === "martial-buy-family") return false; // Own confirmation explains the route and exclusions.
         if (button.id === "training-combo-practice") return !trainingCombo.isArmed();
         // Page tabs, filters and detail selectors only change what is displayed.
@@ -4848,14 +5054,14 @@
       onPending: () => renderTrainingControl(WIS.UI.ActionView.training({ busy: true, waitingForHistory: offlineCatchUpStatus.historicalOnlinePending })),
       canRepeat: () => hasAchievement("lightningFiveWhip")
     });
-    bindHoldButton("buy-running", buyRunning);
+    bindPurchaseButton("buy-running", buyRunning, true);
     bindManualScaleUpgrade("buy-exercise", "exercisePurchased", buyExercise);
     bindManualScaleUpgrade("buy-gym", "gymPurchased", buyGym);
     bindManualScaleUpgrade("buy-transcendent", "transcendentPurchased", buyTranscendent);
     bindManualScaleUpgrade("buy-focus", "focusPurchased", buyFocus);
     bindManualScaleUpgrade("buy-breathing-method", "breathingMethodPurchased", buyBreathingMethod);
     bindManualScaleUpgrade("buy-extreme-exercise", "extremeExercisePurchased", buyExtremeExercise);
-    bindHoldButton("buy-rock", buyRock);
+    bindPurchaseButton("buy-rock", buyRock, true);
     bindManualScaleUpgrade("buy-water", "waterPurchased", buyWater);
     bindManualScaleUpgrade("buy-ghost-brain", "ghostBrainPurchased", buyGhostBrain);
     bindManualScaleUpgrade("buy-natural-strength", "naturalStrengthPurchased", buyNaturalStrength);
@@ -5231,14 +5437,6 @@
     const automationDialog = byId("automation-dialog");
     const offlineProgressDialog = byId("offline-progress-dialog");
     let importInput = byId("import-file");
-    const renderAutoCloseSetting = () => {
-      byId('offline-reward-mode').value=offlineMode();
-      byId('offline-failure-mode').value=state.convertFailedOffline?'convert':'ask';
-      const enabled=state.autoCloseOfflineDialogEnabled!==false;
-      const button=byId("auto-close-offline-toggle");
-      button.setAttribute("aria-checked",String(enabled));
-      button.textContent=enabled?"已开启":"已关闭";
-    };
     const confirmationButton = byId("toggle-button-confirmation");
     const renderButtonConfirmation = () => {
       const enabled = state.buttonConfirmationEnabled === true;
@@ -5268,7 +5466,6 @@
       settingsPosition = { key:scrollKey(), y:window.scrollY };
       renderButtonConfirmation();
       renderSettlementStatus();
-      renderAutoCloseSetting();
       WIS.UI.Dialog.open(settingsDialog);
     };
     document.documentElement.classList.toggle("tap-overlay", /-tap(?:-|$)/i.test(window.WIS_BUILD?.id || ""));
@@ -5305,41 +5502,6 @@
     byId("close-announcements").addEventListener("click",()=>WIS.UI.Dialog.close(announcements));
     byId("open-settings").addEventListener("click", openSettings);
     byId("offline-open-settings").addEventListener("click", openSettings);
-    for(const id of ['offline-reward-mode','offline-failure-mode']){
-      byId(id).addEventListener('change',async e=>{
-        if(canChangePreferences()){
-          if(id==='offline-reward-mode')await savePreference('offlineRewardMode',e.target.value);
-          else await savePreference('convertFailedOffline',e.target.value==='convert');
-        }
-        renderAutoCloseSetting();
-        handleOfflineCatchUpStatus(getCatchUpStatus());
-      });
-    }
-    byId("auto-close-offline-toggle").addEventListener("click", async () => {
-      if (!canChangePreferences()) { renderAutoCloseSetting(); return; }
-      if(session)await savePreference('autoCloseOfflineDialogEnabled',state.autoCloseOfflineDialogEnabled===false);
-      else {
-        const previous=state.autoCloseOfflineDialogEnabled,mode=state.offlineRewardMode;
-        await savePreferenceChange(()=>{
-          state.offlineRewardMode=offlineMode();
-          state.autoCloseOfflineDialogEnabled=previous===false;
-          return true;
-        },()=>{state.offlineRewardMode=mode;state.autoCloseOfflineDialogEnabled=previous;});
-      }
-      renderAutoCloseSetting();
-      handleOfflineCatchUpStatus(getCatchUpStatus());
-    });
-    rawById("start-offline-progress")?.addEventListener("click", async event => {
-      if (!canChangeRecovery() || !awaitingOfflineChoice(getCatchUpStatus()) || offlineAbandonPending) return;
-      event.currentTarget.disabled = true;
-      try {
-        await context.startCatchUp();
-      } catch (error) {
-        safeOperationNotice("离线结算启动失败：" + (error?.message || error));
-      } finally {
-        handleOfflineCatchUpStatus(getCatchUpStatus());
-      }
-    });
     let changingRecovery = false;
     async function changeRecovery(button, action) {
       if (changingRecovery || offlineAbandonPending || !canChangeRecovery()) return;
@@ -5356,6 +5518,13 @@
         handleOfflineCatchUpStatus(getCatchUpStatus(), true);
       }
     }
+    rawById('skip-online-head')?.addEventListener('click',event=>changeRecovery(event.currentTarget,async()=>{
+      const s=getCatchUpStatus(),preview=s.skipOnline;
+      if(!preview||!window.confirm('仅放弃当前异常在线片段 '+preview.clock+' 秒（游戏时间 '+preview.game+' 秒）？这段收益无法恢复。其余 '+Number((preview.remaining-preview.clock).toFixed(6))+' 秒仍按原顺序结算，不增加双倍额度。'))return;
+      const accepted=await context.skipOnlineHead(preview);
+      if(!accepted)safeOperationNotice('当前进度已变化或暂不可跳过，请检查剩余时间。');
+      else safeOperationNotice('已跳过异常在线片段，其他进度保留。');
+    }));
     byId("pause-offline-progress").addEventListener("click", event =>
       changeRecovery(event.currentTarget, () => context.pauseCatchUpByPlayer()));
     for (const id of ["convert-offline-progress", "convert-quiet-catch-up"]) byId(id).addEventListener("click", async () => {
@@ -5364,13 +5533,12 @@
       if (!(status.convertibleClockSeconds>0) || status.protectedBatchRetry) return;
       const backlog=status.onlinePendingGameSeconds>0;
       if ((backlog || status.phase==='paused') && !window.confirm(
-        "放弃本次剩余结算，将未结算的离线时间等时转为双倍在线收益？"+
+        "放弃本次剩余结算，将未结算的 "+formatElapsedTime(status.convertibleClockSeconds)+" 离线时间等时转为双倍在线收益？"+
         (backlog?"本次恢复中的在线积压会永久放弃，不计入补偿。":"")+"已结算收益会保留。")) return;
       offlineAbandonPending = true;
       try {
         const result = await context.convertOfflineToCompensation();
         if (result.converted) {
-          offlineCompletedSummary = null;
           closeOfflineProgressDialog();
           const loss=result.discardedClockSeconds>0?"已放弃本次在线积压。":"";
           showNotice(loss+"已保留已结算收益，新增 "+formatElapsedTime(result.clockSeconds)+" 双倍在线收益额度。",6000);
@@ -5399,7 +5567,6 @@
     offlineProgressDialog.addEventListener("cancel", (event) => {
       if (getCatchUpStatus().phase === 'paused') return;
       event.preventDefault();
-      if (offlineCompletedSummary && !getCatchUpStatus().locked && canChangeRecovery()) dismissOfflineSummary();
     });
     byId('dismiss-paused-catch-up').addEventListener('click', () => closeOfflineProgressDialog());
     byId('show-paused-catch-up').addEventListener('click', () => openOfflineProgressDialog());
@@ -5423,21 +5590,44 @@
     byId("abandon-offline-progress").addEventListener("click", () => {
       void abandonOfflineProgress();
     });
-    byId("close-offline-progress").addEventListener("click", () => {
-      if (!canChangeRecovery()) return;
-      dismissOfflineSummary();
-    });
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && offlineCompletedSummary) handleOfflineCatchUpStatus(getCatchUpStatus());
+      if (!document.hidden && getCatchUpStatus().phase === 'completed') refreshRecoveryStatus();
     });
-    byId("automation-groups").addEventListener("click", async (event) => {
+    // Submit one toggle at a time. Re-read the last acknowledged value even
+    // for two taps on the same button. Never replay clicks into an imported slot.
+    let automationQueue=null;
+    byId("automation-groups").addEventListener("click", (event) => {
       const button = event.target.closest("button[data-automation-id]");
       const definition = button ? AUTOMATION_BY_ID.get(button.dataset.automationId) : null;
-      if (!definition || !definition.isUnlocked() || definition.isDisabled?.()) return;
-      const enabled = !definition.isEnabled();
-      const saved = await definition.setEnabled(enabled);
-      renderAutomationManager(true);
-      if (saved) showNotice(`${definition.name}已${enabled ? "开启" : "关闭"}`);
+      if (!definition?.setEnabled || !definition.isUnlocked() || definition.isDisabled?.()) return;
+      const owner=session?.displayOwner?.();
+      const previous=automationQueue;
+      let release;
+      const pending=automationQueue=new Promise(resolve=>{release=resolve;});
+      const status=rawById("automation-pending");
+      if(status)status.hidden=false;
+      function acknowledged(){
+        if(automationQueue===pending){
+          automationQueue=null;
+          if(status)status.hidden=true;
+        }
+        release();
+      }
+      async function toggle(){
+        if(owner!==session?.displayOwner?.())return;
+        if(!definition.isUnlocked()||definition.isDisabled?.()){
+          showNotice("当前无法更改自动化，请等待结算完成后重试。",4500);
+          return;
+        }
+        const enabled=!definition.isEnabled();
+        const saved=await definition.setEnabled(enabled,acknowledged);
+        if(owner!==session?.displayOwner?.())return;
+        renderAutomationManager(true);
+        if(saved&&definition.isEnabled()===enabled)showNotice(definition.name+"已"+(enabled?"开启":"关闭"));
+      }
+      (previous?previous.then(toggle):toggle())
+        .catch(()=>showNotice("自动化设置未确认，请检查开关状态。",4500))
+        .finally(acknowledged);
     });
     document.querySelectorAll('input[name="theme"]').forEach((input) => {
       input.addEventListener("change", async () => {
@@ -5590,10 +5780,10 @@
     return Object.freeze({
       requestExplorationPreviewRefresh,
       onFirstOnlineSettlement: () => appDistribution?.afterOnlineSettlement(),
-      render, renderResourceDebugPanel, renderAchievements, renderChallenges, renderCultivationPage,
+      render, refreshBalanceWindow, refreshTrainingControl, renderResourceDebugPanel, renderAchievements, renderChallenges, renderCultivationPage,
       ensureAchievementCards, applyTheme, switchPage, switchCultivationPage,
       showNotice, showAchievementNotice, cancelActiveHolds, resetAchievementPresentation, showScaleNotice, bindEvents,
-      resetCultivationPage, dismissOfflineSummary, effectiveDevSpeed, getDebugSpeedMultiplier: effectiveDevSpeed,
+      resetCultivationPage, refreshRecoveryStatus, effectiveDevSpeed, getDebugSpeedMultiplier: effectiveDevSpeed,
       ensureAdvancedRealmAbilityGroups,
       clearPresentationCaches, markGlobalDirty, markCurrentPageDirty, markPagesDirty,
       markCostGroupsDirty, markAchievementsDirty

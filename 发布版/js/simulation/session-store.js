@@ -19,7 +19,9 @@ function stateReaderFormat(value){
  if(!checkpoint&&typeof value.initial==='string'){
   try{engine=JSON.parse(value.initial);}catch(_){return 4;} // An opaque initial payload cannot be certified for an older reader.
  }
+ if(engine?.settlementRule===6)return 12;
  // A rule-4 client would mistake the stored partial phase for a 100 ms tick.
+ if(g.WIS?.Core?.SaveCompatibility?.needsChallengeHistory?.(engine?.snapshot?.domain))return 11;
  if(engine?.settlementRule===5)return 10;
  if(g.WIS?.Core?.SaveCompatibility?.needsNaturalPages?.(engine?.snapshot?.domain))return 9;
  if(g.WIS?.Core?.SaveCompatibility?.needsPaidReader?.(engine?.snapshot?.domain))return 8;
@@ -32,23 +34,33 @@ function stateReaderFormat(value){
 }
 // Even a plain clock can register more income than an older engine can replay. A
 // command stays guarded until the same transaction publishes its outcome.
+function readableRoot(root){
+ return [2,3,4,5,7,8,9,10,11,12].includes(root.format)||root.format===6&&root.rollbackReader===1;
+}
 function slotReaderFormat(stateFormat,commands){
  if(commands.journal.some(row=>row.body.group==='challenges'&&row.body.method==='startChallenge'))return Math.max(stateFormat,7);
  if(commands.journal.some(row=>row.body.type==='trainingCombo'))return Math.max(stateFormat,5);
  return Math.max(stateFormat,commands.journal.length?4:2);
 }
-async function open({name,mode='delta',maxRecords=32,maxBytes=524288}={}){
+async function open({name,recoverExport=false,existingOnly=false,mode='delta',maxRecords=32,maxBytes=524288}={}){
  if(!name||!['delta','full'].includes(mode)||!Number.isSafeInteger(maxRecords)||maxRecords<1||!Number.isSafeInteger(maxBytes)||maxBytes<1)throw Error('store options');
- const db=await new Promise((resolve,reject)=>{const r=indexedDB.open(name,1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+ const missingExports=new Map();
+ const db=await new Promise((resolve,reject)=>{
+  const r=indexedDB.open(name,1);let blocked=false;
+  r.onblocked=()=>{blocked=true;reject(Error('存档数据库被占用，请关闭其他游戏页面后重试'));};
+  r.onupgradeneeded=()=>{if(blocked||existingOnly)r.transaction.abort();else r.result.createObjectStore('kv');};
+  r.onsuccess=()=>{if(blocked)r.result.close();else resolve(r.result);};
+  r.onerror=()=>reject(r.error);
+ });
  let version=0,manifest=null,cache=new Map(),loaded=false,unavailableSlots=new Set(),unavailableFormat=4,fault=null,legacyLoaded=false;
  const metrics={transactions:0,appends:0,checkpoints:0,deltas:0,logicalBytes:0,prepareMs:0,appendPrepareMs:0,transactionMs:0,maxPrepareMs:0,maxSubmitMs:0,aborts:0,exportWrites:0};
  const key=(slot,part)=>'slot/'+slot+'/'+part;
  async function readRows(){return new Promise((resolve,reject)=>{const t=db.transaction('kv','readonly'),s=t.objectStore('kv'),k=s.getAllKeys(),v=s.getAll();t.oncomplete=()=>resolve(new Map(k.result.map((k,i)=>[k,v.result[i]])));t.onabort=()=>reject(t.error||Error('read aborted'));});}
  async function checkBlob(blob,id){if(!validRef(id)||!blob||blob.id!==id||typeof blob.text!=='string'||await hash({id:blob.id,text:blob.text})!==blob.hash)throw Error('saved export missing or corrupt');return {id:blob.id,text:blob.text};}
- async function load(){loaded=false;const rows=await readRows(),root=rows.get('@root');if(!root){if(rows.size)throw Error('orphan records: root manifest missing');version=0;manifest={active:null,epoch:0,slots:[]};cache=new Map();unavailableSlots=new Set();legacyLoaded=false;loaded=true;return empty();}
+ async function load({inspectOnly=false,archives=false}={}){loaded=false;const rows=await readRows(),root=rows.get('@root');if(!root){if(rows.size)throw Error('orphan records: root manifest missing');version=0;manifest={active:null,epoch:0,slots:[]};cache=new Map();unavailableSlots=new Set();legacyLoaded=false;loaded=true;return empty();}
   // Tap rollback builds used the same verified rows under a channel-specific root.
   const tapRollback=root.format===6&&root.rollbackReader===1;
-  if(!tapRollback&&root.format!==undefined&&root.format!==2&&root.format!==3&&root.format!==4&&root.format!==5&&root.format!==7&&root.format!==8&&root.format!==9&&root.format!==10)throw Error('store format');const next={active:root.active,epoch:root.epoch,slots:{}},c=new Map();
+  if(root.format!==undefined&&!readableRoot(root))throw Error('store format');const next={active:root.active,epoch:root.epoch,slots:{}},c=new Map();
   if(root.active!==null&&(!validSlot(root.active)||!root.slots.includes(root.active)))throw Error('active slot missing');
   const unavailable=new Set();
   async function readSlot(slot){const h=rows.get(key(slot,'head')),base=rows.get(key(slot,'base'));if(!h||!base||h.count<0||h.count>maxRecords||h.bytes>maxBytes||h.baseSerial!==base.serial)throw Error('checkpoint/log bounds');let value=D.freeze(base.value),serial=base.serial,size=0,digest=null;
@@ -59,21 +71,37 @@ async function open({name,mode='delta',maxRecords=32,maxBytes=524288}={}){
     value=D.applyShared(value,row.ops);serial=row.serial;size+=D.bytes(row);
    }
    if(serial!==h.serial||size!==h.bytes||(h.integrity?digest:await hash(value))!==h.hash)throw Error('redo integrity');
-   const row=rows.get(key(slot,'commands'));if(root.format!==undefined&&!row)throw Error('missing command metadata');const commands=commandValue(row?row.value:value);if(row&&await hash(commands)!==row.hash)throw Error('command integrity');const ref=value.checkpoint?.engine?.saveRef||null;if(ref)await checkBlob(rows.get(key(slot,'save')),ref);
+   const row=rows.get(key(slot,'commands'));if(root.format!==undefined&&!row)throw Error('missing command metadata');const commands=commandValue(row?row.value:value);if(row&&await hash(commands)!==row.hash)throw Error('command integrity');const ref=value.checkpoint?.engine?.saveRef||null;if(ref){
+    try{await checkBlob(rows.get(key(slot,'save')),ref);missingExports.delete(slot);}
+    catch(error){
+     if(!recoverExport||slot!==root.active||!validRef(ref)||!value.checkpoint?.engine?.snapshot?.domain||
+        error.message!=='saved export missing or corrupt')throw error;
+     missingExports.set(slot,ref);
+    }
+   }
    c.set(slot,{head:h,value,stateFormat:stateReaderFormat(value),text:JSON.stringify(value),commands,commandText:JSON.stringify(commands),saveRef:ref});next.slots[slot]={initial:value.initial,checkpoint:value.checkpoint?JSON.stringify(value.checkpoint):null,revision:value.revision,...D.clone(commands),receipts:D.clone(value.checkpoint?.receipts||{}),saveRef:ref,saveText:null};
   }
   for(const slot of root.slots){
    if(!validSlot(slot))throw Error('slot identity');
    try{await readSlot(slot);}catch(error){
-    if(!root.active||slot===root.active)throw error;
+    if(!(archives&&inspectOnly)&&(!root.active||slot===root.active))throw error;
     unavailable.add(slot);
    }
+  }
+  // A separate read-only handle can enumerate intact inactive checkpoints
+  // even when the active one is corrupt. Never promote it to a writable cache.
+  if(inspectOnly&&archives){
+   return root.slots.filter(slot=>slot!==root.active).map(slot=>{
+    const entry=c.get(slot),engine=entry?.value.checkpoint?.engine;
+    return {slot,pending:entry?.commands.journal.length||0,
+     checkpoint:engine?.snapshot?.domain?JSON.stringify(engine):null};
+   });
   }
   // Preserve unverifiable inactive records while the healthy active slot continues.
   unavailableFormat=Math.max(4,root.format||2);
   let required=unavailable.size?unavailableFormat:(tapRollback?2:(root.format||2));
   for(const entry of c.values())required=Math.max(required,slotReaderFormat(entry.stateFormat,entry.commands));
-  if(required>(root.format||2)||(tapRollback&&!unavailable.size)){
+  if(!inspectOnly&&(required>(root.format||2)||(tapRollback&&!unavailable.size))){
    // A previous writer may already have put newer data behind a format-2 root.
    // Fence it before handing the caller a usable slot. The version check also
    // stops a tab that loaded the database before this migration from taking it over.
@@ -221,11 +249,36 @@ async function open({name,mode='delta',maxRecords=32,maxBytes=524288}={}){
   if(manifest.active!==slot||manifest.epoch!==epoch)throw stale();
   return blob.text;
  }
+ // Emergency import is performed by an isolated owner after explicit confirmation.
+ // A new slot is published atomically. The old slot and journal remain untouched.
+ async function recoveryAnchor(){
+  const tx=db.transaction('kv','readonly'),request=tx.objectStore('kv').get('@root');
+  await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});
+  const root=request.result;
+  if(!root||!readableRoot(root)||!Number.isSafeInteger(root.version)||
+     !Number.isSafeInteger(root.epoch)||!Array.isArray(root.slots)||!root.slots.every(validSlot)||
+     !root.slots.includes(root.active))throw Error('无法确认活动槽版本，仅可检查和备份');
+  return root;
+ }
+ async function stageRecovery(anchor,initial){
+  const prior=await recoveryAnchor();
+  if(JSON.stringify(prior)!==JSON.stringify(anchor)||typeof initial!=='string')throw Error('检查期间进度已切换，请重新检查');
+  const slot='recovered-'+(prior.version+1);
+  if(prior.slots.includes(slot)||!Number.isSafeInteger(prior.version+1)||!Number.isSafeInteger(prior.epoch+1))throw Error('恢复槽已占用');
+  const value={initial,checkpoint:null,revision:0},commands={nextSeq:1,journal:[]};
+  const digest=await hash(value),commandHash=await hash(commands);
+  const next={format:Math.max(10,prior.format||0,stateReaderFormat(value)),version:prior.version+1,epoch:prior.epoch+1,active:slot,slots:[...prior.slots,slot]};
+  await transaction(prior.version,next,(store)=>{
+   store.add({serial:1,value,hash:digest},key(slot,'base'));
+   store.add({serial:1,baseSerial:1,count:0,bytes:0,hash:digest,integrity:'chain-v1'},key(slot,'head'));
+   store.add({value:commands,hash:commandHash},key(slot,'commands'));
+  });
+ }
  function activeTheme(){
   const theme=cache.get(manifest?.active)?.value.checkpoint?.engine?.snapshot?.domain?.core?.preferences?.theme;
   return theme==='dark'||theme==='light'?theme:null;
  }
- return {load,write,append,commit,commitCheckpoint:commit,readSave,rescueSave,rescueCheckpoint,activeTheme,metrics,setFault:v=>{fault=v;},inspect:()=>Object.fromEntries([...cache].map(([k,v])=>[k,{...v.head}])),close:()=>db.close()};
+ return {recoveryAnchor,stageRecovery,needsExport:(slot,id)=>!!id&&missingExports.get(slot)===id,load,write,append,commit,commitCheckpoint:commit,readSave,rescueSave,rescueCheckpoint,activeTheme,metrics,setFault:v=>{fault=v;},inspect:()=>Object.fromEntries([...cache].map(([k,v])=>[k,{...v.head}])),close:()=>db.close()};
 }
 g.SessionStore={open};
 }(typeof window==='object'?window:globalThis));

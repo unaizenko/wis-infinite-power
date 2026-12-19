@@ -112,6 +112,12 @@
   const logOnePlus=value=>WIS.Core.Amount?.isAmount(value)?WIS.Core.Effects.productionMagnitude(value):B.log10(B.add(value,1));
   const soulBlocked = s => challenge(s) === 'martialDragonless';
   const dragonlessBestHeart = s => WIS.Core.Amount.field(s.meta.challenges.dragonlessBestHeart || {});
+  function dragonlessHistory(s){
+    const A=WIS.Core.Amount,current=dragonlessBestHeart(s),saved=s.meta.challenges.dragonlessHistory;
+    if(!saved)return current;
+    const old=A.field(saved);
+    return A.compare(current,old)>0?current:old;
+  }
   const dragonlessMultiplier = s => B.add(1, logOnePlus(dragonlessBestHeart(s)));
   function applyDragonlessReward(s,key,value) {
     if (!s.meta.challenges.dragonlessBestHeart || !resourceKeys.includes(key)) return value;
@@ -1039,6 +1045,16 @@
     return {...a,level,maxLevel:a.maxLevel,cost,costResource,requirements,allowed:!reason,reason,effectText:a.description};
   }
   const canBuy = (s,key) => abilityView(s,key).allowed;
+  function canPurchaseAt(s,method,[key,count]=[]) {
+    return WIS.Core.Runtime.withEvaluationState(s,()=>{
+      if(method==='setAutomation')return canSetAutomation(s,key,count);
+      if(method==='convert')return conversionQuote(s,key,'manual').allowed;
+      if(method==='buyFamily')return active(s)&&C.abilities.some(a=>a.family===key&&a.key!=="changSheng"&&
+        (!a.slot||abilityLevel(s,a.key)>0)&&canBuy(s,a.key));
+      if(method==='buyBatch'&&(!active(s)||![1,5,10,"max"].includes(count)))return false;
+      return byKey.has(key)&&canBuy(s,key);
+    });
+  }
   function buy(s,key) {
     WIS.Core.Runtime?.assertMutable?.(); const view = abilityView(s,key); if (!view.allowed) return false;
     const n = normalize(get(s)); debit(n,view.costResource,view.cost); n.abilities[key] = view.level+1;
@@ -1231,10 +1247,13 @@
     if (["qi","body"].includes(key)) return Math.max(s?.lifetimeHighestScaleIndex || 0,s?.highestScaleIndex || 0,s?.powerSystem?.systems?.scale?.progress?.highestScaleIndex || 0) >= 3;
     return key === "heart" ? completed(s,"martialStealHeaven") : harmony(s);
   }
+  function canSetAutomation(s,key,enabled) {
+    return resourceKeys.includes(key)&&typeof enabled==="boolean"&&active(s)&&
+      (!enabled||automaticUnlocked(s,key))&&get(s).automation[key]!==enabled;
+  }
   function setAutomation(s,key,enabled) {
     WIS.Core.Runtime?.assertMutable?.();
-    if (!resourceKeys.includes(key) || typeof enabled !== "boolean" || !active(s) || enabled && !automaticUnlocked(s,key)) return false;
-    if (get(s).automation[key] === enabled) return false;
+    if(!canSetAutomation(s,key,enabled))return false;
     const n = normalize(get(s)); n.automation[key] = enabled; commit(s,n); return true;
   }
   // A timing update changes no resource ledger and has no acquisition receipts.
@@ -1381,5 +1400,5 @@
     consumeCadence(n,(start+1)%4);
     commitTiming(s,n,n.abilities.longXiang); return false;
   }
-  WIS.Cultivation.Martial = Object.freeze({middleHumanArts,humanGainRule,humanGain,soulBlocked,dragonlessBestHeart,dragonlessMultiplier,applyDragonlessReward,creditableGain,truncatesSubunit,freeConversion,heartDisabled,gainExponent,powerGain,huntianFactor,huntianValue,essenceKeys,essenceUnlocked,essenceMultiplier,emperorPurchased,emperorActive,emperorGain,fiveRealmsBaseRate,singleUniverseBaseRate,fiveRealmsRate,coefficientBoost,multiverseBaseRate,multiverseRate,highMultiverseRawRate,infiniteBoxRate,resourceRecord,normalizeHistory,archiveStatistics,abilityEnabled,level:lv,soulExponent,limitPositiveRate,imprintMultiplier,willMultiplier,prepareHeartLoss,hasCoreGainRewards,prepareCoreGainRewards,clearGainReceipts,attenuationFactor,prepareGainRewards,capturePassive,passiveGains,awardPassive,lawMultiplier,quantity,harmony,grandHarmony,grandHarmonyMeta,recordInnerMastery,recordEraAchievements,recordHighEra:recordEraAchievements,windCloudRatio,acquisitionMultiplier,applyHeartSpendRewards,innerCount,captureChangSheng,changShengGain,awardChangSheng,resourceKeys,fresh,normalize,get,amount,active,F,abilityMultiplier,qiPowerSource,preview,convert,abilityLevel,abilityView,canBuy,buy,buyBatch,buyFamily,slots,slotUsed,sources,effects,googolEffects,heartRequirement,heartReliefEnabled,heartRemovesStage,heartExponent,advance,automationReady,automate,automateParts,automaticUnlocked,setAutomation,conversionExponent,efficiency});
+  WIS.Cultivation.Martial = Object.freeze({middleHumanArts,humanGainRule,humanGain,soulBlocked,dragonlessHistory,dragonlessBestHeart,dragonlessMultiplier,applyDragonlessReward,creditableGain,truncatesSubunit,freeConversion,heartDisabled,gainExponent,powerGain,huntianFactor,huntianValue,essenceKeys,essenceUnlocked,essenceMultiplier,emperorPurchased,emperorActive,emperorGain,fiveRealmsBaseRate,singleUniverseBaseRate,fiveRealmsRate,coefficientBoost,multiverseBaseRate,multiverseRate,highMultiverseRawRate,infiniteBoxRate,resourceRecord,normalizeHistory,archiveStatistics,abilityEnabled,level:lv,soulExponent,limitPositiveRate,imprintMultiplier,willMultiplier,prepareHeartLoss,hasCoreGainRewards,prepareCoreGainRewards,clearGainReceipts,attenuationFactor,prepareGainRewards,capturePassive,passiveGains,awardPassive,lawMultiplier,quantity,harmony,grandHarmony,grandHarmonyMeta,recordInnerMastery,recordEraAchievements,recordHighEra:recordEraAchievements,windCloudRatio,acquisitionMultiplier,applyHeartSpendRewards,innerCount,captureChangSheng,changShengGain,awardChangSheng,resourceKeys,fresh,normalize,get,amount,active,F,abilityMultiplier,qiPowerSource,preview,convert,abilityLevel,abilityView,canBuy,canPurchaseAt,buy,buyBatch,buyFamily,slots,slotUsed,sources,effects,googolEffects,heartRequirement,heartReliefEnabled,heartRemovesStage,heartExponent,advance,automationReady,automate,automateParts,automaticUnlocked,setAutomation,conversionExponent,efficiency});
 }(window.WIS));

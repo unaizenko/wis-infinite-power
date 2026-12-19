@@ -1,6 +1,7 @@
 (function defineMartialUI(WIS) {
   "use strict";
-  WIS.UI.Martial = Object.freeze({ create(context) {
+  const metrics={started:0,cancelled:0,workerCompleted:0,localCompleted:0,fallbacks:0,failedRows:0,localSlices:0,localMaxSliceMs:0,workerAvailable:false,lastCancel:null,firstReadyMs:{},rowWaitMs:{},partialRefreshes:0};
+  WIS.UI.Martial = Object.freeze({ previewMetrics:()=>({...metrics,firstReadyMs:{...metrics.firstReadyMs},rowWaitMs:{...metrics.rowWaitMs}}),create(context) {
     const M = (context.session?context.session.facade('martial',WIS.Cultivation.Martial):WIS.Cultivation.Martial), C = WIS.Cultivation.MartialConfig;
     const R = WIS.Core.Runtime, B = WIS.Core.BigNum;
     const $ = id => document.getElementById(id);
@@ -16,20 +17,29 @@
     let heartGroup;
     const abilityGroups = [];
     const settingsDialogs = [$("settings-dialog"), $("automation-dialog")];
-    const actionsVisible = () => !document.hidden && !settingsDialogs.some(dialog => dialog.open) &&
+    let nearby=true;
+    const actionsVisible = () => nearby && !document.hidden && !settingsDialogs.some(dialog => dialog.open) &&
       context.isControlVisible(rows[0].convert);
     let lastQuoteBatch = null, pendingQuotes = null;
-    function cancelPendingQuotes() {
+    function cancelPendingQuotes(reason="changed") {
       if (!pendingQuotes) return;
+      if(!pendingQuotes.finished){metrics.cancelled++;metrics.lastCancel=reason;}
       window.clearTimeout(pendingQuotes.timer);
+      pendingQuotes.worker?.cancel();
       for(const entry of pendingQuotes.queue)entry.work?.cancel();
+      pendingQuotes.refresh?.numeric?.close();
+      pendingQuotes.refresh?.effects.cancel();
+      pendingQuotes.numeric?.close();
       pendingQuotes.effects.cancel();
       pendingQuotes=null;
     }
-    function invalidateActionQuotes() { cancelPendingQuotes(); lastQuoteBatch = null; }
+    function invalidateActionQuotes(reason="invalidated") { cancelPendingQuotes(reason); lastQuoteBatch = null; }
     function leaveActions() {
-      for (const row of rows) { row.cancelHold(); row.freeScope=null; }
-      invalidateActionQuotes();
+      for (const row of rows) {
+        row.cancelHold();row.freeScope=null;row.quoteOwner=null;
+        if(!row.convert.disabled)row.convert.disabled=true;
+      }
+      invalidateActionQuotes("hidden-or-inactive");
     }
     let mounted = false, pending = false, activeFamily = "golden", purchaseCount = 1;
     const f = value => context.format(value, 3);
@@ -46,8 +56,12 @@
       if (handler) node.addEventListener("click", handler);
       return node;
     }
-    async function perform(action, render) {
+    async function perform(action, render, purchase = false) {
       if (locked() || !active(R.getState())) return false;
+      if (purchase && context.session) {
+        try { return await context.performSavedAction(() => action(R.getState()), () => {}); }
+        finally { invalidateActionQuotes(); }
+      }
       pending = true;
       try { return await context.performSavedAction(() => action(R.getState()), render); }
       finally { pending = false; invalidateActionQuotes(); render(); renderSummary(); }
@@ -99,6 +113,9 @@
         const previewLine=el("p","","martial-action-preview"), gainLabel=el("em"), gain=el("b");
         previewLine.append(gainLabel,gain);
         const convert = button(actionNames[key], "martial-convert-" + key);
+        // Visibility observers can run a frame after mount. No conversion
+        // may start before its first confirmed estimate.
+        convert.disabled=true;
         Object.assign(row, {key, costs, gainLabel, gain, convert, awaitingQuote:false, resumeHold:null});
         const convertOnce = () => {
           // A held action must wait for a new confirmed quote after each commit.
@@ -118,10 +135,28 @@
             return () => { if (row.resumeHold === resume) row.resumeHold = null; };
           }
         });
+        // Move a requested local row to the front for one slice only.
+        const prioritize=()=>{
+          const batch=pendingQuotes;
+          if(!batch||batch.worker)return;
+          const i=batch.queue.findIndex(entry=>entry.row===row);
+          if(i>0)batch.queue.unshift(batch.queue.splice(i,1)[0]);
+        };
+        row.article.addEventListener('pointerenter',prioritize);
+        row.article.addEventListener('pointerdown',prioritize);
         row.control.append(previewLine,costs,convert);
         rows.push(row);
       }
       $("ordinary-actions-panel").append(actions);
+      if(typeof IntersectionObserver==='function'){
+        const observer=new IntersectionObserver(entries=>{
+          const next=entries[entries.length-1].isIntersecting;
+          if(next===nearby)return;
+          nearby=next;
+          if(nearby)renderActions();else leaveActions();
+        },{rootMargin:'240px 0px'});
+        observer.observe(actions);
+      }
       $("big-number-tabs").addEventListener("click", () => { if (!actionsVisible()) leaveActions(); });
       // The settings dialog hands off directly to automation. Observe their final
       // open state together, including Escape and the legacy dialog fallback.
@@ -170,6 +205,7 @@
         option.value = String(value); count.append(option);
       }
       count.addEventListener("change", () => {
+        context.cancelPurchaseQueue();
         purchaseCount = count.value === "max" ? "max" : Number(count.value);
         renderCultivation();
       });
@@ -215,11 +251,12 @@
           row.article.id = "martial-ability-" + a.key;
           const level = el("span"), requirements = el("small"), price = el("small", "", "martial-ability-price"), reason = el("small", "", "martial-reason");
           const multi = a.maxLevel > 1 && a.key !== "longXiang";
-          const buy = button("解锁", "martial-buy-" + a.key, () => {
+          const buy = button("解锁", "martial-buy-" + a.key);
+          context.bindPurchaseClick(buy, () => {
             const count = purchaseCount;
             return perform(s => multi && count !== 1 ? M.buyBatch(s, a.key, count) : M.buy(s, a.key),
-              () => { renderCultivation(); renderActions(); });
-          });
+              () => { renderCultivation(); renderActions(); }, true);
+          }, multi);
           const effect = el("small", "", "martial-ability-effect"), nextEffect = el("small", "", "martial-ability-next");
           row.content.append(effect, nextEffect, requirements);
           row.control.append(level, price, reason, buy);
@@ -279,9 +316,12 @@
       }
     }
     function actionRules(s,stocks) {
+      const {acupoints,...abilities}=M.get(s).abilities;
       return JSON.stringify([
         s.cultivation.active,s.cultivation.additional,s.activeChallenge,s.meta.infinity?.rebirthCount,
-        M.get(s).abilities,s.challengeCompletions,Object.keys(s.meta.achievements),
+        // Automatic acupoint levels change while a preview is running.
+        // Refresh estimates periodically, but never carry a changed cost mode.
+        abilities,rows.map(row=>M.freeConversion(s,row.key)),M.soulBlocked(s),s.challengeCompletions,Object.keys(s.meta.achievements),
         [s.joules,s.power,...stocks].map(value=>B.gt(value,0))
       ]);
     }
@@ -362,24 +402,87 @@
     }
     function startQuotes(s,owner,rules,failed) {
       const snapshot=WIS.Core.State.cloneForSimulation(s);
-      const batch={owner,rules,effects:WIS.Core.Effects.createFrozenScope(snapshot),
+      const batch={owner,rules,snapshot,started:performance.now(),ready:new Map(),effects:WIS.Core.Effects.createFrozenScope(snapshot),
         queue:rows.filter(row=>!failed.has(row.key)).map(row=>({row,work:null})),timer:null};
-      pendingQuotes=batch;
+      pendingQuotes=batch;metrics.started++;
+      const request={keys:batch.queue.map(entry=>entry.row.key)};
+      function publish(row,source,quote){
+        publishQuote(row,source.snapshot,quote,owner);
+        const wait=Math.round(performance.now()-source.started);
+        metrics.rowWaitMs[row.key]=wait;
+        if(metrics.firstReadyMs[row.key]===undefined)metrics.firstReadyMs[row.key]=wait;
+        batch.ready.set(row,Date.now());
+      }
+      // One refresh group at a time, only while a first quote is outstanding.
+      // It owns its own newer snapshot and cannot replace a stalled proof.
+      batch.refreshReady=(live,now)=>{
+        if(batch.worker||!batch.ready.size||batch.queue.some(entry=>entry.refresh)||
+            live.core.runtime.timeLedger.pendingContinuousTime?.some(p=>p.source==='online'&&p.clock>=1))return;
+        const stale=rows.filter(row=>!failed.has(row.key)&&now-batch.ready.get(row)>=3000);
+        if(!stale.length)return;
+        batch.refresh?.numeric?.close();batch.refresh?.effects.cancel();
+        const current=WIS.Core.State.cloneForSimulation(live);
+        batch.refresh={snapshot:current,started:performance.now(),effects:WIS.Core.Effects.createFrozenScope(current)};
+        for(const row of stale)batch.queue.push({row,refresh:true});
+        metrics.partialRefreshes++;
+      };
+      const finish=()=>{
+        batch.finished=true;
+        lastQuoteBatch={owner,rules,failed,at:Date.now()};
+      };
+      const currentRules=live=>actionRules(live,rows.map(r=>M.amount(live,r.key)))===rules;
+      // Keep the independent round-robin path for unavailable workers and row
+      // errors. It can publish the other three actions even if one stalls.
+      metrics.workerAvailable=!!(typeof Worker==='function'&&WIS.Simulation.MathWorkerBundle&&WIS.Simulation.MathWorker);
+      if(metrics.workerAvailable){
+        batch.worker=WIS.Simulation.MathWorker.createWork('martial-preview',snapshot,request,{
+          isCurrent:()=>pendingQuotes===batch,
+          local:()=>{throw Error('武道预览转为逐行计算');}
+        });
+      }
       const run=()=>{
         if(pendingQuotes!==batch)return;
         const live=R.getState();
         if(!actionsVisible()) { leaveActions();return; }
         if(locked() || !active(live) || displayOwner(live)!==owner) { invalidateActionQuotes();renderActions();return; }
         try {
-          const next=batch.queue.shift(),row=next.row;
+          if(batch.worker){
+            try{
+              if(!batch.worker.advance().done){
+                if(batch.worker.waiting()){
+                  batch.waiting=true;
+                  batch.worker.onReady(()=>{if(pendingQuotes===batch&&batch.waiting){batch.waiting=false;schedule();}});
+                }else schedule();
+                return;
+              }
+              if(!currentRules(live)){invalidateActionQuotes();renderActions();return;}
+              const result=batch.worker.result();
+              for(const [i,entry] of batch.queue.entries())publish(entry.row,batch,result.rows[i].quote);
+              metrics.workerCompleted++;finish();return;
+            }catch(error){
+              batch.worker.cancel();batch.worker=null;metrics.fallbacks++;
+            }
+          }
+          const next=batch.queue.shift(),row=next.row,source=next.refresh?batch.refresh:batch;
           try {
-            if(!next.work)next.work=WIS.Core.CertifiedRankMath.createWork(()=>
-              R.withEvaluationState(snapshot,()=>M.preview(snapshot,row.key),{effects:batch.effects.run}));
-            if(next.work.advance({maximumOperations:256,deadline:performance.now()+3}).done){
+            // Only pure numeric preparation is shared. Each row retains its
+            // private proof and may fail or yield independently of the others.
+            const math=WIS.Core.CertifiedRankMath;
+            if(!next.work){
+              if(!source.numeric)source.numeric=math.createNumericScope();
+              next.work=math.createWork(()=>
+                R.withEvaluationState(source.snapshot,()=>M.preview(source.snapshot,row.key),{effects:source.effects.run}),
+                {numericScope:source.numeric});
+            }
+            const started=performance.now();
+            const slice=next.work.advance({minimumOperations:8,maximumOperations:256,deadline:started+5});
+            metrics.localSlices++;
+            metrics.localMaxSliceMs=Math.max(metrics.localMaxSliceMs,performance.now()-started);
+            if(slice.done){
               const quote=next.work.result();
               next.work.cancel();
-              if(actionRules(live,rows.map(r=>M.amount(live,r.key)))!==rules){invalidateActionQuotes();renderActions();return;}
-              publishQuote(row,snapshot,quote,owner);
+              if(!currentRules(live)){invalidateActionQuotes();renderActions();return;}
+              publish(row,source,quote);
             }else{
               // One expensive quote cannot occupy the slices for every conversion.
               batch.queue.push(next);
@@ -387,15 +490,15 @@
           } catch(error) {
             next.work?.cancel();
             WIS.Core.Save.diagnose("martial-preview-"+row.key,error);
-            failed.add(row.key);
+            metrics.failedRows++;failed.add(row.key);
             disableQuote(row,"本项收益暂时无法计算，收起并重新展开可重试。",false,WIS.UI.ActionView.previewFailure(error).details);
           }
           if(batch.queue.length)schedule();
-          else lastQuoteBatch={owner,rules,failed,at:Date.now()};
+          else {metrics.localCompleted++;finish();}
         } finally {
           // Pending work and its immutable snapshot live only until the next
           // scheduled slice. Release them on completion or a failed quote.
-          if(pendingQuotes===batch && batch.timer===null)cancelPendingQuotes();
+          if(pendingQuotes===batch && batch.timer===null && !batch.waiting)cancelPendingQuotes();
         }
       };
       const schedule=()=>{batch.timer=window.setTimeout(()=>{batch.timer=null;run();},0);};
@@ -423,11 +526,16 @@
       const stocks=rows.map(row=>M.amount(s,row.key));
       const owner=displayOwner(s), rules=actionRules(s,stocks), now=Date.now();
       for(const row of rows)if(row.quoteOwner===owner)syncAutoMode(row,s);
-      if(pendingQuotes?.owner===owner && pendingQuotes.rules===rules)return;
+      if(pendingQuotes?.owner===owner && pendingQuotes.rules===rules){
+        pendingQuotes.refreshReady(s,now);
+        return;
+      }
       cancelPendingQuotes();
       const reusable=lastQuoteBatch?.owner===owner && lastQuoteBatch.rules===rules;
       if(reusable && (lastQuoteBatch.failed.size===rows.length || now>=lastQuoteBatch.at && now-lastQuoteBatch.at<3000))return;
       if(!reusable)waitForQuotes(owner,s,stocks);
+      // An existing usable quote can wait while the foreground queue drains.
+      if(reusable&&s.core.runtime.timeLedger.pendingContinuousTime?.some(part=>part.source==='online'&&part.clock>=1))return;
       startQuotes(s,owner,rules,reusable?lastQuoteBatch.failed:new Set());
     }
     // Values come from the same read-only helpers used by production effects.
@@ -572,22 +680,25 @@
       $("martial-buy-family").disabled = locked() || remaining === 0;
       $("martial-filter-empty").hidden = remaining !== 0 || !hiddenCount;
     }
-    function renderChallenges() {
+    function renderChallenges(isolate=(key,node,draw)=>draw()) {
       mount(); const s = R.getState(), enabled = active(s), meta = WIS.Meta.Challenges;
       $("martial-challenges").hidden = !enabled;
       let completed = 0;
       for (const row of challengeRows) {
         const running = s.activeChallenge === row.key, count = s.challengeCompletions?.[row.key] || 0;
-        const unlocked = meta.challengeUnlocked(row.key); if (count) completed++;
+        if(count)completed++;
+        isolate(row.key,row.article,()=>{
+        const unlocked = meta.challengeUnlocked(row.key);
         row.article.hidden = !running && (!meta.challengeVisible(row.key) || Boolean(count && s.hideCompletedChallenges && !WIS.Core.Config.challenges[row.key].repeatable));
         const reward = WIS.Core.Config.challenges[row.key]?.rewardDescription;
         if (reward) setText(row.rewardText, "奖励：" + reward);
         const dragonless=row.key==='martialDragonless';
         const martial=WIS.Cultivation.Martial;
-        if(dragonless && !row.article.hidden) setText(row.status,(running?'本次心 '+f(martial.amount(s,'heart'))+' · ':'')+'退出最高心 '+f(WIS.Core.Amount.project(martial.dragonlessBestHeart(s)))+' · 当前 ×'+f(martial.dragonlessMultiplier(s)));
-        else setText(row.status, running ? "挑战进行中" : count ? "已完成 · 奖励永久生效" : unlocked ? "资格已解锁" : "资格未解锁");
+        if(dragonless && !row.article.hidden) setText(row.status,(running?'本次心 '+f(martial.amount(s,'heart'))+' · ':'')+'历史最高心 '+f(WIS.Core.Amount.project(martial.dragonlessHistory(s)))+' · 有效最高心 '+f(WIS.Core.Amount.project(martial.dragonlessBestHeart(s)))+' · 当前 ×'+f(martial.dragonlessMultiplier(s))+(count?' · 本轮已完成':' · 本轮未完成'));
+        else setText(row.status, running ? "挑战进行中" : count ? "本轮已完成 · "+(s.unlockedAchievements.eternalWitness?"普通无限转生保留":"无限转生重置次数") : unlocked ? "资格已解锁" : "资格未解锁");
         setText(row.start, running ? WIS.Meta.Challenges.exitLabel(s, row.key) : count && dragonless ? "挑战更高纪录" : count ? "重试（无额外奖励）" : "开启挑战");
         row.start.disabled = locked() || !enabled || (!running && !meta.challengeStartable(row.key));
+        });
       }
       setText($("martial-challenge-count"), `完成 ${completed}/${challengeRows.length}`);
     }

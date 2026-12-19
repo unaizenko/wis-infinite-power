@@ -3,7 +3,7 @@
  const B=W.Core.BigNum, EPS2=Math.pow(2,-104),EPS=Number.EPSILON;
  const solveDiagnostics={calls:0,costCalls:0,maxCostCalls:0,newton:0,binary:0,correction:0,budgetExhausted:0};
  const creditDiagnostics={calls:0,discardedCount:0,discardedCoordinate:B.ZERO,unabsorbedSignificant:0};
- const error=message=>{throw Object.assign(Error(message),{code:'closed-form-batch'});};
+ const error=(message,reason)=>{throw Object.assign(Error(message),{code:'closed-form-batch',...(reason?{reason}:{})});};
  // Closed funding is compared as stored binary64 values. The vendor's small
  // scientific JSON text can round those values, so preserve their native text
  // locally without changing the global Decimal serialization contract.
@@ -410,7 +410,7 @@
   }:verify;
   const paid=old.eq(guess.batches)?guess.spent:price(old);
   const inherited=options.retainedDebt&&record.acc.sign<0&&(paid.layer>0||record.acc.layer>0)&&record.funding.eq(paid);
-  if(!inherited&&!affordable(old,paid))error('Published count exceeds funding');
+  if(!inherited&&!affordable(old,paid))error('Published count exceeds funding','payment-proof');
   // Search only representable, whole awarded batches. No price equality
   // shortcut: adjacent batches may have the same projected price.
   const represent=m=>{
@@ -578,7 +578,7 @@
   const cap=limit==null?null:old.add(positive(limit,'limit').floor()),funds=r.funding,memo=new Map();let calls=0,newton=0,binary=0,correction=0,fallback=false;
   function* cost(m){const key=String(m);if(memo.has(key))return memo.get(key);calls++;const c=yield ()=>price?price(m):positive(model.cost(m),'cost');memo.set(key,c);return c;}
   const paid=yield* cost(old);
-  if(!checkLedger&&!coversPublished(r,paid))error('Published count exceeds funding');
+  if(!checkLedger&&!coversPublished(r,paid))error('Published count exceeds funding','payment-proof');
   const adjacent=(v,up)=>{if(v.layer===0&&v.lt(1e12))return v.add(up?1:-1).floor();const bits=new DataView(new ArrayBuffer(8));bits.setFloat64(0,v.mag);bits.setBigUint64(0,bits.getBigUint64(0)+((v.mag>=0)===up?1n:-1n));return B.Decimal.fromComponents(v.sign,v.layer,bits.getFloat64(0)).floor();};
   const representation=m=>{
    const count=m.lte(old)?prev:B.max(prev,origin.add(a.mul(m))).floor();

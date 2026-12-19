@@ -7,6 +7,11 @@
   const newerChallenges = ["martialHeartless", "martialSoulWound", "daluoCultivation"];
   // Pages can remain in the sealed return point even when a challenge
   // resets the active ledger. Older readers must reject both envelopes.
+  function needsChallengeHistory(domain){
+    const c=domain?.meta?.challenges;
+    return c?.dragonlessHistory!==undefined||c?.qiLayerHistory!==undefined||
+      (typeof c?.returnPoint?.text==='string'&&c.returnPoint.text.slice(0,200).includes('"schemaVersion":82,'));
+  }
   function needsNaturalPages(domain) {
     const batch=domain?.cultivation?.systems?.immortal?.progress?.explorationRewards?.naturalBatch;
     if (batch?.context?.naturalPages===1) return true;
@@ -30,6 +35,7 @@
     return false;
   }
   function readerFormat(domain, recovery) {
+    if (needsChallengeHistory(domain)) return 11;
     if (needsNaturalPages(domain)) return 9;
     if (needsPaidReader(domain)) return 8;
     const meta = domain?.meta;
@@ -64,7 +70,7 @@
     return ordered ? 3 : 2;
   }
   WIS.Core.SaveCompatibility = Object.freeze({
-    readerFormat, needsPaidReader, needsNaturalPages,
+    readerFormat, needsPaidReader, needsNaturalPages, needsChallengeHistory,
     requiresNewReader: (domain, recovery) => readerFormat(domain, recovery) > 2
   });
 }(window.WIS));
@@ -99,16 +105,25 @@
     catch(error){
       if(error.name!=='QuotaExceededError'||!verifiedBackups().length)throw error;
       // Never delete the live slot to free space. Only evict optional history.
-      const previous=localStorage.getItem(historyKey());
-      localStorage.removeItem(historyKey());
+      const removed=[];
       try{
-        assertStorageUnchanged(beforeText);
-        localStorage.setItem(storageKey(),text);
+        let saved=false;
+        for(const key of historyKeysForEviction()){
+          const value=localStorage.getItem(key);
+          if(value===null)continue;
+          assertStorageUnchanged(beforeText);
+          localStorage.removeItem(key);removed.push([key,value]);
+          try{localStorage.setItem(storageKey(),text);saved=true;break;}
+          catch(retry){if(retry.name!=='QuotaExceededError')throw retry;}
+        }
+        if(!saved)throw error;
       }catch(retry){
-        try{
-          if(previous!==null&&localStorage.getItem(historyKey())===null&&localStorage.getItem(storageKey())===beforeText)
-            localStorage.setItem(historyKey(),previous);
-        }catch(restoreError){diagnose('history-restore',restoreError);}
+        for(const [key,value] of removed.reverse()){
+          try{
+            if(localStorage.getItem(key)===null&&localStorage.getItem(storageKey())===beforeText)
+              localStorage.setItem(key,value);
+          }catch(restoreError){diagnose('history-restore',restoreError);}
+        }
         throw retry;
       }
     }
@@ -227,31 +242,124 @@
   }
 
   const historyKey=()=>storageKey()+'-verified';
-  function verifiedBackups(){
+  // One atomic value per slot. No separate index can get ahead of the data.
+  const slotKeys=()=>[0,1,2].map(i=>historyKey()+'-'+i);
+  function historySlots(){
+    const slots=[];
+    for(const key of slotKeys()){
+      const value=localStorage.getItem(key),end=value?.indexOf('\n');
+      if(!(end>0))continue;
+      const seq=Number(value.slice(0,end));
+      if(Number.isSafeInteger(seq)&&seq>0)slots.push({key,seq,text:value.slice(end+1)});
+    }
+    return slots.sort((a,b)=>b.seq-a.seq);
+  }
+  function historyKeysForEviction(){return [historyKey(),...historySlots().reverse().map(row=>row.key)];}
+  function legacyHistory(value){
+    if(!value)return [];
     try{
-      const list=JSON.parse(localStorage.getItem(historyKey())||'[]');
+      const list=JSON.parse(value);
       if(Array.isArray(list))return list.slice(0,3).filter(t=>typeof t==='string');
     }catch(error){diagnose('history-read',error);}
     return [];
   }
+  function verifiedBackups(){
+    try{
+      return [...new Set([...historySlots().map(row=>row.text),...legacyHistory(localStorage.getItem(historyKey()))])].slice(0,3);
+    }catch(error){diagnose('history-read',error);return [];}
+  }
+  let historyStatus={mode:'idle',updatedAt:null};
   function rememberVerified(text){
     try{
-      // A single-value storage adapter has no independent backup slot.
-      if(localStorage.getItem(historyKey())===text)return;
-      const history=verifiedBackups();
-      if(history[0]===text)return;
-      const next=[text,...history.filter(t=>t!==text)].slice(0,3);
-      localStorage.setItem(historyKey(),JSON.stringify(next));
-    }catch(error){diagnose('history-write',error);}
+      const mode=rotateVerified(text);
+      historyStatus={mode:mode||'slots',updatedAt:Date.now()};
+    }catch(error){
+      historyStatus={...historyStatus,mode:'failed'};
+      diagnose('history-write',error);
+    }
+  }
+  function rotateVerified(text){
+    const legacy=localStorage.getItem(historyKey());
+    if(legacy===text)return; // Single-value adapter.
+    const slots=historySlots();
+    if(legacy){
+      // Write newest first. If quota interrupts the copy, the installed
+      // prefix and the still-intact legacy array remain in recency order.
+      const next=[...new Set([text,...slots.map(row=>row.text),...legacyHistory(legacy)])].slice(0,3);
+      const keys=slotKeys(),seq=(slots[0]?.seq||0)+next.length;
+      const retained=new Map(slots.filter(row=>next.includes(row.text)).map(row=>[row.text,row.key]));
+      const free=keys.filter(key=>![...retained.values()].includes(key));
+      try{
+        for(const [i,value] of next.entries()){
+          const key=retained.get(value)||free.shift();
+          localStorage.setItem(key,(seq-i)+'\n'+value);
+        }
+      }catch(error){
+        if(error?.name!=='QuotaExceededError'||localStorage.getItem(historyKey())!==legacy)throw error;
+        // Keep the previous array intact until its replacement succeeds.
+        // Never reclaim the only copy of a checkpoint to make room.
+        const prefix=historySlots();
+        if(prefix.some(row=>!next.includes(row.text)&&!slots.some(s=>s.text===row.text)))throw error;
+        const replacement=JSON.stringify(next);
+        try{localStorage.setItem(historyKey(),replacement);}
+        catch(fallback){
+          if(fallback?.name!=='QuotaExceededError')throw fallback;
+          const covered=new Set([text,...legacyHistory(legacy)]);
+          const unchanged=()=>localStorage.getItem(storageKey())===text&&localStorage.getItem(historyKey())===legacy;
+          for(const row of prefix){
+            if(!unchanged())throw fallback;
+            if(covered.has(row.text)&&localStorage.getItem(row.key)===row.seq+'\n'+row.text)localStorage.removeItem(row.key);
+          }
+          if(!unchanged()||historySlots().some(row=>!prefix.some(p=>p.key===row.key&&p.seq===row.seq&&p.text===row.text)))throw fallback;
+          localStorage.setItem(historyKey(),replacement);
+        }
+        for(const row of prefix){
+          if(localStorage.getItem(row.key)===row.seq+'\n'+row.text)localStorage.removeItem(row.key);
+        }
+        return 'legacy';
+      }
+      if(localStorage.getItem(historyKey())===legacy)localStorage.removeItem(historyKey());
+      return;
+    }
+    const same=slots.find(row=>row.text===text);
+    if(same&&same===slots[0])return;
+    const key=same?.key||slotKeys().find(k=>!slots.some(row=>row.key===k))||slots[slots.length-1].key;
+    localStorage.setItem(key,((slots[0]?.seq||0)+1)+'\n'+text);
   }
   function validateRecovery(recovery) {
+    try{return validateRecoveryFields(recovery);}
+    catch(error){
+      if(error&&!error.code)error.code='recovery-invalid';
+      throw error;
+    }
+  }
+  function validateRecoveryClock(recovery) {
+    for(const flag of ['paused','awaitingStart','awaySuspended']){
+      if(recovery[flag]!==undefined&&typeof recovery[flag]!=='boolean')throw Error("恢复暂停或等待标记无效");
+    }
+    for(const name of ['totalClockSeconds','processedGameSeconds','processedClockSeconds']){
+      if(recovery[name]!==undefined&&(!Number.isFinite(recovery[name])||recovery[name]<0))throw Error("恢复时间合计无效");
+    }
+    let game=recovery.processedGameSeconds??0,clock=recovery.processedClockSeconds??0;
+    for(const task of recovery.tasks){
+      if(!isRecord(task)||!(task.clockSeconds>0)||!(task.gameSeconds>0)||
+         !Number.isFinite(task.clockCursor+task.clockSeconds))throw Error("离线剩余时间无效");
+      game+=task.gameSeconds;
+      clock+=task.clockSeconds;
+      if(!Number.isFinite(game)||!Number.isFinite(clock))throw Error("恢复时间合计无效");
+      const ratio=task.gameSeconds/task.clockSeconds;
+      if(!Number.isFinite(ratio)||!(ratio>0)||Math.abs(ratio-task.speed)>1e-9*Math.max(ratio,task.speed))
+        throw Error("时间片段倍率不一致");
+    }
+  }
+  function validateRecoveryFields(recovery) {
     if (recovery == null) return null;
     if (!isRecord(recovery) || ![1,2].includes(recovery.version) || !Array.isArray(recovery.tasks) || !recovery.tasks.length)
       throw Error("离线任务格式无效");
     if(WIS.Core.Amount?.enabled())WIS.Core.AmountMigration.assertEnvelope(recovery,75);
     const rule = WIS.Core.Config.fixedSettlement;
     if (recovery.settlementRule != null &&
-        (![1, 3, 4, rule.version].includes(recovery.settlementRule) || recovery.offlineSegmentSeconds !== rule.offlineSeconds))
+        (![1, 3, 4, 5, rule.version].includes(recovery.settlementRule) || recovery.offlineSegmentSeconds !== rule.offlineSeconds))
       throw Error("不支持的固定分段规则");
     WIS.Simulation.Offline.validateConfirmedSources(recovery.confirmedSources);
     WIS.Simulation.FixedSegment.validateBudget(recovery.segmentBudget);
@@ -259,6 +367,7 @@
       if(!isRecord(w)||w.version!==1||!Number.isSafeInteger(w.retries)||w.retries<0||w.retries>2||!Number.isSafeInteger(w.sequence)||w.sequence<0)
         throw Error('离线线程恢复记录无效');
     }
+    if(recovery.version===2)validateRecoveryClock(recovery);
     const ids = new Set();
     for (const task of recovery.tasks) {
       if (recovery.version === 2) {
@@ -266,9 +375,9 @@
           throw Error("时间片段标识无效或重复");
         ids.add(task.id);
         if (task.source === 'offline' && task.compensationEligible) throw Error("离线片段不能消耗在线补偿");
-        if (task.clockSeconds > 0 && Math.abs(task.gameSeconds / task.clockSeconds - task.speed) > 1e-9 * Math.max(1, task.speed))
-          throw Error("时间片段倍率不一致");
       }
+      if(task.playerRetained!==undefined&&(typeof task.playerRetained!=='boolean'||task.source!=='online'))
+        throw Error("主动暂停时间标记无效");
       if(task.historicalOnline!==undefined&&(typeof task.historicalOnline!=='boolean'||
           task.historicalOnline&&(recovery.version!==2||task.source!=='online'||task.sealed!==true||task.randomMode!=='state')))
         throw Error("历史在线快速结算标记无效");
@@ -281,7 +390,7 @@
           typeof task.compensationEligible!=='boolean'||!Number.isFinite(task.speed)||task.speed<=0||
           !Number.isFinite(task.clockCursor)||task.clockCursor<0))throw Error("时间片段来源或游标无效");
       if (!Number.isFinite(task?.gameSeconds) || task.gameSeconds <= 0 ||
-          !Number.isFinite(task.clockSeconds) || task.clockSeconds < 0 ||
+          !Number.isFinite(task.clockSeconds) || task.clockSeconds <= 0 ||
           (task.logicalTickRemaining != null && (!Number.isFinite(task.logicalTickRemaining) || task.logicalTickRemaining < 0 || task.logicalTickRemaining > (recovery.settlementRule>=5?rule.discreteCadenceSeconds:0.1))))
         throw Error("离线剩余时间无效");
       // Obsolete task.random is ignored: production rewards use deterministic progress.
@@ -308,12 +417,13 @@
     const validated = validateRecovery({ ...recovery, segmentBudget,...(WIS.Core.Amount?.enabled()?{numericModelVersion:recovery.numericModelVersion||1}:{}) });
     // Do not turn an ineligible historic pause into a retryable one by normalizing its rule or cursor.
     const blockRetry = validated.paused && /^release-0\.3\.3\.10(?:-tap|-apk)?-20261213$/.test(validated.pauseReason?.occurredBuild) &&
-      (![4,5].includes(validated.settlementRule) || validated.fastForwardUsed || validated.fastForwardMetrics != null ||
+      (![4,5,6].includes(validated.settlementRule) || validated.fastForwardUsed || validated.fastForwardMetrics != null ||
         validated.tasks[0].fastForward != null);
     return { ...validated, settlementRule: rule.version, offlineSegmentSeconds: rule.offlineSeconds,
       ...(blockRetry ? {pauseReason:{...validated.pauseReason,legacyBatchRetryBlocked:true}} : {}),
       fastForwardUsed: false, fastForwardMetrics: null,
       tasks: validated.tasks.map(({ random, ...task }) => ({ ...task, fastForward: null,
+        ...(task.source==="online"&&validated.settlementRule===5&&rule.version>=6?{legacyPricing:true}:{}),
         ...(task.logicalTickRemaining>0?{logicalTickRemaining:WIS.Simulation.SettlementClock.restorePhase(task.logicalTickRemaining,validated.settlementRule??3)}:{}) })) };
   }
   // This is a readout of the unprocessed queues, never an input to settlement.
@@ -367,7 +477,14 @@
     if (!isRecord(parsed) || (parsed.game !== undefined && parsed.game !== "WIS-无限战力系统"))
       throw Error("不是WIS存档");
     verifyBindings(parsed);
-    const fileVersion = Number(parsed.schemaVersion ?? parsed.version ?? 36);
+    const version=Number(parsed.schemaVersion??parsed.version??36);
+    const historyFile=version===82;
+    if(historyFile!==WIS.Core.SaveCompatibility.needsChallengeHistory(parsed.data??parsed)||
+       (historyFile?(parsed.schemaVersion!==82||parsed.version!==82||![76,77,78,79,80,81].includes(parsed.challengeBaseVersion)):
+         parsed.challengeBaseVersion!==undefined))throw Error('挑战历史与存档版本不一致');
+    const fileVersion=historyFile?parsed.challengeBaseVersion:version;
+    // Apply the existing nested combo, return point and paid-page checks unchanged.
+    if(historyFile)parsed={...parsed,version:fileVersion,schemaVersion:fileVersion};
     // Protected envelopes still pass the full schema-76 domain validation.
     // A pending input must survive import without changing already-funded gains.
     if(parsed.imprintPriceVersion!==undefined&&parsed.imprintPriceVersion!==1)throw Error('Unsupported imprint price version');
@@ -393,7 +510,7 @@
     // at a complete, private load boundary; native model2/rule3 debt is retained.
     if (!Number.isInteger(schemaVersion) || schemaVersion < 36 || schemaVersion > WIS.Core.Config.saveVersion)throw Error('不支持的存档版本');
     if(schemaVersion>=76&&parsed.numericModelVersion!==2)throw Object.assign(Error('不支持的数值模型版本；原存档保持不变'),{code:'amount-model-version'});
-    if(schemaVersion>=76&&![4,5].includes(parsed.settlementRule))throw Error('当前存档结算规则不受支持，原存档保持不变');
+    if(schemaVersion>=76&&![4,5,WIS.Core.Config.fixedSettlement.version].includes(parsed.settlementRule))throw Error('当前存档结算规则不受支持，原存档保持不变');
     const discardLegacyBacklog=WIS.Core.Config.saveVersion>=75&&(schemaVersion<75||schemaVersion===75&&parsed.numericModelVersion===1);
     const loadedAt=preparation?.loadedAt??Date.now();
     if(!discardLegacyBacklog&&WIS.Core.Config.saveVersion>=75&&WIS.Core.ClosedBatchMigration)WIS.Core.ClosedBatchMigration.recovery(parsed.offlineRecovery);
@@ -501,9 +618,10 @@
     const runtime=candidate.core.runtime;
     if(runtime.onlineCadenceRemaining!=null)
       runtime.onlineCadenceRemaining=WIS.Simulation.SettlementClock.restorePhase(runtime.onlineCadenceRemaining,parsed.settlementRule??3);
+    WIS.Simulation.SettlementClock.inheritPricing(runtime,parsed.settlementRule);
     const trainingComboPrefix=parsed.trainingComboPrefix;
     if(comboFile && (!Number.isSafeInteger(trainingComboPrefix) || trainingComboPrefix<0 || trainingComboPrefix>candidate.core.runtime.timeLedger.pendingContinuousTime.length))throw Error('无效的连击结算边界');
-    return { schemaVersion: fileVersion, state: candidate, data, offlineRecovery, ...(comboFile?{pendingTrainingCombo:true,trainingComboPrefix}:{}), ...(legacyBacklogDiscarded?{legacyBacklogDiscarded}:{}) };
+    return { schemaVersion: version, state: candidate, data, offlineRecovery, ...(comboFile?{pendingTrainingCombo:true,trainingComboPrefix}:{}), ...(legacyBacklogDiscarded?{legacyBacklogDiscarded}:{}) };
   }
   // Candidate migration may restart its pure outer preparation after an inner
   // proof suspends. Completed arithmetic tasks remain private to this work.
@@ -518,7 +636,7 @@
         // Large challenge files validate two sets of exact ledgers. Re-entering
         // a suspended proof can consume a short slice before its next operation.
         // Amortize that prefix while respecting the caller's hard operation cap.
-        if ((input.schemaVersion===79||input.schemaVersion===80||input.schemaVersion===81) && options?.deadline!==undefined && options.minimumOperations===undefined)
+        if ((input.schemaVersion===79||input.schemaVersion===80||input.schemaVersion===81||input.schemaVersion===82) && options?.deadline!==undefined && options.minimumOperations===undefined)
           options={...options,minimumOperations:Math.min(32,options.maximumOperations??256)};
         try{const next=inner.advance(options);if(next.done)release();return next;}catch(error){release();throw error;}
       },
@@ -677,7 +795,7 @@
     }catch(error){noteFailure(error);throw error;}
   }
 
-  function clearVerifiedBackups(){localStorage.removeItem(historyKey());}
+  function clearVerifiedBackups(){historyStatus={mode:"idle",updatedAt:null};for(const key of [historyKey(),...slotKeys()])localStorage.removeItem(key);}
   function remove() {
     localStorage.removeItem(WIS.Core.Config.saveKey);
     clearVerifiedBackups();
@@ -789,6 +907,7 @@
     const point = state.meta.challenges.returnPoint;
     if (point !== undefined && (!point?.key || point.key !== state.activeChallenge || typeof point.text !== 'string'))
       throw Error('缺少当前挑战的恢复记录');
+    const historyFile=WIS.Core.SaveCompatibility.needsChallengeHistory(state);
     const fileVersion = WIS.Core.SaveCompatibility.needsNaturalPages(state) ? 81 :
       WIS.Core.SaveCompatibility.needsPaidReader(state) ? 80 : point ? 79 : pending ? 78 : baseSchemaVersion;
     const trainingComboPrefix = options.trainingComboPrefix ?? state.core.runtime.timeLedger.pendingContinuousTime.length;
@@ -796,8 +915,9 @@
     return {
       game: "WIS-无限战力系统",
       encoding: "sparse-v1",
-      schemaVersion: fileVersion,
-      version: fileVersion,
+      schemaVersion: historyFile?82:fileVersion,
+      version: historyFile?82:fileVersion,
+      ...(historyFile?{challengeBaseVersion:fileVersion}:{}),
       ...(pending ? {pendingTrainingCombo:true,trainingComboPrefix,baseSchemaVersion} : {}),
       ...(WIS.Core.Amount?.enabled()?{numericModelVersion:state.meta.closedBatchModel===2?2:1,numericTailPolicyVersion:WIS.Core.AmountProducts.tailPolicy.version,numericEconomyPolicyVersion:WIS.Core.AmountProducts.economyPolicy.version,...(state.meta.closedBatchModel===2?{settlementRule:WIS.Core.Config.fixedSettlement.version,imprintPriceVersion:1,pricingRuleVersion:2,paymentReceiptVersion:2}:{})}:{}),
       ...(includeExportMetadata ? { exportedAt: new Date().toISOString() } : {}),
@@ -817,10 +937,25 @@
     const file=JSON.parse(text),data=file.data,meta=data?.meta;
     let error;
     try { prepare(file);return {text,keys:[],rock:0}; } catch(e){error=e;}
+    if(error.code==='recovery-invalid'){
+      // Only expendable scheduler metadata may be repaired. Never infer time,
+      // speed, source, authorization or a payment from inconsistent fields.
+      const r=file.offlineRecovery,w=r?.workerRecovery;
+      if(r?.version!==2||!Array.isArray(r.tasks)||file.pendingTrainingCombo||r.paused||meta?.challenges?.activeChallenge)throw error;
+      let note;
+      if(error.message==='离线线程恢复记录无效'&&w?.version===1&&Number.isSafeInteger(w.sequence)&&w.sequence>=0&&Number.isSafeInteger(w.retries)&&w.retries>2){
+        w.retries=2;note='恢复重试计数已限制到上限';
+      }else if(error.message==='时间片段标识无效或重复'&&!r.pauseReason&&!w&&r.tasks.every(t=>t?.source==='offline'&&!t.clockCursor&&!t.logicalTickRemaining)){
+        r.tasks.forEach((t,i)=>{t.id='segment-'+(i+1);});note='重新编号未启动的离线任务';
+      }else throw error;
+      const output=JSON.stringify(file),loaded=prepare(JSON.parse(output));
+      checkedText(envelope(loaded.state,false,{offlineRecoveryOverride:loaded.offlineRecovery}));
+      return {text:output,keys:[],rock:0,note};
+    }
     const rockFailure=error.message==='打岩等级超过已购强化的历史上限';
     if(!rockFailure&&error.message!=='Ambiguous legacy paid batches')throw error;
     if(file.game!=='WIS-无限战力系统'||file.version!==file.schemaVersion||
-       ![76,77,80,81].includes(file.version)||file.numericModelVersion!==2||
+       ![76,77,80,81,82].includes(file.version)||file.numericModelVersion!==2||
        meta?.closedBatchModel!==2||meta.challenges?.activeChallenge||meta.challenges?.returnPoint||
        file.pendingTrainingCombo)throw error;
     const rescue=file.rescue?.validated===false&&['memory','checkpoint'].includes(file.rescue.source);
@@ -850,5 +985,5 @@
       pendingTrainingCombo:loaded.pendingTrainingCombo,trainingComboPrefix:loaded.trainingComboPrefix}));
     return {text:output,keys,rock};
   }
-  WIS.Core.Save = Object.freeze({ repairCopy,rescueBackup,memoryText,diagnosticCode,towerBindings,verifyBindings,checkedText, verifiedBackups, clearVerifiedBackups, status:()=>({...saveStatus}), subscribeStatus, markPending, confirmExternal, noteFailure, diagnose, diagnostics:()=>diagnostics.map(d=>({...d})), prepare, prepareWork, readWork, validateRecovery, migrateRecovery, backup, backupKey, storageSnapshot, finishStorageTransaction, restoreStorage, persistLive, sessionPolicy, confirmSessionLoad, stageProtectedImport, getLoadError: () => loadError, acceptLoaded, read, readRaw, write, writePrepared, remove, envelope, unwrap, bindOfflineRecovery });
+  WIS.Core.Save = Object.freeze({ repairCopy,rescueBackup,memoryText,diagnosticCode,towerBindings,verifyBindings,checkedText, verifiedBackups, historyStatus:()=>({...historyStatus}), clearVerifiedBackups, status:()=>({...saveStatus}), subscribeStatus, markPending, confirmExternal, noteFailure, diagnose, diagnostics:()=>diagnostics.map(d=>({...d})), prepare, prepareWork, readWork, validateRecovery, migrateRecovery, backup, backupKey, storageSnapshot, finishStorageTransaction, restoreStorage, persistLive, sessionPolicy, confirmSessionLoad, stageProtectedImport, getLoadError: () => loadError, acceptLoaded, read, readRaw, write, writePrepared, remove, envelope, unwrap, bindOfflineRecovery });
 }(window.WIS));

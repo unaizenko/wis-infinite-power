@@ -4,7 +4,7 @@
     "scripts": "index.html",
     "buildId": "js/core/build-config.js:WIS_BUILD.id"
   },
-  "buildId": "release-0.3.4.4-20261218",
+  "buildId": "release-0.3.4.6-20261219",
   "scripts": [
     "js/core/build-config.js",
     "js/vendor/break_eternity.min.js",
@@ -114,6 +114,7 @@
     "js/simulation/session-actions.js",
     "js/simulation/session-worker-bundle.js",
     "js/simulation/session-client.js",
+    "js/ui/recovery-center.js",
     "js/ui/save-rescue.js",
     "js/ui/app.js",
     "game.js"

@@ -24,7 +24,12 @@
     return "";
   }
   function bounded(value) { return String(value == null ? "" : value).slice(0, 500); }
+  var lastProgress = "", lastSeconds = -1;
+  var labels = {"scripts":"加载组件","read-save":"读取存档","session-lock":"等待存档锁","session-storage":"打开本地数据库","session-controller":"校验活动槽","worker-restore":"恢复持久检查点","worker-create":"创建会话","register-recovery":"登记恢复时间","initialize":"初始化界面","organizing":"整理历史记录","validating":"核对资源与付款","checkpoint-return":"恢复上次进度"};
   function record(type, message) {
+    if ((type === "stage" || type === "recovery") && lastProgress !== message) {
+      lastProgress = message; foreground = 0; lastSeconds = -1;
+    }
     events.push({ at: Date.now(), stage: stage, type: type, message: bounded(message) });
     if (events.length > 40) events.shift();
   }
@@ -50,7 +55,7 @@
     complete = false; mode = "failed"; record("error", message);
     closeDialogs();
     if (firstError.stage === "capabilities" && node("wis-app")) node("wis-app").hidden = true;
-    show("启动失败（" + firstError.stage + "）：" + firstError.message + "。原存档不会被此恢复面板改写，可先导出备份或复制诊断。");
+    show("启动失败（" + firstError.stage + "）：" + firstError.message + "。原档已保留。可先检查副本或导出原文，本地原文可能早于活动进度。");
   }
   function bootBuild() {
     if (w.WIS_BUILD && w.WIS_BUILD.id) return w.WIS_BUILD.id;
@@ -130,7 +135,7 @@
   function guardInteraction(event) {
     var target = event.target;
     while (target && target !== d) {
-      if (target.id === "boot-status-panel") return;
+      if (target.id === "boot-status-panel" || target.id === "recovery-center") return;
       if (target.id === "open-settings" && (!complete || firstError)) {
         if (event.type === "click") { closeDialogs(); show(firstError ? "启动失败（" + firstError.stage + "）：" + firstError.message : "正在启动，可导出原始存档或复制诊断。"); }
         event.preventDefault(); event.stopImmediatePropagation(); return;
@@ -156,18 +161,25 @@
     var now = Date.now(), elapsed = Math.max(0, now - last); last = now;
     if (!d.hidden && !complete && !firstError) {
       foreground += Math.min(elapsed, 1000);
-      if (foreground >= 10000) show("启动耗时较长（" + stage + "），可先导出原始存档或复制诊断；不会自动重置。");
+      var seconds = Math.floor(foreground / 1000);
+      if (seconds >= 2 && lastSeconds !== seconds) {
+        lastSeconds = seconds;
+        show((labels[lastProgress] || labels[stage] || "正在启动") + "，本阶段已等待 " + seconds + " 秒。" +
+          (seconds >= 30 ? "可重新加载以连接存档，或先检查和导出副本。" :
+          seconds >= 8 ? "可打开恢复中心检查副本，不会自动重置。" : "尚未开始结算。"));
+      }
     }
   }, 500);
 }(window, document));
     </script>
-    <link rel="stylesheet" href="styles.css?v=release-0.3.4.4-20261218" />
+    <link rel="stylesheet" href="styles.css?v=release-0.3.4.6-20261219" />
   </head>
   <body>
     <aside id="boot-status-panel" class="boot-status-panel" role="status" aria-live="polite">
       <strong>WIS 启动与恢复</strong>
       <p id="boot-status-message">正在加载游戏，尚未开始结算。</p>
       <div class="boot-status-actions">
+        <button type="button" data-open-recovery hidden>恢复中心</button>
         <button id="boot-reload" type="button">重新加载</button>
         <button id="boot-export" type="button">导出原始存档</button>
         <button id="boot-diagnostics" type="button">复制诊断</button>
@@ -175,13 +187,48 @@
       <p id="boot-action-message"></p>
       <textarea id="boot-copy-text" rows="6" aria-label="备份或诊断原文" readonly hidden></textarea>
     </aside>
+    <dialog id="recovery-center" aria-labelledby="rc-heading" class="settings-dialog">
+      <h2 id="rc-heading">存档恢复中心</h2>
+      <fieldset id="rc-controls">
+        <legend>选择要检查的副本</legend>
+        <div class="rc-actions">
+          <button type="button" id="rc-choose" class="primary-button">选择存档文件</button>
+          <input type="file" id="rc-file" accept="application/json,.json,.txt" hidden>
+          <button type="button" id="rc-checkpoint">持久检查点</button>
+          <button type="button" id="rc-slots">检查旧槽</button>
+          <button type="button" id="rc-mirror">本地原文</button>
+        </div>
+        <div id="rc-history" class="rc-actions"></div>
+        <div id="rc-archives" class="rc-actions"></div>
+        <p role="status" id="rc-status"></p>
+        <p id="rc-summary"></p>
+        <p id="rc-access"></p>
+        <div class="rc-actions">
+          <button type="button" id="rc-probe" hidden>检查后续结算</button>
+          <button type="button" id="rc-recheck" hidden>重新检查</button>
+          <button type="button" id="rc-original" hidden>导出原文</button>
+          <button type="button" id="rc-stop" hidden>取消检查</button>
+          <button type="button" id="rc-copy" hidden>导出副本</button>
+          <button type="button" id="rc-install" class="primary-button" hidden>确认导入</button>
+          <button type="button" id="rc-close">关闭</button>
+        </div>
+        <textarea id="rc-text" rows="4" readonly hidden aria-label="所选存档原文"></textarea>
+      </fieldset>
+    </dialog>
     <noscript>游戏需要启用 JavaScript。请启用后重新加载；当前尚未开始运行。</noscript>
+    <dialog id="import-release" class="settings-dialog" aria-labelledby="import-release-title">
+      <h2 id="import-release-title">正在取消导入</h2>
+      <p id="import-release-message" role="status"></p>
+      <button type="button" data-open-recovery>检查或导出副本</button>
+    </dialog>
     <aside id="render-failure-panel" class="save-failure-panel" role="alert" hidden>
       <span>界面未能更新，显示的进度可能已过期。请先刷新界面，避免重复操作。</span>
+      <button type="button" data-open-recovery hidden>恢复中心</button>
       <button id="retry-render" type="button">刷新界面</button>
     </aside>
     <aside id="save-failure-panel" class="save-failure-panel" role="status" hidden>
       <span id="save-failure-message"></span>
+      <button type="button" data-open-recovery hidden>恢复中心</button>
       <button id="retry-failed-save" type="button">重试保存</button>
       <button id="export-unsaved-progress" type="button">导出最近已确认进度</button>
       <button type="button" data-save-rescue>应急导出</button>
@@ -197,7 +244,7 @@
             <button id="open-announcements" type="button" aria-haspopup="dialog" aria-controls="announcements-dialog">公告</button>
           </div>
           <span class="version-actions">
-            <small id="game-version" class="game-version">v0.3.4.4</small>
+            <small id="game-version" class="game-version">v0.3.4.6</small>
             <button id="android-app-open" class="app-download-link" type="button" aria-haspopup="dialog" hidden>下载安卓 App</button>
           </span>
         </div>
@@ -876,10 +923,11 @@
                 <p class="section-label">突破限制</p>
                 <h1>挑战</h1>
               </div>
-              <p>开启挑战会重置行动、强化与体系进度。放弃时仅恢复入场重置的内容，其他进度保留。完成后保留当前进度。无龙心法和炼气十万年退出时结算，无限挑战退出不恢复。</p>
+              <p>开启挑战会重置行动、强化与体系进度。放弃时仅恢复入场重置的内容，其他进度保留。完成后保留当前进度。无龙心法和炼气十万年退出时结算。历史最高单独保留，收益按有效纪录计算。普通无限转生、洗点和快速入场需一证永证才保留体系挑战。圆环和大罗入场重置有效纪录，无限挑战退出不恢复。</p>
             </div>
 
             <button id="toggle-challenge-filter" class="secondary-button" type="button" aria-pressed="false">隐藏已完成挑战</button>
+            <p role="status" id="challenge-preview-error" hidden></p>
             <p class="challenge-active-state" id="challenge-active-state">当前未进行挑战</p>
             <button id="exit-hidden-challenge" class="secondary-button" type="button" hidden>退出当前挑战</button>
             <div id="challenge-list">
@@ -981,18 +1029,18 @@
               </article>
 
               <article class="item-row" id="sever-evil-corpse-challenge" data-challenge-key="severEvilCorpse" data-catalog-system="仙道" hidden>
-                <div class="item-content"><h2>斩恶尸</h2><p>J、战力、法力、仙灵力分别随当前资源值受到动态获取指数压制；达到恒星量级即完成。</p></div>
+                <div class="item-content"><h2>斩恶尸</h2><p>J、战力、法力和仙灵力的获取指数随各自库存增加而降低，最低为 0.85。达到恒星量级即完成。</p></div>
                 <div class="purchase-control"><span id="sever-evil-corpse-progress">完成：0/1次</span><small id="sever-evil-corpse-limit">当前指数：J ^1.000；战力 ^1.000；法力 ^1.000；仙灵力 ^1.000</small><small id="sever-evil-corpse-target">目标：达到恒星</small><small id="sever-evil-corpse-reward">当前奖励：仙灵力 ×1</small><button id="toggle-sever-evil-corpse" class="primary-button" type="button">开启挑战</button></div>
               </article>
 
               <article class="item-row" id="sever-good-corpse-challenge" data-challenge-key="severGoodCorpse" data-catalog-system="仙道" hidden>
-                <div class="item-content"><h2>斩善尸</h2><p>四类资源获取均 ^0.81；完成斩恶尸后开放，达到恒星量级即完成。</p></div>
-                <div class="purchase-control"><span id="sever-good-corpse-progress">完成：0/1次</span><small id="sever-good-corpse-limit">限制：四类资源获取 ^0.81</small><small id="sever-good-corpse-target">目标：达到恒星</small><small id="sever-good-corpse-reward">当前奖励：仙灵力区域 ^1.000</small><button id="toggle-sever-good-corpse" class="primary-button" type="button">开启挑战</button></div>
+                <div class="item-content"><h2>斩善尸</h2><p>四类资源获取均 ^0.82；完成斩恶尸后开放，达到恒星量级即完成。</p></div>
+                <div class="purchase-control"><span id="sever-good-corpse-progress">完成：0/1次</span><small id="sever-good-corpse-limit">限制：四类资源获取 ^0.82</small><small id="sever-good-corpse-target">目标：达到恒星</small><small id="sever-good-corpse-reward">当前奖励：仙灵力区域 ^1.000</small><button id="toggle-sever-good-corpse" class="primary-button" type="button">开启挑战</button></div>
               </article>
 
               <article class="item-row" id="sever-self-corpse-challenge" data-challenge-key="severSelfCorpse" data-catalog-system="仙道" hidden>
                 <div class="item-content"><h2>斩自我尸</h2><p>法则与法则本源失效。持有的仙灵力越多，继续获取仙灵力时受到的压制越强。</p></div>
-                <div class="purchase-control"><span id="sever-self-corpse-progress">完成：0/1次</span><small id="sever-self-corpse-limit">限制：法则与法则本源失效；仙灵力额外动态压制</small><small id="sever-self-corpse-target">目标：重新达到大罗</small><small id="sever-self-corpse-reward">奖励：永久取得突破道祖资格</small><button id="toggle-sever-self-corpse" class="primary-button" type="button">开启挑战</button></div>
+                <div class="purchase-control"><span id="sever-self-corpse-progress">完成：0/1次</span><small id="sever-self-corpse-limit">限制：法则与法则本源失效；仙灵力额外动态压制</small><small id="sever-self-corpse-target">目标：重新达到大罗</small><small id="sever-self-corpse-reward">奖励：满足本轮突破道祖的挑战条件</small><button id="toggle-sever-self-corpse" class="primary-button" type="button">开启挑战</button></div>
               </article>
 
               <article class="item-row" id="qi-refining-hundred-thousand-years-challenge" data-challenge-key="qiRefiningHundredThousandYears" data-catalog-system="仙道" hidden>
@@ -1001,7 +1049,7 @@
                 <div class="purchase-control">
                   <span id="qi-refining-hundred-thousand-years-progress">最高：炼气1层</span>
                   <small id="qi-refining-hundred-thousand-years-limit">本轮：炼气1层</small>
-                  <small id="qi-refining-hundred-thousand-years-reward">永久吐纳法力倍率 ×1</small>
+                  <small id="qi-refining-hundred-thousand-years-reward">有效吐纳法力倍率 ×1</small>
                   <button id="toggle-qi-refining-hundred-thousand-years" class="primary-button" type="button">开启挑战</button>
                 </div>
               </article>
@@ -1148,6 +1196,8 @@
         <li>整理历史数值</li>
         <li>恢复游戏进度</li>
       </ol>
+      <p id="import-wait" role="status" hidden></p>
+      <button id="import-inspect" type="button" data-open-recovery hidden>查看恢复中心</button>
       <div class="import-progress-footer">
         <span id="import-elapsed" role="timer"></span>
         <button id="cancel-import" type="button" class="secondary-button">取消导入</button>
@@ -1182,6 +1232,7 @@
         <div class="save-export-actions">
           <button id="rescue-repair" type="button">检查并修复副本</button>
           <button id="rescue-install" type="button" hidden>导入此副本</button>
+          <button id="rescue-generic" type="button" hidden>换一种保存方式</button>
           <button id="rescue-file" type="button">保存到文件</button>
           <button id="rescue-share" type="button">分享</button>
           <button id="rescue-all" type="button">复制全部</button>
@@ -1221,6 +1272,12 @@
         <details>
           <summary>游戏意见、bug 反馈群</summary>
           <div class="announcement-body feedback-group">1140099040</div>
+        </details>
+        <details>
+          <summary>2026.12.19：优化性能、修复bug、加强仙道</summary>
+          <div class="announcement-body">
+            <p>削弱了斩三尸难度；成就·大罗提供的增益在前期更多；仙灵力基础获取×5、仙晶收益提升</p>
+          </div>
         </details>
         <details>
           <summary>2026.12.18 更新</summary>
@@ -1280,26 +1337,16 @@
         </section>
 
         <section class="settings-row">
-          <div><h3>离线收益处理</h3><p>有在线积压时，自动转双倍会先询问，避免丢失在线进度。</p></div>
-          <select id="offline-reward-mode" aria-label="离线收益处理">
-            <option value="ask">每次询问</option><option value="settle">自动结算</option><option value="convert">自动转双倍</option>
-          </select>
-        </section>
-        <section class="settings-row">
-          <div><h3>离线结算失败时</h3><p>仅在纯离线任务失败且本步尚未提交时尝试自动转换。其他情况保留进度并提示。</p></div>
-          <select id="offline-failure-mode" aria-label="离线结算失败时"><option value="ask">弹出选择</option><option value="convert">自动转双倍</option></select>
-        </section>
-        <section class="settings-row">
-          <div><h3>自动关闭离线弹窗</h3><p>结算完成后自动返回游戏，不影响离线收益处理方式。</p></div>
-          <button id="auto-close-offline-toggle" class="secondary-button settings-toggle" type="button" role="switch" aria-label="自动关闭离线弹窗" aria-checked="true">已开启</button>
-        </section>
-        <section class="settings-row">
           <div><h3>导出</h3><p>将当前存档导出为文件。</p></div>
           <button id="export-save" class="secondary-button" type="button">导出</button>
         </section>
 
         <section class="settings-row">
-          <div><h3>导入</h3><p>从本地文件恢复存档。</p></div>
+          <div><h3>检查与恢复</h3><p>先在后台检查文件或备份，预览进度后再导入。</p></div>
+          <button class="primary-button" type="button" data-open-recovery hidden>恢复中心</button>
+        </section>
+        <section class="settings-row">
+          <div><h3>直接导入</h3><p>选择文件期间暂停当前进度，校验通过后直接切换。</p></div>
           <button id="import-save" class="secondary-button" type="button">选择文件</button>
           <input id="import-file" type="file" accept="application/json,.json" hidden />
         </section>
@@ -1325,7 +1372,7 @@
             <button id="restore-save-backup" class="secondary-button" type="button">恢复进度</button>
           </section>
           <section class="settings-row">
-            <div><h3>最近的校验备份</h3><p>本地最多保留三份。导出后可通过导入存档恢复。</p></div>
+            <div><h3>最近的校验备份</h3><p>本地最多保留三份。导出后可通过导入存档恢复。</p><p id="verified-save-status" role="status" hidden></p></div>
             <div><select id="verified-save-index" aria-label="选择校验备份"><option value="0">最新一份</option><option value="1">上一份</option><option value="2">上两份</option></select>
             <button id="export-verified-save" class="secondary-button" type="button">导出备份</button></div>
           </section>
@@ -1352,6 +1399,7 @@
 
       <div class="automation-content">
         <p class="offline-progress-detail">离线资源与宝物进度按离开时的速率结算，宝物正常获取，新增宝物的效果在返回后生效。离线不执行自动购买、升级、行动及突破。</p>
+        <div id="automation-pending" role="status" hidden>正在提交自动化设置…</div>
         <div id="automation-groups" class="automation-groups"></div>
         <p id="automation-empty" class="automation-empty" hidden>尚未解锁自动化功能。</p>
       </div>
@@ -1368,7 +1416,6 @@
           <p class="section-label">进度恢复</p>
           <h2 id="offline-progress-title">正在恢复游戏进度</h2>
         </div>
-        <button id="close-offline-progress" type="button" aria-label="关闭结算进度" hidden>×</button>
       </div>
 
       <div class="offline-progress-content">
@@ -1399,6 +1446,8 @@
           <h3 id="offline-pause-title">游戏进度恢复已暂停</h3>
           <p id="offline-pause-reason"></p>
           <div class="offline-progress-actions">
+            <button id="skip-online-head" class="secondary-button" type="button" hidden>只跳过异常在线片段</button>
+            <button type="button" data-open-recovery hidden>恢复中心</button>
             <button id="retry-offline-progress" class="secondary-button" type="button">重试结算</button>
             <button type="button" data-save-rescue>修复与导出</button>
             <button id="offline-open-settings" class="secondary-button" type="button">存档与设置</button>
@@ -1407,7 +1456,6 @@
         </section>
 
         <div id="offline-abandon-actions" class="offline-progress-actions" hidden>
-          <button id="start-offline-progress" type="button" hidden>结算离线收益</button>
           <button id="convert-offline-progress" type="button">放弃剩余结算，转为 2 倍在线收益</button>
           <p id="offline-conversion-help">每 1 秒剩余离线时间可换 1 秒在线双倍收益。本次恢复中的在线积压将一并放弃，不计入补偿。自动产出和自然进度翻倍，计时和操作频率不变。</p>
           <button id="pause-offline-progress" class="secondary-button" type="button">暂停并保存</button>
@@ -1436,117 +1484,118 @@
     </div>
     <div id="notice" popover="manual" role="status" aria-live="polite"></div>
     <template id="wis-runtime-scripts">
-    <script src="js/core/build-config.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/vendor/break_eternity.min.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/namespace.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/bignum.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/closed-form-batch.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/stable-product-quotient.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/finite-progress.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/signed-ledger.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/rank.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/rank-math.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/rank-certified-math.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/rank-projection.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/rank-exact.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/rank-g-cost.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/rank-budget.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/rank-basis.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/meta/rank-settlement.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/amount-products.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/amount-ledger.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/amount.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/amount-formulas.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/meta/treasure-rules.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/meta/infinity-config.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/meta/infinity.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/cultivation/martial-config.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/config.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/meta/big-numbers.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/meta/closed-rank-cost.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/meta/closed-rank-settlement.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/registry.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/formulas.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/penalties.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/integration.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/runtime.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/cultivation/xiuzhen.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/probability.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/settlement-clock.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/compensation.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/cultivation/martial-amount.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/cultivation/martial.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/meta/high-multiverse.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/amount-migration.js?v=release-0.3.4.4-20261218"></script>
-  <script src="js/core/state.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/save.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/resources.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/cultivation/resources.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/meta/big-number-resources.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/effects.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/sources.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/reset.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/power/scale-logic.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/power/scale.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/cultivation/immortal-logic.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/cultivation/immortal.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/cultivation/martial-system.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/meta/achievements.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/fast-forward.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/meta/treasure-ledger.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/meta/treasures.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/meta/closed-treasures.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/cultivation/exploration-progress.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/cultivation/closed-natural.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/core/closed-batch-migration.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/meta/challenges.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/automation.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/profiler.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/production-window.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/resource-groups.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/fixed-sources.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/predictor-groups.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/strong-feedback-checkpoint.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/legacy-settlement-checkpoints.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/checkpoint-strategy.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/fixed-segment.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/settlement-limit.js?v=release-0.3.4.4-20261218"></script>
-  <script src="js/simulation/discard-effects.js?v=release-0.3.4.4-20261218"></script>
-  <script src="js/simulation/step.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/offline.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/worker-protocol.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/worker-client.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/offline-worker-bundle.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/online-candidate-worker-bundle.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/online-candidate-worker.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/offline-worker.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/loop.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/math-worker-bundle.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/math-worker.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/pure-math-work.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/ui/source-preview.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/ui/format.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/ui/cards.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/ui/big-numbers.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/ui/xiuzhen.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/ui/treasures.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/ui/infinity.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/ui/martial.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/ui/dialog.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/vendor/qrcode-generator.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/ui/app-distribution.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/ui/native-platform.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/ui/training-combo.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/ui/action-view.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/session-delta.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/session-store.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/session-controller.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/session-actions.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/session-worker-bundle.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/simulation/session-client.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/ui/save-rescue.js?v=release-0.3.4.4-20261218"></script>
-    <script src="js/ui/app.js?v=release-0.3.4.4-20261218"></script>
-    <script src="game.js?v=release-0.3.4.4-20261218"></script>
+    <script src="js/core/build-config.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/vendor/break_eternity.min.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/namespace.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/bignum.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/closed-form-batch.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/stable-product-quotient.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/finite-progress.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/signed-ledger.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/rank.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/rank-math.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/rank-certified-math.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/rank-projection.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/rank-exact.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/rank-g-cost.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/rank-budget.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/rank-basis.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/meta/rank-settlement.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/amount-products.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/amount-ledger.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/amount.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/amount-formulas.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/meta/treasure-rules.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/meta/infinity-config.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/meta/infinity.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/cultivation/martial-config.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/config.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/meta/big-numbers.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/meta/closed-rank-cost.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/meta/closed-rank-settlement.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/registry.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/formulas.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/penalties.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/integration.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/runtime.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/cultivation/xiuzhen.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/probability.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/settlement-clock.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/compensation.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/cultivation/martial-amount.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/cultivation/martial.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/meta/high-multiverse.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/amount-migration.js?v=release-0.3.4.6-20261219"></script>
+  <script src="js/core/state.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/save.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/resources.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/cultivation/resources.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/meta/big-number-resources.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/effects.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/sources.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/reset.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/power/scale-logic.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/power/scale.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/cultivation/immortal-logic.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/cultivation/immortal.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/cultivation/martial-system.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/meta/achievements.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/fast-forward.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/meta/treasure-ledger.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/meta/treasures.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/meta/closed-treasures.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/cultivation/exploration-progress.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/cultivation/closed-natural.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/core/closed-batch-migration.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/meta/challenges.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/automation.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/profiler.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/production-window.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/resource-groups.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/fixed-sources.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/predictor-groups.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/strong-feedback-checkpoint.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/legacy-settlement-checkpoints.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/checkpoint-strategy.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/fixed-segment.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/settlement-limit.js?v=release-0.3.4.6-20261219"></script>
+  <script src="js/simulation/discard-effects.js?v=release-0.3.4.6-20261219"></script>
+  <script src="js/simulation/step.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/offline.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/worker-protocol.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/worker-client.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/offline-worker-bundle.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/online-candidate-worker-bundle.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/online-candidate-worker.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/offline-worker.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/loop.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/math-worker-bundle.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/math-worker.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/pure-math-work.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/ui/source-preview.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/ui/format.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/ui/cards.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/ui/big-numbers.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/ui/xiuzhen.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/ui/treasures.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/ui/infinity.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/ui/martial.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/ui/dialog.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/vendor/qrcode-generator.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/ui/app-distribution.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/ui/native-platform.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/ui/training-combo.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/ui/action-view.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/session-delta.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/session-store.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/session-controller.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/session-actions.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/session-worker-bundle.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/simulation/session-client.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/ui/recovery-center.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/ui/save-rescue.js?v=release-0.3.4.6-20261219"></script>
+    <script src="js/ui/app.js?v=release-0.3.4.6-20261219"></script>
+    <script src="game.js?v=release-0.3.4.6-20261219"></script>
     </template>
     <script id="wis-runtime-loader">
       // Parse the same language features required by the runtime before loading it.

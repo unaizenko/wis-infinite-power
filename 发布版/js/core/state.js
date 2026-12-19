@@ -117,7 +117,8 @@
         return {source:'discard',clock:part.clock,game:part.game,reason:part.reason,...discardMetadata(part)};
       }
       if(!part || !['online','offline'].includes(part.source||'online') || !Number.isFinite(part.clock)||part.clock<0 || !Number.isFinite(part.speed)||part.speed<=0)throw Error("未结算连续时间无效");
-      return {source:part.source||'online',clock:part.clock,speed:part.speed,compensationEligible:part.source!=='offline'&&part.compensationEligible===true};
+      if(part.legacyPricing!=null&&(part.legacyPricing!==true||part.source!=='online'))throw Error('旧计价片段无效');
+      return {source:part.source||'online',clock:part.clock,speed:part.speed,...(part.legacyPricing?{legacyPricing:true}:{}),compensationEligible:part.source!=='offline'&&part.compensationEligible===true};
     });
     const discard=(value,pending=false)=>{
       if(value==null)return null;
@@ -128,6 +129,11 @@
     };
     return {discardedClock:stamp(raw.discardedClock??0),discardedGame:stamp(raw.discardedGame??0),lastDiscard:discard(raw.lastDiscard),pendingDiscard:discard(raw.pendingDiscard,true),version:raw.version,nextId:raw.nextId,boundaryAt:stamp(raw.boundaryAt),awaySince:stamp(raw.awaySince,true),registeredUntil:stamp(raw.registeredUntil),pendingContinuousTime};
   }
+  // Keep the legacy save fields so existing files and worker checkpoints remain readable.
+  const fixedOfflinePreferences = Object.freeze({
+    autoCloseOfflineDialogEnabled: true,
+    ...(WIS.Core.Config.saveVersion >= 75 ? {offlineRewardMode: "settle", convertFailedOffline: true} : {})
+  });
   const defaults = Object.freeze({
     compensation: WIS.Simulation.Compensation.fresh(),
     timeLedger: {version:1,nextId:1,boundaryAt:0,awaySince:null,registeredUntil:0,pendingContinuousTime:[],discardedClock:0,discardedGame:0,lastDiscard:null,pendingDiscard:null},
@@ -218,7 +224,7 @@
     fiveElementsTreasureRollProgress: 0, immortalCrystalRollProgress: 0, minorTribulationExplorationLoad: ZERO,
     activeChallenge: null, activeChallengeElapsedSeconds: 0, discardedElapsedSeconds: 0, threeCorpseChallengesUnlocked: false,
     currentQiLayer: 1, bestQiLayer: 0,
-    hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, hideUnlockedImmortalRealms: false, hideMaxedMartialAbilities: false, offlineFastForwardEnabled: true, autoCloseOfflineDialogEnabled: true, ...(WIS.Core.Config.saveVersion>=75?{offlineRewardMode:"inherit",convertFailedOffline:false}:{}), buttonConfirmationEnabled: false, disableAutoOnCultivationReset: true,
+    hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, hideUnlockedImmortalRealms: false, hideMaxedMartialAbilities: false, offlineFastForwardEnabled: true, ...fixedOfflinePreferences, buttonConfirmationEnabled: false, disableAutoOnCultivationReset: true,
     martialAbilityAutomationEnabled: true,
     immortalAbilityAutomationEnabled: true, immortalRealmAutomationEnabled: true,
     scaleUpgradeAutomationEnabled: true, scaleActionAutomationEnabled: true,
@@ -284,6 +290,14 @@
     });
     return {version:1,sequence:integer(value.sequence),counts,recent};
   }
+  function restoredScaleIndex(source,powerBalance) {
+    const saved=Number.isFinite(Number(source.highestScaleIndex))
+      ? Math.floor(Number(source.highestScaleIndex))
+      : source.wallUnlocked ? 2 : source.brickUnlocked ? 1 : 0;
+    const index=source.activeChallenge==="blackHole"?saved:Math.max(saved,scaleIndexForPower(powerBalance));
+    return Math.max(0,Math.min(config.scales.length-1,index));
+  }
+
   function normalizeFlat(input) {
     const source = input && typeof input === "object" ? input : {};
     const migratedRunningLevel = Number.isFinite(Number(source.runningLevel))
@@ -297,15 +311,7 @@
     const statistic = (key, legacy) => full
       ? A.fromParts(source[key] ?? 0,source.statisticAmountTails?.[key] ?? []) : legacy;
     const reached = (value, threshold) => full ? A.compare(value,threshold) >= 0 : gte(value,threshold);
-    const savedScaleIndex = Number.isFinite(Number(source.highestScaleIndex))
-      ? Math.floor(Number(source.highestScaleIndex))
-      : source.wallUnlocked ? 2 : source.brickUnlocked ? 1 : 0;
-    const highestScaleIndex = Math.max(0, Math.min(
-      config.scales.length - 1,
-      source.activeChallenge === "blackHole"
-        ? savedScaleIndex
-        : Math.max(savedScaleIndex, scaleIndexForPower(powerBalance))
-    ));
+    const highestScaleIndex = restoredScaleIndex(source,powerBalance);
     const cultivationSystem = ["仙道", "immortal"].includes(source.cultivationSystem) ? "仙道" : ["武道", "martial"].includes(source.cultivationSystem) ? "武道" : null;
     const qiRefiningUnlocked = cultivationSystem === "仙道" && source.qiRefiningUnlocked === true;
     const foundationUnlocked = qiRefiningUnlocked && source.foundationUnlocked === true;
@@ -768,11 +774,7 @@
       hideMaxedMartialAbilities: source.hideMaxedMartialAbilities === true,
       // The retired player toggle no longer disables the standard settlement path.
       offlineFastForwardEnabled: true,
-      autoCloseOfflineDialogEnabled: source.autoCloseOfflineDialogEnabled !== false,
-      ...(config.saveVersion>=75?{
-        offlineRewardMode: ["ask","settle","convert"].includes(source.offlineRewardMode)?source.offlineRewardMode:"inherit",
-        convertFailedOffline: source.convertFailedOffline===true
-      }:{}),
+      ...fixedOfflinePreferences,
       buttonConfirmationEnabled: source.buttonConfirmationEnabled === true,
       disableAutoOnCultivationReset: source.disableAutoOnCultivationReset !== false,
       martialAbilityAutomationEnabled: source.martialAbilityAutomationEnabled !== false,
@@ -1320,6 +1322,8 @@
     restoreSystemMastery(domain);
     const challenge = domain.activeChallenge;
     // Promote legacy evidence before a rebirth can clear the run or challenge record.
+    if (domain.cultivation.systems.martial.history?.unlockedAbilities?.shatterVoid===true)
+      domain.meta.martialQualifications.shatterVoid=true;
     if (WIS.Cultivation.Martial.emperorPurchased(domain))
       domain.meta.martialQualifications.emperorTribulation = true;
     if (Array.isArray(source?.cultivation?.additional) && domain.meta.achievements.systemMastery &&
@@ -1495,6 +1499,16 @@
     WIS.Meta.UniverseCoefficients.install(domain,normalizedXiuzhen);
     WIS.Meta.UniverseCoefficients.bindLegacyView(domain);
     domain.cultivation.systems.martial = (yield ()=>(WIS.Cultivation.Martial.normalize(source.cultivation?.systems?.martial)));
+    const records=source.meta?.challenges;
+    if(records?.dragonlessHistory!==undefined){
+      const A=WIS.Core.Amount, historical=yield ()=>A.field(records.dragonlessHistory);
+      if(A.compare(historical,0)<=0)throw Error('无龙历史最高心无效');
+      domain.meta.challenges.dragonlessHistory=yield ()=>A.fieldParts(historical);
+    }
+    if(records?.qiLayerHistory!==undefined){
+      if(!Number.isSafeInteger(records.qiLayerHistory)||records.qiLayerHistory<=0)throw Error('历史炼气层数无效');
+      domain.meta.challenges.qiLayerHistory=records.qiLayerHistory;
+    }
     if (source.meta?.challenges?.dragonlessBestHeart !== undefined) {
       const A=WIS.Core.Amount, best=yield ()=>A.field(source.meta.challenges.dragonlessBestHeart);
       if (A.compare(best,0)>0) domain.meta.challenges.dragonlessBestHeart=yield ()=>A.fieldParts(best);
@@ -1837,6 +1851,6 @@
   }
 
   const shallowBranch = state => attachLegacyAliases({...state});
-  const presentationPreferenceKeys = Object.freeze(['theme', 'autoCloseOfflineDialogEnabled','offlineRewardMode','convertFailedOffline', 'buttonConfirmationEnabled','disableAutoOnCultivationReset']);
-  WIS.Core.State = Object.freeze({ rockLevelForReset:domain=>validateLoadedRockLevel(domain,true),presentationPreferenceKeys,restoreCheckpointAchievements,recoverResetLedger,normalizeTimeLedger,createLoadNormalizationScope,loadNormalizationId:()=>loadNormalizationScope?.id,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
+  const presentationPreferenceKeys = Object.freeze(['theme', 'buttonConfirmationEnabled','disableAutoOnCultivationReset']);
+  WIS.Core.State = Object.freeze({ rockLevelForReset:domain=>validateLoadedRockLevel(domain,true),fixedOfflinePreferences,presentationPreferenceKeys,restoreCheckpointAchievements,recoverResetLedger,normalizeTimeLedger,createLoadNormalizationScope,loadNormalizationId:()=>loadNormalizationScope?.id,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
 }(window.WIS));

@@ -59,10 +59,21 @@
   let session=null, hasActiveSlot=false;
   session=WIS.Simulation.SessionClient.create({
     onPresentationError:reportRenderFailure,
+    onBalance(){if(initialLoadComplete)UI.refreshBalanceWindow();},
     onDisplayOwnerChange:()=>{UI.cancelActiveHolds();UI.resetAchievementPresentation();},
     onFirstOnlineSettlement:()=>UI.onFirstOnlineSettlement(),
     install(snapshot,tick,rates,owner){const next=session.readonly(WIS.Core.State.cloneForSimulation(snapshot.domain));previewOwners.set(next,owner);setStateDirect(next);WIS.Power.Scale.restoreTreasureTransient(snapshot.powerTransient);WIS.Cultivation.Immortal.restoreTreasureTransient(snapshot.cultivationTransient);WIS.tmp.tick=tick;WIS.tmp.rates=rates;},
-    render(){requestRender();scheduleRender(Date.now());},notice:message=>showNotice(message,6000)
+    render(){
+      requestRender();
+      scheduleRender(Date.now());
+      if(initialLoadComplete && !trainingRefreshPending){
+        trainingRefreshPending=true;
+        queueMicrotask(()=>{
+          trainingRefreshPending=false;
+          try{UI.refreshTrainingControl();}catch(error){reportRenderFailure(error);}
+        });
+      }
+    },notice:message=>showNotice(message,6000)
   });
   abortStartup = () => session?.close();
   const loadedState = await loadState();
@@ -90,7 +101,7 @@
   };
   let renderPending = false;
   let queuedRender = null;
-  let queuedRenderForce = false;
+  let queuedRenderForce = false, trainingRefreshPending = false;
   let lastRenderAt = 0;
   let lastUpgradeCostSortSignature = "";
   let lastCultivationCostSortSignature = "";
@@ -335,8 +346,14 @@
   // and an asynchronous action completion can request the same publication.
   function scheduleRender(now = Date.now(), { force = false } = {}) {
     if (!renderPending && !force) return false;
-    if (!queuedRenderForce) queuedRenderForce = force;
-    if (queuedRender !== null) return true;
+    // A throttled update owns a trailing render, even if the next heartbeat
+    // is far away. A confirmed manual action can bring that render forward.
+    if (queuedRender !== null) {
+      if (!force || queuedRenderForce) return true;
+      window.clearTimeout(queuedRender);
+    }
+    queuedRenderForce = force;
+    const delay = force || now < lastRenderAt ? 0 : Math.max(0, RENDER_INTERVAL_MS - (now-lastRenderAt));
     const handle = window.setTimeout(() => {
       if (queuedRender !== handle) return;
       queuedRender = null;
@@ -348,7 +365,7 @@
         if(!initialLoadComplete)throw error; // Boot must reject an incompatible checkpoint.
         reportRenderFailure(error);
       }
-    }, 0);
+    }, delay > 0 ? Math.ceil(delay) + 1 : 0);
     queuedRender = handle;
     return true;
   }
@@ -451,6 +468,9 @@
   const invalidateOnlineScheduler = () => simulationLoop?.invalidateOnlineScheduler?.();
   const simulateOfflineProgress = (...args) => { invalidateOnlineScheduler(); return session?.active()?session.recovery('simulateOfflineProgress',args).then(receipt=>typeof receipt.value==='string'?receipt.value:''):offlineSimulation.simulateOfflineProgress(...args); };
   const cancelCatchUp = (...args) => { invalidateOnlineScheduler(); return session?.active()?session.recovery('pauseCatchUpByPlayer',args):offlineSimulation.cancelCatchUp(...args); };
+  const skipOnlineHead = preview => session?.active()
+    ? session.recovery('skipOnlineHead',[preview]).then(r=>r.status==='done'&&r.value===true)
+    : !session&&offlineSimulation.skipOnlineHead(preview);
   const abandonCatchUp = (...args) => { invalidateOnlineScheduler(); return session?.active()?session.recovery('abandonCatchUp',args).then(r=>r.value):offlineSimulation.abandonCatchUp(...args); };
   function convertOfflineToCompensation(automatic=false) {
     if(session?.active())return session.recovery('convertOfflineToCompensation',[automatic]).then(receipt=>receipt.value);
@@ -530,7 +550,7 @@
       save:()=>saveState({importCommit:true,storageTransaction:previous.storage}),restore:restoreImportStateSnapshot
     });
     WIS.Core.Save.finishStorageTransaction(previous.storage);
-    UI.dismissOfflineSummary();UI.resetCultivationPage();requestRender();return next;
+    UI.refreshRecoveryStatus();UI.resetCultivationPage();requestRender();return next;
   }
 
   function beginImportTransaction() {
@@ -590,7 +610,7 @@
   assertBootHealthy();
   const UI = WIS.UI.App.create({session,
     canPerformSavedAction, canPersistConfirmedState, acquireProtectedImportOwner,
-    saveState, simulateOfflineProgress, cancelCatchUp, abandonCatchUp, convertOfflineToCompensation, retryCatchUp, startCatchUp, pauseCatchUpByPlayer, acknowledgeCatchUp,
+    saveState, simulateOfflineProgress, cancelCatchUp, skipOnlineHead, abandonCatchUp, convertOfflineToCompensation, retryCatchUp, startCatchUp, pauseCatchUpByPlayer, acknowledgeCatchUp,
     captureImportState: captureImportStateSnapshot,
     restoreImportState: restoreImportStateSnapshot,
     beginImportTransaction, commitImportTransaction, rollbackImportTransaction,
@@ -717,7 +737,7 @@
       return true;
     },
     onFirstOnlineSettlement: () => UI.onFirstOnlineSettlement?.(),
-    onOnlineSettlementError: error => error?.code==='online-candidate-timeout'?WIS.Core.Runtime.call('showNotice','在线计算暂时无进展，待结时间已保留，稍后自动重试。'):WIS.Core.Runtime.call('showNotice','自动结算已停止：'+(error?.message||'计算未能完成')+'。待结时间已保留，可在设置中重试或导出存档。'),
+    onOnlineSettlementError: (error,source,retryDelay) => retryDelay>0?WIS.Core.Runtime.call('showNotice','在线计算暂时无进展，待结时间已保留，稍后自动重试。'):WIS.Core.Runtime.call('showNotice','自动结算已停止：'+(error?.code==='online-candidate-timeout'?'重试后仍超时':error?.message||'计算未能完成')+'。待结时间已保留，可在设置中重试或导出存档。'),
     invalidateDeferredQi: stepSimulation.invalidateDeferredQi,
     hasDeferredQi: stepSimulation.hasDeferredQi,
     beginTransaction: stepSimulation.beginTransaction,

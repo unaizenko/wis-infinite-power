@@ -1,7 +1,19 @@
 (function defineSaveRescue(WIS){
   'use strict';
   // This surface never requests a tick, a save, a controller command or a retry.
-  function bind({session,getState,getStatus,install}){
+  function bind({session,getState,getStatus,install,foregroundMetrics}){
+    // Aggregate durations only. Never copy URLs or task attribution into reports.
+    let longTasks;
+    if(typeof PerformanceObserver==='function'&&PerformanceObserver.supportedEntryTypes?.includes('longtask')){
+      try{
+        const observer=new PerformanceObserver(list=>{
+          for(const entry of list.getEntries()){
+            longTasks.count++;longTasks.maxMs=Math.max(longTasks.maxMs,Math.round(entry.duration));
+          }
+        });
+        longTasks={count:0,maxMs:0};observer.observe({type:'longtask',buffered:true});
+      }catch(_){longTasks=undefined;}
+    }
     const node=id=>document.getElementById('rescue-'+id);
     const dialog=node('dialog'),area=node('text'),status=node('status'),S=()=>WIS.Core.Save;
     const descriptions={
@@ -21,6 +33,15 @@
       'amount-compaction-unresolved':'余额归档未完成','amount-binding':'高阶余额校验失败',
       'numeric-capacity':'数值容量超限','closed-form-batch':'批量付款校验失败',
       'serialization-size':'数据过大','SAVE_CONFLICT':'存档写入冲突','rescue-download':'文件下载失败',
+      'recovery-invalid':'恢复记录异常，请检查副本或选择校验备份',
+      'export-unavailable':'缺少文件保存组件，请更新应用或使用分享',
+      'export-unimplemented':'当前版本不支持文件保存，请升级应用或使用分享',
+      'export-busy':'请先完成或取消上一次保存',
+      'export-picker':'无法打开文件选择器，请换一种保存方式',
+      'export-write':'文件写入未确认，请更换目录或使用分享',
+      'export-readback':'文件读回校验未确认，请保留原文并重新保存',
+      'share-unavailable':'分享组件不可用，请保存到文件或复制文本',
+      'rescue-share':'分享失败，请保存到文件或复制文本',
       'online-candidate-timeout':'结算超时','save-validation':'存档校验失败','save-unknown':'未能完成操作'
     };
     const label=code=>(Object.prototype.hasOwnProperty.call(hints,code)?hints[code]:'操作失败')+'（'+code+'）';
@@ -100,11 +121,28 @@
         data.host=/MicroMessenger/i.test(ua)?'wechat':/QQ\//i.test(ua)?'qq':/; wv\)/i.test(ua)?'webview':'browser';
         data.originStorage=storage;
         data.persistence=session?.saveMetrics?.();
+        const view=session?.view?.(),precision=view?.precision||WIS.Meta.ClosedTreasures?.precisionDiagnostics?.();
+        if(precision)data.precision={attempts:precision.attempts,completed:precision.completed,maxTail:precision.maxTail,
+          lastKey:known.includes(precision.lastKey)?precision.lastKey:undefined};
+        const failure=view?.loop?.lastOnlineFailure;
+        if(failure)data.settlementFailure={stage:failure.stage,code:String(failure.code||'').slice(0,64),
+          stopped:!!view?.settlement?.stopped,retryScheduled:!!view?.settlement?.retryScheduled,
+          overloadDuringFailure:Number(failure.overloadDuringFailure)||0};
+        if(failure?.phase==='payment-proof')data.payment={phase:failure.phase,at:failure.at,committed:false,automaticRetry:false};
+        data.verifiedHistory=S().historyStatus?.();
         const state=getState(),batch=state?.meta?.treasureBatch||{};
         const st=getStatus?.()||{},ledger=state?.core?.runtime?.timeLedger;
-        data.recovery={source:st.sessionSource,pending:st.pendingClockSeconds,convertible:st.convertibleClockSeconds,
+        data.pendingTreasureRows=Object.values(state?.meta?.treasureProgressPending||{}).reduce((n,q)=>n+(Array.isArray(q)?q.length:0),0);
+        data.foreground=foregroundMetrics?.();
+        data.preview=WIS.UI.Martial?.previewMetrics?.();
+        data.longTasks=longTasks;
+        data.recovery={phase:st.phase,awaitingStart:!!st.awaitingStart,locked:!!st.locked,
+          offlineGameSeconds:st.offlinePendingGameSeconds,source:st.sessionSource,pending:st.pendingClockSeconds,convertible:st.convertibleClockSeconds,
           online:st.onlinePendingGameSeconds,blocked:st.protectedBatchRetry?'protected':st.treasureRecovery?.active?'treasure':undefined,
-          lastDiscard:ledger?.lastDiscard?.reason==='online-overload'?'online-overload':undefined};
+          pauseOrigin:st.pauseOrigin,pendingDiscardClock:st.pendingDiscardClockSeconds,
+          autoConversionSourcesSafe:st.autoConversionSourcesSafe,
+          lastDiscardClock:ledger?.lastDiscard?.clock,
+          lastDiscard:['online-overload','player-abandoned','load-paused'].find(reason=>reason===ledger?.lastDiscard?.reason)};
         data.rock={level:state.rockLevel,retained:state.rockLevelAtReset??0};
         try{data.rock.currentCap=WIS.Power.ScaleLogic.rockLevelCap();}catch(_){}
         data.batchIssues=[];
@@ -144,6 +182,13 @@
       const {text,cuts}=current;
       area.value=text.slice(cuts[part],cuts[part+1]);
       node('page').textContent=(part+1)+' / '+(cuts.length-1);
+      if(cuts.length>2){
+        // Segment checks stay outside the text copied back into the reader.
+        const data=text.slice(cuts[part],cuts[part+1]);
+        let check=2166136261;
+        for(let i=0;i<data.length;i++)check=Math.imul(check^data.charCodeAt(i),16777619)>>>0;
+        node('description').textContent=current.caption+' 本段 '+data.length+' 字符 · 校验 '+check.toString(16).padStart(8,'0');
+      }
       node('prev').disabled=part===0;node('next').disabled=part===cuts.length-2;
       node('pages').hidden=cuts.length===2;
       node('copy').textContent=cuts.length===2?'复制完整文本':'复制本段';
@@ -162,7 +207,9 @@
       current={text,cuts,name,description,diagnostic,ready,filename:'WIS-'+name+'-'+Date.now()+'.json'};
       node('description').textContent=name+' · '+text.length+' 字符。'+description+
         (cuts.length>2?' 分段复制时请按顺序直接拼接，不加空格或换行。':'');
+      current.caption=node('description').textContent;
       node('file').hidden=diagnostic;
+      if(node('generic'))node('generic').hidden=diagnostic||!platform?.isNative();
       node('share').hidden=diagnostic||!platform?.isNative();
       node('result').hidden=false;
       renderPart();
@@ -186,7 +233,7 @@
         }
         if(id!==request||!dialog.open)return;
         if(typeof text!=='string'||!text.length)throw fail('snapshot-unavailable');
-        status.textContent='';present(text,name,description);
+        status.textContent='';present(text,name,description+(source==='memory'?' 内存快照可能含未落盘进度。':'')+' 读取于 '+new Date().toLocaleTimeString()+'。');
       }catch(e){if(id===request)showError('rescue-read',e);}
     }
     async function copy(all=false){
@@ -201,14 +248,14 @@
         status.textContent='自动复制不可用。已选中'+(item.cuts.length===2?'完整文本':'当前段')+'，请长按复制。';
       }
     }
-    async function download(share){
+    async function download(share,generic=false){
       const item=current;if(!item)return;
       const {text,filename}=item;status.textContent='正在请求保存…';
       try{
         let notice;
         if(share){await platform.exportText(text,filename);notice='请确认分享结果。';}
         else if(platform?.isNative()){
-          const result=await platform.saveText(text,filename,false,'raw');
+          const result=await platform.saveText(text,filename,generic,'raw');
           notice=result.status==='cancelled'?'已取消，仍可复制。':'文件已保存并读回。';
         }else{
           const url=URL.createObjectURL(new Blob([text],{type:'application/json'}));
@@ -217,7 +264,11 @@
           notice='已请求下载。若未出现文件，请复制文本。';
         }
         if(current===item)status.textContent=notice;
-      }catch(e){if(current===item)showError('rescue-file',S().diagnosticCode(e)==='save-unknown'?fail('rescue-download'):e);}
+      }catch(e){
+        const code=S().diagnosticCode(e);
+        const known=code!=='save-unknown'&&Object.prototype.hasOwnProperty.call(hints,code);
+        if(current===item)showError('rescue-file',fail(known?code:share?'rescue-share':'rescue-download'));
+      }
     }
     for(const b of document.querySelectorAll('[data-save-rescue]'))b.addEventListener('click',()=>open());
     for(const source of Object.keys(descriptions))node(source).onclick=()=>select(source);
@@ -232,7 +283,7 @@
       try{
         const result=S().repairCopy(current.text);
         const names=result.keys.map(k=>WIS.Meta.Treasures.definitions[k].name);
-        const notes=[result.rock?'补记打岩历史等级 '+result.rock:'',names.length?'按库存和资金推算付款批次（历史余款可能有差异） · '+names.join('、'):''].filter(Boolean);
+        const notes=[result.note,result.rock?'补记打岩历史等级 '+result.rock:'',names.length?'按库存和资金推算付款批次（历史余款可能有差异） · '+names.join('、'):''].filter(Boolean);
         present(result.text,notes.length?'修复副本':'已检查副本',notes.join('。')||'通过读档校验，无需修复。',false,true);
         status.textContent='副本检查完成，尚未替换游戏进度。';
       }catch(e){
@@ -253,6 +304,7 @@
     node('prev').onclick=()=>{if(current&&part>0){--part;++copyRevision;renderPart();status.textContent='';}};
     node('next').onclick=()=>{if(current&&part<current.cuts.length-2){++part;++copyRevision;renderPart();status.textContent='';}};
     node('copy').onclick=()=>copy();node('all').onclick=()=>copy(true);
+    if(node('generic'))node('generic').onclick=()=>download(false,true);
     node('file').onclick=()=>download(false);node('share').onclick=()=>download(true);
     node('close').onclick=()=>{clear();WIS.UI.Dialog.close(dialog);};
     dialog.addEventListener('close',()=>{if(!dialog.open)clear();});

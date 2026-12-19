@@ -371,6 +371,14 @@
    if(packed&&m.treasureBatch[key]===stored)m.treasureBatch[key]=packed;
   }
  }
+ const precisionRecovery={attempts:0,completed:0,maxTail:0,lastKey:null};
+ // Check the two signed coordinates together. Neither the rounded headline
+ // nor the size of the carry alone proves a loss of already paid funding.
+ function losesFunding(before,after){
+  if(after.funding.eq(before.funding))return after.acc.lt(before.acc);
+  if(after.funding.gt(before.funding)&&after.acc.gte(before.acc))return false;
+  return L.compare(fundingWords(after,[]),fundingWords(before,[]))<0;
+ }
  function fundingWords(record,tail,add=L.add){return add([String(record.funding),String(record.acc)],tail);}
  // The synchronous posting only reads these sums. The extended ledger normally
  // returns a writable copy of this very view for callers which edit its words.
@@ -995,6 +1003,28 @@
     }
     yield* settle(compactAfter);
    }
+   function* postScalar(row,demand,income){
+    const x=C.credit(r,income);
+    // settle() has verified the opening payment. Discard the provisional
+    // header before touching any price, source cursor or publication cache.
+    // In the constant-price income branch both headers share the same signed
+    // tail. Compare their exact delta before publishing, even on a small rise.
+    const verifyCredit=key==='moheImprint'&&row.gain.lt(demand)&&!W.Core.Reset?.legacyRewardReplay?.();
+    if(A.enabled()&&income.gt(0)&&(verifyCredit?
+       L.compare(fundingWords(x.record,[]),L.add(fundingWords(r,[]),[String(income)]))!==0:
+       losesFunding(r,x.record))){
+     precisionRecovery.attempts++;precisionRecovery.lastKey=key;
+     yield* postExact(row,demand);
+     precisionRecovery.completed++;
+     precisionRecovery.maxTail=Math.max(precisionRecovery.maxTail,fundingTail.length);
+     return;
+    }
+    r=x.record;
+    discarded=discarded.add(x.discardedCoordinate);
+    discardedCount+=x.discardedCount;
+    unabsorbedSignificant+=x.unabsorbedSignificant;
+    yield* settle();
+   }
    // A reduced purse is private until this same FIFO source has actually posted.
    function* retryCapacity(row,demand,spent){
     try{
@@ -1077,7 +1107,7 @@
      }else r=C.create({n0:n,context:spec,funding:balance,acc:r.acc});
      cachedCurve=null;lastSettlement=null;
     }
-    const demand=P.requirement(key,n,state);let income;
+    const demand=P.requirement(key,n,state);
     const cappedDecade=demand.layer===1&&demand.mag>=2**32&&row.gain.gte(demand)&&P.decadePrice(r.context,n);
     if(row.full.tail.length||fundingTail.length||cappedDecade||A.enabled()&&row.gain.gte(demand)&&curveFor(row.award).quoteBounds){
      // Preserve input words through cost comparison, persisting only the net
@@ -1132,13 +1162,13 @@
       }
      }
     }
-    if(row.gain.lt(demand)){income=row.gain.mul(row.units);const x=C.credit(r,income);r=x.record;discarded=discarded.add(x.discardedCoordinate);discardedCount+=x.discardedCount;unabsorbedSignificant+=x.unabsorbedSignificant;yield* settle();continue;}
+    if(row.gain.lt(demand)){yield* postScalar(row,demand,row.gain.mul(row.units));continue;}
     // Integrate source units across a capped interval in reward-credit units.
     // Each consumed unit pays the requirement at that interval's count.
     const cap=cappedBatches(rule(state,key),n,row.gain,row.award),credits=balance.div(demand).add(row.units),m=B.min(credits.floor(),cap),next=n.add(row.award.mul(m));
-    if(m.gt(0)&&next.eq(n)){const x=C.credit(r,row.units.mul(demand));r=x.record;discarded=discarded.add(x.discardedCoordinate);discardedCount+=x.discardedCount;unabsorbedSignificant+=x.unabsorbedSignificant;yield* settle();continue;}
+    if(m.gt(0)&&next.eq(n)){yield* postScalar(row,demand,row.units.mul(demand));continue;}
     const rest=credits.sub(m).mul(B.min(row.gain,P.requirement(key,next,state))),curve=curveFor(row.award),total=C.paidCount(r,n).add(m),target=curve.cost(total).add(rest);
-    income=B.max(0,target.sub(r.funding));const x=C.credit(r,income);r=x.record;discarded=discarded.add(x.discardedCoordinate);discardedCount+=x.discardedCount;unabsorbedSignificant+=x.unabsorbedSignificant;yield* settle();
+    yield* postScalar(row,demand,B.max(0,target.sub(r.funding)));
    }
    const published=storeTail(r,fundingTail);
    if(prefixRecord)published.sourcePrefix=prefixRecord;
@@ -1380,5 +1410,5 @@
  function validate(state,legacyPricing=false,legacyReceipt=false,writer=null){
   return W.Core.State.normalizationTask('closed-treasure-validation',[state,legacyPricing,legacyReceipt,writer],()=>validateSteps(state,legacyPricing,legacyReceipt,writer));
  }
- W.Meta.ClosedTreasures=Object.freeze({enabled,model,advance,willRecord,installWill,recoverWill,longPosting,createPosting,progressWords,validateProgress,hasProgress,organizeArchives,ensure,adopt,down,external,write,validate,checkedBlockedQueue,ownsRecovery:key=>coreImprints.has(key),recoveryNeeded,recoverySteps,shengTransaction});
+ W.Meta.ClosedTreasures=Object.freeze({enabled,model,advance,precisionDiagnostics:()=>({...precisionRecovery}),willRecord,installWill,recoverWill,longPosting,createPosting,progressWords,validateProgress,hasProgress,organizeArchives,ensure,adopt,down,external,write,validate,checkedBlockedQueue,ownsRecovery:key=>coreImprints.has(key),recoveryNeeded,recoverySteps,shengTransaction});
 }(window.WIS));

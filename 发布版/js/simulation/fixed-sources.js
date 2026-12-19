@@ -111,6 +111,59 @@
   // General fixed-process contract: a resource-limited process cannot run on
   // missing input, even if its nominal output is positive. Duration remains a
   // Decimal until consumption is computed; no positive-underflow -> full-span.
+  // For each linear resource retain the original rate and its value just
+  // before an input. A subsequent command that leaves this output unchanged
+  // cannot turn the intervening passive gain into a new price.
+  function validateWindow(rt) {
+    const w=rt?.incomeWindow;
+    if(w===undefined)return;
+    const A=WIS.Core.Amount,period=WIS.Core.Config.fixedSettlement.discreteCadenceSeconds;
+    if(!w||w.left!==rt.onlineCadenceRemaining||!(w.left>0&&w.left<period)||
+        ![1,2].includes(w.factor)||!w.rows||Array.isArray(w.rows)||typeof w.rows!=="object")
+      throw Error("未结束的计价周期无效");
+    for(const [key,r] of Object.entries(w.rows)){
+      if(!keys().includes(key)||!Number.isFinite(r.seconds)||!(r.seconds>0&&r.seconds<=period-w.left+1e-12))
+        throw Error("持续来源的计价时间无效");
+      A.from(r.rate);A.from(r.observed);
+    }
+  }
+  function matchingRow(snapshot,key,current,factor){
+    const rt=snapshot.core.runtime,w=rt.incomeWindow;
+    if(!w||w.left!==rt.onlineCadenceRemaining||w.factor!==factor)return null;
+    const row=w.rows[key];
+    return row&&WIS.Core.Amount.compare(current,row.observed)===0?row:null;
+  }
+  function cumulativeCredit(rate,dt,row){
+    const A=WIS.Core.Amount,C=WIS.Simulation.SettlementClock;
+    const credit=t=>A.sampledCredit(A.multiply(rate,A.from(t)));
+    if(!row)return credit(dt);
+    rate=A.from(row.rate);
+    return A.subtract(credit(C.add(row.seconds,dt)),credit(row.seconds));
+  }
+  function resumeRates(snapshot,source,factor){
+    if(!snapshot.core.runtime.incomeWindow)return source;
+    const A=WIS.Core.Amount;
+    const rates={...source.rates},quantities={...source.quantities},continued={};
+    for(const key of keys()){
+      const row=matchingRow(snapshot,key,quantities[key],factor);
+      if(!row)continue;
+      continued[key]=row;
+      quantities[key]=A.from(row.rate);rates[key]=A.project(quantities[key]);
+    }
+    return {...source,rates,quantities,continued};
+  }
+  function rememberRates(snapshot,source,factor,left,seconds){
+    const A=WIS.Core.Amount,C=WIS.Simulation.SettlementClock;
+    const observed=query(snapshot,{resourcesOnly:true}).quantities;
+    const rows={};
+    for(const key of keys()){
+      const rate=source.quantities[key],current=observed[key];
+      if(A.compare(rate,current)===0&&A.compare(rate,0)===0)continue;
+      rows[key]={rate:A.serialize(rate),observed:A.serialize(current),
+        seconds:C.add(source.continued?.[key]?.seconds||0,seconds)};
+    }
+    return Object.keys(rows).length?{left,factor,rows}:null;
+  }
   function calculateExact(balances,rates,seconds,processes,caps,rateQuantities,income,production){
     const A=WIS.Core.Amount;finite(seconds,'seconds');const duration=A.from(seconds),quantities={},debitQuantities={},activeQuantities=[];
     const read=k=>balances.core&&balances.cultivation?WIS.Simulation.ResourceGroups.readExact(balances,k):A.from(balances[k] === undefined ? 0 : balances[k]);
@@ -236,6 +289,6 @@
       return snapshot()||{done:false,diagnostics:{evaluations:0}};
     },snapshot,sampleRates:current=>({...Object.fromEntries(dormantMartial.map(k=>[k,B.ZERO])),...rateAt({...initial,...current})})};
   }
-  WIS.Simulation.FixedSources = Object.freeze({progressDependencies, get keys(){return keys();}, query, calculate, continuousWork, xiuzhenRates, previewXiuzhen,
+  WIS.Simulation.FixedSources = Object.freeze({progressDependencies, get keys(){return keys();}, query, validateWindow, matchingRow, cumulativeCredit, resumeRates, rememberRates, calculate, continuousWork, xiuzhenRates, previewXiuzhen,
     evaluations: () => evaluations, resetMetrics: () => {evaluations=0;} });
 }(window.WIS));

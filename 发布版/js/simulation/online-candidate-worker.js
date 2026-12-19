@@ -33,7 +33,7 @@
           counts.received++;counts.responseCharacters+=m.payload.length;job.payload=m.payload;job.status='ready';job.clearTimer();job.notify();
         }else if(m.type==='error'){
           job.detail=m.detail??job.detail;
-          job.failure=Object.assign(Error(m.message||'在线候选计算失败'),{code:m.code||'online-candidate-failed',capacityReason:m.capacityReason});
+          job.failure=Object.assign(Error(m.message||'在线候选计算失败'),{code:m.code||'online-candidate-failed',reason:m.reason,capacityReason:m.capacityReason});
           job.status='failed';job.clearTimer();job.notify();
         }
       };

@@ -130,7 +130,7 @@
         button.title = rule.description;
         el.append(title, level, effect, cost, button); $("tree-upgrades").append(el); treeRows.push({ key, el, level, effect, cost, button });
         context.bindHoldButton(button.id, () => treeAction(() => M.purchaseTreeUpgrade(state, key)), {
-          managedCommit: true, canRepeat: () => context.actionTab() === "tree" && context.isControlVisible(button) && M.canPurchaseTreeUpgrade(state,key)
+          managedCommit: true, purchase: !!context.session, canRepeat: () => context.actionTab() === "tree" && context.isControlVisible(button) && M.canPurchaseTreeUpgrade(state,key)
         });
       }
       for (let i = 0; i < 5; i++) {
@@ -143,10 +143,10 @@
         status.id = `fractal-status-${i}`; label.append(title, stock, effect, status);
         const button = document.createElement("button"); button.type = "button"; button.className = "primary-button";
         button.id = `buy-fractal-${i + 1}`;
-        button.addEventListener("click", () => {
+        context.bindPurchaseClick(button, () => {
           if (context.getCatchUpStatus().locked) return;
           const previous = context.achievementStates();
-          context.performSavedAction(() => M.purchase(state, i + 1), () => {
+          return context.performSavedAction(() => M.purchase(state, i + 1), () => {
             context.notifyNewAchievements(previous); WIS.Core.Runtime.call("render"); render();
           });
         });

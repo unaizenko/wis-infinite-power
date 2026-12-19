@@ -10,7 +10,12 @@
     return [owner,state.powerSystem.active,...WIS.Core.Registries.activeCultivationIds(state),state.activeChallenge,
       WIS.Meta.Infinity.isChallengeActive(state,'infinityRing'),WIS.Meta.Infinity.get(state).daluoPath];
   }
-  WIS.Simulation.Loop=Object.freeze({onlineFailureKey,committedRateIdentity,create(context){
+  // Old worker payloads had no reason tag. Only use the legacy label for those.
+  function paymentFailure(error){
+    return error?.code==='closed-form-batch'&&(error.reason==='payment-proof'||
+      (error.reason==null&&/^Published count exceeds funding\b/.test(error.message)));
+  }
+  WIS.Simulation.Loop=Object.freeze({paymentFailure,onlineFailureKey,committedRateIdentity,create(context){
     const {getState,offline,requestRender,flushRender,saveState,effectiveDevSpeed,isInitialLoadComplete}=context;
     const epsilon=context.epsilon;
     let nativeHidden=false;
@@ -39,7 +44,7 @@
     let insideActionBoundary=false;
     let onlineWork=null,onlineFailure=null,publishedSinceRender=false;
     let discardFailure=null,timeoutFailures=0,lastOnlineFailure=null;
-    // Diagnostic only. Never restore a pause, a retry timer or candidate inputs.
+    // Only a same-build checkpoint may re-arm a stopped reservation. Exported diagnostics never pause imports.
     function rememberFailure(stage,error,retryDelayMs=0,noProgressMs=null,detail=null){
       lastOnlineFailure={stage,at:lastTickAt,code:String(error?.code||'online-settlement-failed').slice(0,80),
         message:String(error?.message||'').slice(0,240),retryDelayMs,
@@ -90,7 +95,13 @@
     function closeContinuationChannel(){const channel=continuationChannel;continuationChannel=null;channelTask=null;channel?.port1.close?.();channel?.port2.close?.();}
     function queueOnlineTask(callback){
       if(!WIS.Core.Amount?.enabled()||(!context.postOnlineTask&&typeof window.MessageChannel!=='function')||channelDisabled)return window.setTimeout(callback,0);
-      const now=monotonicNow();if(now-lastTimerTaskAt>=100){lastTimerTaskAt=now;return window.setTimeout(callback,0);}
+      const now=monotonicNow();
+      // Give the first queued input slice the worker's FIFO task source.
+      // Subsequent slices still yield to timers, including save and lifecycle work.
+      const input=queuedAction || deferredAction;
+      const firstInputSlice=input && context.postOnlineTask && !input.posted;
+      if(firstInputSlice)input.posted=true;
+      if(!firstInputSlice && now-lastTimerTaskAt>=100){lastTimerTaskAt=now;return window.setTimeout(callback,0);}
       try{
         if(context.postOnlineTask)return context.postOnlineTask(callback);
         if(!continuationChannel){const channel=new window.MessageChannel();continuationChannel=channel;channel.port1.onmessage=({data})=>{
@@ -110,7 +121,12 @@
     }
     function cancelQiWork(){manualQi=null;context.invalidateDeferredQi?.();}
     function cancelDeferredAction(reason='cancelled'){
-      if(queuedAction){const pending=queuedAction;queuedAction=null;pending.unsubscribe?.();pending.cancelled?.(reason);return true;}
+      if(queuedAction){
+        const pending=queuedAction;queuedAction=null;pending.unsubscribe?.();
+        // No action committed. The input no longer owns a cut in the FIFO.
+        if(trainingPrefix===null&&joinOnline(onlineIntervals.indexOf(pending.barrier)))syncPendingLedger();
+        pending.cancelled?.(reason);return true;
+      }
       const owner=deferredAction;if(!owner)return false;
       deferredAction=null;detachOnlineReady(owner);
       try{owner.job.cancel?.(reason);}finally{owner.resolve(false);}
@@ -134,7 +150,7 @@
       if(typeof unsubscribe==='function')owner.unsubscribe=unsubscribe;
     }
     function onlineInputKey(){return (context.onlineFailureKey||context.onlineStateKey)?.(getState());}
-    function failureStillCurrent(){if(!onlineFailure)return false;if(onlineFailure.key!==onlineInputKey()){onlineFailure=null;timeoutFailures=0;return false;}if(onlineFailure.retryAt!==undefined&&monotonicNow()>=onlineFailure.retryAt){onlineFailure=null;return false;}return true;}
+    function failureStillCurrent(){if(!onlineFailure)return false;if(onlineFailure.key!==onlineInputKey()){onlineFailure=null;timeoutFailures=0;lastOnlineFailure=null;return false;}if(onlineFailure.retryAt!==undefined&&monotonicNow()>=onlineFailure.retryAt){onlineFailure=null;return false;}return true;}
     const partCount=()=>onlineIntervals.length+Number(!!ledger().pendingDiscard);
     // Leave space for a change of compensation eligibility and a lifecycle boundary.
     // Every accepted rate change keeps its original clock; new rates can wait.
@@ -161,6 +177,7 @@
           if(context.commitDiscard([{source:'online',clock:pending.clock,speed:pending.game/pending.clock,compensationEligible:pending.compensationEligible===true}],pending.reason)===false)throw Error('舍弃时间未提交');
           if(marker){takeHead();writeLedger({pendingDiscard:tail,pendingContinuousTime:onlineIntervals.map(p=>({...p}))});}
           else writeLedger({pendingDiscard:null});
+          if(lastOnlineFailure?.stage==='discard')lastOnlineFailure=null;
           publishedSinceRender=true;
         }
         return true;
@@ -172,10 +189,12 @@
       if(queuedAction)cancelDeferredAction('online-settlement-failed');
       syncPendingLedger();
       onlineFailure={key:onlineInputKey(),code:error?.code||'online-settlement-failed'};
-      const retryDelayMs=error?.code==='online-candidate-timeout'?Math.min(30000,1000*2**Math.min(timeoutFailures++,5)):0;
+      const retryDelayMs=error?.code==='online-candidate-timeout'&&timeoutFailures<3?1000*2**timeoutFailures++:0;
       if(retryDelayMs)onlineFailure.retryAt=monotonicNow()+retryDelayMs;
-      rememberFailure('candidate',error,retryDelayMs,noProgressMs,detail);
-      context.onOnlineSettlementError?.(error,'candidate');
+      const payment=paymentFailure(error);
+      rememberFailure('candidate',error,retryDelayMs,noProgressMs,payment?
+        {...detail,phase:'payment-proof',eventCommitted:false,build:WIS.Core.Build.buildId,automaticRetry:false}:{...detail,build:WIS.Core.Build?.buildId,automaticRetry:retryDelayMs>0});
+      context.onOnlineSettlementError?.(error,'candidate',retryDelayMs);
     }
     function retryOnlineSettlement(){
       if(!(onlineFailure||discardFailure)||deferredActionBlocked()||deferredAction||queuedAction||manualQi)return false;
@@ -226,7 +245,7 @@
     }
     // Seal the exact input prefix. Later equal-speed ticks start a successor
     // row, so the operation cannot move behind a clock which arrived after it.
-    function requestActionBoundary(callback,cancelled,{afterPrefixCommit=false,waitForHistory=false}={}){
+    function requestActionBoundary(callback,cancelled,{afterPrefixCommit=false,waitForHistory=false,cadencePreference=false,order=null}={}){
       if(typeof callback!=='function'||deferredAction||queuedAction||manualQi||context.hasDeferredQi?.()||
          deferredActionBlocked(offline.getCatchUpStatus(),waitForHistory)||discardFailure||failureStillCurrent())return false;
       if(insideActionBoundary){callback();return true;}
@@ -234,7 +253,7 @@
       if(bounded&&ledger().pendingDiscard)parkTrailingDiscard();
       dropEmptyOnlineHeads();
       if(!onlineIntervals.length&&!waitForHistory){callback();return true;}
-      const pending=queuedAction={barrier:onlineIntervals[onlineIntervals.length-1],callback,cancelled,afterPrefixCommit,waitForHistory};
+      const pending=queuedAction={barrier:onlineIntervals[onlineIntervals.length-1],callback,cancelled,afterPrefixCommit,waitForHistory,cadencePreference,order};
       if(waitForHistory){
         // Recovery keeps its current owner. Bind the click to the last foreground
         // row already earned, even when no such row exists yet.
@@ -277,10 +296,31 @@
         scheduleOnlineContinuation();
       });
     }
+    function extendOnline(head,next){
+      if(head?.source!=='online'||next?.source!=='online'||head.speed!==next.speed||head.legacyPricing!==next.legacyPricing||
+          head.compensationEligible!==next.compensationEligible)return false;
+      head.clock=clockMath.add(head.clock,next.clock);
+      return true;
+    }
+    function joinOnline(index){
+      if(!extendOnline(onlineIntervals[index],onlineIntervals[index+1]))return false;
+      onlineIntervals.splice(index+1,1);
+      return true;
+    }
     function admitQueuedAction(){
       const pending=queuedAction;if(!pending)return;
       if(deferredActionBlocked()||discardFailure||failureStillCurrent()){cancelDeferredAction('admission-invalidated');return;}
-      if(onlineIntervals.includes(pending.barrier))return;
+      if(onlineIntervals.includes(pending.barrier)){
+        // A cadence preference must follow every already-earned full beat,
+        // but a tap inside the next beat must not price a new income sample.
+        const head=onlineIntervals[0];
+        if(!pending.cadencePreference||onlineWork||trainingPrefix!==null||
+            head!==pending.barrier||head.source!=='online'||
+            clockMath.multiply(head.clock,head.speed)+epsilon>=currentCadence())return;
+        // An intervening heartbeat may have appended an identical successor
+        // while this command held its barrier. Remove only that artificial cut.
+        if(joinOnline(0))syncPendingLedger();
+      }
       queuedAction=null;insideActionBoundary=true;
       try{pending.callback();}finally{insideActionBoundary=false;}
     }
@@ -354,6 +394,12 @@
       committedRates=checkpointRates(publishedRates);
       invalidateOnlineScheduler();
       lastOnlineFailure=snapshot.lastOnlineFailure?{...snapshot.lastOnlineFailure}:null;
+      timeoutFailures=Math.min(3,Math.max(0,snapshot.timeoutFailures||0));
+      onlineFailure=null;
+      if(snapshot.candidatePaused&&lastOnlineFailure?.stage==='candidate'&&lastOnlineFailure.build===WIS.Core.Build?.buildId){
+        onlineFailure={key:onlineInputKey(),code:lastOnlineFailure.code};
+        if(lastOnlineFailure.retryDelayMs>0)onlineFailure.retryAt=monotonicNow()+lastOnlineFailure.retryDelayMs;
+      }
       lastTickAt=snapshot.lastTickAt;onlineAccumulator=snapshot.onlineAccumulator||0;
       tickRemaining=snapshot.tickRemaining||0;onlineIntervals=(snapshot.onlineIntervals||[]).map(copyInterval);
       if(snapshot.trainingComboPrefix!==undefined)setTrainingPrefix(snapshot.trainingComboPrefix);
@@ -434,13 +480,15 @@
       function appendOnline(clock,compensationEligible){
         if(!(clock>0))return;
         const tail=onlineIntervals[onlineIntervals.length-1];
-        if(tail&&onlineIntervals.length!==trainingPrefix&&tail!==queuedAction?.barrier&&tail.source==='online'&&tail.speed===speed&&tail.compensationEligible===compensationEligible)tail.clock=clockMath.add(tail.clock,clock);
+        if(tail&&onlineIntervals.length!==trainingPrefix&&tail!==queuedAction?.barrier&&!tail.legacyPricing&&tail.source==='online'&&tail.speed===speed&&tail.compensationEligible===compensationEligible)tail.clock=clockMath.add(tail.clock,clock);
         else onlineIntervals.push({source:'online',clock,speed,compensationEligible});
         onlineAccumulator=clockMath.add(onlineAccumulator,clock);
       }
       appendOnline(paid,true);
       if(heartbeat)appendOnline(clockMath.subtract(admitted,paid),false);
       if(lost>0){
+        // A subset of ordinary overload, never a second ledger debit.
+        if(onlineFailure&&lastOnlineFailure)lastOnlineFailure.overloadDuringFailure=clockMath.add(lastOnlineFailure.overloadDuringFailure||0,lost);
         const tail=onlineIntervals[onlineIntervals.length-1];
         if(onlineIntervals.length!==trainingPrefix && tail!==queuedAction?.barrier &&
            tail?.source==='discard' && tail.reason==='online-overload' && tail.speed===speed && !tail.compensationEligible){
@@ -562,10 +610,17 @@
             if(onlineWork?.job.waiting?.()===true)break;
             if(onlineWork&&!onlineWork.job.checksInputOnAdvance&&onlineWork.job.valid?.()===false){cancelOnlineWork();break;}
             try {
-              if(!onlineWork){onlineWork={part,generation:schedulerGeneration,seconds,startedAt:onlineWatchdogNow(),job:context.prepareOnlineWork(seconds,{source:'online',compensationEligible:part.compensationEligible,clockRatio:1/part.speed,logicalTickRemaining:cadence,atomicCadence:!batch,...(batch?{sampleScaleRates:true}:{})})};watchOnlineReady(onlineWork);break;}
+              if(!onlineWork){onlineWork={part,generation:schedulerGeneration,seconds,startedAt:onlineWatchdogNow(),job:context.prepareOnlineWork(seconds,{source:'online',...(part.legacyPricing?{legacyPricing:true}:{}),compensationEligible:part.compensationEligible,clockRatio:1/part.speed,logicalTickRemaining:cadence,atomicCadence:!batch,...(batch?{sampleScaleRates:true}:{})})};watchOnlineReady(onlineWork);break;}
               // One resume per candidate and host task; give the browser a turn before retrying.
               const owner=onlineWork,next=owner.job.advance(sliceStartedAt+onlineSliceBudgetMs);
               if(!next.done)break;
+              // Discard only a speculative input cut. A real cadence, discard,
+              // training barrier or recovery must retain normal commit order.
+              if(queuedAction?.order && queuedAction.barrier===part && owner.seconds===available &&
+                 available+epsilon<cadence && !flush && trainingPrefix===null && !ledger().pendingDiscard &&
+                 context.rejectUnpayablePrefix?.(next.token,queuedAction.order)){
+                cancelOnlineWork();cancelDeferredAction("unpayable");break;
+              }
               result=context.advanceGameStep(owner.seconds,true,{foreground:true,preparedOnlineSegment:next.token});onlineWork=null;detachOnlineReady(owner);
             } catch(error){
               if(error?.code==='rank-work-stale'){cancelOnlineWork();break;}
@@ -585,7 +640,7 @@
             blocked=true;break;
           }
           publishCommittedRates(result,committedIdentity,'online');
-          progressed=true;steps++;publishedSinceRender=true;timeoutFailures=0;
+          progressed=true;steps++;publishedSinceRender=true;timeoutFailures=0;lastOnlineFailure=null;
           const clock=clockMath.divide(processed,part.speed);
           part.clock=Math.max(0,clockMath.subtract(part.clock,clock));
           onlineAccumulator=Math.max(0,clockMath.subtract(onlineAccumulator,clock));
@@ -859,10 +914,31 @@
         onlineAccumulator=parts.reduce((n,p)=>clockMath.add(n,p.source==='online'?p.clock:0),0);
         writeLedger({version:2,pendingContinuousTime:parts.map(copyInterval)});
       }
-      if(reservedGame>0||ledger().pendingDiscard)return;
+      if(reservedGame>0)return;
+      // At cold entry no input owns these cuts. Normalize equivalent spans
+      // before choosing the historical path, even for sub-threshold tails.
+      const state=getState(),infinity=state.meta?.infinity;
+      const combineHistory=!state.activeChallenge&&!infinity?.ringChallengeActive&&!infinity?.daluoPath&&
+        (WIS.Core.Config.fixedSettlement.version>=6&&!onlineIntervals.some(p=>p.legacyPricing)||WIS.Core.Registries?.isCultivationActive?.(state,'immortal'));
+      if(combineHistory){
+        let count=0;
+        for(const part of onlineIntervals){
+          if(!part.compensationEligible&&extendOnline(onlineIntervals[count-1],part))continue;
+          onlineIntervals[count++]=part;
+        }
+        if(count!==onlineIntervals.length){onlineIntervals.length=count;syncPendingLedger();}
+      }
       const minimum=WIS.Core.Config.fixedSettlement.historicalOnlineMinSeconds;
-      if(onlineIntervals.some(p=>p.source==='online'&&p.clock*p.speed>=minimum))
-        handoffPendingRecovery(true);
+      const first=onlineIntervals[0];
+      const continues=combineHistory&&first?.source==='online'&&!first.compensationEligible&&
+        offline.canExtendExactHistory?.(first.speed);
+      if(!continues&&!onlineIntervals.some(p=>p.source==='online'&&clockMath.multiply(p.clock,p.speed)>=minimum))return;
+      // A trailing loss seals the prefix. It does not change its pricing.
+      if(ledger().pendingDiscard){
+        if(!combineHistory)return;
+        parkTrailingDiscard();
+      }
+      handoffPendingRecovery(true);
     }
     function handoffPendingRecovery(historicalOnline=false){
       if(stepping||preparingSave)return {complete:false};
@@ -884,6 +960,7 @@
             offline.appendCatchUpTask(clockMath.multiply(part.clock,part.speed),part.clock,{source,
               compensationEligible:source==='online'&&part.compensationEligible===true,
               randomMode:'state',speed:part.speed,sealed:true,
+              ...(part.legacyPricing?{legacyPricing:true}:{}),
               ...(historicalOnline&&source==='online'?{historicalOnline:true}:{}),
               presentation:source==='offline'?'blocking':'quiet',external:true});
           }
@@ -917,11 +994,12 @@
  },start,runMainTick,setLastTickAt,rebaseClock,resetAccumulators,getCommittedRates,markActionRatesHistorical,rateIdentity,publishCommittedRates,handleVisibilityChange,setNativeAppActive,
       canChangeForegroundSpeed,prepareSave,restoreClosedTime,handoffHistoricalOnline,handoffImportRecovery,enqueueForegroundAt,captureForegroundTime,beginImportHold,finishImportHold,
       invalidateOnlineScheduler,requestQiBatch,requestDeferredAction,requestActionBoundary,cancelDeferredAction,retryOnlineSettlement,beforePlayerAction,flushDiscardEffects,
-      settlementStatus:()=>({bounded,stopped:!!onlineFailure||!!discardFailure,reason:discardFailure?.message||onlineFailure?.code||null,pendingDiscard:ledger().pendingDiscard||onlineIntervals.find(p=>p.source==='discard')||null}),
+      settlementStatus:()=>({bounded,stopped:!!onlineFailure||!!discardFailure,reason:discardFailure?.message||onlineFailure?.code||null,
+        ...(onlineFailure?{retryScheduled:onlineFailure.retryAt!==undefined,overloadDuringFailure:lastOnlineFailure?.overloadDuringFailure||0}:{}),pendingDiscard:ledger().pendingDiscard||onlineIntervals.find(p=>p.source==='discard')||null}),
       isDeferredActionPending:()=>!!deferredAction||!!queuedAction,
       isImportHoldActive:()=>!!importHold,
       lastOnlineFailure:()=>lastOnlineFailure&&{...lastOnlineFailure},
-      snapshot:()=>({lastTickAt,onlineAccumulator,tickRemaining,...(lastOnlineFailure?{lastOnlineFailure:{...lastOnlineFailure}}:{}),...(trainingPrefix!==null?{trainingComboPrefix:trainingPrefix}:{}),onlineIntervals:onlineIntervals.map(part=>({...part}))}),
+      snapshot:()=>({lastTickAt,onlineAccumulator,tickRemaining,...(onlineFailure?{candidatePaused:true,timeoutFailures}:{}),...(lastOnlineFailure?{lastOnlineFailure:{...lastOnlineFailure}}:{}),...(trainingPrefix!==null?{trainingComboPrefix:trainingPrefix}:{}),onlineIntervals:onlineIntervals.map(part=>({...part}))}),
       restore,restoreAfterActionReset,
       getUnprocessedOnlineClockSeconds:()=>onlineAccumulator,
       getSimulationClockAccumulator:()=>onlineAccumulator});

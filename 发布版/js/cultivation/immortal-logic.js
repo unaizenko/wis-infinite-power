@@ -843,7 +843,8 @@
 
   function immortalPowerBasePerSecond(currentMana = stockValue('mana')) {
     if (!immortalPowerUnlocked()) return ZERO;
-    return ratioPower(currentMana,IMMORTAL_POWER_CONFIG.manaScale,IMMORTAL_POWER_CONFIG.manaExponent);
+    const { baseMultiplier, manaScale, manaExponent } = IMMORTAL_POWER_CONFIG;
+    return mul(baseMultiplier, ratioPower(currentMana, manaScale, manaExponent));
   }
 
   function immortalPowerMultiplierGroups() {
@@ -873,13 +874,13 @@
   function greatLuoManaExponentBonus(elapsedSeconds = state.activeChallengeElapsedSeconds) {
     const inThreeCorpseChallenge = ["severEvilCorpse", "severGoodCorpse", "severSelfCorpse"]
       .includes(state.activeChallenge);
-    return hasAchievement("greatLuo") && inThreeCorpseChallenge
-      ? logarithmicTimeBonus(
-        elapsedSeconds,
-        ACHIEVEMENT_EFFECT_CONFIG.greatLuoManaExponentPerDoubling,
-        ACHIEVEMENT_EFFECT_CONFIG.greatLuoTimeScaleSeconds
-      )
-      : 0;
+    if (!inThreeCorpseChallenge || !hasAchievement("greatLuo")) return 0;
+    const config = ACHIEVEMENT_EFFECT_CONFIG;
+    const transition = config.greatLuoSlowdownSeconds;
+    const early = logarithmicTimeBonus(Math.min(elapsedSeconds, transition),
+      config.greatLuoManaExponentPerDoubling, config.greatLuoTimeScaleSeconds);
+    return early + logarithmicTimeBonus(elapsedSeconds - transition,
+      config.greatLuoLateExponentPerDoubling, transition);
   }
 
   function selfCorpseImmortalPowerLimitExponent(currentImmortalPower = stockValue('immortalPower')) {
@@ -3557,9 +3558,25 @@
     if (hasReachedMahayanaThisRun()) grantMahayanaReincarnationEffects();
   }
 
+  // Use the same gates as the actual command. The read-only evaluation
+  // stops before the first debit, history update or presentation callback.
+  let inspectingPurchase=false;
+  function canPurchaseAt(snapshot,method,args=[]) {
+    const byId=method==='buyAbility';
+    const fn=byId ? abilities[args[0]] : api[method];
+    if(typeof fn!=='function'||!(/^(buy|unlock)/.test(method)))return null;
+    return runtime.withEvaluationState(snapshot,()=>{
+      if(method==='unlockFoundation'&&qiRefiningChallengeActive())return null;
+      const previous=inspectingPurchase;
+      inspectingPurchase=true;
+      try{return fn(...(byId?args.slice(1):args))===true;}
+      finally{inspectingPurchase=previous;}
+    });
+  }
   function unlockQiRefining() {
     if (!WIS.Core.Registries.isCultivationActive(state,"immortal") || state.qiRefiningUnlocked || !WIS.Core.Resources.canAfford("power", QI_REFINING_COST)) return;
     const previousAchievements = achievementStates();
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spend("power", QI_REFINING_COST)) return false;
     state.qiRefiningUnlocked = true;
     WIS.Meta.Achievements.recordCurrent();
@@ -3643,6 +3660,7 @@
     const cost = foundationCost();
     if (!state.qiRefiningUnlocked || state.foundationUnlocked || !canAffordMana(cost)) return;
     const previousAchievements = achievementStates();
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", cost)) return false;
     state.foundationUnlocked = true;
     WIS.Meta.Achievements.recordCurrent();
@@ -3656,6 +3674,7 @@
     const cost = goldenCoreCost();
     if (!state.foundationUnlocked || state.goldenCoreUnlocked || !canAffordMana(cost)) return;
     const previousAchievements = achievementStates();
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", cost)) return false;
     state.goldenCoreUnlocked = true;
     WIS.Meta.Achievements.recordCurrent();
@@ -3675,6 +3694,7 @@
         )) ||
         !WIS.Core.Resources.canAffordSystem("immortal", resourceKey, cost)) return;
     const previousAchievements = achievementStates();
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", resourceKey, cost)) return false;
     applyAdvancedRealmBreakthrough(index);
     checkActiveChallengeCompletion();
@@ -3743,6 +3763,7 @@
 
   function unlockImmortalLife() {
     if (!state.qiRefiningUnlocked || state.immortalLifeUnlocked || !canAffordMana(IMMORTAL_LIFE_COST)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", IMMORTAL_LIFE_COST)) return false;
     state.immortalLifeUnlocked = true;
     saveState();
@@ -3752,6 +3773,7 @@
   function buyQiSpell() {
     const cost = qiSpellCost();
     if (!state.qiRefiningUnlocked || state.qiSpellLevel >= 3 || !canAffordMana(cost)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", cost)) return false;
     state.qiSpellLevel += 1;
     saveState();
@@ -3760,6 +3782,7 @@
 
   function unlockCirculation() {
     if (!state.foundationUnlocked || state.circulationUnlocked || !canAffordMana(CIRCULATION_COST)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", CIRCULATION_COST)) return false;
     state.circulationUnlocked = true;
     saveState();
@@ -3768,6 +3791,7 @@
 
   function unlockManaLiquefaction() {
     if (!state.foundationUnlocked || state.manaLiquefactionUnlocked || !canAffordMana(MANA_LIQUEFACTION_COST)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", MANA_LIQUEFACTION_COST)) return false;
     state.manaLiquefactionUnlocked = true;
     saveState();
@@ -3776,6 +3800,7 @@
 
   function unlockTechnique() {
     if (!state.foundationUnlocked || state.techniqueUnlocked || !canAffordMana(TECHNIQUE_COST)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", TECHNIQUE_COST)) return false;
     state.techniqueUnlocked = true;
     saveState();
@@ -3785,6 +3810,7 @@
   function buyFoundationSpell() {
     const cost = foundationSpellCost();
     if (!state.foundationUnlocked || state.foundationSpellLevel >= 3 || !canAffordMana(cost)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", cost)) return false;
     state.foundationSpellLevel += 1;
     saveState();
@@ -3794,6 +3820,7 @@
   function buyLongevity() {
     const cost = longevityCost();
     if (!state.foundationUnlocked || state.longevityLevel >= 2 || !canAffordMana(cost)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", cost)) return false;
     state.longevityLevel += 1;
     saveState();
@@ -3803,6 +3830,7 @@
   function buyGoldenCoreLongevity() {
     const cost = goldenCoreLongevityCost();
     if (!state.goldenCoreUnlocked || state.goldenCoreLongevityLevel >= 2 || !canAffordMana(cost)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", cost)) return false;
     state.goldenCoreLongevityLevel += 1;
     saveState();
@@ -3811,6 +3839,7 @@
 
   function unlockManaSolidification() {
     if (!state.goldenCoreUnlocked || state.manaSolidificationUnlocked || !canAffordMana(MANA_SOLIDIFICATION_COST)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", MANA_SOLIDIFICATION_COST)) return false;
     state.manaSolidificationUnlocked = true;
     saveState();
@@ -3819,6 +3848,7 @@
 
   function unlockMagicTreasure() {
     if (!state.goldenCoreUnlocked || state.magicTreasureUnlocked || !canAffordMana(MAGIC_TREASURE_COST)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", MAGIC_TREASURE_COST)) return false;
     state.magicTreasureUnlocked = true;
     saveState();
@@ -3827,6 +3857,7 @@
 
   function unlockMinorTechnique() {
     if (!state.goldenCoreUnlocked || state.minorTechniqueUnlocked || !canAffordMana(MINOR_TECHNIQUE_COST)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", MINOR_TECHNIQUE_COST)) return false;
     state.minorTechniqueUnlocked = true;
     saveState();
@@ -3835,6 +3866,7 @@
 
   function unlockFlyingEscape() {
     if (state.advancedRealmLevel < 1 || state.flyingEscapeUnlocked || !canAffordMana(FLYING_ESCAPE_COST)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", FLYING_ESCAPE_COST)) return false;
     state.flyingEscapeUnlocked = true;
     saveState();
@@ -3843,6 +3875,7 @@
 
   function unlockMaterialControl() {
     if (state.advancedRealmLevel < 1 || state.materialControlUnlocked || !canAffordMana(MATERIAL_CONTROL_COST)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", MATERIAL_CONTROL_COST)) return false;
     state.materialControlUnlocked = true;
     saveState();
@@ -3851,6 +3884,7 @@
 
   function unlockDivineSense() {
     if (state.advancedRealmLevel < 1 || state.divineSenseUnlocked || !canAffordMana(DIVINE_SENSE_COST)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", DIVINE_SENSE_COST)) return false;
     state.divineSenseUnlocked = true;
     saveState();
@@ -3859,6 +3893,7 @@
 
   function unlockGreatCultivator() {
     if (state.advancedRealmLevel < 1 || state.greatCultivatorUnlocked || !canAffordMana(GREAT_CULTIVATOR_COST)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", GREAT_CULTIVATOR_COST)) return false;
     state.greatCultivatorUnlocked = true;
     saveState();
@@ -3867,6 +3902,7 @@
 
   function unlockSecondNascentSoul() {
     if (state.advancedRealmLevel < 1 || state.secondNascentSoulUnlocked || !canAffordMana(SECOND_NASCENT_SOUL_COST)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", SECOND_NASCENT_SOUL_COST)) return false;
     state.secondNascentSoulUnlocked = true;
     saveState();
@@ -3876,6 +3912,7 @@
   function buyLongevity800() {
     const cost = longevity800Cost();
     if (state.advancedRealmLevel < 1 || state.longevity800Level >= 4 || !canAffordMana(cost)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", cost)) return false;
     state.longevity800Level += 1;
     saveState();
@@ -3884,6 +3921,7 @@
 
   function unlockManaAbility(stateKey, cost) {
     if (state.advancedRealmLevel < 2 || state[stateKey] || !canAffordMana(cost)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", cost)) return false;
     state[stateKey] = true;
     saveState();
@@ -3892,6 +3930,7 @@
 
   function unlockVoidRefinementAbility(stateKey, cost) {
     if (state.advancedRealmLevel < 3 || state[stateKey] || !canAffordMana(cost)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", cost)) return false;
     state[stateKey] = true;
     saveState();
@@ -3900,6 +3939,7 @@
 
   function unlockBodyIntegrationAbility(stateKey, cost) {
     if (state.advancedRealmLevel < 4 || state[stateKey] || !canAffordMana(cost)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", cost)) return false;
     state[stateKey] = true;
     saveState();
@@ -3908,6 +3948,7 @@
 
   function unlockMahayanaAbility(stateKey, cost) {
     if (state.advancedRealmLevel < 5 || state[stateKey] || !canAffordMana(cost)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", cost)) return false;
     state[stateKey] = true;
     saveState();
@@ -3916,6 +3957,7 @@
 
   function unlockTrueImmortalAbility(stateKey, cost) {
     if (state.advancedRealmLevel < 6 || state[stateKey] || !canAffordImmortalPower(cost)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "immortalPower", cost)) return false;
     state[stateKey] = true;
     saveState();
@@ -3925,6 +3967,7 @@
   function unlockAdvancedImmortalAbility(stateKey, cost, requiredAdvancedRealmLevel, prerequisite = () => true) {
     if (state.advancedRealmLevel < requiredAdvancedRealmLevel || state[stateKey] ||
         !prerequisite() || !canAffordImmortalPower(cost)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "immortalPower", cost)) return false;
     state[stateKey] = true;
     saveState();
@@ -3938,6 +3981,7 @@
   function unlockSeverThreeCorpses() {
     const cost = IMMORTAL_POWER_ABILITY_COSTS.severThreeCorpses;
     if (state.advancedRealmLevel < 9 || state.threeCorpseChallengesUnlocked || !canAffordImmortalPower(cost)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "immortalPower", cost)) return false;
     state.severThreeCorpsesUnlocked = true;
     state.threeCorpseChallengesUnlocked = true;
@@ -3948,6 +3992,7 @@
   function buyImmortalAperture() {
     const cost = immortalApertureCost();
     if (state.advancedRealmLevel < 6 || state.immortalApertureLevel >= immortalApertureCap() || !canAffordImmortalPower(cost)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "immortalPower", cost)) return false;
     state.immortalApertureLevel += 1;
     saveState();
@@ -3957,6 +4002,7 @@
   function buyHeavenlyTreasure() {
     const cost = heavenlyTreasureCost();
     if (state.advancedRealmLevel < 2 || state.heavenlyTreasureLevel >= 3 || !canAffordMana(cost)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", cost)) return false;
     state.heavenlyTreasureLevel += 1;
     saveState();
@@ -3966,6 +4012,7 @@
   function buyTrueSpiritTransformation() {
     const cost = trueSpiritTransformationCost();
     if (state.advancedRealmLevel < 3 || state.trueSpiritTransformationLevel >= 5 || !canAffordMana(cost)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", cost)) return false;
     state.trueSpiritTransformationLevel += 1;
     saveState();
@@ -3975,6 +4022,7 @@
   function buyMysticHeavenlyTreasure() {
     const cost = mysticHeavenlyTreasureCost();
     if (state.advancedRealmLevel < 5 || state.mysticHeavenlyTreasureLevel >= 3 || !canAffordMana(cost)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spendSystem("immortal", "mana", cost)) return false;
     state.mysticHeavenlyTreasureLevel += 1;
     saveState();
@@ -4420,7 +4468,7 @@
     getManaPerSecond: automaticManaPerSecond,
     autoUpgrade: autoUpgradeImmortalAbilities,
     autoBreakthrough: autoBreakthroughImmortalRealms,
-    performAction, buyAbility, getActionIds, getAbilityIds
+    performAction, buyAbility, canPurchaseAt, getActionIds, getAbilityIds
   });
   WIS.Cultivation.ImmortalLogic = api;
   // The provider constructs descriptors without reading collection context;

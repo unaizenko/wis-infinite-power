@@ -1,0 +1,384 @@
+(function(W){
+ 'use strict';
+ // Boot failures can happen before App.create or SessionClient.start.
+ const box=document.getElementById('recovery-center');
+ if(!box)return;
+ const node=id=>document.getElementById('rc-'+id),save=()=>W.Core.Save;
+ const status=message=>{node('status').textContent=message;};
+ const storage=()=>window.SessionStore.open({name:W.Core.Config.saveKey+'-session-v2',existingOnly:true,recoverExport:true});
+ let trialTimer=null,accessTimer=null,original='',exportText='';
+ let generation=0,worker=null,waiting=null,choice=null,owner=null,installing=false,live=null;
+ function cancel(){
+  clearTimeout(trialTimer);original=exportText='';
+  node('probe').hidden=node('recheck').hidden=node('original').hidden=true;
+  node('access').textContent='';
+  generation++;worker?.terminate();worker=null;clearInterval(waiting);waiting=null;
+  choice=null;node('install').hidden=node('copy').hidden=node('text').hidden=true;
+  node('text').value='';node('summary').textContent='';node('stop').hidden=true;
+ }
+ function begin(){
+  cancel();const job=generation;
+  const started=performance.now();node('stop').hidden=false;
+  status('正在检查副本，尚未切换进度。');
+  waiting=setInterval(()=>{
+   const seconds=Math.floor((performance.now()-started)/1000);
+   status('正在检查副本，已用 '+seconds+' 秒。'+(seconds>=8?'可取消检查，原进度不变。':''));
+  },1000);
+  return job;
+ }
+ function finish(){
+  clearInterval(waiting);waiting=null;worker?.terminate();worker=null;node('stop').hidden=true;
+ }
+ // Self-contained for the isolated worker. No session, writes or dispatches.
+ function inspect(W,text){
+  const S=W.Core.Save;
+  let input;
+  try{input=JSON.parse(text);}catch{return {problem:'文件不是完整的 JSON，请重新选择或检查分段拼接。'};}
+  const originalAt=input?.data?.core?.runtime?.lastUpdateAt??input?.data?.lastUpdateAt??input?.lastUpdateAt;
+  function overview(result){
+   const s=result.state,r=result.offlineRecovery,lost=result.legacyBacklogDiscarded;
+   const systems=['martial','immortal','xiuzhen'].filter(k=>W.Core.Registries.isCultivationActive(s,k))
+    .map(k=>({martial:'武道',immortal:'仙道',xiuzhen:'修真'})[k]);
+   const warning=lost?'旧版迁移将舍弃待结游戏时间约 '+Number(lost.pendingGameSeconds.toFixed(3))+' 秒'+
+    (lost.unquantified?'，另有无法量化的部分':'')+'。':'';
+   const date=Number.isFinite(originalAt)&&originalAt>0?new Date(originalAt).toLocaleString():'未知';
+   const c=s.meta.challenges,M=W.Cultivation.Martial;
+   const record=c.dragonlessHistory||c.dragonlessBestHeart?
+    '\n无龙 · 历史最高心 '+String(W.Core.Amount.project(M.dragonlessHistory(s)))+
+    ' · 当前 ×'+String(M.dragonlessMultiplier(s))+' · 本轮完成 '+(c.challengeCompletions.martialDragonless||0):'';
+   const qi=c.qiLayerHistory||c.bestQiLayer?'\n炼气 · 历史最高 '+Math.max(c.qiLayerHistory||0,c.bestQiLayer||0)+' · 当前有效 '+c.bestQiLayer:'';
+   const summary='战力 '+String(s.power)+'　J '+String(s.joules)+'\n'+
+    '累计游戏时间 '+Math.floor(s.totalElapsedSeconds)+' 秒　'+(systems.join('、')||'未选择体系')+'\n'+
+    '原存档时间 '+date+(lost?'\n迁移检查时间 '+new Date(lost.loadedAt).toLocaleString():'')+
+    (r?'\n恢复任务 '+r.tasks.length+' 段，剩余 '+Number(r.tasks.reduce((n,t)=>n+t.clockSeconds,0).toFixed(3))+' 秒'+(r.paused?'（已暂停）':''):'')+
+    record+qi+(warning?'\n'+warning:'');
+   return {summary,warning,recentFailure:input.lastOnlineFailure?.code==='closed-form-batch'};
+  }
+  try{return overview(S.prepare(input));}
+  catch(error){
+   if(error.code==='recovery-invalid'||['Ambiguous legacy paid batches','打岩等级超过已购强化的历史上限'].includes(error.message)){
+    try{
+     const copy=S.repairCopy(text);
+     return {...overview(S.prepare(JSON.parse(copy.text))),repaired:copy.text,
+      note:[copy.note,copy.rock?'补记打岩历史等级 '+copy.rock+'。':'',
+       copy.keys.length?'按库存和资金推算了 '+copy.keys.length+' 项付款批次，历史余款可能存在差异。':''].filter(Boolean).join('')};
+    }catch{}
+   }
+   const problem=error.code==='recovery-invalid'?'待结算记录无法核实，不能删除时间记录后直接覆盖。':
+    error.reason==='payment-proof'||error.code==='legacy-payment-deficit'||/paid batches|付款|Published count exceeds funding|unpaid inventory/.test(error.message)?'历史付款记录无法核实，请改用校验备份。':
+    '文件未通过完整校验，请检查游戏版本或尝试其他备份。';
+   if(error.code==='recovery-invalid'){
+    try{
+     const preview=JSON.parse(text);delete preview.offlineRecovery;
+     return {problem,summary:'主体只读预览，未计入异常的待结时间\n'+overview(S.prepare(preview)).summary};
+    }catch{}
+   }
+   return {problem};
+  }
+ }
+ function display(job,text,result){
+  if(job!==generation)return;
+  finish();
+  node('summary').textContent=result.summary||'';
+  original=text;exportText=result.repaired||original;
+  node('original').hidden=!result.repaired;
+  node('text').value=exportText;node('copy').hidden=false;
+  node('copy').textContent=result.repaired?'导出修复副本':'导出原文';
+  if(result.problem){status(result.problem);return;}
+  choice={text:exportText,job,note:[result.note,result.warning].filter(Boolean).join('\n')};
+  node('probe').hidden=false;
+  refreshAccess();
+  node('install').textContent=result.repaired?'导入修复副本':'确认导入';
+  status((result.note?'修复副本 · '+result.note:'读档校验通过。')+
+    '当前进度未改变，导入后可能回退。');
+  if(result.recentFailure&&!result.repaired)startTrial();
+ }
+ function refreshAccess(){
+  if(!choice||installing||choice.probing)return;
+  const boot=window.WIS_BOOT.diagnostics();
+  const ready=boot.failed?['read-save','register-recovery'].includes(boot.firstError?.stage):boot.ready&&live;
+  const stale=owner!==live?.session?.displayOwner?.();
+  const busy=live?.busy?.();
+  node('install').hidden=!!(!ready||busy||stale||choice.failed);
+  node('recheck').hidden=!(ready&&stale&&!busy);
+  node('access').textContent=busy?'存档操作待确认，目前仅可检查和导出。':
+   !ready?'启动尚未完成或存储不可用，仅可查看和导出。':
+   stale?'当前进度已切换，请重新检查。':choice.failed?'试算发现异常，请保留原档并尝试其他备份。':'';
+ }
+ async function listArchives(){
+  if(installing)return;
+  const job=begin(),list=node('archives');
+  list.replaceChildren();
+  let store;
+  try{
+   store=await storage();
+   const slots=await store.load({inspectOnly:true,archives:true});
+   if(job!==generation)return;
+   for(const item of Array.isArray(slots)?slots:[]){
+    const button=document.createElement('button');button.type='button';
+    button.textContent=item.slot+(item.checkpoint?(item.pending?'（不含未确认操作）':''):'（无可核实检查点）');
+    button.disabled=!item.checkpoint;
+    button.onclick=()=>select(()=>checkpointText(item.checkpoint));
+    list.append(button);
+   }
+   status(list.children.length?'选择旧槽检查副本，可导出到文件归档。不会清理原槽。':'没有其他存档槽。');
+  }catch{if(job===generation)status('无法核实旧槽，请尝试文件或校验备份。');}
+  finally{store?.close();if(job===generation)finish();}
+ }
+ // Executed only in an isolated Worker. The session transport, persistent
+ // store and real wall clock are deliberately absent from this runtime.
+ async function trial(W,text,mode){
+  const input=W.Core.Save.prepare(JSON.parse(text)),s=input.state;
+  const start=s.totalElapsedSeconds,send=msg=>self.postMessage(msg);
+  let now=s.lastUpdateAt;
+  Date.now=()=>now;
+  const jobs=new Map();
+  let serial=0;
+  self.MessageChannel=undefined;
+  self.setTimeout=fn=>{jobs.set(++serial,fn);return serial;};
+  self.clearTimeout=id=>jobs.delete(id);
+  const report=(seconds,steps)=>send({seconds,steps});
+  const stop=reason=>send({incomplete:reason});
+  if(input.pendingTrainingCombo)return stop('含待确认的训练连击');
+  if(input.offlineRecovery?.paused)return stop('队列处于暂停状态，需先核实暂停原因');
+  let state;
+  if(mode==='online'){
+   if(input.offlineRecovery||s.core.runtime.timeLedger.pendingDiscard)
+    return stop('有待处理的恢复队列，不能越过队首单独试算');
+   const h=W.Simulation.OfflineHeadless.create({domain:s},{checkpoint:()=>true,yield:()=>Promise.resolve()});
+   for(let i=0;i<20;i++){
+    const dt=h.getState().core.runtime.onlineCadenceRemaining||.5;
+    const job=h.step.prepareOnlineWork(dt,{source:'online',clockRatio:1,logicalTickRemaining:dt,atomicCadence:true});
+    let part;
+    do{part=job.advance(Infinity);}while(!part.done);
+    const receipt=h.step.advanceGameStep(dt,true,{foreground:true,preparedOnlineSegment:part.token});
+    if(receipt.processedSeconds!==dt||receipt.incomeIssues)throw Error('本步未完整入账');
+    report(h.getState().totalElapsedSeconds-start,i+1);
+   }
+   state=h.getState();
+  }else{
+   // Keep the saved queue and cadence. Do not generate wall-clock absence
+   // between the file timestamp and the time of the inspection.
+   const engine=W.Simulation.SessionEngine.create({snapshot:{domain:s},recovery:input.offlineRecovery,
+    now,fromSave:true,imported:true,tick:0,rates:{},settlementRule:W.Core.Config.fixedSettlement.version},
+    {now:()=>now,setNow:n=>{now=n;},changed(){},completed(){},
+     yield:()=>Promise.resolve()});
+   const drain=async()=>{
+    for(let i=0;i<20000;i++){
+     while(jobs.size){
+      const [id,fn]=jobs.entries().next().value;jobs.delete(id);fn();
+     }
+     const c=engine.checkpoint();
+     if(c.settlement.stopped||c.incomeAlert||c.status.phase==='paused')throw Error(c.settlement.reason||c.status.pauseReason?.error?.code||'队列暂停');
+     if(!c.status.pendingGameSeconds)return true;
+     if(i%64===0)report(engine.getState().totalElapsedSeconds-start,0);
+     await Promise.resolve();
+    }
+    return false;
+   };
+   const before=engine.checkpoint();
+   if(before.status.phase==='paused')return stop('队列处于暂停状态');
+   if(before.status.pendingGameSeconds){
+    engine.command({type:'recovery',method:'startCatchUp',args:[],at:now},1);
+    if(!await drain())return stop('原队列尚未结算完');
+   }
+   for(let i=1;i<=20;i++){
+    now+=500;
+    engine.command({type:'clock',at:now},i+1);
+    if(!await drain())return stop('仍有待结时间');
+    report(engine.getState().totalElapsedSeconds-start,i);
+   }
+   state=engine.getState();
+   if(state.totalElapsedSeconds-start<9.499999)return stop('在线时间尚未完成结算');
+  }
+  send({done:true,seconds:state.totalElapsedSeconds-start,precision:W.Meta.ClosedTreasures.precisionDiagnostics()});
+ }
+ function startTrial(){
+  if(!choice||worker||installing)return;
+  const selected=choice,job=++generation,results=[];
+  selected.job=job;
+  node('probe').hidden=node('install').hidden=true;node('stop').hidden=false;
+  const current=()=>generation===job&&choice===selected;
+  function run(mode){
+   const label=mode==='fifo'?'原队列及在线':'连续在线';
+   let progress='0 秒',timer;
+   function end(message,problem=false){
+    if(!current())return;
+    clearTimeout(timer);worker?.terminate();worker=null;
+    results.push(label+' '+progress+'，'+message);
+    if(problem)selected.failed=true;
+    if(mode==='online')return run('fifo');
+    finish();selected.probing=false;node('probe').hidden=false;
+    status('文件可读。'+results.join('。')+'。试算未写入存档。');
+    refreshAccess();
+   }
+   selected.probing=true;
+   status('正在试算'+label+'，不计新增离线时间。');
+   try{
+    const sim=W.Simulation,bundle=sim.SessionWorkerBundle,client=sim.WorkerClient;
+    if(!bundle?.engineBytes)throw Error('runtime');
+    const src=new Blob([client.bundleBlob(bundle).slice(0,bundle.engineBytes),
+     '\nself.onmessage=e=>('+trial.toString()+')(self.WIS,e.data.text,e.data.mode).catch(error=>self.postMessage({problem:String(error.code||error.message).slice(0,120)}));'],
+     {type:'text/javascript'});
+    const active=worker=client.spawnBlob(src);
+    timer=setTimeout(()=>{if(active===worker)end('试算未完成，达到 15 秒限时');},15000);
+    trialTimer=timer;
+    active.onmessage=({data})=>{
+     if(!current()||worker!==active)return;
+     if(Number.isFinite(data.seconds))progress=Number(data.seconds.toFixed(3))+' 秒';
+     if(data.problem)return end('结算异常，'+data.problem,true);
+     if(data.incomplete)return end('试算未完成，'+data.incomplete);
+     if(data.done)return end(data.precision.completed?'通过，已使用精确入账':'通过');
+     status(label+'已推进 '+progress+'，在线 '+data.steps+'/20 步。不计新增离线时间。');
+    };
+    active.onerror=e=>{e.preventDefault();if(active===worker)end('试算未完成，线程不可用');};
+    active.postMessage({text:selected.text,mode});
+   }catch{end('试算未完成，当前环境不支持独立线程');}
+  }
+  run('online');
+ }
+ function check(job,text){
+  if(job!==generation)return;
+  if(!text)throw Error('没有找到这份存档，请选择其他来源。');
+  function fallback(){
+   if(job!==generation)return;
+   worker?.terminate();worker=null;
+   if(text.length>262144){
+    display(job,text,{problem:'独立检查线程不可用，大文件仅可导出。也可在设置中选择直接导入进行分步校验。'});
+    return;
+   }
+   setTimeout(()=>{
+    if(job!==generation)return;
+    try{display(job,text,inspect(W,text));}
+    catch{display(job,text,{problem:'当前组件不可用，请先导出原文。'});}
+   },0);
+  }
+  try{
+   const client=W.Simulation.WorkerClient;
+   const source=new Blob([client.bundleBlob(W.Simulation.OfflineWorkerBundle),
+    '\nself.onmessage=function(e){self.postMessage({checked:('+inspect.toString()+')(self.WIS,e.data)});};'],{type:'text/javascript'});
+   worker=client.spawnBlob(source);
+   worker.onmessage=e=>{if(e.data?.checked)display(job,text,e.data.checked);};
+   worker.onerror=e=>{e.preventDefault();if(job===generation)fallback();};
+   worker.postMessage(text);
+  }catch{fallback();}
+ }
+ async function select(read){
+  if(installing)return;
+  const job=begin();
+  owner=live?.session?.displayOwner?.();
+  try{const text=await read();check(job,text);}
+  catch(error){if(job===generation){finish();status('读取失败。'+String(error.message||error).slice(0,100));}}
+ }
+ async function checkpoint(){
+  const store=await storage();
+  try{
+   await store.load({inspectOnly:true});
+   return checkpointText(store.rescueCheckpoint());
+  }finally{store.close();}
+ }
+ function checkpointText(raw){
+   const c=W.Simulation.WorkerProtocol.decodeFileCheckpoint(raw);
+   return save().memoryText(c.snapshot.domain,c.now,{rescueSource:'checkpoint',offlineRecoveryOverride:c.recovery,
+    pendingTrainingCombo:c.pendingTrainingCombo,trainingComboPrefix:c.trainingComboPrefix});
+ }
+ function open(){
+  if(installing)return;
+  cancel();owner=live?.session?.displayOwner?.();
+  clearInterval(accessTimer);accessTimer=setInterval(refreshAccess,500);
+  node('archives').replaceChildren();
+  const list=node('history');list.replaceChildren();
+  node('checkpoint').disabled=!window.SessionStore||!W.Simulation?.WorkerProtocol;
+  const backups=save()?.verifiedBackups?.()||[];
+  for(const [i,text] of backups.entries()){
+   const b=document.createElement('button');b.type='button';b.textContent=i?'校验备份 '+(i+1):'最新校验备份';
+   b.onclick=()=>select(()=>text);list.append(b);
+  }
+  status('可先检查进度和时间。读取副本不会覆盖原档，检查点不含未确认的指令。');
+  if(!box.open){if(typeof box.showModal==='function')box.showModal();else box.setAttribute('open','');}
+ }
+ async function emergency({text,job,note}){
+  const input=save().prepare(JSON.parse(text));
+  const payload=W.Simulation.WorkerProtocol.encode({settlementRule:W.Core.Config.fixedSettlement.version,
+   snapshot:{domain:W.Core.State.toSerializable(input.state)},recovery:input.offlineRecovery,now:Date.now(),fromSave:true,imported:true,
+   ...(input.pendingTrainingCombo?{pendingTrainingCombo:true,trainingComboPrefix:input.trainingComboPrefix}:{}),tick:0,rates:{},devSpeed:1});
+  // Bound only the read-only part. A pending commit must be reconciled
+  // on reload, never treated as a failed write by a timer.
+  let timedOut=false,timer,store;
+  const reading=storage().then(db=>{
+   if(timedOut){db.close();return;}
+   store=db;return store.recoveryAnchor();
+  });
+  try{
+   const root=await Promise.race([reading,new Promise((_,reject)=>{
+    timer=setTimeout(()=>{timedOut=true;reject(Error('读取存储超时，尚未写入。'));},15000);
+   })]);
+   clearTimeout(timer);
+   if(job!==generation)return;
+   if(!confirm((note?note+'\n':'')+'将创建独立恢复槽并切换进度。旧槽保留，未确认的操作不会合并。确认继续？'))return;
+   if(live?.session?.failed())live.session.close();
+   await navigator.locks.request(W.Core.Config.saveKey+'-session-owner',{ifAvailable:true},async lock=>{
+    if(!lock)throw Error('另一个页面仍在运行，请关闭后重试。');
+    if(job!==generation)throw Error('选择已失效。');
+    await store.stageRecovery(root,payload);
+   });
+   status('已切换至恢复槽，正在重新加载。');location.reload();
+  }finally{clearTimeout(timer);store?.close();}
+ }
+ node('install').onclick=async()=>{
+  refreshAccess();
+  const selected=choice;if(!selected||installing||selected.probing||node('install').hidden)return;
+  const boot=window.WIS_BOOT.diagnostics();
+  if(owner!==live?.session?.displayOwner?.()){cancel();status('当前进度已切换，请重新检查。');return;}
+  if(!boot.ready&&!boot.failed)return;
+  installing=true;node('controls').disabled=true;
+  try{
+   if((boot.failed&&['read-save','register-recovery'].includes(boot.firstError?.stage))||live?.session?.failed()){
+    await emergency(selected);
+   }else if(boot.ready&&live){
+    if(!confirm((selected.note||'文件已通过检查。')+'\n将备份当前进度并切换到所选副本，可能回退。确认导入？'))return;
+    box.close();live.install(selected.text);
+   }else status('游戏组件尚未就绪，请导出原文并重新加载。');
+  }catch(error){status('未确认切换，重新加载可核实当前进度。'+String(error.message||error).slice(0,100));}
+  finally{installing=false;node('controls').disabled=false;}
+ };
+ node('file').onchange=e=>{
+  const file=e.target.files[0];e.target.value='';
+  if(file)select(()=>W.UI.readSaveFileText(file));
+ };
+ node('choose').onclick=()=>node('file').click();
+ node('mirror').onclick=()=>select(()=>localStorage.getItem(W.Core.Config.saveKey));
+ node('checkpoint').onclick=()=>select(checkpoint);
+ node('probe').onclick=startTrial;
+ node('slots').onclick=listArchives;
+ node('recheck').onclick=()=>{const text=original;select(()=>text);};
+ node('stop').onclick=()=>{
+  if(choice?.probing){
+   clearTimeout(trialTimer);choice.job=++generation;finish();
+   choice.probing=false;node('probe').hidden=false;refreshAccess();
+   status('已取消试算，原进度未改变。');return;
+  }
+  cancel();status('已取消，原进度未改变。');
+ };
+ node('copy').onclick=()=>download(exportText);
+ node('original').onclick=()=>download(original);
+ async function download(text){
+  const job=generation;
+  try{
+   if(W.UI.NativePlatform?.isNative()){
+    const result=await W.UI.NativePlatform.saveText(text,'WIS-recovery-'+Date.now()+'.json',false,'raw');
+    if(job===generation)status(result.status==='cancelled'?'已取消保存。':'已保存并读回校验。');
+   }else{
+    const link=document.createElement('a'),url=URL.createObjectURL(new Blob([text],{type:'application/json'}));
+    link.download='WIS-recovery-'+Date.now()+'.json';link.href=url;link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
+    status('已请求下载。请检查保存结果。');
+   }
+  }catch{if(job===generation)status('文件保存未确认，可复制下方原文。');}
+  if(job===generation){node('text').value=text;node('text').hidden=false;}
+ }
+ node('close').onclick=()=>{if(installing)return;if(box.close)box.close();else{box.removeAttribute('open');cancel();}};
+ box.oncancel=e=>{if(installing)e.preventDefault();};
+ box.onclose=()=>{clearInterval(accessTimer);node('archives').replaceChildren();cancel();node('history').replaceChildren();};
+ for(const button of document.querySelectorAll('[data-open-recovery]')){button.hidden=false;button.onclick=open;}
+ W.UI.RecoveryCenter=Object.freeze({open,bind:opts=>{live=opts;}});
+})(window.WIS);

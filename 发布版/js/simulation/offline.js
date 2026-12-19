@@ -18,7 +18,7 @@
   // when this session itself was restored. Other load-loss rules are unchanged.
   function batchPaymentPause(diagnostic) {
     const error=diagnostic?.error;
-    return diagnostic?.legacyBatchRetryFailed===true || error?.code==='closed-form-batch' || error?.message==='Closed treasure unpaid inventory' ||
+    return diagnostic?.legacyBatchRetryFailed===true || error?.code==='closed-form-batch' || error?.code==='legacy-payment-deficit' || error?.message==='Closed treasure unpaid inventory' ||
       (error?.code==='amount-unresolved' && ['Batch purchase proof budget exhausted',
         'Unrepresentable batch successor','Geometric purchase proof unresolved'].includes(error.message));
   }
@@ -27,7 +27,7 @@
   const batchRetryBuild=id=>/^release-0\.3\.3\.10(?:-tap|-apk)?-20261213$/.test(id);
   function canRetryLegacyBatchPause(snapshot) {
     const p=snapshot.pauseReason,h=snapshot.tasks[0],e=p?.error;
-    return snapshot.version===2&&snapshot.numericModelVersion===2&&[4,5].includes(snapshot.settlementRule)&&
+    return snapshot.version===2&&snapshot.numericModelVersion===2&&[4,5,6].includes(snapshot.settlementRule)&&
       snapshot.paused===true&&snapshot.awaitingStart===false&&snapshot.awaySuspended===false&&
       !snapshot.workerRecovery&&snapshot.processedGameSeconds===0&&snapshot.processedClockSeconds===0&&
       p?.type==='offline-catch-up-paused'&&batchRetryBuild(p.occurredBuild)&&
@@ -77,7 +77,15 @@
       shown = id; return true;
     }, reset() { shown = null; }});
   }
+  // UI scheduling and the simulation owner must agree, including after a queued command.
+  function canAutoConvertFailure(status) {
+    return status?.phase === 'paused' && status.pauseOrigin === 'current' &&
+      status.sessionSource === 'offline' && status.autoConversionSourcesSafe === true &&
+      status.convertibleClockSeconds > 0 && !status.protectedBatchRetry && !status.treasureRecovery?.active &&
+      status.pauseReason?.eventCommitted === false && status.pauseReason.reportedProcessedSeconds === 0;
+  }
   WIS.Simulation.Offline = Object.freeze({
+    canAutoConvertFailure,
     validateConfirmedSources, createPauseNotices,
     create(context) {
       if(context.useWorker===true)return WIS.Simulation.OfflineWorker.create(context);
@@ -119,8 +127,18 @@
       let catchUpStartReason = null;
       const pauseNotices = createPauseNotices();
       const loadedRecoveryTasks = new WeakSet(), retriedBatchHeads = new WeakSet();
+      function paymentLocked(){
+        return protectedBatchHead()||catchUpPaused&&batchPaymentPause(catchUpPauseReason);
+      }
       function protectedBatchHead() { return retriedBatchHeads.has(catchUpTasks[0]); }
-      function markLoadedRecovery() { for (const task of catchUpTasks) loadedRecoveryTasks.add(task); }
+      function markLoadedRecovery() {
+        for (const task of catchUpTasks) if(!task.playerRetained)loadedRecoveryTasks.add(task);
+      }
+      function retainPlayerTask(task){
+        if(task.source!=='online')return;
+        task.playerRetained=true;
+        loadedRecoveryTasks.delete(task);
+      }
       let pauseRestored = false;
       let catchUpSessionBefore = null;
       let catchUpSessionStartedAt = 0;
@@ -136,13 +154,21 @@
       // Provenance only. Amounts/cursors stay in the existing time/resource ledger.
       function sessionSourceView() {
         let online=confirmedSources.online,offline=confirmedSources.offline;
-        let onlineSeconds=0,offlineSeconds=0;
+        let onlineSeconds=0,offlineSeconds=0,discardClock=0;
+        let safeMarkers=true;
         for(const task of catchUpTasks)if(task.remainingGameSeconds>epsilon){
           if(task.source==='online'){online=true;onlineSeconds+=task.remainingGameSeconds;}
           else if(task.source==='offline'){offline=true;offlineSeconds+=task.remainingGameSeconds;}
+          else {
+            discardClock=clockMath.add(discardClock,task.remainingClockSeconds);
+            if(task.reason!=='online-overload')safeMarkers=false;
+          }
         }
         return {sessionSource:confirmedSources.unknown?'unknown':online&&offline?'mixed':online?'online':offline?'offline':'unknown',
-          onlinePendingGameSeconds:onlineSeconds,offlinePendingGameSeconds:offlineSeconds};
+          onlinePendingGameSeconds:onlineSeconds,offlinePendingGameSeconds:offlineSeconds,
+          pendingDiscardClockSeconds:discardClock,
+          autoConversionSourcesSafe:offline&&!online&&!confirmedSources.unknown&&safeMarkers&&
+            !getState().core.runtime.timeLedger.pendingDiscard};
       }
       let lastCheckpointAt = 0;
       let sessionGains = resourceKeys.map(() => ZERO);
@@ -362,8 +388,9 @@
           pendingGameSeconds: Math.max(0, pendingCatchUpSeconds),
           pendingClockSeconds: remainingClockSeconds,
           ...sourceView,
-          ...(protectedBatchHead()?{protectedBatchRetry:true}:{}),
-          convertibleClockSeconds: protectedBatchHead()?0:offlineCreditSeconds(),
+          ...(paymentLocked()?{protectedBatchRetry:true,autoConversionSourcesSafe:false}:{}),
+          ...(catchUpPaused?{skipOnline:skipPreview()}:{}),
+          convertibleClockSeconds: paymentLocked()?0:offlineCreditSeconds(),
           compensation: {...getState().core.runtime.compensation},
           processedClockSeconds,
           totalClockSeconds,
@@ -378,6 +405,7 @@
             : phase === "completed" ? 1 : 0,
           startedAt: catchUpSessionStartedAt,
           pauseReason: catchUpPauseReason,
+          ...(catchUpPaused&&catchUpTasks[0]?.playerRetained?{playerRetained:true}:{}),
           pauseOrigin: catchUpPauseReason?.reason==="player-paused" ? "player" : catchUpPauseReason ? (pauseRestored?"history":"current") : null,
           report: catchUpCompletedReport,
           showAfterMs: originalClockSeconds >= CONFIG.offlineNoticeMinSeconds ? 0 : 2000,
@@ -517,6 +545,7 @@
         }
         if(batch.length)WIS.Simulation.DiscardEffects.apply(state,batch,reason);
         ledger.pendingDiscard=null;state.core.runtime.onlineCadenceRemaining=0;
+        delete state.core.runtime.incomeWindow;delete state.core.runtime.legacyPricing;
       }
 
       function abandonCatchUp() { return discardCatchUp('player-abandoned'); }
@@ -525,22 +554,15 @@
       function convertOfflineToCompensation(automatic=false) {
         // Recheck in the simulation owner. A queued command must not discard
         // new online debt or a player pause on an automatic request.
-        if(automatic===true){
-          const status=getCatchUpStatus(),prefs=getState().core.preferences;
-          const eligible=status.awaitingStart&&prefs.offlineRewardMode==='convert'||
-            status.phase==='paused'&&status.pauseOrigin==='current'&&prefs.convertFailedOffline===true&&
-            status.pauseReason?.eventCommitted===false&&!status.pauseReason?.reportedProcessedSeconds;
-          if(!eligible||status.sessionSource!=='offline'||status.onlinePendingGameSeconds>0||
-             catchUpTasks.some(t=>t.source!=='offline')||getState().core.runtime.timeLedger.pendingDiscard)
-            return {converted:false,clockSeconds:0};
-        }
+        if(automatic===true && !canAutoConvertFailure(getCatchUpStatus()))
+          return {converted:false,clockSeconds:0};
         if(!(offlineCreditSeconds()>0))return {converted:false,clockSeconds:0};
         return abandonCatchUp();
       }
 
       function discardCatchUp(reason) {
         const refused={abandoned:false,converted:false,clockSeconds:0};
-        if(protectedBatchHead() || treasureRecoveryJob || internalWork)return refused;
+        if(paymentLocked() || treasureRecoveryJob || internalWork)return refused;
         if(reason!=='player-abandoned'){
           if(pendingCatchUpSeconds>epsilon)pauseCatchUp(catchUpDiagnostic('recovery-time-retained',catchUpTasks[0],0,null));
           return refused;
@@ -602,6 +624,7 @@
       function makeCatchUpTask(safeElapsed,safeClock,options={}) {
         const task = {
           category: ORIGINAL_TASK,
+          ...(options.source==='online'&&options.legacyPricing===true?{legacyPricing:true}:{}),
           id: options.id??newTimeSegmentId(),
           source: options.source==='discard'?'discard':options.source==='online'?'online':'offline',
           ...(options.source==='discard'?{reason:options.reason,...(options.originalCompensationEligible?{originalCompensationEligible:true}:{})}:{}),
@@ -657,6 +680,13 @@
       }
 
       function appendCatchUpTask(elapsedSeconds,clockSeconds=elapsedSeconds,options={}) {
+        const task=enqueueTask(elapsedSeconds,clockSeconds,options);
+        if(task)publishCatchUpStatus();
+        return task;
+      }
+
+      // Snapshot restoration publishes only after all FIFO metadata has been installed.
+      function enqueueTask(elapsedSeconds,clockSeconds,options={}) {
         const safeElapsed=Number(elapsedSeconds),safeClock=Number(clockSeconds);
         if(!(safeElapsed>0))return null;
         if(!Number.isFinite(safeElapsed)||!Number.isFinite(safeClock)||safeClock<0)throw Error("入队时间无效");
@@ -667,7 +697,7 @@
         const eligible=source==='online'&&options.compensationEligible===true;
         const speed=options.speed??(safeClock>0?safeElapsed/safeClock:1);
         const canMerge=tail&&!tail.started&&source!=='discard'&&
-          tail.source===source&&tail.historicalOnline===options.historicalOnline&&tail.compensationEligible===eligible&&tail.speed===speed&&
+          tail.source===source&&tail.legacyPricing===options.legacyPricing&&tail.historicalOnline===options.historicalOnline&&tail.compensationEligible===eligible&&tail.speed===speed&&
           tail.randomMode===(options.randomMode==='state'?'state':'legacy')&&tail.sealed===(options.sealed!==false);
         const previousTail=catchUpTasks[catchUpTasks.length-1];
         if(previousTail&&!canMerge&&previousTail.source==='online')previousTail.sealed=true;
@@ -679,7 +709,7 @@
         if(options.presentation==='quiet'&&presentation===null)presentation='quiet';
         else if(presentation===null||options.presentation==='blocking')presentation='blocking';
         if(source==='offline'||pendingCatchUpClockSeconds>5+epsilon)presentation='blocking';
-        publishCatchUpStatus();return task;
+        return task;
       }
 
       function retryHistoricalAsExact(task,error) {
@@ -700,21 +730,39 @@
         return true;
       }
 
+      // Only sealed, equivalent historical online tasks may share this pricing
+      // window. clockCursor is the persisted wall-clock prefix, including on retry.
+      function exactHistory(task) {
+        const state=getState();
+        return task.source==='online'&&task.historicalOnline===true&&task.sealed&&
+          !state.activeChallenge&&!state.meta.infinity.ringChallengeActive&&!state.meta.infinity.daluoPath&&
+          task.remainingClockSeconds>0&&
+          task.randomMode==='state'&&!task.compensationEligible&&!task.optimizationDisabled&&
+          !task.unverifiableBatchPrecision&&!retriedBatchHeads.has(task)&&
+          (CONFIG.fixedSettlement.version>=6&&!task.legacyPricing||WIS.Core.Registries.isCultivationActive(getState(),'immortal'));
+      }
+      function exactHistoryLeft(task){
+        return Math.max(0,clockMath.subtract(CONFIG.fixedSettlement.historicalOnlineMinSeconds,
+          clockMath.multiply(task.clockCursor,task.speed)));
+      }
       function historicalOnlineDuration(task) {
         if(task.historicalOnline!==true||task.source!=='online'||!task.sealed||task.randomMode!=='state'||
             task.optimizationDisabled||task.unverifiableBatchPrecision||!context.prepareFixedWork||
-            task.remainingGameSeconds<CONFIG.fixedSettlement.historicalOnlineMinSeconds)return 0;
+            (exactHistory(task)?exactHistoryLeft(task)>epsilon:
+              task.remainingGameSeconds<CONFIG.fixedSettlement.historicalOnlineMinSeconds))return 0;
         const state=getState(),infinity=state.meta.infinity;
         if(state.activeChallenge||infinity.ringChallengeActive||infinity.daluoPath||
             task.compensationEligible&&WIS.Simulation.Compensation.eligibleAtEnqueue(state))return 0;
         const cadence=task.logicalTickRemaining||state.core.runtime.onlineCadenceRemaining;
         // Finish a partially earned ordinary beat with its original action/roll rules.
-        if(cadence>epsilon&&cadence<simulationStepSeconds-epsilon)return 0;
+        if(!exactHistory(task)&&cadence>epsilon&&cadence<simulationStepSeconds-epsilon)return 0;
         return task.remainingGameSeconds;
       }
 
       function onlineBridgeSeconds(task) {
         const limit=pendingCatchUpSeconds>2?CONFIG.fixedSettlement.onlineBacklogSeconds:CONFIG.fixedSettlement.onlineSeconds;
+        if(exactHistory(task)&&exactHistoryLeft(task)>epsilon)
+          return Math.min(task.remainingGameSeconds,exactHistoryLeft(task));
         // A task end is a real source/speed/compensation boundary. Only the
         // scheduler's internal bridge ends move to an existing cadence edge.
         const cadence=task.logicalTickRemaining>epsilon?task.logicalTickRemaining:
@@ -734,6 +782,18 @@
           while((next=catchUpTasks[1])&&next.source==='offline'&&next.speed===task.speed&&next.randomMode===task.randomMode) {
             task.gameSeconds+=next.remainingGameSeconds;task.clockSeconds+=next.remainingClockSeconds;
             task.remainingGameSeconds+=next.remainingGameSeconds;task.remainingClockSeconds+=next.remainingClockSeconds;
+            catchUpTasks.splice(1,1);
+          }
+        }
+        if(!task.started&&exactHistory(task)){
+          let next;
+          while((next=catchUpTasks[1])&&exactHistory(next)&&!next.started&&
+                next.legacyPricing===task.legacyPricing&&next.speed===task.speed&&!next.clockCursor&&!next.logicalTickRemaining){
+            if(next.playerRetained)retainPlayerTask(task);
+            task.remainingGameSeconds=clockMath.add(task.remainingGameSeconds,next.remainingGameSeconds);
+            task.remainingClockSeconds=clockMath.add(task.remainingClockSeconds,next.remainingClockSeconds);
+            task.gameSeconds=clockMath.add(task.gameSeconds,next.remainingGameSeconds);
+            task.clockSeconds=clockMath.add(task.clockSeconds,next.remainingClockSeconds);
             catchUpTasks.splice(1,1);
           }
         }
@@ -773,7 +833,6 @@
 
       function returnFromAway(start=true) {
         awaySuspended=false;
-        holdCatchUpUntilUserStart("offline-choice");
         publishCatchUpStatus();
         if(start&&!catchUpPaused&&!catchUpAwaitingStart&&pendingCatchUpSeconds>epsilon)return simulateOfflineProgress(0,0);
         return Promise.resolve("");
@@ -854,17 +913,55 @@
 
       
 
-      function pauseOrDiscardLoadTask(task,diagnostic) {
-        if (task.source==='offline' || retriedBatchHeads.has(task) || batchPaymentPause(diagnostic) || !loadedRecoveryTasks.has(task) || !(task.remainingClockSeconds > 0)) {
-          pauseCatchUp(diagnostic);
-          return;
+      function pauseFailedTask(task,diagnostic) {
+        // Restoration does not authorize writing off a failed task or its suffix.
+        pauseCatchUp(loadedRecoveryTasks.has(task)?{...diagnostic,loadedTask:true}:diagnostic);
+      }
+
+      function skipPreview(){
+        const t=catchUpTasks[0],d=catchUpPauseReason,state=getState();
+        if(!catchUpPaused||!t||t.source!=='online'||!t.sealed||t.compensationEligible||
+           !t.id||!(t.remainingClockSeconds>epsilon)||t.unverifiableBatchPrecision||
+           protectedBatchHead()||treasureRecoveryJob||awaySuspended||state.activeChallenge||
+           state.meta?.infinity?.ringChallengeActive||state.meta?.infinity?.daluoPath||
+           state.core.runtime.timeLedger.pendingDiscard||!d||batchPaymentPause(d)||
+           d.eventCommitted!==false||d.reportedProcessedSeconds!==0||
+           d.task?.id!==t.id||d.task.clockCursor!==t.clockCursor||
+           !['online-frame-exception','online-plan-failed','fixed-income-failed','zero-progress','online-step-failed'].includes(d.reason)||
+           !['online-candidate-timeout','online-no-progress','amount-formula-unresolved','incomplete-settlement'].includes(d.error?.code))return null;
+        return {id:t.id,cursor:t.clockCursor,clock:t.remainingClockSeconds,game:t.remainingGameSeconds,
+          speed:t.speed,remaining:pendingCatchUpClockSeconds,reason:d.reason,code:d.error.code};
+      }
+      function skipOnlineHead(expected){
+        const actual=skipPreview();
+        if(!actual||!expected||internalWork||catchUpInProgress||
+            !Object.keys(actual).every(key=>actual[key]===expected[key]))return false;
+        const task=catchUpTasks[0],oldPause=catchUpPauseReason,restored=pauseRestored;
+        catchUpPaused=false;catchUpPauseReason=null;pauseRestored=false;
+        catchUpAwaitingStart=catchUpTasks.length>1;
+        catchUpStartReason=catchUpAwaitingStart?'skip-online':null;
+        // The consent covers just this head. Persist the suffix in that
+        // same checkpoint, before cold-start overload rules can see it.
+        const retained=[];
+        for(const next of catchUpTasks.slice(1)){
+          if(next.source!=='online'||next.playerRetained)continue;
+          retained.push([next,loadedRecoveryTasks.has(next)]);
+          retainPlayerTask(next);
         }
-        // Work was never installed, or its step was rolled back. The usual discard
-        // checkpoint will commit this remaining cursor before the next FIFO entry.
-        catchUpTasks[0] = makeCatchUpTask(task.remainingGameSeconds,task.remainingClockSeconds,{
-          id:task.id, source:'discard', reason:'load-paused', speed:task.remainingGameSeconds/task.remainingClockSeconds,
-          clockCursor:task.clockCursor, originalCompensationEligible:task.compensationEligible, randomMode:'state'
-        });
+        try{confirmQueuedDiscard(task,'player-abandoned');}
+        catch(error){
+          for(const [next,loaded] of retained){
+            delete next.playerRetained;
+            if(loaded)loadedRecoveryTasks.add(next);
+          }
+          catchUpPaused=true;catchUpPauseReason=oldPause;pauseRestored=restored;
+          catchUpAwaitingStart=false;catchUpStartReason=null;throw error;
+        }
+        task.onlineWork?.close?.();task.fixedWork?.close?.();
+        if(!catchUpTasks.length){
+          catchUpCompleted=true;catchUpCompletedReport='已跳过未完成的在线片段';
+        }
+        publishCatchUpStatus();requestRender();return true;
       }
 
       function pauseCatchUp(diagnostic) {
@@ -959,6 +1056,7 @@
         if ((!catchUpInProgress && !catchUpAwaitingStart) || catchUpPaused || !(pendingCatchUpSeconds > epsilon)) return false;
         catchUpAwaitingStart = false;
         catchUpStartReason = null;
+        catchUpTasks.forEach(retainPlayerTask);
         pauseCatchUp({ reason: "player-paused", pendingGameSeconds: pendingCatchUpSeconds });
         checkpointCatchUp();
         return true;
@@ -1080,7 +1178,9 @@
           startReason: catchUpAwaitingStart ? catchUpStartReason : null,
           tasks: catchUpTasks.filter((task) => task.remainingGameSeconds > epsilon).map((task) => ({
             id: task.id, source: task.source, compensationEligible: task.compensationEligible,
+            ...(task.playerRetained?{playerRetained:true}:{}),
             ...(retriedBatchHeads.has(task)?{legacyBatchRetry:true}:{}),
+            ...(task.legacyPricing?{legacyPricing:true}:{}),
             ...(task.historicalOnline!==undefined?{historicalOnline:task.historicalOnline}:{}),
             ...(task.source==='discard'?{reason:task.reason,...(task.originalCompensationEligible?{originalCompensationEligible:true}:{})}:{}),
             randomMode: task.randomMode, speed: task.speed, sealed: task.sealed,
@@ -1111,6 +1211,7 @@
         if(processedEvidence&&!confirmedSources.online&&!confirmedSources.offline)confirmedSources.unknown=true;
         // An uncommitted retry must retain its original eligibility even
         // when a normal historical foreground segment would be discarded.
+        const playerPaused=snapshot.paused===true&&snapshot.pauseReason?.reason==='player-paused';
         const head=snapshot.tasks[0];
         const retryHead=fromStorage&&allowBatchRetry&&!processedEvidence&&canRetryLegacyBatchPause(snapshot);
         const protectedHead=head.legacyBatchRetry===true&&head.source==='online'&&head.sealed&&
@@ -1119,15 +1220,21 @@
         for (const savedTask of snapshot.tasks) {
           // Historical random snapshots have no gameplay consumer. Preserve the
           // saved state and time metadata; never seed or overwrite state RNG here.
-          if(!(savedTask===head&&(retryHead||protectedHead))&&historicalOnline&&savedTask.source==='online'&&savedTask.compensationEligible===true&&savedTask.clockSeconds>0){
-            appendCatchUpTask(savedTask.gameSeconds,savedTask.clockSeconds,{id:savedTask.id,source:'discard',
+          if(!snapshot.paused&&!savedTask.playerRetained&&!(savedTask===head&&(retryHead||protectedHead))&&historicalOnline&&savedTask.source==='online'&&savedTask.compensationEligible===true&&savedTask.clockSeconds>0){
+            enqueueTask(savedTask.gameSeconds,savedTask.clockSeconds,{id:savedTask.id,source:'discard',
               speed:savedTask.gameSeconds/savedTask.clockSeconds,clockCursor:savedTask.clockCursor,
               reason:'online-overload',originalCompensationEligible:true,sealed:true,randomMode:'state'});
             continue;
           }
-          const task = appendCatchUpTask(savedTask.gameSeconds, savedTask.clockSeconds,
-            { ...savedTask, ...(!['online','offline','discard'].includes(savedTask.source)?{source:'online',compensationEligible:false}:{}),
-              historicalOnline:savedTask.historicalOnline??(historicalOnline&&savedTask.source==='online'&&savedTask.sealed===true&&savedTask.randomMode==='state'?true:undefined),sealed:true });
+          // Legacy random snapshots no longer supply draws. A clean sealed
+          // historical row can use the same state-owned exact bridge.
+          const normalizeLegacy=historicalOnline&&savedTask.source==='online'&&savedTask.sealed===true&&
+            savedTask.randomMode==='legacy'&&!savedTask.compensationEligible&&(!snapshot.paused||playerPaused)&&
+            !savedTask.unverifiableBatchPrecision&&((CONFIG.fixedSettlement.version>=6&&snapshot.settlementRule!==5&&!savedTask.legacyPricing)||WIS.Core.Registries.isCultivationActive(getState(),'immortal'));
+          const task = enqueueTask(savedTask.gameSeconds, savedTask.clockSeconds,
+            { ...savedTask,...(savedTask.source==='online'&&snapshot.settlementRule===5&&CONFIG.fixedSettlement.version>=6?{legacyPricing:true}:{}),...(normalizeLegacy?{randomMode:'state'}:{}), ...(!['online','offline','discard'].includes(savedTask.source)?{source:'online',compensationEligible:false}:{}),
+              historicalOnline:savedTask.historicalOnline??(historicalOnline&&savedTask.source==='online'&&savedTask.sealed===true&&(normalizeLegacy||savedTask.randomMode==='state')?true:undefined),sealed:true });
+          if(playerPaused||savedTask.playerRetained===true)retainPlayerTask(task);
           task.logicalTickRemaining = Math.max(0, Math.min(simulationStepSeconds,
             clockMath.restorePhase(savedTask.logicalTickRemaining,snapshot.settlementRule??4) || 0));
           task.unverifiableBatchPrecision = savedTask.unverifiableBatchPrecision === true;
@@ -1159,9 +1266,8 @@
         // A worker handoff or refresh must keep the very same uncommitted head protected.
         // The marker only restricts loss/conversion. It never authorizes a retry.
         if(protectedHead&&head.id===catchUpTasks[0].id) retriedBatchHeads.add(catchUpTasks[0]);
-        const failedOffline=head.source==='offline'&&snapshot.pauseReason?.error&&snapshot.pauseReason.reason!=='player-paused';
-        const discardSavedPause=discardPausedOnLoad && !failedOffline && snapshot.paused===true && !protectedBatchHead() && !batchPaymentPause(snapshot.pauseReason);
-        const capabilityRecovery=!protectedBatchHead()&&!discardSavedPause&&!processedEvidence&&snapshot.paused===true&&
+        const capabilityRecovery=!protectedBatchHead()&&!playerPaused&&!batchPaymentPause(snapshot.pauseReason)&&
+          !processedEvidence&&snapshot.paused===true&&snapshot.pauseReason?.occurredBuild!==WIS.Core.Build.buildId&&
           snapshot.pauseReason?.eventCommitted!==true&&!(Number(snapshot.pauseReason?.reportedProcessedSeconds)>0)&&
           WIS.Simulation.LegacySettlementCheckpoints.isCapabilityError(snapshot.pauseReason?.error);
         if(capabilityRecovery){
@@ -1174,38 +1280,19 @@
         if (!catchUpPaused && fromStorage && !capabilityRecovery && snapshot.paused===true &&
             retryHead)
           retriedBatchHeads.add(catchUpTasks[0]);
-        if (discardSavedPause) {
-          // The load/installation transaction publishes this domain and empty queue together.
-          // Register any genuinely new absence only after retiring the old paused remainder.
-          const world = snapshotState();
-          const draft = {...world,domain:WIS.Core.State.cloneForSimulation(world.domain)};
-          applyRecoveryLoss(draft.domain,catchUpTasks,'load-paused');
-          restoreState(draft);
-          catchUpTasks.length = 0;
-          pendingCatchUpSeconds = pendingCatchUpClockSeconds = 0;
-          catchUpPaused = false;
-          catchUpPauseReason = null;
-          pauseRestored = awaySuspended = false;
-          resetCatchUpSession();
-          appendCatchUpTask(newlyOfflineSeconds,newlyOfflineSeconds);
-          markLoadedRecovery();
-          publishCatchUpStatus();
-          if (checkpoint) checkpointCatchUp();
-          return true;
-        }
         // Time AFTER a normal close is genuine new offline time. A crash checkpoint
         // has no close timestamp, so interrupted recovery waiting cannot be awarded.
-        appendCatchUpTask(newlyOfflineSeconds, newlyOfflineSeconds);
+        enqueueTask(newlyOfflineSeconds, newlyOfflineSeconds);
         presentation=snapshot.presentation==='quiet'?'quiet':snapshot.presentation==='notice'?'notice':'blocking';
         if(catchUpTasks.some(task=>task.source==='offline')||pendingCatchUpClockSeconds>5+epsilon)presentation='blocking';
         awaySuspended=snapshot.awaySuspended===true;
         catchUpOriginalClockLocked = true;
-        if (discardPausedOnLoad) markLoadedRecovery();
+        if (discardPausedOnLoad&&!playerPaused) markLoadedRecovery();
         catchUpPauseReason = catchUpPaused ? snapshot.pauseReason : null;
         pauseRestored = catchUpPaused && catchUpPauseReason?.reason!=="player-paused";
         // Older snapshots have no such field, so they restore as "not waiting"
         // and keep their previous behaviour. A restored pause owns the wait.
-        catchUpAwaitingStart = snapshot.awaitingStart === true && !catchUpPaused &&
+        catchUpAwaitingStart = snapshot.awaitingStart === true && snapshot.startReason !== "offline-choice" && !catchUpPaused &&
           pendingCatchUpSeconds > epsilon;
         catchUpStartReason = catchUpAwaitingStart
           ? (typeof snapshot.startReason === "string" && snapshot.startReason ? snapshot.startReason : "import")
@@ -1256,12 +1343,10 @@
         // A paused queue already waits for the player through retry/abandon.
         // Do not stack a second wait state on top of that.
         if (catchUpPaused) return false;
-        if (reason === "offline-choice") {
-          const mode=getState().offlineRewardMode;
-          if ((mode==='settle'||(!['ask','convert'].includes(mode)&&getState().autoCloseOfflineDialogEnabled!==false)) ||
-              !catchUpTasks.some(task => task.source === "offline" && task.remainingClockSeconds > 0)) return false;
-          presentation = "blocking";
-        }
+        // A confirmed partial skip promises settlement of the suffix even
+        // if the process closes between the checkpoint and the first paint.
+        if (catchUpAwaitingStart && catchUpStartReason === "skip-online") return true;
+        if (reason === "offline-choice") return false;
         catchUpAwaitingStart = true;
         catchUpStartReason = String(reason || "import");
         publishCatchUpStatus();
@@ -1314,12 +1399,12 @@
         return simulateOfflineProgress(0, 0);
       }
 
-      function confirmQueuedDiscard(task) {
+      function confirmQueuedDiscard(task,reason=task.reason) {
         const world=snapshotState();
         const oldGame=pendingCatchUpSeconds,oldClock=pendingCatchUpClockSeconds,oldTotal=catchUpOriginalClockSeconds;
         try {
           const draft={...world,domain:WIS.Core.State.cloneForSimulation(world.domain)};
-          WIS.Simulation.DiscardEffects.apply(draft.domain,[{source:'online',clock:task.remainingClockSeconds,speed:task.speed,compensationEligible:false}],task.reason);
+          WIS.Simulation.DiscardEffects.apply(draft.domain,[{source:'online',clock:task.remainingClockSeconds,speed:task.speed,compensationEligible:false}],reason);
           restoreState(draft);catchUpTasks.shift();
           pendingCatchUpSeconds=catchUpTasks.length?Math.max(0,oldGame-task.remainingGameSeconds):0;
           pendingCatchUpClockSeconds=catchUpTasks.length?Math.max(0,oldClock-task.remainingClockSeconds):0;
@@ -1462,8 +1547,8 @@
               if(task.source==='online'&&!frozenHistorical&&context.prepareOnlineWork&&task.randomMode==='state'){
                 try{
                   if (!task.onlineWork) task.onlineWork = context.prepareOnlineWork(bridgeSeconds,{source:'online',compensationEligible:task.compensationEligible,
-                    clockRatio:task.remainingClockSeconds>0?1/task.speed:0,logicalTickRemaining:task.logicalTickRemaining,
-                    queueClockSeconds:task.remainingClockSeconds,queueSpeed:task.speed,cadenceEnd:bridgeSeconds<task.remainingGameSeconds});
+                    ...(task.legacyPricing?{legacyPricing:true}:{}),clockRatio:task.remainingClockSeconds>0?1/task.speed:0,logicalTickRemaining:task.logicalTickRemaining,
+                    queueClockSeconds:task.remainingClockSeconds,queueSpeed:task.speed,strictQueueEnd:exactHistory(task),cadenceEnd:bridgeSeconds<task.remainingGameSeconds});
                   const job=task.onlineWork;
                   if(watchedJob!==job){
                     watchedJob=job;lastProgress=job.progress?.();progressAt=onlineWatchdogNow();
@@ -1486,7 +1571,7 @@
                   task.onlineWork?.close?.();task.onlineWork=null;task.onlineToken=null;
                   const diagnostic=catchUpDiagnostic('online-plan-failed',task,bridgeSeconds,null,error);
                   if(detail&&diagnostic.error)diagnostic.error.candidate=detail;
-                  pauseOrDiscardLoadTask(task,diagnostic);break;
+                  pauseFailedTask(task,diagnostic);break;
                 }
               }
               if(task.source==='offline'&&typeof context.prepareFixedWork!=='function') {
@@ -1507,7 +1592,7 @@
                   task.fixedWork?.close?.();task.fixedWork=null;task.fixedToken=null;
                   task.macroPlan=null;
                   if(frozenHistorical&&retryHistoricalAsExact(task,error)){planningYieldRequested=true;break;}
-                  pauseOrDiscardLoadTask(task,catchUpDiagnostic("fixed-income-failed",task,bridgeSeconds,null,error));break;
+                  pauseFailedTask(task,catchUpDiagnostic("fixed-income-failed",task,bridgeSeconds,null,error));break;
                 }
               }
               clearAssignedCatchUpStep(task);
@@ -1553,7 +1638,7 @@
                   // including when the fast driver was ineligible at entry.
                   // An event-shortened prefix must not start a fresh frame.
                   {
-                    const originalTick = result?.clockCommitted ? acceptedSeconds : task.source === "offline" ? acceptedSeconds
+                    const originalTick = result?.clockCommitted || frozenHistorical || task.source === "offline" ? acceptedSeconds
                       : task.logicalTickRemaining > epsilon ? task.logicalTickRemaining : simulationStepSeconds;
                     task.logicalTickRemaining = Math.max(0, clockMath.subtract(originalTick,acceptedSeconds));
                     if (task.logicalTickRemaining <= epsilon) {
@@ -1597,7 +1682,7 @@
                   task.remainingClockSeconds = queuedClock!==undefined?queuedClock:subtractFixedTime(task.remainingClockSeconds, acceptedClockSeconds);
                   pendingCatchUpSeconds = subtractFixedTime(pendingCatchUpSeconds, acceptedSeconds);
                   pendingCatchUpClockSeconds = subtractFixedTime(pendingCatchUpClockSeconds, acceptedClockSeconds);
-                  task.clockCursor+=acceptedClockSeconds;
+                  task.clockCursor=clockMath.add(task.clockCursor,acceptedClockSeconds);
                   catchUpSessionProcessedClockSeconds += acceptedClockSeconds;
                   confirmedSources[task.source]=true;
                   catchUpOriginalProcessedClockSeconds += acceptedClockSeconds;
@@ -1659,7 +1744,7 @@
                   planningYieldRequested=true;break;
                 }
                 const diagnostic=catchUpDiagnostic("exception",task,requestedSeconds,result,stepError);
-                if(stepRolledBack&&!transactionEndFailed)pauseOrDiscardLoadTask(task,diagnostic);
+                if(stepRolledBack&&!transactionEndFailed)pauseFailedTask(task,diagnostic);
                 else pauseCatchUp(diagnostic);
                 break;
               }
@@ -1676,7 +1761,7 @@
               if (!(acceptedSeconds > 0) && !result?.eventCommitted) {
                 const diagnostic = catchUpDiagnostic("zero-progress", task, requestedSeconds, result);
                 // Fixed rules never retry with the obsolete frame/integration engine.
-                pauseOrDiscardLoadTask(task,diagnostic);
+                pauseFailedTask(task,diagnostic);
                 break;
               }
               task.preparedStepPlan = null;
@@ -1779,7 +1864,7 @@
         convertOfflineToCompensation,
         getCalculationProgress, retryCatchUp,
         holdCatchUpUntilUserStart, releaseCatchUpUserStart, startCatchUp,
-        pauseCatchUpByPlayer, pauseAfterOnlineError,
+        pauseCatchUpByPlayer, pauseAfterOnlineError, skipOnlineHead,
         acknowledgeCatchUp,
         appendCatchUpTask,
         sealOnlineTail, suspendForAway, returnFromAway,
@@ -1790,6 +1875,10 @@
         getPersistenceSnapshot,
         claimPauseNotice: status => pauseNotices.claim(status),
         restorePersistenceSnapshot, markLoadedRecovery,
+        canExtendExactHistory(speed){
+          const tail=catchUpTasks[catchUpTasks.length-1];
+          return !!tail&&!tail.started&&tail.speed===speed&&exactHistory(tail);
+        },
         getCatchUpStatus,
         subscribeCatchUpStatus,
         isCatchUpInProgress: () => catchUpInProgress,

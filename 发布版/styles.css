@@ -317,6 +317,14 @@ button, input, select { font: inherit; }
 }
 .primary-button:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
 .primary-button:active:not(:disabled) { transform: translateY(1px); }
+.primary-button[data-purchase-pending] {
+  cursor: progress;
+  box-shadow: inset 0 -3px 0 currentColor;
+}
+.primary-button[data-purchase-pending]:not([data-purchase-pending="1"])::after {
+  content: " ×" attr(data-purchase-pending);
+  font-variant-numeric: tabular-nums;
+}
 .primary-button:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
 .primary-button:disabled { color: #fff; background: var(--disabled); border-color: var(--disabled); cursor: not-allowed; }
 
@@ -1063,6 +1071,14 @@ button, input, select { font: inherit; }
 
 /* Independent recovery controls remain usable before the runtime is ready. */
 .boot-status-panel { position:relative; z-index:2147483647; box-sizing:border-box; max-width:100%; padding:14px 18px; border-bottom:2px solid #80733b; background:#fff8dc; color:#24281f; overflow-wrap:anywhere; }
+#recovery-center { width:min(94vw,32rem); max-height:86vh; overflow:auto; box-sizing:border-box; padding:1rem; overflow-wrap:anywhere; }
+#recovery-center h2 { margin:0 0 .8rem; font-size:1.25rem; }
+#rc-controls { min-width:0; padding:0; border:0; margin:0; }
+#rc-controls legend { margin-bottom:.5rem; }
+#rc-controls .rc-actions { display:flex; gap:.5rem; flex-wrap:wrap; margin-bottom:.5rem; }
+#rc-controls button { min-height:44px; padding:.5rem .7rem; flex:1 1 auto; }
+#rc-summary { white-space:pre-wrap; line-height:1.65; font-variant-numeric:tabular-nums; }
+#rc-text { box-sizing:border-box; width:100%; }
 .boot-status-panel[hidden] { display:none; }
 .boot-status-panel p { margin:6px 0; }
 .boot-status-actions { display:flex; flex-wrap:wrap; gap:8px; }

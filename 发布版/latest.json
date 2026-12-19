@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.4.4",
-  "versionCode": 30404,
+  "version": "0.3.4.6",
+  "versionCode": 30406,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.4.4/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.3.4.6/wis.apk",
     "mirror": null,
-    "sha256": "296481c3ab52f4dc8b153e5ad1d74cdb2d39bc989129d19861e88eb6b23a642f",
-    "sizeBytes": 6928868
+    "sha256": "6865c1c708b461f68f724cd5f0169744e21adda688af44d3f2da4a874b8d2667",
+    "sizeBytes": 6974336
   },
-  "notes": "修复部分旧档因宝物付款批次或打岩记录异常而无法保存、导出的问题。在「应急导出」中选择「检查并修复副本」，核对结果后再导入，原件保留。 新增短分段复制，每段最多 5000 字符，方便在手机上备份。 离线收益可设为每次询问、自动结算或自动转双倍。可设置纯离线结算失败后自动转双倍，以及结算完成后自动关闭弹窗。混有在线积压时仍需手动选择。 建议更新前备份存档。放弃离线结算无法修复已有的存档数据异常。",
-  "publishedAt": "2026-12-18T13:06:47Z"
+  "notes": "优化性能、修复bug、加强仙道。削弱了斩三尸难度；成就·大罗提供的增益在前期更多；仙灵力基础获取×5、仙晶收益提升。更新前建议导出存档备份。",
+  "publishedAt": "2026-12-19T10:19:13Z"
 }

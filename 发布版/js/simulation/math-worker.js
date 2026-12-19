@@ -34,7 +34,7 @@
     let phase='new',worker=null,timer=null,packet=null,value,localWork=null,progress=0,error=null;
     const valid=()=>phase!=='cancelled'&&isCurrent();
     const check=()=>{if(!valid())throw Object.assign(Error('计算输入已失效'),{code:'rank-work-stale'});};
-    const reusable=factory===spawn&&(kind==='source-preview'||kind==='breathing-preview');
+    const reusable=factory===spawn&&(kind==='balance-window'||kind==='source-preview'||kind==='breathing-preview'||kind==='martial-preview');
     const stop=()=>{
       if(timer!==null)clearTimeout(timer);
       timer=null;
@@ -50,6 +50,16 @@
       const A=WIS.Core.Amount,B=WIS.Core.BigNum,numeric=value=>A.isAmount(value)||B.isDecimal(value);
       const records=(rows,ids)=>Array.isArray(rows)&&rows.length===ids.length&&rows.every((row,i)=>row&&row.id===ids[i]&&
         typeof row.name==='string'&&typeof row.resource==='string'&&typeof row.unit==='string'&&B.isDecimal(row.raw)&&B.isDecimal(row.final)&&Array.isArray(row.extra));
+      if(kind==='balance-window')return Array.isArray(result.rows)&&result.rows.length===request.times.length&&
+        result.rows.every(row=>row&&['joules','power','mana','immortalPower'].every(k=>A.isAmount(row[k])));
+      if(kind==='martial-preview'){
+        const values=o=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.values(o).every(numeric);
+        return Array.isArray(result.rows)&&result.rows.length===request.keys.length&&result.rows.every((row,i)=>{
+          const p=row?.quote;
+          return row?.key===request.keys[i]&&numeric(p?.gain)&&typeof p.allowed==='boolean'&&
+            typeof p.reason==='string'&&typeof p.precisionLimited==='boolean'&&values(p.costs)&&values(p.heartRewards);
+        });
+      }
       if(kind==='training-gain')return A.isAmount(result.gain);
       if(kind==='source-preview')return records(result.records,request.ids)&&(!request.ids.includes('training')||numeric(result.nextPowerJ));
       if(kind==='breathing-preview')return numeric(result.value?.mana)&&numeric(result.value?.nextManaJ)&&records(result.records,['breathing']);

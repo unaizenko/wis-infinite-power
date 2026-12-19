@@ -14,13 +14,14 @@
     // accepts only existing boolean preferences, unlike JSON migration.
     restored.hideUnlockedImmortalRealms = restored.hideUnlockedImmortalRealms === true;
     restored.hideMaxedMartialAbilities = restored.hideMaxedMartialAbilities === true;
-    const prefs=restored.core.preferences;
-    // The pre-batch domain has no compensation preferences. Newer candidates
-    // must carry both concrete values across Worker transfers.
-    if(WIS.Core.Config.saveVersion>=75){
-      if(!['ask','settle','convert'].includes(prefs.offlineRewardMode))prefs.offlineRewardMode='inherit';
-      prefs.convertFailedOffline=prefs.convertFailedOffline===true;
+    if(restored.meta.achievements.rapidUniverseStructure===true||restored.meta.challenges.challengeCompletions.infinityFast>0){
+      infinity.challengeRewards={...infinity.challengeRewards,infinityFast:true};
+      delete restored.meta.achievements.rapidUniverseStructure;
     }
+    if(restored.cultivation.systems.martial.history?.unlockedAbilities?.shatterVoid===true)
+      restored.meta.martialQualifications.shatterVoid=true;
+    const prefs=restored.core.preferences;
+    Object.assign(prefs,WIS.Core.State.fixedOfflinePreferences);
     delete prefs.onlineOverloadDiscardEnabled;
     WIS.Cultivation.Xiuzhen.restoreCheckpointResources(restored);
     return restored;

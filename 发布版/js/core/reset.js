@@ -43,6 +43,65 @@
     return profiles.get(id) || null;
   }
 
+  // A challenge entry at the outer level starts a separate run. An ordinary
+  // rebirth *inside* it still uses the normal infinity rules.
+  function legacyRewardReplay(){
+    const r=WIS.Core.Runtime;
+    return r?.has?.('legacyRewardReplay')&&r.call('legacyRewardReplay')===true;
+  }
+  function challengePlan(s,kind) {
+    if(!['scatter','reincarnation','challenge','infinity','outer','cultivation'].includes(kind))
+      throw Error('未登记挑战重置类型 '+kind);
+    const outer=kind==='outer',lower=!outer&&kind!=='infinity';
+    const systems=lower||(!outer&&WIS.Meta.Achievements.has(s,'eternalWitness'));
+    const cfg=WIS.Meta.InfinityConfig;
+    const groups={'B1-2':cfg.retainedChallenges,...cfg.retainedChallengeGroups};
+    const byKey=new Map();
+    for(const [node,keys] of Object.entries(groups))for(const key of keys)byKey.set(key,node);
+    const keep=new Set(),clear=[],preserved=[];
+    for(const [key,d] of Object.entries(WIS.Core.Config.challenges)){
+      const node=byKey.get(key);
+      if(!d.system&&!node&&!cfg.challenges[key])throw Error('未登记挑战保留规则 '+key);
+      const retained=lower||(d.system?systems:!outer&&node&&WIS.Meta.Infinity.has(s,node));
+      if(retained)keep.add(key);
+      if(s.challengeCompletions[key]>0)(retained?preserved:clear).push(d.name);
+    }
+    return {systems,keep,clear,preserved};
+  }
+  function applyChallengePlan(next,s,kind){
+    const {systems,keep}=challengePlan(s,kind);
+    const source=s.meta.challenges,target=next.meta.challenges;
+    for(const key of keep)if(s.challengeCompletions[key]>0)next.challengeCompletions[key]=s.challengeCompletions[key];
+    // Store the former best separately only when an effective record expires.
+    // Old saves already hold the effective value. Never reconstruct it from history.
+    const M=WIS.Cultivation.Martial,A=WIS.Core.Amount;
+    if(source.dragonlessHistory)target.dragonlessHistory=clone(source.dragonlessHistory);
+    if(source.qiLayerHistory)target.qiLayerHistory=source.qiLayerHistory;
+    if(legacyRewardReplay()){
+      if(source.dragonlessBestHeart)target.dragonlessBestHeart=clone(source.dragonlessBestHeart);
+      if(systems)next.bestQiLayer=s.bestQiLayer;
+      return;
+    }
+    if(systems){
+      next.bestQiLayer=s.bestQiLayer;
+      next.threeCorpseChallengesUnlocked=s.threeCorpseChallengesUnlocked;
+      if(source.dragonlessBestHeart)target.dragonlessBestHeart=clone(source.dragonlessBestHeart);
+    }else{
+      if(source.dragonlessBestHeart)target.dragonlessHistory=A.fieldParts(M.dragonlessHistory(s));
+      if(s.bestQiLayer>0)target.qiLayerHistory=Math.max(s.bestQiLayer,source.qiLayerHistory||0);
+    }
+  }
+  function challengeSummary(s,kind){
+    if(legacyRewardReplay())return "";
+    const plan=challengePlan(s,kind);
+    const text=[plan.systems?'保留体系挑战、已购三尸入口和无龙、炼气有效纪录':'重置体系挑战、三尸入口和无龙、炼气有效纪录，保留历史最高'];
+    if(plan.clear.length)text.push('清除本轮完成 '+plan.clear.join('、'));
+    if(plan.preserved.length)text.push('保留完成 '+plan.preserved.join('、'));
+    if(s.activeChallenge&&WIS.Core.Config.challenges[s.activeChallenge]?.manualCompletion)text.push('本次尚未退出结算的纪录不会计入');
+    if(kind==='outer')text.push('已获快速奖励、大罗胜利和永久解锁资格保留，一证永证不豁免此次入场');
+    return text.join('。')+'。';
+  }
+
   function preservesContent(id,state) {
     return false; // Compatibility query: no achievement preserves all gameplay content.
   }
@@ -167,15 +226,7 @@
     if (preserve.includes("treasureImprints")) progressKeys.forEach(key => { result.meta[key] = clone(currentDomain.meta[key]); });
     if (clear.includes("treasureImprints") || clearPaths.includes("meta.treasures"))
       progressKeys.forEach(key => { result.meta[key] = clone(freshDomain.meta[key]); });
-    if (currentDomain.meta.challenges.dragonlessBestHeart)
-      result.meta.challenges.dragonlessBestHeart=clone(currentDomain.meta.challenges.dragonlessBestHeart);
-    if (profile.rebirthLevel && profile.rebirthLevel <= REBIRTH_LEVEL.INFINITE &&
-        WIS.Meta.Achievements.has(currentDomain,"eternalWitness")) {
-      for (const [key,challenge] of Object.entries(WIS.Core.Config.challenges)) {
-        if (challenge.system) result.challengeCompletions[key] = current.challengeCompletions[key] || 0;
-      }
-      result.bestQiLayer = current.bestQiLayer;
-    }
+    if(profile.rebirthLevel)applyChallengePlan(result,currentDomain,id);
     if (profile.rebirthLevel) {
       currentRebirthStatistics.forEach((key) => { result[key] = clone(fresh[key]);if(A?.enabled())delete result.meta.statistics.amountTails[key]; });
       result.reincarnationElapsedSeconds = clone(fresh.reincarnationElapsedSeconds);
@@ -286,5 +337,5 @@
     preservePaths: ["meta.infinity", "meta.martialQualifications"]
   });
 
-  WIS.Core.Reset = Object.freeze({ REBIRTH_LEVEL, register, describe, apply, preservePlayerRecords, preserveChallengeRecords, restoreChallenge, preservesContent });
+  WIS.Core.Reset = Object.freeze({ REBIRTH_LEVEL, register, describe, apply, legacyRewardReplay, challengePlan, applyChallengePlan, challengeSummary, preservePlayerRecords, preserveChallengeRecords, restoreChallenge, preservesContent });
 }(window.WIS));

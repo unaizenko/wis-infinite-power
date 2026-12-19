@@ -624,6 +624,10 @@
         }
         return candidate;
       }
+      const pricing=WIS.Core.Config.fixedSettlement,inner=pricing.legacySampleSeconds;
+      const legacySampling=(s,segment)=>(pricing.version===5||segment.legacyPricing===true||s.core.runtime.legacyPricing===true)&&segment.source==='online'&&!segment.historicalOnline&&inner<simulationStepSeconds&&
+        WIS.Core.Registries.isCultivationActive(s,'immortal');
+      const sampleRemaining=cadence=>clock.remaining(inner,clock.subtract(simulationStepSeconds,cadence),inner,epsilon);
       function createOnlineCandidateReceiver(seconds,timeSegment={}){
         const S=WIS.Core.State,P=WIS.Simulation.WorkerProtocol;
         if(!Number.isFinite(seconds)||seconds<=0||timeSegment.source!=='online'||timeSegment.atomicCadence!==true||timeSegment.martialIntervals||timeSegment.martialCheckpoint)throw transferError('online candidate request');
@@ -637,6 +641,23 @@
         const clockRatio=queueSpeed?1/queueSpeed:(timeSegment.clockRatio||0);
         if(!Number.isFinite(clockRatio)||clockRatio<0)throw transferError('candidate clock ratio');
         const startedAt=original.totalElapsedSeconds;
+        // Derive the allowed number of private samples from our reservation,
+        // never from an untrusted worker counter. A credit can split one sample.
+        const sampled=legacySampling(original,timeSegment);
+        const phase=timeSegment.logicalTickRemaining>epsilon?timeSegment.logicalTickRemaining:
+          original.core.runtime.onlineCadenceRemaining||simulationStepSeconds;
+        const creditEnd=timeSegment.compensationEligible&&clockRatio>0&&WIS.Simulation.Compensation.eligibleAtEnqueue(original)
+          ?clock.divide(WIS.Simulation.Compensation.get(original).balance,clockRatio):Infinity;
+        function expectedSamples(dt){
+          if(!sampled)return pricing.version>=6&&dt>phase+epsilon?-1:1;
+          if(dt>phase+epsilon)return -1;
+          let count=1,split=creditEnd<dt-epsilon;
+          for(let edge=sampleRemaining(phase);edge<dt-epsilon;edge=clock.add(edge,inner)){
+            if(Math.abs(edge-creditEnd)<=epsilon)split=false;
+            count++;
+          }
+          return count+Number(split);
+        }
         let closed=false,accepted=false,token=null;
         return Object.freeze({encodedRequest:input,get request(){return request||(request=P.decode(input));},valid:()=>!closed&&!accepted&&current(),close(){closed=true;if(token)onlinePrepared.delete(token);},accept(packet){
           if(closed||accepted)throw transferError('candidate receiver consumed');
@@ -648,10 +669,11 @@
           // encoding/decoding the entire returned domain again blocks the UI.
           const candidate=validateCandidatePacket(packet,seconds,true);
           const copy=P.decode(P.encode({result:packet.result,rates:packet.rates,transient:packet.transient}));
+          WIS.Simulation.FixedSources.validateWindow(candidate.core.runtime);
           const r=copy.result,expectedElapsed=startedAt+r.processedSeconds*clockRatio;
           // This bridge admits exactly one formal atomic unit. Never let packet
           // counters enlarge the clock tolerance; local multi-unit work is unchanged.
-          if(r.compatibilitySubsteps+(r.continuousSegments||0)!==1)throw transferError('candidate atomic unit count');
+          if(sampled&&r.continuousSegments||r.compatibilitySubsteps+(r.continuousSegments||0)!==expectedSamples(r.processedSeconds))throw transferError('candidate atomic unit count');
           const clockTolerance=epsilon+Number.EPSILON*Math.max(1,Math.abs(startedAt),Math.abs(expectedElapsed))*3;
           if(Math.abs(candidate.totalElapsedSeconds-expectedElapsed)>clockTolerance||candidate.core.runtime.onlineCadenceRemaining!==(r.logicalTickRemaining||simulationStepSeconds))throw transferError('candidate clock mismatch');
           if(!current()){closed=true;throw Object.assign(Error('online candidate input changed'),{code:'rank-work-stale'});}
@@ -747,6 +769,7 @@
         const production=WIS.Core.Amount?.enabled() ? WIS.Simulation.ProductionWindow.create(proofs?.production) : null;
         function prepareCadence(dt,defer,boundary,covered){
           return C.withFactor(covered?2:1,()=>F.prepareWork(candidate,dt,{
+            resumeRates:pricing.version===6&&!legacySampling(candidate,timeSegment)&&!timeSegment.legacyPricing,
             onPhase,onPreparedProgress:completed,borrowSources:true,production,numericScope,incomeScope:proofs?.income,onlineIncome:timeSegment.source==="online",runAchievementAutomations:defer?undefined:runAchievementAutomations,
             automationOpportunities:boundary.continuous?Math.max(1,Math.ceil(dt/simulationStepSeconds-1e-9)):1,
             offline:false
@@ -759,20 +782,24 @@
             // Internal bridge roundoff cannot shorten its final cadence. The
             // real queue end, challenge and compensation boundaries still cap dt.
             const horizon=queueSpeed?Math.min(clock.multiply(queueClockRemaining,queueSpeed),
-              cadenceEnd?Math.max(remaining,cadence):Infinity):remaining;
+              cadenceEnd?(timeSegment.strictQueueEnd?remaining:Math.max(remaining,cadence)):Infinity):remaining;
             const covered=timeSegment.compensationEligible&&timeSegment.clockRatio>0&&C.eligibleAtEnqueue(candidate);
             const compensationLimit=covered?clock.divide(C.get(candidate).balance,timeSegment.clockRatio):Infinity;
             // Match advanceProfiledStep: compensation caps the requested span
             // before the shared formal Step challenge-boundary calculation.
             const onlineHorizon=offlineSource?horizon:Math.min(horizon,compensationLimit);
-            const boundary=findNextSimulationBoundary(candidate,onlineHorizon,{cadence,clockRatio:timeSegment.clockRatio,
+            // Subdivide only live exact income. Anchor samples to the saved outer
+            // phase so a credit cutoff or save in mid-sample cannot shift the grid.
+            const sample=legacySampling(candidate,timeSegment);
+            const windowSeconds=sample?Math.min(onlineHorizon,sampleRemaining(cadence)):onlineHorizon;
+            const boundary=findNextSimulationBoundary(candidate,windowSeconds,{cadence,clockRatio:timeSegment.clockRatio,
               source:offlineSource?undefined:'online'});
             let dt=boundary.seconds;
             if(covered)dt=Math.min(dt,compensationLimit);
             // Loop assigns the source-tail opportunity before Step's challenge
             // cutoff. Compensation can still defer it, even when its cutoff is
             // later than the challenge deadline within this same cadence.
-            const deferSeconds=offlineSource?dt:Math.min(cadence,onlineHorizon);
+            const deferSeconds=offlineSource?dt:Math.min(cadence,windowSeconds);
             const defer=!boundary.continuous&&deferSeconds+epsilon<cadence;
             
             const amounts=Object.fromEntries(fixedKeys().map(k=>[k,WIS.Simulation.ResourceGroups.read(candidate,k)]));
@@ -806,7 +833,10 @@
             candidate.core.runtime.lastSettlement={seconds:dt,gains:value.resourceGains,
               mainChanged:Object.fromEntries(fixedKeys().map(k=>[k,!eq(amounts[k],WIS.Simulation.ResourceGroups.read(candidate,k))])),at:candidate.totalElapsedSeconds};
             const elapsedClock=queueSpeed?clock.divide(dt,queueSpeed):clock.multiply(dt,timeSegment.clockRatio||0);
-            candidate.totalElapsedSeconds+=elapsedClock;
+            candidate.totalElapsedSeconds=sample&&(!queueSpeed||timeSegment.strictQueueEnd)
+              ? original.totalElapsedSeconds+(queueSpeed?clock.divide(clock.add(result.processedSeconds,dt),queueSpeed):
+                clock.multiply(clock.add(result.processedSeconds,dt),timeSegment.clockRatio||0))
+              : candidate.totalElapsedSeconds+elapsedClock;
             if(queueSpeed)queueClockRemaining=Math.max(0,clock.subtract(queueClockRemaining,elapsedClock));
             if(!candidate.unlockedAchievements?.trainingUp&&candidate.totalElapsedSeconds>=600)recordCurrentAchievements();
             if(draft)candidate=draft.finish();R.setState(candidate);E.invalidate();
@@ -815,6 +845,20 @@
             // this same dt. Carry its exact complement across owners and saves.
             cadence=clock.remaining(cadence,dt,simulationStepSeconds,epsilon);
             candidate.core.runtime.onlineCadenceRemaining=cadence;
+            const rt=candidate.core.runtime;
+            if(cadence===simulationStepSeconds)delete rt.legacyPricing;
+            delete rt.incomeWindow;
+            if(unit.options.resumeRates&&WIS.Core.Amount?.enabled()&&cadence<simulationStepSeconds&&
+               !result.incomeIssues&&!boundary.continuous&&boundary.reason!=='challenge'&&
+               (!covered||C.eligibleAtEnqueue(candidate))){
+              const factor=covered?2:1;
+              const next=WIS.Core.CertifiedRankMath.createWork(()=>
+                C.withFactor(factor,()=>WIS.Simulation.FixedSources.rememberRates(candidate,unit.sources,factor,cadence,dt)),{numericScope});
+              try{
+                while(!next.advance({deadline:sliceDeadline,minimumOperations:1,maximumOperations:65536}).done)yield;
+                const carry=next.result();if(carry)rt.incomeWindow=carry;
+              }finally{next.cancel();}
+            }
             
             
             result.processedSeconds=clock.add(result.processedSeconds,dt);result.operations+=value.operations;
@@ -822,7 +866,7 @@
             for(const k of fixedKeys())result.resourceGains[k]=add(result.resourceGains[k],value.resourceGains[k]);
             if(boundary.continuous)result.continuousSegments=(result.continuousSegments||0)+1;else result.compatibilitySubsteps++;
             yield;
-            if(timeSegment.atomicCadence===true)break;
+            if(timeSegment.atomicCadence===true&&(!sample||cadence===simulationStepSeconds||boundary.reason==='challenge'))break;
           }
           for(const [field,value] of Object.entries(natural))result.resourceGains[field]=amounts.project(value);
           if(timeSegment.atomicCadence!==true&&!batchedTime)result.processedSeconds=seconds;
@@ -895,6 +939,17 @@
         if(keys!==rateKeys){rateFields=keys.map(k=>k+'PerSecond');rateKeys=keys;}
         const rates=WIS.tmp.rates,gains=result.resourceGains,seconds=result.processedSeconds;
         for(let i=0;i<keys.length;i++)rates[rateFields[i]]=div(gains?.[keys[i]]??ZERO,seconds);
+      }
+      function rejectUnpayablePrefix(token, order) {
+        const value = onlinePrepared.get(token);
+        if (!value || !value.current() || value.result.incomeIssues ||
+            value.result.processedSeconds !== token.seconds) return false;
+        const rules = order.group==='martial' ? WIS.Cultivation.Martial :
+          order.group==='immortal' ? WIS.Cultivation.ImmortalLogic : WIS.Power.ScaleLogic;
+        const allowed = rules.canPurchaseAt(value.candidate, order.method, order.args);
+        if (allowed !== false) return false;
+        onlinePrepared.delete(token);
+        return true;
       }
       function installOnlineSegment(token) {
         const value=onlinePrepared.get(token),state=getState();
@@ -1062,14 +1117,16 @@
         if (unit) options.beginForegroundCommit?.(unit);
         // True offline prepared work already publishes before end events.
         // Online keeps the observation private until its existing afterStep.
+        const initialCadence=state.core.runtime.onlineCadenceRemaining||simulationStepSeconds;
         const powerPeak=isOffline ? undefined : {};
         const result = options.fixedCandidate
           ? WIS.Simulation.FixedSegment.installPrepared(state,options.fixedCandidate)
           : WIS.Simulation.FixedSegment.commit(state, unit, {...options,powerPeak});
         if(historicalFrozen){
-          // Eligible historical work starts on a whole beat. Carry its fractional
-          // end into the next exact online step, including across a real absence.
-          state.core.runtime.onlineCadenceRemaining=clock.remaining(simulationStepSeconds,seconds,simulationStepSeconds,epsilon);
+          // A two-second exact prefix can end in a partial beat. Freezing
+          // the rest of the row must not reset the original outer phase.
+          delete state.core.runtime.incomeWindow;
+          state.core.runtime.onlineCadenceRemaining=clock.remaining(initialCadence,seconds,simulationStepSeconds,epsilon);
         }
         if(!options.fixedCandidate?.unit.options.beforeEndEvents)projectStepTimes(state, seconds);
         // All new effects start in the next unit. No ordinary scale bisection,
@@ -1124,7 +1181,7 @@
       return Object.freeze({
         invalidateDeferredQi, hasDeferredQi:()=>false,
         prepareOnlineWork:createOnlineWork, onlineProofStats:()=>proofOwners.get(proofOwner(getState()))?.formulas.stats()??null,
-        onlineIncomeStats:()=>proofOwners.get(proofOwner(getState()))?.income.stats()??null, createOnlineCandidateReceiver, exportOnlineCandidate, onlineStateKey, findNextSimulationBoundary, onlineMetrics:()=>({...onlineMetrics}),
+        onlineIncomeStats:()=>proofOwners.get(proofOwner(getState()))?.income.stats()??null, createOnlineCandidateReceiver, exportOnlineCandidate, rejectUnpayablePrefix, onlineStateKey, findNextSimulationBoundary, onlineMetrics:()=>({...onlineMetrics}),
         restoreOnlineMetrics(point){if(point)for(const k of ['segments','gameSeconds','compatibilitySubsteps','continuousSegments'])onlineMetrics[k]=point[k];},
         planOfflineMacro(){return WIS.Simulation.LegacySettlementCheckpoints.retired();},
         prepareFixedWork(seconds, options={}) {

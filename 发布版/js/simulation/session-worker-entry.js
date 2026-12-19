@@ -2,6 +2,7 @@
 (function(W){
  'use strict';
  const P=W.Simulation.WorkerProtocol,protocol='wis-session-v2',build=W.Core.Build.buildId,nativeTimer=self.setTimeout.bind(self),nativeClear=self.clearTimeout.bind(self);
+ let oldRewardsThrough=0,replayingRewards=false;
  let engine=null,stamp=null,revision=0,receipts={},high=0,proposal=null,running=false,dirty=false,now=0,dead=false;
  let saveRef=null,lastSaveText=null,incremental=false,acknowledged=null,proposalValue=null;const queue=[],timers=new Map();let timerId=0;const holds={};
  // Private task source: keep both task boundaries and the original ACK gate.
@@ -84,8 +85,14 @@
   return id;
  }
  self.clearTimeout=id=>{if(timers.has(id)){if(timers.get(id)!==null)nativeClear(timers.get(id));timers.delete(id);}};
- const host={postOnlineTask,onlineWatchdogNow,now:()=>now,setNow:v=>{now=v;},changed(){dirty=true;if(engine&&!running&&!proposal){queue.push(()=>{dirty=true;});kick();}},yield(){return new Promise(resolve=>self.setTimeout(resolve,0));},allowed:kind=>!holds[kind],completed(id,status,value){forceCheckpoint=true;if(receipts[id])receipts[id]={...receipts[id],status,value,...(status==='failed'?{message:String(value)}:{}),completedAt:revision+1};dirty=true;}};
- function publish(){engine.flushTrainingCombo();const completed=Object.keys(receipts).filter(id=>receipts[id].status!=='pending').sort((a,b)=>(receipts[a].completedAt||0)-(receipts[b].completedAt||0)||Number(a)-Number(b));for(const id of completed.slice(0,Math.max(0,completed.length-32)))delete receipts[id];const snapshot=engine.checkpoint();let saveBlob;const text=snapshot.saveText;
+ const host={legacyRewardReplay:()=>replayingRewards,postOnlineTask,onlineWatchdogNow,now:()=>now,setNow:v=>{now=v;},changed(){dirty=true;if(engine&&!running&&!proposal){queue.push(()=>{dirty=true;});kick();}},yield(){return new Promise(resolve=>self.setTimeout(resolve,0));},allowed:kind=>!holds[kind],completed(id,status,value){forceCheckpoint=true;if(receipts[id])receipts[id]={...receipts[id],status,value,...(status==='failed'?{message:String(value)}:{}),completedAt:revision+1};dirty=true;}};
+ function publish(){engine.flushTrainingCombo();const completed=Object.keys(receipts).filter(id=>receipts[id].status!=='pending').sort((a,b)=>(receipts[a].completedAt||0)-(receipts[b].completedAt||0)||Number(a)-Number(b));for(const id of completed.slice(0,Math.max(0,completed.length-32)))delete receipts[id];const snapshot=engine.checkpoint();
+ // Retain the endpoint across a crash between replayed commands. Only the
+ // original journal prefix may use previous reward rules.
+ snapshot.rewardRule=2;
+ if(replayingRewards&&high<oldRewardsThrough)snapshot.legacyRewardThrough=oldRewardsThrough;
+ else if(high>=oldRewardsThrough)replayingRewards=false;
+ let saveBlob;const text=snapshot.saveText;
 if(text!==null&&(!saveRef||text!==lastSaveText)){saveRef=stamp.epoch+':'+(revision+1);lastSaveText=text;saveBlob={id:saveRef,text};}
 snapshot.saveText=null;snapshot.saveRef=saveRef;
 const frame={engine:snapshot,receipts,high};
@@ -107,7 +114,7 @@ proposal={type:'checkpoint',revision:revision+1,payload,...(incremental?{encodin
   if(!Number.isSafeInteger(m.seq)||m.seq!==high+1)throw Error('command sequence gap');
   high=m.seq;receipts[m.seq]={signature:sig,status:'pending'};dirty=true;
   try{const result=engine.command(m.body,m.seq);receipts[m.seq]={...receipts[m.seq],...result};if(result.status!=='pending')receipts[m.seq].completedAt=revision+1;}catch(e){
-    const detail=e.savePhase?{savePhase:e.savePhase,code:e.code}:{};
+    const detail={...(e.savePhase?{savePhase:e.savePhase}:{}),...(typeof e.code==='string'?{code:e.code}:{}),...(typeof e.reason==='string'?{reason:e.reason}:{})};
     receipts[m.seq]={signature:sig,status:'failed',message:String(e.message||e),...detail,completedAt:revision+1};
   }
  }
@@ -118,9 +125,22 @@ proposal={type:'checkpoint',revision:revision+1,payload,...(incremental?{encodin
    try{if(typeof m.slot!=='string'||!Number.isSafeInteger(m.epoch)||m.epoch<1||!Number.isSafeInteger(revision)||revision<0)throw Error('load identity');const data=P.decode(m.payload);receipts=m.restore?data.receipts:{};high=m.restore?data.high:0;
     for(const [id,r]of Object.entries(receipts))if(r.status==='pending')receipts[id]={...r,status:'cancelled',reason:'worker-restarted-before-commit',completedAt:revision+1};
     const initial=m.restore?data.engine:data;saveRef=initial.saveRef||null;
-if(saveRef){if(!m.saveBlob||m.saveBlob.id!==saveRef||typeof m.saveBlob.text!=='string')throw Error('missing saved export for restore');initial.saveText=m.saveBlob.text;}
+    if(initial.rewardRule!==undefined&&initial.rewardRule!==2)throw Error('会话挑战规则版本不受支持');
+    const end=m.replayThrough??high;
+    oldRewardsThrough=initial.legacyRewardThrough??(initial.rewardRule===undefined?end:0);
+    if(!Number.isSafeInteger(oldRewardsThrough)||oldRewardsThrough<0||oldRewardsThrough>end)
+      throw Error('挑战回放范围与指令不符');
+    replayingRewards=oldRewardsThrough>high;
+if(m.rebuildExport===true){
+ if(!m.restore||!saveRef||m.saveBlob||initial.saveText!=null)throw Error('invalid export rebuild');
+ saveRef=null;initial.saveRef=null;
+}else if(saveRef){if(!m.saveBlob||m.saveBlob.id!==saveRef||typeof m.saveBlob.text!=='string')throw Error('missing saved export for restore');initial.saveText=m.saveBlob.text;}
 else if(m.saveBlob)throw Error('unexpected saved export');lastSaveText=initial.saveText||null;
-engine=W.Simulation.SessionEngine.create(initial,{...host,historicalOnline:m.historicalOnline===true});publish();
+engine=W.Simulation.SessionEngine.create(initial,{...host,historicalOnline:m.historicalOnline===true});
+    // Export only after the checked domain and its time queue have been restored.
+    // The first proposal installs the new blob and its reference atomically.
+    if(m.rebuildExport===true)engine.rebuildExport();
+    publish();
    }catch(e){dead=true;emit({type:'fatal',savePhase:e.savePhase,code:typeof e.code==='string'?e.code:undefined,message:String(e.message||e)});}return;
   }
   if(!stamp||m.slot!==stamp.slot||m.epoch!==stamp.epoch)return;

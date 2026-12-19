@@ -2774,9 +2774,24 @@
     notifyNewAchievements(previousAchievements);
   }
 
+  // A pending click can own a partial time window. Quote through the same
+  // predicates as the purchase, without installing a rejected window.
+  let inspectingPurchase = false;
+  function canPurchaseAt(snapshot, method, args) {
+    const name = method === "buyUpgrade" ? upgrades[args?.[0]] : method;
+    if (!Object.values(upgrades).includes(name)) return null;
+    return runtime.withEvaluationState(snapshot, () => {
+      const previous = inspectingPurchase;
+      inspectingPurchase = true;
+      try { return api[name]() === true; }
+      finally { inspectingPurchase = previous; }
+    });
+  }
+
   function buyRunning() {
     const cost = runningCost();
     if (!upgradesUnlocked() || state.runningLevel >= fitnessLevelCap() || !WIS.Core.Resources.canAfford("power", cost)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spend("power", cost)) return false;
     state.runningLevel += 1;
     saveState();
@@ -2810,6 +2825,7 @@
   function buyRock() {
     const cost = rockCost();
     if (!state.wallUnlocked || state.rockLevel >= rockLevelCap() || !WIS.Core.Resources.canAfford("power", cost)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spend("power", cost)) return false;
     state.rockLevel += 1;
     saveState();
@@ -2903,6 +2919,7 @@
   function buyMindDivision() {
     const cost = mindDivisionCost();
     if (state.highestScaleIndex < 6 || !state.focusPurchased || state.mindDivisionLevel >= 3 || !WIS.Core.Resources.canAfford("power", cost)) return;
+    if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spend("power", cost)) return false;
     state.mindDivisionLevel += 1;
     saveState();
@@ -2911,6 +2928,7 @@
 
   function purchasePowerUpgrade(stateKey, cost, unlocked) {
     if (!unlocked || state[stateKey]) return;
+    if (inspectingPurchase) return WIS.Core.Resources.canAfford("power", cost);
     const paid = WIS.Core.Resources.spendIfAffordable("power", cost);
     if (paid !== true) return paid;
     state[stateKey] = true;
@@ -3128,7 +3146,7 @@
     getPowerPerSecond: automaticPowerPerSecond,
     updateProgress: updateScaleProgress,
     autoUpgrade: autoUpgradeEnhancements,
-    performAction, buyUpgrade, getActionIds, getUpgradeIds
+    performAction, buyUpgrade, canPurchaseAt, getActionIds, getUpgradeIds
   });
   WIS.Power.ScaleLogic = api;
 }(window.WIS));

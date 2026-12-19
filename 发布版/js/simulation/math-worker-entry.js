@@ -21,8 +21,8 @@
     try{
       if(m.protocol!==1||m.build!==build||!Number.isSafeInteger(m.requestId)||m.requestId<=0||typeof m.payload!=='string')throw Error('计算请求版本或身份无效');
       const input=P.decode(m.payload);
-      if(!input?.snapshot?.domain||!['training-gain','source-preview','breathing-preview'].includes(input.kind))throw Error('计算请求字段无效');
-      owner.minimumOperations=input.kind==='source-preview'?16:1;
+      if(!input?.snapshot?.domain||!['balance-window','training-gain','source-preview','breathing-preview','martial-preview'].includes(input.kind))throw Error('计算请求字段无效');
+      owner.minimumOperations=input.kind==='martial-preview'?128:input.kind==='source-preview'?16:1;
       const engine=WIS.Simulation.OfflineHeadless.create(input.snapshot,{checkpoint(){throw Error('纯计算不能保存');},yield:()=>Promise.resolve()});
       owner.work=WIS.Simulation.PureMathWork.create(input.kind,engine.getState(),input.request);
       owner.timer=setTimeout(()=>advance(owner),0);

@@ -5,29 +5,33 @@
     if (!isNative()) throw Error('当前不是原生 App');
     return global.Capacitor.Plugins;
   }
+  const exportError=(code,message)=>Object.assign(Error(message),{code});
   let saving = false;
   function canSaveText() { return isNative() && typeof global.Capacitor?.Plugins?.WisSaveExport?.saveText === 'function'; }
   async function saveText(text, filename, generic = false, kind = 'save') {
     if (!['save', 'raw'].includes(kind)) throw Error('不支持的存档导出类型');
-    if (!canSaveText()) throw Error('文件保存组件不可用，请升级 APK，或使用分享/存档文本');
-    if (saving) throw Error('文件保存正在进行，请完成或取消当前选择');
+    if (!canSaveText()) throw exportError('export-unavailable','文件保存组件不可用，请升级 APK，或使用分享/存档文本');
+    if (saving) throw exportError('export-busy','文件保存正在进行，请完成或取消当前选择');
     saving = true;
     try {
       const result = await plugins().WisSaveExport.saveText({text, filename, generic, kind});
       if (result?.status === 'cancelled') return result;
-      if (result?.status !== 'saved' || !Number.isSafeInteger(result.bytes) || result.bytes < 0 || typeof result.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(result.sha256)) throw Error('未确认文件已完整保存，请保留存档文本并重试');
+      if (result?.status !== 'saved' || !Number.isSafeInteger(result.bytes) || result.bytes < 0 || typeof result.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(result.sha256)) throw exportError('export-readback','未确认文件已完整保存，请保留存档文本并重试');
       return result;
     } catch (error) {
-      if (error?.code === 'UNIMPLEMENTED' || /not implemented/i.test(error?.message || '')) throw Error('文件保存组件不可用，请升级 APK，或使用分享/存档文本');
-      throw error;
+      if (error?.code === 'UNIMPLEMENTED' || /not implemented/i.test(error?.message || '')) throw exportError('export-unimplemented','文件保存组件不可用，请升级 APK，或使用分享/存档文本');
+      const message=String(error?.message||'文件保存失败');
+      if(/无法打开文件保存|文件选择器/.test(message))throw exportError('export-picker',message);
+      if(/读回|未确认文件已完整保存/.test(message))throw exportError('export-readback',message);
+      throw exportError('export-write',message);
     } finally { saving = false; }
   }
   async function exportText(text, filename) {
     const p = plugins();
-    if (!p?.Filesystem?.writeFile || !p?.Share?.share) throw Error('存档分享组件不可用');
+    if (!p?.Filesystem?.writeFile || !p?.Share?.share) throw exportError('share-unavailable','存档分享组件不可用');
     // UTF-8 encoding passes the exact web envelope text; never parse or reserialize it.
     const file = await p.Filesystem.writeFile({path: filename, data: text, directory: 'CACHE', encoding: 'utf8'});
-    if (!file?.uri) throw Error('存档文件写入后没有可分享的地址');
+    if (!file?.uri) throw exportError('export-write','存档文件写入后没有可分享的地址');
     await p.Share.share({title: 'WIS 存档备份', files: [file.uri], dialogTitle: '保存或分享存档'});
   }
   // Device backup settings are separate from the game Save contract.

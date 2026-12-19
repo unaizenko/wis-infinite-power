@@ -168,13 +168,19 @@
     const scope=scopes?E.createFrozenScope(snapshot):null;if(scope)scopes.push(scope);
     const read=scope?callback=>R.withState(snapshot,()=>scope.run(callback)):callback=>callback();
     const snapshotRead=scope?read:callback=>R.withState(snapshot,()=>E.withFrozenState(snapshot,callback));
-    const sources=yield ()=>read(()=>{options.onPhase?.('rates');return options.sourceProfile||WIS.Simulation.FixedSources.query(snapshot,{includeFrozenMartialRates:options.frozenOffline===true,income,production:options.production});}),groups=[];
+    let sources=yield ()=>read(()=>{options.onPhase?.('rates');return options.sourceProfile||WIS.Simulation.FixedSources.query(snapshot,{includeFrozenMartialRates:options.frozenOffline===true,income,production:options.production});}),groups=[];
+    if(options.resumeRates)sources=yield ()=>WIS.Simulation.FixedSources.resumeRates(snapshot,sources,factor);
     const plan=yield ()=>read(()=>{options.onPhase?.('gains');return WIS.Simulation.FixedSources.calculate(snapshot,sources.rates,seconds,sources.processes,sources.caps,sources.quantities,income,options.production);});
     // Keep the raw source API, caps and costs exact. Only finalized,
     // fully integrated credits enter the continuous precision policy.
     if(plan.quantities){
       const bounded=new Map(),A=WIS.Core.Amount;
       for(const [key,raw] of Object.entries(plan.quantities)){
+        const row=sources.continued?.[key];
+        if(row){
+          const delta=yield ()=>WIS.Simulation.FixedSources.cumulativeCredit(sources.quantities[key],seconds,row);
+          plan.quantities[key]=delta;plan.gains[key]=A.project(delta);continue;
+        }
         if(!bounded.has(raw))bounded.set(raw,yield ()=>finalGain(raw));
         const value=bounded.get(raw);
         if(value!==raw){plan.quantities[key]=value;plan.gains[key]=A.project(value);}

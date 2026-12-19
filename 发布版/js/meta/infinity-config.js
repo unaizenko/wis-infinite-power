@@ -10,7 +10,7 @@
     ['B5-1','regular','挑战-2',8,['B4'],null,null,'retainPowerChallenges',4,0,'无限转生保留完全境界、无月、星球压制挑战的完成次数与奖励。'],
     ['B5-2','regular','挑战-3',8,['B4'],null,null,'retainCosmicChallenges',4,1,'无限转生保留太阳之力、银河、黑洞挑战的完成次数与奖励。'],
     ['B6','regular','古戈尔延迟',32,['B5-1','B5-2'],null,null,'googolDelay',5,0,'古戈尔惩罚改为每10个数量级增加一次。'],
-    ['C1','systems','体系无限',5,[],null,null,'systems',0,0,'修真突破第三步、武道首次购买大帝劫需此强化。'],
+    ['C1','systems','体系无限',5,[],null,null,'systems',0,0,'仙道达到碎涅后，需此强化才能开启天人五衰挑战并突破第三步。武道首次购买大帝劫也需此强化。'],
     ['C2','systems','自律体系',10,['C1'],null,null,'autoCultivation',1,0,'在设置的自动化管理中选择体系；转生后自动选择，默认关闭。'],
     ['C3','systems','无限大数',50,['C2'],null,null,'universeY',2,0,'根据当前单体宇宙系数N提升Y获取。'],
     ['C4','systems','圆环之理',100,['C3'],null,null,'ringChallenge',3,0,'解锁无限挑战·圆环之理。'],
@@ -91,7 +91,7 @@
       trueGraham:Object.freeze({name:'真葛立恒',maxCompletions:1,infinityUpgrade:'D3',targetG:64,resetBigNumbers:true,catalogSystem:'大数',description:'根据G阶位，增加提升G阶位需求。',achievementKey:'trueGraham',rewardDescription:'解锁成就·真葛立恒'}),
       trueTree3:Object.freeze({name:'真TREE3',maxCompletions:1,infinityUpgrade:'D3',targetTree:3,resetBigNumbers:true,catalogSystem:'大数',description:'超构造阈值提高至原阈值^1.10。',achievementKey:'trueTree3',rewardDescription:'解锁成就·真TREE3'}),
       daluoCultivation:Object.freeze({name:'大罗兼修',maxCompletions:2,unlockAchievementKey:'dualCultivation',ringReset:true,catalogSystem:'无限',resetLevel:'infinity',description:'按圆环之理重置。首次选择体系后，本次挑战只能修行该体系，转生后仍然锁定。',rewardDescription:'每个不同体系首次抵达无限盒子，兼修指数 +0.05。'}),
-      infinityRing:Object.freeze({name:'圆环之理',ringReset:true,maxCompletions:1,infinityUpgrade:'C4',targetXiuzhenRealm:7,catalogSystem:'无限',resetLevel:'infinity',achievementKey:'eternalWitness',description:'保留累计游玩时间、无限、成就、自动化开关及手动升级记录，重置其他进度，重新抵达单体宇宙。期间可进行普通、体系挑战及转生。',rewardDescription:'获得普通成就·一证永证：无限转生及以下等级转生不再重置体系挑战'}),
+      infinityRing:Object.freeze({name:'圆环之理',ringReset:true,maxCompletions:1,infinityUpgrade:'C4',targetXiuzhenRealm:7,catalogSystem:'无限',resetLevel:'infinity',achievementKey:'eternalWitness',description:'保留累计游玩时间、无限、成就、自动化开关及手动升级记录，重置其他进度，重新抵达单体宇宙。期间可进行普通、体系挑战及转生。',rewardDescription:'获得普通成就·一证永证：普通无限转生、重置无限强化和快速入场保留体系挑战及有效纪录，圆环、大罗入场除外'}),
       infinityFast:Object.freeze({name:'快速',maxCompletions:1,infinityUpgrade:'E4',deadlineSeconds:5,requiredScaleIndex:14,catalogSystem:'无限',resetLevel:'infinity',rewardKey:'infinityFast',description:'开启时进行一次无限转生；5秒内抵达宇宙结构，超时失败。',rewardDescription:'永久提升无限点数获取。持有的宇宙意志越多，提升越大，但每多一枚带来的加成逐渐减小'})
     })});
 }(window.WIS));

@@ -97,6 +97,7 @@
    onFirstOnlineSettlement(){onlineSettled=true;host.changed();},
    effectiveDevSpeed:()=>devSpeed,isInitialLoadComplete:()=>true,isStateReady:()=>true,
    requestRender(){host.changed();},flushRender(){},scheduleRender(){},saveState(){host.changed();},
+   rejectUnpayablePrefix:h.step.rejectUnpayablePrefix,
    prepareOnlineWork:prepare,advanceGameStep(...args){const result=h.step.advanceGameStep(...args);
     // Surface only issues from an installed candidate, never from preview/cancel.
     if(result?.incomeIssues)incomeAlert={at:h.getState().totalElapsedSeconds,issues:result.incomeIssues};
@@ -104,29 +105,31 @@
    onlineStateKey:h.step.onlineStateKey,onlineFailureKey:W.Simulation.Loop.onlineFailureKey,
    commitDiscard(parts,reason){const before=h.getState(),state=S.cloneForSimulation(before),result=W.Simulation.DiscardEffects.apply(state,parts,reason);if(result.events.length===0)rateOwners.set(state,rateOwner(before));R.setState(state);host.changed();return true;},
    onOnlineSettlementError(error,source){
-    if(source!=='candidate'||!recoverableSettlementCodes.has(error?.code))throw error;
+    const payment=W.Simulation.Loop.paymentFailure(error);
+    if(source!=='candidate'||!payment&&!recoverableSettlementCodes.has(error?.code))throw error;
     // The Loop already closed the candidate and recorded the pause in its checkpoint.
     host.changed();
    }
   });
   const rule=initial.settlementRule??4,phaseClock=W.Simulation.SettlementClock;
   if(initial.loop||initial.fromSave){
-   if(![4,5].includes(rule))throw Error('会话结算规则不受支持');
+   if(![4,5,W.Core.Config.fixedSettlement.version].includes(rule))throw Error('会话结算规则不受支持');
    const runtime=h.getState().core.runtime;
    if(runtime.onlineCadenceRemaining!=null)
     runtime.onlineCadenceRemaining=phaseClock.restorePhase(runtime.onlineCadenceRemaining,rule);
-   if(initial.loop)loop.restore({...initial.loop,tickRemaining:phaseClock.restorePhase(initial.loop.tickRemaining,rule)},null,initial.publishedRates);
+   phaseClock.inheritPricing(runtime,rule);
+   if(initial.loop)loop.restore({...initial.loop,onlineIntervals:rule===5&&W.Core.Config.fixedSettlement.version>=6?runtime.timeLedger.pendingContinuousTime:initial.loop.onlineIntervals,tickRemaining:phaseClock.restorePhase(initial.loop.tickRemaining,rule)},null,initial.publishedRates);
   }
   if(pendingTrainingCombo)loop.setTrainingPrefix(initial.trainingComboPrefix??initial.loop?.trainingComboPrefix);
   if(initial.loop&&coldOnline)loop.handoffHistoricalOnline(initial.reservation?.seconds);
   if(!initial.loop&&initial.fromSave){loop.setLastTickAt(h.getState().lastUpdateAt);loop.restoreClosedTime(initial.recovery,{historicalOnline});if(initial.imported)h.offline.holdCatchUpUntilUserStart('import');}else if(!initial.loop)loop.setLastTickAt(initial.now);
-  if(initial.loop && coldOnline)h.offline.holdCatchUpUntilUserStart('offline-choice');
   if(historicalOnline)h.offline.markLoadedRecovery();
   if(initial.importHeld)importHold=loop.beginImportHold(initial.now);
   if(initial.reservation){
    const saved=copy(initial.reservation);
    if(saved.segment?.logicalTickRemaining!=null)
     saved.segment.logicalTickRemaining=W.Simulation.SettlementClock.restorePhase(saved.segment.logicalTickRemaining,initial.settlementRule??4);
+   if(rule===5&&saved.segment&&W.Core.Config.fixedSettlement.version>=6)saved.segment.legacyPricing=true;
    loop.restoreSessionReservation(saved);
   }
   function updateActionProgress(state){
@@ -148,6 +151,7 @@
   }
   R.bind({
    state:h.getState,setState:h.installState,
+   legacyRewardReplay:()=>host.legacyRewardReplay?.()===true,
    infinityRebirth:rebirth,
    requestQiBatch:render=>loop.requestQiBatch(render),
    beforePlayerAction:options=>loop.beforePlayerAction(options),
@@ -222,8 +226,21 @@
     activeAction=null;
     if(immediate)result={status:'cancelled',value:false};else finish(id,'cancelled',false);
    }
-   const simplePurchase=m.type==='action'&&m.group==='scale'&&['buyRunning','buyGym','buyExercise'].includes(m.method);
-   try{accepted=loop.requestActionBoundary(applyAtBoundary,cancelled,{afterPrefixCommit:simplePurchase});}
+   // Resolve simple upgrades immediately after the older earned prefix commits.
+   // No training, exploration, reset or challenge can take this shortcut.
+   const simplePurchase=m.type==='action' && m.group==='scale' &&
+    (['buyRunning','buyRock','buyGym','buyExercise'].includes(m.method) ||
+     (m.manual?.kind==='scale' && m.method.startsWith('buy') && m.method!=='buyUpgrade'));
+   // TREE continuous advancement also reads this flag during a super run.
+   const cadencePreference=m.type==='preference'&&
+    (['scaleUpgradeAutomationEnabled','scaleFitnessAutomationEnabled','scaleRockAutomationEnabled',
+      'immortalAbilityAutomationEnabled','immortalRealmAutomationEnabled','fractalAutomationEnabled',
+      'treeSuperAutomationMultiplier','treeUpgradeAutomationEnabled','cultivationAutomationTarget'].includes(m.key)||
+      m.key==='martialAbilityAutomationEnabled'&&!W.Core.Registries.isCultivationActive(h.getState(),'martial')||
+      m.key==='treeSuperAutomationEnabled'&&h.getState().meta.bigNumbers?.tree?.phase!=='super');
+   try{accepted=loop.requestActionBoundary(applyAtBoundary,cancelled,{afterPrefixCommit:simplePurchase,cadencePreference,
+     order:m.type==='action'&&['scale','martial','immortal'].includes(m.group)&&
+       /^(buy|unlock|convert$|setAutomation$)/.test(m.method)?m:null});}
    catch(error){activeAction=null;throw error;}
    immediate=false;
    if(!accepted){activeAction=null;return {status:'cancelled',value:false};}
@@ -241,6 +258,7 @@
     try{window.confirm=text=>{if(m.confirmation===String(text))return true;throw Error('SESSION_CONFIRM:'+String(text));};
      if(m.group==='challenges' && m.method==='exitChallenge'){
       // An outer win can expire the displayed recovery while the user confirms.
+      if(m.expectedChallenge!==undefined&&m.expectedChallenge!==h.getState().activeChallenge)return {status:'cancelled',value:false};
       if(m.returnId && m.returnId!==h.getState().meta.challenges.returnPoint?.id)return {status:'cancelled',value:false};
       attachReturnPoint(h.getState());
      }
@@ -291,8 +309,9 @@
   function changePreference(m){
    if(activeAction!==null||loop.isDeferredActionPending())throw Error('请等待当前操作完成');
    const preferences=h.getState().core.preferences;
-   if(m.key==='offlineRewardMode'&&!['ask','settle','convert'].includes(m.value)||
-      m.key==='convertFailedOffline'&&typeof m.value!=='boolean')throw Error('invalid offline preference');
+   // Old journal entries may still set these keys. Replay without changing the fixed policy.
+   if(Object.prototype.hasOwnProperty.call(W.Core.State.fixedOfflinePreferences,m.key))
+    return {status:'done',value:W.Core.State.fixedOfflinePreferences[m.key]};
    if(m.key==='treeSuperAutomationMultiplier'){
     const value=W.Core.BigNum.parseFinite(m.value);
     if(!value||value.lt(1))throw Error('invalid automation multiplier');
@@ -305,10 +324,17 @@
     if(reservation)loop.invalidateOnlineScheduler();
     h.offline.invalidateOnlineRecoveryWork();
    }
-   // Freeze the former combined choice in this same durable command.
-   if(m.key==='autoCloseOfflineDialogEnabled'&&preferences.offlineRewardMode==='inherit')
-    preferences.offlineRewardMode=preferences.autoCloseOfflineDialogEnabled===false?'ask':'settle';
    preferences[m.key]=m.value;host.changed();return {status:'done',value:m.value};
+  }
+  function skipBlocker(){
+   if(pendingTrainingCombo)return '训练连击尚未结算';
+   if(reservation||activeAction!=null||loop.isDeferredActionPending())return '正在确认先前的操作';
+   if(importHold||frozen)return '正在切换存档';
+   return null;
+  }
+  function recoveryStatus(){
+   const status=h.offline.getCatchUpStatus(),reason=status.skipOnline&&skipBlocker();
+   return reason?{...status,skipOnline:null,skipBlockedReason:reason}:status;
   }
   function command(m,id){
    if(!m||typeof m.type!=='string')throw Error('unsupported command');
@@ -347,6 +373,7 @@
    }
    if(m.type==='action')return action(m,id);
    if(m.type==='preference'){
+    if(h.getState().core.preferences[m.key]===m.value)return changePreference(m);
     return /Automation/.test(m.key)?afterForeground(m,id,()=>changePreference(m)):changePreference(m);
    }
    if(m.type==='rebirth')return afterForeground(m,id,()=>{
@@ -358,8 +385,10 @@
    });
    if(m.type==='recovery'){
     if(m.method==='retryOnlineSettlement'){captureActionTime(m);return {status:'done',value:loop.retryOnlineSettlement()};}
-    const allowed=['simulateOfflineProgress','retryCatchUp','startCatchUp','pauseCatchUpByPlayer','acknowledgeCatchUp','abandonCatchUp','convertOfflineToCompensation'];
+    const allowed=['simulateOfflineProgress','retryCatchUp','startCatchUp','pauseCatchUpByPlayer','acknowledgeCatchUp','abandonCatchUp','convertOfflineToCompensation','skipOnlineHead'];
     if(!allowed.includes(m.method))throw Error('unsupported recovery command');
+    if(m.method==='skipOnlineHead'&&skipBlocker())
+      return {status:'done',value:false};
     captureActionTime(m);
     // Joining an existing runner, releasing its paint gate, or clearing its
     // report does not replace the time queue or an admitted player's input.
@@ -392,10 +421,10 @@
     if(Object.keys(bindings).length)snapshot.towerBindings=bindings;
     snapshot.domain.core.runtime.timeLedger.pendingContinuousTime=copy(timing.onlineIntervals);
     return {settlementRule:W.Core.Config.fixedSettlement.version,presentationVersion:rateOwner(h.getState()).id+':'+previewActionRevision,snapshot,tick:committed.tick,rates:copy(committed.rates),publishedRates:copy(loop.getCommittedRates()),loop:timing,reservation:copy(reservation),
-     recovery:h.offline.getPersistenceSnapshot(),status:h.offline.getCatchUpStatus(),settlement:loop.settlementStatus(),
+     recovery:h.offline.getPersistenceSnapshot(),status:recoveryStatus(),settlement:loop.settlementStatus(),precision:W.Meta.ClosedTreasures?.precisionDiagnostics?.(),
      now:host.now(),onlineSettled,...(incomeAlert?{incomeAlert}:{}),devSpeed,saveText,frozen,importHeld:!!importHold,pendingAction:activeAction,...(pendingTrainingCombo?{pendingTrainingCombo:true,trainingComboPrefix:loop.trainingPrefix()}:{})};
    },
-   getState:h.getState,loop
+   getState:h.getState,loop,rebuildExport:()=>exportSave(true)
   });
  }
  W.Simulation.SessionEngine=Object.freeze({create});

@@ -319,7 +319,8 @@
       const next=WIS.Core.State.fresh();
       next.core.runtime.compensation=WIS.Simulation.Compensation.copyForRebirth(s);
       next.unlockedAchievements={...s.unlockedAchievements};
-      if(s.meta.challenges.dragonlessBestHeart)next.meta.challenges.dragonlessBestHeart=s.meta.challenges.dragonlessBestHeart;
+      WIS.Core.Reset.applyChallengePlan(next,s,'outer');
+      if(s.meta.martialQualifications.shatterVoid)next.meta.martialQualifications.shatterVoid=true;
       if(WIS.Cultivation.Martial.emperorPurchased(s))next.meta.martialQualifications.emperorTribulation=true;
       for(const key of WIS.Cultivation.Martial.essenceKeys)
         if(WIS.Cultivation.Martial.essenceUnlocked(s,key))next.meta.martialQualifications[key]=true;
@@ -330,7 +331,7 @@
       // Keep the infinity economy together so retained upgrades remain valid and refundable.
       next.meta.infinity={...next.meta.infinity,unlocked:old.unlocked,upgradesUnlocked:old.upgradesUnlocked,
         points:old.points,totalPointsEarned:old.totalPointsEarned,...(amountModel()?{pointsResidual:old.pointsResidual.slice(),totalPointsEarnedResidual:old.totalPointsEarnedResidual.slice()}:{}),silverSeaProgress:old.silverSeaProgress,upgrades:old.upgrades,
-        purchaseLedger:old.purchaseLedger,ringChallengeActive:options.challengeKey==='infinityRing',
+        purchaseLedger:old.purchaseLedger,challengeRewards:old.challengeRewards.infinityFast?{infinityFast:true}:{},ringChallengeActive:options.challengeKey==='infinityRing',
         daluoPath:options.challengeKey==='daluoCultivation'?'pending':null,daluoVictories:old.daluoVictories};
       return WIS.Core.State.normalizeDomain(WIS.Core.State.toSerializable(next));
     }
@@ -346,9 +347,6 @@
       if(amountModel()){const A=amount(),stock=A.fromParts(0,WIS.Meta.TreasureLedger.stock(s,key)),kept=A.compare(stock,v.quantities.cap)<=0?stock:v.quantities.cap;WIS.Meta.TreasureLedger.write(next,key,A.words(kept),true);}
       else {const kept=B.min(WIS.Meta.Treasures.count(s,key),v.cap);WIS.Meta.TreasureLedger.write(next,key,[kept],true);}
     }
-    if(has(s,'B1-2'))for(const key of C.retainedChallenges)next.challengeCompletions[key]=s.challengeCompletions[key]||0;
-    for(const [id,keys] of Object.entries(C.retainedChallengeGroups))if(has(s,id))
-      for(const key of keys)next.challengeCompletions[key]=s.challengeCompletions[key]||0;
     next.meta.infinity={...old,...(amountModel()?{...amount().fieldParts(amount().add(amount().field(old,'points'),v.quantities.points),'points'),...amount().fieldParts(amount().add(amount().field(old,'totalPointsEarned'),v.quantities.points),'totalPointsEarned')}:{points:B.add(old.points,v.points),totalPointsEarned:B.add(old.totalPointsEarned,v.points)}),rebirthCount:old.rebirthCount+1,unlocked:true,upgradesUnlocked:true,runElapsed:retained?old.runElapsed:0,discardedRunElapsed:retained?old.discardedRunElapsed:0};
     if(challengeEntry){next.activeChallenge=options.challengeKey;next.activeChallengeElapsedSeconds=0;next.meta.challenges.discardedElapsedSeconds=0;}
     if(options.respec){if(amountModel())Object.assign(next.meta.infinity,amount().fieldParts(amount().add(amount().field(next.meta.infinity,'points'),v.quantities.refund),'points'));else next.meta.infinity.points=B.add(next.meta.infinity.points,v.refund);next.meta.infinity.upgrades={};next.meta.infinity.purchaseLedger=[];}
@@ -362,7 +360,7 @@
   function commitRebirth(options,host) {
     const original=host.getState(),next=prepareRebirth(original,options),snapshot=host.capture();
     if(host.getState()!==original)throw Error('无限转生起始状态已改变');
-    try {host.cancel();host.install(next);host.save();}
+    try {host.cancel();host.install(next);if(host.save()===false)throw Error("无限转生保存失败");}
     catch(error){host.restore(snapshot);throw error;}
     return next;
   }

@@ -171,7 +171,7 @@
   }
   return state;
  }
- function recovery(recovery){if(recovery?.tasks?.length&&(recovery.numericModelVersion!==2||![3,4,5].includes(recovery.settlementRule)))throw Object.assign(Error('旧结算任务尚未到可转换提交边界；原存档与剩余时间保留，请先用旧开发构建完成或暂停导入'),{code:'CLOSED_RECOVERY_PROTECTED'});}
+ function recovery(recovery){if(recovery?.tasks?.length&&(recovery.numericModelVersion!==2||![3,4,5,6].includes(recovery.settlementRule)))throw Object.assign(Error('旧结算任务尚未到可转换提交边界；原存档与剩余时间保留，请先用旧开发构建完成或暂停导入'),{code:'CLOSED_RECOVERY_PROTECTED'});}
  // Only an explicit recovery request may reconstruct a tied source. Never
  // dispatch this from prepare(), a save writer, a tick or a pricing query.
  function rescueReceipt(meta,key,raw){

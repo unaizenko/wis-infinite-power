@@ -2,7 +2,7 @@
  'use strict';
  const P=()=>W.Simulation.WorkerProtocol;
  const monotonic=()=>window.performance?.now?.()??Date.now();
- function create({install,render,notice,onPresentationError,onFirstOnlineSettlement,onDisplayOwnerChange}){
+ function create({install,render,onBalance,notice,onPresentationError,onFirstOnlineSettlement,onDisplayOwnerChange}){
   let controller=null,store=null,view=null,active=false,starting=true,busy=0,held=false,timer=null,clockBusy=false,closed=false,mirrorError=null;
   let manual=null,releaseLock=null,watchdog=null,inflight=0,resumeAfterFailedClose=false;
   let importRestoreSlot=null,importOwnerSlot=null,releasingImport=null,releaseEdge=null;
@@ -29,6 +29,74 @@
   const pendingLifecycle=[];
   let returnAdmission=null;
   const isAway=()=>nativeInactive||document.hidden;
+  // The FIFO is the sole owner of uncommitted time. Between commits we can
+  // expose exact cumulative continuous credits, never an extra mutable purse.
+  // Only the session engine may settle the click and authorize its payment.
+  let windowOwner=null;
+  function stopBalanceWindow(){
+   const o=windowOwner;windowOwner=null;
+   if(!o)return;
+   window.clearTimeout(o.timer);o.unsubscribe?.();o.work?.cancel();
+  }
+  function balanceView(){
+   const o=windowOwner;
+   if(!o||o.view!==view||!o.row||closed||held||isAway()||controller?.error()||
+      o.owner!==displayOwner||Date.now()<o.rowAt)return null;
+   return o.row;
+  }
+  function scheduleBalanceWindow(){
+   stopBalanceWindow();
+   if(!onBalance||!W.Simulation.MathWorker)return;
+   const v=view,t=v?.loop,s=v?.snapshot?.domain,rt=s?.core?.runtime,rule=W.Core.Config.fixedSettlement;
+   if(rule.version!==6||!rt||!t||!Number.isFinite(t.lastTickAt)||
+      !active||closed||held||isAway()||v.frozen||v.importHeld||v.pendingAction||v.reservation||
+      rt.legacyPricing||rt.timeLedger?.pendingDiscard||t.candidatePaused||v.settlement?.stopped||
+      v.status?.locked||v.status?.pendingGameSeconds>0||v.status?.clockSuspended||v.status?.treasureRecovery?.active||
+      t.trainingComboPrefix!=null||s.activeChallenge||s.meta.challenges?.activeChallenge||s.meta.infinity.ringChallengeActive||s.meta.infinity.daluoPath)return;
+   const C=W.Simulation.SettlementClock,period=rule.discreteCadenceSeconds,interval=rule.balanceIntervalSeconds;
+   const left=t.tickRemaining||rt.onlineCadenceRemaining||period,speed=v.devSpeed||1;
+   const parts=t.onlineIntervals,credit=rt.compensation?.balance||0;
+   if(!Array.isArray(parts)||parts.length>1||parts.some(p=>p.source!=='online'||p.legacyPricing||p.speed!==speed||!!p.compensationEligible!==(credit>0)))return;
+   const pending=C.multiply(parts[0]?.clock||0,speed);
+   const until=Math.min(left,credit>0?C.multiply(credit,speed):left);
+   if(!(pending<until&&left>0&&left<=period))return;
+   const start=C.subtract(period,left);
+   const times=[];
+   for(let i=1;i*interval<period;i++){
+    const dt=C.subtract(C.multiply(interval,i),start);
+    if(dt>0&&dt<until)times.push(dt);
+   }
+   if(!times.length)return;
+   const o=windowOwner={view:v,owner:displayOwner};
+   const current=()=>windowOwner===o&&view===v&&o.owner===displayOwner&&!closed&&!held&&!isAway();
+   const elapsed=()=>C.add(pending,C.multiply((Date.now()-t.lastTickAt)/1000,speed));
+   function paint(){
+    if(!current())return;
+    const age=elapsed(),due=C.balanceWindow(age,left);
+    let i=times.findIndex(dt=>dt>due);
+    if(i<0)i=times.length;
+    if(i>0&&!busy&&age<until&&o.row!==o.rows[i-1]){
+     o.row=o.rows[i-1];o.rowAt=t.lastTickAt+Math.ceil(1000*C.divide(C.subtract(times[i-1],pending),speed)-1e-7);
+     onBalance();
+    }
+    if(i<times.length&&age>=0)o.timer=window.setTimeout(paint,Math.max(1,Math.ceil(1000*(times[i]-age)/speed)));
+   }
+   function poll(){
+    if(!current())return;
+    try{
+     if(!o.work)o.work=W.Simulation.MathWorker.createWork('balance-window',v.snapshot.domain,{times,boosted:credit>0},{isCurrent:current});
+     const next=o.work.advance();
+     if(next.done){
+      o.rows=o.work.result().rows;
+      o.unsubscribe?.();o.work.cancel();o.work=null;
+      paint();
+     }else if(o.work.waiting())o.unsubscribe=o.work.onReady(poll);
+     else stopBalanceWindow();
+    }catch(_){if(current())stopBalanceWindow();}
+   }
+   // Never put packet encoding or optional math on the input/ACK call stack.
+   o.timer=window.setTimeout(poll,0);
+  }
   function schedulePulse(reset=false){
    const cadence=W.Core.Config.fixedSettlement?.discreteCadenceSeconds??0.1;
    const speed=Math.max(1,view?.devSpeed||1);
@@ -83,7 +151,7 @@
    if(changedOwner)onDisplayOwnerChange?.();
    if(!mirrorError)W.Core.Save.confirmExternal();
    for(const listener of subscribers)try{listener(engine.status);}catch(e){W.Core.Save.diagnose('session-status',e);}
-   render();active=true;if(!starting&&!closed)schedulePulse();scheduleBoundary();
+   render();active=true;if(!starting&&!closed)schedulePulse();scheduleBoundary();scheduleBalanceWindow();
    if(changedOwner){lastAlert=-1;noticeAt=-Infinity;}
    showIncomeAlert(engine.incomeAlert);
    if(engine.onlineSettled&&!firstOnlineNotified){firstOnlineNotified=true;onFirstOnlineSettlement?.();}
@@ -164,12 +232,13 @@
    if(!active||held||restarting||controller.error())throw Error('当前会话暂不能执行操作，请先重试保存');
    if(busy||closed||isAway())return false;
    cancelBoundary();busy++;const metadata=manual;
+   const expectedChallenge=body.group==='challenges'&&body.method==='exitChallenge'?view?.snapshot.domain.meta.challenges.activeChallenge:undefined;
    const returnId=body.group==='challenges'&&body.method==='exitChallenge'
     ? view?.snapshot.domain.meta.challenges.returnPoint?.id : undefined;
    try{
     const gate=foregroundInputGate();
     if(gate&&!await gate)return false;
-    const request={...body,...(metadata?{manual:metadata}:{}),...(returnId?{returnId}:{})};
+    const request={...body,...(expectedChallenge!==undefined?{expectedChallenge}:{}),...(metadata?{manual:metadata}:{}),...(returnId?{returnId}:{})};
     for(let tries=0;tries<3;tries++){
      try{const receipt=await controller.command({...request,at:Date.now()});return receipt.status==='done'?receipt.value===undefined?true:receipt.value:false;}
      catch(e){if(!e.message.startsWith('SESSION_CONFIRM:'))throw e;const text=e.message.slice(16);if(!window.confirm(text))return false;request.confirmation=text;}
@@ -203,7 +272,7 @@
     }).catch(reject);
    });
    window.WIS_BOOT?.trace?.("session-storage");
-   store=await window.SessionStore.open({name:W.Core.Config.saveKey+'-session-v2'});
+   store=await window.SessionStore.open({name:W.Core.Config.saveKey+'-session-v2',recoverExport:true});
    if(closed){store.close();throw Error('会话已关闭');}
    controller=window.AsyncSessionController.create({
     store,build:W.Core.Build.buildId,stopOnCommitError:()=>held,onView:changed,onError:error,onPresentationError,
@@ -520,7 +589,7 @@
    if(resumeAfterFailedClose&&!isAway()){await resumeForeground();resumeAfterFailedClose=false;}
   }
   function recoveryCommand(method,args=[]){
-   if(['pauseCatchUpByPlayer','abandonCatchUp','convertOfflineToCompensation'].includes(method))finishReturnAdmission(false);
+   if(['pauseCatchUpByPlayer','abandonCatchUp','convertOfflineToCompensation','skipOnlineHead'].includes(method))finishReturnAdmission(false);
    return command({type:'recovery',method,args,at:Date.now()});
   }
   return Object.freeze({
@@ -528,7 +597,7 @@
    saveMetrics:()=>({...metrics,ackAgeMs:lastAck===null?null:Math.round(monotonic()-lastAck),
     pending:!!mirrorJob,workerDisabled,clockBusy,inflight,held}),
    retryPresentation:()=>controller?.retryPresentation(),
-   displayOwner:()=>displayOwner,
+   balanceView,displayOwner:()=>displayOwner,
    recoverySuspended:()=>held||pendingLifecycle.length>0||isAway(),
    hasCheckpoint,checkpointTheme:()=>store?.activeTheme(),isAway,
    start,active:()=>active,readonly,dispatch,
@@ -542,12 +611,13 @@
    busy:()=>busy>0||held,view:()=>view,save,exportSave,exportConfirmedSave,rescueMemory,rescueSave:()=>store.rescueSave(),beginImport,noteImportCancellation,rollbackImport,importPrepared,
    setDevSpeed:value=>foregroundCommand({type:'devSpeed',value}),
    resumeAfterExitFailure:()=>view?.frozen&&wakePaused?resumeForeground():Promise.resolve(),
+   preferenceReceipt:(key,value)=>foregroundCommand({type:'preference',key,value}),
    preference:(key,value)=>foregroundCommand({type:'preference',key,value}).then(receipt=>receipt.status==='done'?value:false),
    rebirth:options=>dispatch({type:'rebirth',options}),cancel,
    recovery:recoveryCommand,status:()=>view?.status||{phase:'idle',locked:false},
    subscribe(fn){subscribers.add(fn);return ()=>subscribers.delete(fn);},
    retry,
-   close(){closed=true;stopMirror();finishReturnAdmission(false);decodeConfirmed=null;lifecycleGeneration++;cancelBoundary();window.clearInterval(timer);window.clearInterval(watchdog);controller?.close();store?.close();releaseLock?.();}
+   close(){closed=true;stopBalanceWindow();stopMirror();finishReturnAdmission(false);decodeConfirmed=null;lifecycleGeneration++;cancelBoundary();window.clearInterval(timer);window.clearInterval(watchdog);controller?.close();store?.close();releaseLock?.();}
   });
  }
  W.Simulation.SessionClient=Object.freeze({create});
