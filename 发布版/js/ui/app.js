@@ -503,7 +503,7 @@
         id: "martial-abilities",
         name: "武道能力自动升级",
         group: "martial",
-        description: "控制穴窍等武道能力，与自动兑换分开设置。首次解锁由你选择。在线时只自动复购或升级已解锁过的武道能力，费用低的优先。解锁记录跨转生保留。复购长生诀也会清空已有内功和龙象修炼进度。",
+        description: "控制武道能力，与自动兑换分开设置。穴窍自动批购至余额不足或其他能力更便宜。首次解锁由你选择。在线时只自动复购或升级已解锁过的武道能力，费用低的优先。解锁记录跨转生保留。复购长生诀也会清空已有内功和龙象修炼进度。",
         unlockAchievement: "martialHighEra",
         stateKey: "martialAbilityAutomationEnabled"
       }),
@@ -680,7 +680,7 @@
     if (!canChangeRecovery()) return;
     const current = getCatchUpStatus();
     // awaitingStart must be abandonable too, and abandoning it may not run a
-    // single offline step first. The offline offer has its own confirmation.
+    // single offline step first. This confirmation is for discarding online time only.
     if (offlineAbandonPending || typeof context.abandonCatchUp !== "function" ||
         (current?.awaitingStart !== true && !["running", "paused"].includes(current?.phase))) return;
     if(current.protectedBatchRetry){
@@ -754,7 +754,7 @@
         button.disabled = offlineAbandonPending || !(status?.convertibleClockSeconds > 0);
         button.hidden = !(status?.convertibleClockSeconds > 0);
         button.textContent = status?.onlinePendingGameSeconds > 0
-          ? "放弃积压，离线时间转为 2 倍在线收益" : "放弃离线结算，转为 2 倍在线收益";
+          ? "放弃在线积压，离线时间转为 2 倍在线收益" : "放弃离线结算，转为 2 倍在线收益";
       }
     }
     const conversionHelp=rawById('offline-conversion-help');
@@ -2385,7 +2385,10 @@
     xiuzhenPage.renderChallenges(isolateCard);
     martialPage.renderChallenges(isolateCard);
     sciencePage.renderChallenges();
-    setTextIfChanged(byId("challenge-active-state"), state.activeChallenge
+    const realityTrial=state.cultivation.systems.science?.trial;
+    setTextIfChanged(byId("challenge-active-state"), state.cultivation.systems.science?.replay ? "当前挑战 · 文明重演" : realityTrial
+      ? '当前挑战 · '+WIS.Cultivation.RealityConfig.trials[realityTrial.id][0].split('\n')[0]
+      : state.activeChallenge
       ? `当前挑战：${CHALLENGE_DEFINITIONS[state.activeChallenge].name}`
       : "当前未进行挑战");
     setTextIfChanged(byId("exit-hidden-challenge"), WIS.Meta.Challenges.exitLabel(state, state.activeChallenge));
@@ -2574,12 +2577,12 @@
     setTextIfChanged(byId("power-rate"), committedRateText("power",state.power,passivePowerGain,rateStatus));
     setHiddenIfChanged(byId("power-rate"), false);
     const science=WIS.Cultivation.Science;
-    const sci=science.active(state)&&science.get(state);
+    const sci=science.active(state)&&WIS.Cultivation.ScienceReplay.view(state);
     setHiddenIfChanged(byId("token-resource"),!sci);
     if(sci){
       const tokens=BN(sci.token);
       setTextIfChanged(byId("token"),format(tokens));
-      setTextIfChanged(byId("token-rate"),committedRateText("token",tokens,published?.rates?.tokenPerSecond??null,rateStatus));
+      setTextIfChanged(byId("token-rate"),sci.ceiling?"+"+format(science.tokenRate(state,sci))+"/秒":committedRateText("token",tokens,published?.rates?.tokenPerSecond??null,rateStatus));
     }
     const manaVisible = immortalCultivationActive() && state.qiRefiningUnlocked;
     const spiritVisible = immortalPowerUnlocked();
@@ -4447,7 +4450,38 @@
     if(current)setHiddenIfChanged(view.note,!hasPrivate);
     return hasPrivate;
   }
+  const scienceTables=new Map();
+  function renderScienceStatistics(){
+    const x=WIS.Cultivation.Science.get(state);
+    for(const scope of ['total','current']){
+      let section=scienceTables.get(scope);
+      if(!section){
+        if(!x)continue;
+        const original=rawById('statistics-'+scope+'-immortal'),table=original.querySelector('table');
+        section=document.createElement('details');
+        section.className='statistics-section';section.id='statistics-'+scope+'-science';
+        section.innerHTML='<summary>科幻资源</summary>';
+        const copy=table.cloneNode(false);copy.removeAttribute('id');copy.setAttribute('aria-label','科幻资源');
+        copy.append(table.tHead.cloneNode(true));
+        const body=copy.createTBody();
+        for(const label of ['Token','现实度 Hm']){
+          const row=table.tBodies[0].rows[0].cloneNode(true);row.removeAttribute('id');
+          row.querySelector('th').textContent=label;
+          row.querySelectorAll('[id]').forEach(el=>el.removeAttribute('id'));body.append(row);
+        }
+        section.append(copy,document.createElement('small'));original.after(section);
+        scienceTables.set(scope,section);
+      }
+      section.hidden=!x;
+      if(!x)continue;
+      const stats=x.stats?.[scope];
+      const values=[stats?.peakToken,stats?.token,stats?.peakHm,stats?.hm];
+      section.querySelectorAll('b').forEach((el,i)=>setTextIfChanged(el,format(BN(values[i]||0))));
+      setTextIfChanged(section.lastChild,(scope==='total'?'历史累计':'本次无限转生')+' · 收入按消费前实收统计，挑战临时 Hm 单独结算。'+(x.stats?.partial?'旧档缺失的历史收入从更新后开始记录。':''));
+    }
+  }
   function renderStatisticsPage() {
+    renderScienceStatistics();
     renderPageContent("statistics");
     for (const table of byId("statistics-page").querySelectorAll("[role=tabpanel]:not([hidden]) .statistics-table")) {
       const hasLongValue = Array.from(table.querySelectorAll("td b")).some(value => value.textContent.length > 13);
@@ -5073,12 +5107,14 @@
         if (button.matches('[data-ui-link], [data-selection-mode=stop], .action-info, [role="tab"], [data-page], [data-system-panel], [data-node], [aria-expanded], [id$="-filter"], #ordinary-upgrades-tab, #infinity-upgrades-tab')) return false;
         const challenge = button.closest("[data-challenge-key]")?.dataset.challengeKey;
         if (challenge) return WIS.Meta.Infinity.isChallengeActive(state, challenge);
+        // The offline offer itself is the player's choice, including mixed queues.
+        if (button.matches("#convert-offline-progress, #convert-quiet-catch-up")) return false;
         // These operations already explain their consequences and ask for consent.
         if (button.matches("#scatter-rebuild, #reincarnate, #infinity-rebirth, #infinity-respec, #reset-game, #cultivation-reset, #cultivation-switch-immortal, #cultivation-switch-martial, #abandon-offline-progress")) return false;
         if (button.closest(".page")) return true;
         if (button.closest("#settings-dialog, #automation-dialog"))
           return !button.matches("#toggle-button-confirmation, #toggle-offline-reward-choice, #close-settings, #open-automation-manager, #close-automation-manager");
-        return button.matches("[data-confirm-action], #retry-failed-save, #offline-retry-save, #offline-export-confirmed, #export-unsaved-progress, #retry-offline-progress, #pause-offline-progress, #convert-offline-progress, #convert-quiet-catch-up");
+        return button.matches("[data-confirm-action], #retry-failed-save, #offline-retry-save, #offline-export-confirmed, #export-unsaved-progress, #retry-offline-progress, #pause-offline-progress");
       }
     });
     ["pointerdown", "click", "keydown", "input", "change", "submit"].forEach((eventName) => {
@@ -5594,10 +5630,6 @@
       if (!canChangeRecovery() || offlineAbandonPending ||
           (awaitingOfflineChoice(status) && (settleButton.disabled || !recoveryOwnerAvailable(status)))) return;
       if (!(status.convertibleClockSeconds>0) || status.protectedBatchRetry) return;
-      const backlog=status.onlinePendingGameSeconds>0;
-      if ((backlog || status.phase==='paused') && !window.confirm(
-        "放弃本次剩余结算，将未结算的 "+formatElapsedTime(status.convertibleClockSeconds)+" 离线时间等时转为双倍在线收益？"+
-        (backlog?"本次恢复中的在线积压会永久放弃，不计入补偿。":"")+"已结算收益会保留。")) return;
       offlineAbandonPending = true;
       try {
         const result = await context.convertOfflineToCompensation();

@@ -63,7 +63,12 @@
    result.windowMs=at-first.at;
    for(const k of ['commits','registeredClock','committedClock','discardedClock','dispatchMs','workMs','commitMs','lateStarts','preparationMs','quoteMs','creditMs'])
     result[k]=online[k]-first.online[k];
-   return {...result,lastAckMs,lastBuildMs,confirmationMs,firstDispatchMs:online.firstDispatchMs,
+   for(const key of ['lossBusy','lossRecovery','lossBarrier','lossIdle']){
+    if(Number.isFinite(online[key]))result[key]=online[key]-(first.online[key]||0);
+   }
+   const {workSampleCount,workP50Ms,workP95Ms,maxArrivalMs,maxSliceMs,startup}=online;
+   return {...result,workSampleCount,workP50Ms,workP95Ms,maxArrivalMs,maxSliceMs,startup:startup&&{...startup},
+    lastAckMs,lastBuildMs,confirmationMs,firstDispatchMs:online.firstDispatchMs,
     sessionMaxWorkMs:online.maxWorkMs,ackBlockedMs:lastTiming.ackBlockedMs-first.ackBlockedMs,
     buildMs:lastTiming.buildMs-first.buildMs};
   }
@@ -198,7 +203,7 @@
    const decoder=packed&&nextDisplayKey!==null&&((!changedOwner&&decodeConfirmed)||P().createConfirmedDecoder?.());
    const engine=(packed?(decoder||P().decodeValue)(packed):P().decode(frame.payload)).engine;
    lastAck=monotonic();
-   if(changedOwner){stopMirror();metrics={};fullAt=null;displayKey=nextDisplayKey;displayOwner={};}
+   if(changedOwner){lastNudge=null;stopMirror();metrics={};fullAt=null;displayKey=nextDisplayKey;displayOwner={};}
    samplePressure(engine,changedOwner,frame.timing?.online);
    recordTiming(frame.timing,changedOwner);
    decodeConfirmed=decoder;view=engine;
@@ -335,7 +340,7 @@
    store=await window.SessionStore.open({name:W.Core.Config.saveKey+'-session-v2',recoverExport:true});
    if(closed){store.close();throw Error('会话已关闭');}
    controller=window.AsyncSessionController.create({
-    store,build:W.Core.Build.buildId,stopOnCommitError:()=>held,onView:changed,onError:error,onPresentationError,
+    store,build:W.Core.Build.buildId,onClockWake,stopOnCommitError:()=>held,onView:changed,onError:error,onPresentationError,
     onSlow:()=>notice?.('会话响应较慢，正在等待确认，请勿重复操作。'),
     factory(){
      const bundle=W.Simulation.SessionWorkerBundle;
@@ -378,7 +383,21 @@
    });
    return view;
   }
+  let lastNudge=null;
+  function onClockWake(){
+   if(starting||busy||inflight||clockBusy||closed||!active||held||restarting||wakePaused||
+      nativeInactive||document.hidden||view?.frozen||view?.importHeld||controller.error()||controller.heartbeatPending())return;
+   const now=Date.now();
+   if(!(pulseMs>0&&now-view?.loop?.lastTickAt>=pulseMs))return;
+   lastNudge=now;
+   void tick(true);
+  }
   async function tick(fromBoundary=false){
+   if(!fromBoundary&&lastNudge!==null){
+    const elapsed=Date.now()-lastNudge;
+    lastNudge=null;
+    if(elapsed>=0&&elapsed<pulseMs/2)return;
+   }
    // A confirmed partial pulse already owns a wake at the exact remaining
    // duration. Let that wake sample the real clock if a regular pulse races
    // it by a few milliseconds. Commands and lifecycle events cancel the wake.

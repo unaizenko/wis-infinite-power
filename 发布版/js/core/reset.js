@@ -188,6 +188,18 @@
       const restored=next.cultivation.systems.science||WIS.Cultivation.Science.fresh();
       next.cultivation.systems.science=restored;
       for(const k of ['remaining','elapsed','claimed','stock','history','prefs'])restored[k]=science[k];
+      if(science.rebuild){
+        restored.rebuild=clone(science.rebuild);
+        if(science.archive)restored.archive=clone(science.archive);
+      }
+      if(science.wins)restored.wins=science.wins.slice();
+      if(science.stats)restored.stats=clone(science.stats);
+      restored.learned=[...new Set([...(restored.learned||[]),...(science.learned||[])])];
+      const stock=science.reality?.stock||science.spaceStock;
+      if(stock){
+        if(restored.reality)restored.reality.stock=stock.slice();
+        else restored.spaceStock=stock.slice();
+      }
     }
     preserveChallengeRecords(next,current);
     return next;

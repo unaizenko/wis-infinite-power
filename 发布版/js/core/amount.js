@@ -136,6 +136,10 @@
       const short=L.shortDecimalSum(values);
       if(short)return Object.freeze(short);
     }
+    if(values.length<=12&&enabled()&&values.some(v=>typeof v==='string'&&(v.startsWith('ee')||v.startsWith('-ee')))){
+      const short=L.shortTowerSum(values);
+      if(short)return Object.freeze(short);
+    }
     const key=knownKey===undefined?WIS.Core.AmountProducts.inputKey(values):knownKey,memo=key===null?null:WIS.Core.AmountProducts.workMemo('amount-normalized-words');
     if(memo?.has(key))return memo.get(key);
     let paged=false;const text=values.map(v=>{if(typeof v==='string'&&/^-?@sum:/.test(v)){paged=true;if(v.length>1048576)fail('quantity page exceeds capacity','amount-unresolved');return v;}return atom(v);});
@@ -174,7 +178,7 @@
       throw error;
     }
   }
-  // Only completed projections of short ordinary decimal sums can outlive
+  // Only completed projections of short decimal sums or tower atoms can outlive
   // a work. Keep the signed words as the key, never the displayed head.
   // Slots store frozen scalar parts, not lazy getters, states or work handles.
   let projections=null;
@@ -198,12 +202,24 @@
       stats:()=>({entries:slots.size,hits,writes})
     });
   }
-  function projectionTable(words,key){
+  // Complete normalized positive tower atoms, including their exact
+  // repetition counts. No prepared products or aliases of the display head.
+  const towerAtom=word=>word.length<=64&&/^ee-?\d{2,3}\.\d{1,17}(?:\*[1-9]\d{0,23})?$/.test(word);
+  // For a canonical atom a*N, subtracting exactly the printed atom a
+  // leaves a*(N-1). Never assume that multiplication retained its head.
+  function repeatedTowerTail(word,text){
+    const at=word.indexOf('*');
+    if(at<0)return word===text?[]:null;
+    if(word.slice(0,at)!==text)return null;
+    const rest=BigInt(word.slice(at+1))-1n;
+    return rest===0n?[]:[rest===1n?text:text+'*'+rest];
+  }
+  function projectionTable(words,key,tower){
     if(!projections||!key||key.length>1024||!words.length||words.length>8||
        !enabled()||B.coordinateArithmetic.active()||WIS.Core.AmountProducts.isPrepared(words))return null;
     const runtime=WIS.Core.Runtime;
     return runtime.isProjection()&&runtime.getMathPolicy()===runtime.MathPolicy.ONLINE_EXACT&&
-      words.every(w=>/^-?[1-9]\d*e-?\d{1,12}$/.test(w))?projections:null;
+      (tower||words.every(w=>/^-?[1-9]\d*e-?\d{1,12}$/.test(w)))?projections:null;
   }
   function makeInWork(values,knownKey){
     const words=normalized(values,knownKey);
@@ -216,20 +232,27 @@
     // normalized() has already validated and removed zero decimal words.
     // A positive ordinary sum has a known sign; do not normalize it a second
     // time. Mixed signs, pages and extended products keep the original proof.
-    const sign=words.length===0?0:plain||words.every(w=>/^[1-9]\d*e-?\d+$/.test(w))?1:L.strict.sign(words);if(sign<0)fail('quantity balance is negative','amount-negative');
+    const tower=!plain&&words.length===1&&towerAtom(words[0])&&enabled()&&!WIS.Core.AmountProducts.isPrepared(words);
+    const sign=words.length===0?0:plain||tower||words.every(w=>/^[1-9]\d*e-?\d+$/.test(w))?1:L.strict.sign(words);if(sign<0)fail('quantity balance is negative','amount-negative');
     if(sign===0&&words.length){const value=zeroAmount||make([]);if(memo)memo.set(key,value);return value;}
     let parts=null;
     const projection=()=>parts||WIS.Core.CertifiedRankMath.withWork(()=>{
-      const table=projectionTable(words,key);
-      if(table&&(parts=table.read(key)))return parts;
+      const table=projectionTable(words,key,tower);
+      if(table&&(parts=table.read(key))){
+        if(parts.head)projectedHeads.set(value,parts.head);
+        return parts;
+      }
       let main=L.value(words);
       if(sign>0&&B.lte(main,0))main=WIS.Core.AmountProducts.value(words);
       if(!B.isFiniteBN(main)||B.lt(main,0)||sign>0&&!B.gt(main,0))fail('quantity projection unresolved','amount-unresolved');
       const text=String(main);
-      const difference=combineWords(words,[text],true);
-      const direct=enabled()&&words.length===1&&words[0].length>64&&words[0].length<=1024&&
-        !WIS.Core.AmountProducts.isPrepared(difference)&&L.projectionDifference(difference);
-      const tail=projectionTail(direct||normalized(difference));
+      let tail=tower&&main.layer===2&&!Number.isInteger(main.mag)&&repeatedTowerTail(words[0],text);
+      if(!tail){
+        const difference=combineWords(words,[text],true);
+        const direct=enabled()&&words.length===1&&words[0].length>64&&words[0].length<=1024&&
+          !WIS.Core.AmountProducts.isPrepared(difference)&&L.projectionDifference(difference);
+        tail=projectionTail(direct||normalized(difference));
+      }
       // Keep the actual projection. Reparsing its spelling through a second
       // Decimal cache must never choose a different tower coordinate.
       if(main.layer>=2){
@@ -240,8 +263,9 @@
           fail('Tower correction changed the exact balance at '+text,'amount-binding');
         projectedHeads.set(value,head);
       }
-      parts=Object.freeze({main:text,tail:Object.freeze(tail)});
-      if(table&&main.layer<2&&text.length<=128&&tail.length<=10&&
+      const head=tower&&table&&main.layer>=2?Object.freeze({sign:main.sign,layer:main.layer,mag:main.mag}):null;
+      parts=Object.freeze({main:text,tail:Object.freeze(tail),head});
+      if(table&&(main.layer<2||head)&&text.length<=128&&tail.length<=10&&
          !WIS.Core.AmountProducts.isPrepared(tail)&&tail.every(w=>w.length<=1024))table.write(key,parts);
       return parts;
     });

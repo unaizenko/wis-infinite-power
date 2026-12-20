@@ -29,19 +29,24 @@
         return pack(value);
       }
       const result=Object.create(null);
+      let fields=0;
       for(const key of Object.keys(value)){
         const item=pack(value[key],checkpoint);
         if(item!==undefined){
-          // Quotes and colon only. Escaping, commas and braces add more.
-          if(checkpoint.deferText)checkpoint.minimumLength+=key.length+3;
+          if(checkpoint.deferText)checkpoint.minimumLength+=key.length+3+(fields++?1:0);
           result[key]=item;
         }
       }
+      if(checkpoint.deferText)checkpoint.minimumLength+=2;
       return result;
     }
     if(checkpoint){
       if(typeof value==='bigint')throw TypeError('Worker checkpoint contains BigInt');
       if(typeof value==='function'||typeof value==='symbol')return undefined;
+      if(checkpoint.deferText){
+        if(typeof value==='number')checkpoint.minimumLength+=1;
+        else if(typeof value==='boolean'||value===null)checkpoint.minimumLength+=value===false?5:4;
+      }
       if(value===0)return 0;
     }
     if(typeof value==='number'&&!Number.isFinite(value))throw Error('Worker 数值非有限');

@@ -1,0 +1,347 @@
+(function defineRealityActions(W){
+  'use strict';
+  const R=W.Cultivation.RealityModel,C=W.Cultivation.RealityConfig,B=W.Core.BigNum,D=W.Cultivation.ScienceEconomy;
+  const {run,stage,tier,achieved}=R, H=()=>W.Meta.HighMultiverse;
+  const own=(object,key)=>Object.prototype.hasOwnProperty.call(object,key);
+  const count=r=>r.fac.reduce((a,b)=>a+b,0);
+  const techCount=r=>r.owned.filter(id=>id[0]!=='R').length;
+  const facilities=C.facilities.map((_,i)=>'F'+i);
+  const simulations=C.simulations.map((_,i)=>'S'+i);
+  const projects=[...facilities,...C.items.map(v=>v[0])];
+  const need=(i,n)=>B.mul([100,1000,100,20,3,500,3,10][i],B.pow([10,5,4,2,1.6,10,1.8,4][i],n));
+  function init(x){
+    x.reality=R.fresh();if(x.spaceStock){x.reality.stock=x.spaceStock;delete x.spaceStock;}
+    if(x.prefs.reality==null)x.prefs.reality=R.options();
+    if(x.wins==null)x.wins=Array(7).fill(false);
+  }
+  function mark(s,x){
+    if(!x.reality||x.trial)return;
+    const r=x.reality,k=tier(s,x);
+    x.psionic=r.owned.includes("P22")?1+.03*R.view(s,x).Uc:1;
+    if(x.universe===3&&r.boxTime==null){
+      r.boxTime=r.age;
+      if(x.history.boxFirst==null)x.history.boxFirst=r.age;
+      x.history.boxBest=Math.min(x.history.boxBest??r.age,r.age);
+    }
+    if(r.owned.length===60&&r.complete==null)r.complete=r.age;
+    const flags=[true,count(r)>=5,techCount(r)>=6,r.owned.some(id=>id[0]==='R'),k>=2,k>=3,
+      k>=10,k>=20,k>=40,k>=60,k>=80,k>=99,x.universe===3,r.stock.every(Boolean),count(r)===48,r.owned.length===60,r.owned.includes('P26')];
+    flags.forEach((v,i)=>{if(v&&!achieved(s,i+14))W.Meta.Achievements.record(s,'sci'+(i+14));});
+    for(const key of x.universe===3?['universe','infiniteBox','systemMastery']:['universe']){
+      if(!s.meta.achievements[key])W.Meta.Achievements.record(s,key);
+    }
+  }
+  function progress(s,x){
+    if(!x.reality)return 1;
+    const {has,Vc,p}=R.view(s,x);
+    return (has('P23')?1+.04*p:1)*(has('P24')?1.30*(1+.04*Vc):1);
+  }
+  function extra(s,x,i,amount){
+    const r=run(x);
+    if(!r?.owned.includes('P27'))return 0;
+    const points=r.bonus[i]+Math.min(100,tier(s,x))*amount;
+    r.bonus[i]=points%100;
+    return Math.floor(points/100);
+  }
+  function reward(s,x,i,base){
+    if(!B.gt(base,0))return;
+    const r=run(x),T=W.Meta.Treasures;
+    const factor=(achieved(s,24)&&tier(s,x)>=80?1.2:1)*(achieved(s,27)?1.1:1)*progress(s,x)*(r.owned.includes('P25')&&x.prefs.reality.focus===i?2:1);
+    const award=Number(T.getTreasureAwardMultiplier(s));
+    const common=B.mul(T.getTreasureChanceMultiplier(s),W.Meta.Achievements.otherShoreMultiplier(s));
+    let value=B.add(r.progress[i],B.mul(base,B.mul(common,factor))),fee;
+    while(B.gte(value,fee=need(i,r.stock[i]))){
+      value=B.sub(value,fee);
+      r.stock[i]+=award+extra(s,x,i+11,award);
+      if(!Number.isSafeInteger(r.stock[i])||award<1)throw Error('现实宝物件数无效');
+    }
+    r.progress[i]=String(value);
+  }
+  function reason(s,x,id){
+    const r=run(x),k=tier(s,x);
+    if(!r)return '需创建单体宇宙';
+    if(facilities.includes(id)){
+      const i=+id[1];
+      if(r.fac[i]>=C.facilities[i][1])return '已满级';
+      if(r.id===6||i===4&&r.id===3)return '挑战禁用';
+      return i===4&&k<2?'需多元宇宙':'';
+    }
+    if(simulations.includes(id))return r.owned.includes('M36')&&stage(x)===3?'':'需研究 M36';
+    if(!own(C.byId,id))return '无此项目';
+    const [,,level,deps]=C.byId[id];
+    if(r.owned.includes(id))return '已研发';
+    if(r.id===1&&id[0]==='G'||r.id===3&&level!==1||r.id===5&&id[0]==='R')return '挑战禁用';
+    if(level<0&&stage(x)!==3)return '需无限盒子';
+    if(level>k)return level===2?'需多元宇宙':'需 N^'+level;
+    const missing=deps.filter(d=>!x.tech[d]&&!r.owned.includes(d));
+    return missing.length?'需 '+missing.join('、'):'';
+  }
+  function cost(x,id,s){
+    if(own(C.byId,id)){
+      const price=BigInt(C.byId[id][4]);
+      const repeat=s&&!x.trial&&id[0]!=='R'&&achieved(s,16)&&x.learned.includes(id);
+      return String(repeat?(9n*price+9n)/10n:price);
+    }
+    const i=+id[1],r=run(x);
+    if(id[0]==='S'){
+      const [,start,ratio]=C.simulations[i];
+      return String(BigInt(start)*BigInt(ratio)**BigInt(r.sim[i]));
+    }
+    const [,,start,ratio]=C.facilities[i],v=BigInt(start)*BigInt(ratio)**BigInt(r.fac[i]);
+    const discount=(r.owned.includes('R04')?1:0)+(s&&!x.trial&&x.returning&&achieved(s,15)&&count(r)<5?1:0);
+    const divisor=5n**BigInt(discount);
+    return String((v*4n**BigInt(discount)+divisor-1n)/divisor);
+  }
+  function debit(s,x,fee){
+    const r=run(x);
+    r.hm=D.sub(r.hm,fee);r.spent=D.add(r.spent,fee);
+    if(D.cmp(r.reserve,r.hm)>0)r.reserve=r.hm;
+    reward(s,x,5,fee);
+  }
+  function purchase(s,x,id,override=false){
+    if(typeof id!=='string'||reason(s,x,id))return false;
+    const r=run(x),fee=cost(x,id,s);
+    if(D.cmp(override?r.hm:D.sub(r.hm,r.reserve),fee)<0)return false;
+    debit(s,x,fee);
+    if(id[0]==='F'){r.facSpent=D.add(r.facSpent||0,fee);r.fac[+id[1]]++;reward(s,x,4,1);}
+    else if(id[0]==='S')r.sim[+id[1]]++;
+    else{
+      r.owned.push(id);if(!x.trial)W.Cultivation.ScienceModel.remember(x,id);
+      if(id[0]==='R'&&id!=='R04'&&r.laws.length<R.slots(s,x))r.laws.push(id);
+    }
+    return true;
+  }
+  function feeFor(x){
+    return stage(x)===1?'3500':!run(x).high?'45000':stage(x)===2?'200000000000':'0';
+  }
+  function reserve(s,x,gain='0'){
+    const p=x.prefs.reality,r=run(x),fee=feeFor(x);
+    if(fee==='200000000000'){
+      r.reserve=p.strategy===2&&tier(s,x)>=99?(D.cmp(r.hm,fee)>0?fee:r.hm):'0';
+    }else{
+      const target=D.add(r.reserve,D.mul(gain,'0.28'));
+      r.reserve=D.cmp(target,fee)>0?fee:target;
+    }
+  }
+  function preset(s,x,index){
+    const p=x.prefs.reality,r=run(x);
+    r.manualLaws=true;r.laws=p.presets[index].filter(id=>r.owned.includes(id)).slice(0,R.slots(s,x));
+    p.boost=p.targets[index];
+  }
+  function recommend(s,x){
+    const r=run(x),p=x.prefs.reality;
+    if(r.manualLaws||r.owned.includes('P36'))return;
+    const ids=['R12','R07','R03','R05','R08','R11','R06','R10','R09','R01','R02'];
+    r.laws=ids.filter(id=>r.owned.includes(id)).slice(0,R.slots(s,x));
+  }
+  function rankChanged(s,x){
+    const p=x.prefs.reality;
+    run(x).reserve='0';reserve(s,x);recommend(s,x);
+    if(run(x).owned.includes('P21')||achieved(s,17)){
+      const i=p.switchAt.indexOf(tier(s,x));
+      if(i!==-1)preset(s,x,i);
+    }
+  }
+  function pointReserve(s,x){
+    const p=x.prefs.reality;
+    return x.trial?'0':D.add(p.hold,p.protect&&(run(x).high&&H().unlocked(s)||achieved(s,23))&&!W.Meta.Infinity.has(s,'C8')?'1e9':0);
+  }
+  function promote(s,x,auto=false){
+    const r=run(x),p=x.prefs.reality,Hm=H(),k=tier(s,x);
+    if(!r.high||k<3||auto&&(!p.ascend||k>=p.stop))return false;
+    if(x.trial){
+      const cost=Number(Hm.price(String(k)));
+      if(k>=99||r.points<cost||D.cmp(r.h,10)<0)return false;
+      r.points-=cost;r.k++;r.best=r.h=D.decimal(B.pow(r.h,1/r.k));
+    }else{
+      const v=Hm.preview(s);
+      if(!v.allowed)return false;
+      const I=W.Meta.Infinity,A=W.Core.Amount;
+      const hold=pointReserve(s,x);
+      if(auto&&A.compare(I.quantity(s),A.add(A.from(hold),v.costQuantity??A.from(v.cost)))<0)return false;
+      return Hm.promote(s); // Shared promotion publishes the reward too.
+    }
+    promoted(s,x);return true;
+  }
+  function promoted(s,x){
+    if(!run(x)?.high)return;
+    reward(s,x,6,1);rankChanged(s,x);
+  }
+  function advance(s,x,auto=false){
+    const r=run(x),k=tier(s,x),fee=feeFor(x),I=W.Meta.Infinity,A=W.Core.Amount,U=W.Meta.UniverseCoefficients;
+    if(stage(x)===3||D.cmp(r.hm,fee)<0)return false;
+    const enough=(index,v)=>x.trial?D.cmp(index?r.b:r.n,v)>=0:A.compare(U.quantity(s,U.keys[index]),v)>=0;
+    if(k===1){
+      if(!I.has(s,'C5')||!enough(0,1000))return false;
+      if(x.trial)r.k=2;else x.universe=2;
+    }else if(!r.high){
+      if(!I.has(s,'C6')||!enough(1,10))return false;
+      r.high=true;
+      if(x.trial){
+        r.k=3;r.points-=500;r.best=r.h=D.decimal(B.pow(r.b,1/3));
+        reward(s,x,6,1);
+      }else if(!H().unlocked(s)){
+        if(auto&&A.compare(I.quantity(s),A.from(D.add(500,pointReserve(s,x))))<0||!H().promote(s)){r.high=false;return false;}
+      }else r.restoredAt=r.age;
+    }else{
+      if(x.trial||!I.has(s,'C8')||k<99||A.compare(A.field(H().get(s)),10)<0)return false;
+      x.universe=3;
+    }
+    debit(s,x,fee);rankChanged(s,x);return true;
+  }
+  function goal(r){
+    return r.id===3?D.cmp(r.n,'1e5')>=0:r.k>=[2,3,3,0,5,10,10][r.id];
+  }
+  function finish(x){
+    if(x.trial&&goal(x.trial)){x.wins[x.trial.id]=true;delete x.trial;return true;}
+    return false;
+  }
+  const highPriority=new Set(['G27','G28','G30','G33','G34','M27','M29','M31','M34','P27','P29','P33','R07']);
+  function automate(s,x){
+    const p=x.prefs.reality,r=run(x);
+    for(let i=0;i<220;i++){
+      const k=tier(s,x),box=r.high&&stage(x)===2,collect=p.strategy===3&&box&&k>=99;
+      const allowed=(!box?p.auto:p.box)&&!collect;
+      if(allowed&&advance(s,x,true)){if(finish(x))return;continue;}
+      if(promote(s,x,true)){if(finish(x))return;continue;}
+      const choices=projects.filter(id=>!reason(s,x,id));
+      if(collect&&!choices.length&&p.box&&advance(s,x))continue;
+      const priority=new Set();
+      if(p.strategy===1||p.strategy===2){
+        const add=id=>{
+          if(!C.byId[id]||r.owned.includes(id)||priority.has(id))return;
+          priority.add(id);C.byId[id][3].forEach(add);
+        };
+        for(const id of highPriority)if(C.byId[id][2]<=k)add(id);
+      }
+      const weight=id=>p.order.includes(id)?p.order.indexOf(id):99;
+      const candidates=choices.filter(id=>!p.blocked.includes(id)&&(id[0]==='F'?p.upgrade:achieved(s,2)&&x.prefs.auto.research&&W.Cultivation.ScienceModel.known(x,id)))
+        .sort((a,b)=>Number(priority.has(b))-Number(priority.has(a))||weight(a)-weight(b)||D.cmp(cost(x,a,s),cost(x,b,s))||a.localeCompare(b));
+      const bought=candidates.find(id=>purchase(s,x,id));
+      if(!bought)break;
+      if(bought[0]==='R')recommend(s,x);
+    }
+    if(!x.trial&&achieved(s,2)&&r.owned.length===60&&count(r)===48){
+      for(const i of p.sim){
+        const id='S'+i;
+        if(D.cmp(r.hm,D.add(p.floor,cost(x,id,s)))>=0)purchase(s,x,id);
+      }
+    }
+  }
+  function toggle(list,id){
+    const i=list.indexOf(id);
+    if(i<0)list.push(id);else list.splice(i,1);
+  }
+  function edit(s,x,kind,v){
+    if(!x.reality)return false;
+    const r=run(x),p=x.prefs.reality;
+    if(kind==='start'&&Number.isInteger(v)&&C.trials[v]&&!s.activeChallenge&&!x.trial&&achieved(s,C.trialUnlock[v])){
+      x.trial=R.fresh(v);return true;
+    }
+    if(kind==='exit'&&x.trial){delete x.trial;return true;}
+    if(kind==='advance')return advance(s,x);
+    if(kind==='promote')return promote(s,x);
+    if(kind==='buy'||kind==='confirm')return purchase(s,x,v,kind==='confirm');
+    if(kind==='batch'&&(facilities.includes(v)||simulations.includes(v))){
+      let n=0;
+      while(n<100&&purchase(s,x,v))n++;
+      return n>0;
+    }
+    if(kind==='law'&&typeof v==='string'&&v[0]==='R'&&v!=='R04'&&r.owned.includes(v)&&!r.owned.includes('P36')){
+      if(!r.laws.includes(v)&&r.laws.length>=R.slots(s,x))return false;
+      r.manualLaws=true;toggle(r.laws,v);return true;
+    }
+    if(kind==='boost'&&r.owned.includes('P36')&&C.enhanced.includes(v)&&r.owned.includes(v)){
+      p.boost=p.boost===v?'':v;return true;
+    }
+    if(kind==='focus'&&Number.isInteger(v)&&C.relics[v]&&r.owned.includes('P25')){p.focus=v;return true;}
+    if(['save','load','switchAt'].includes(kind)&&Array.isArray(v)){
+      const [i,level]=v;
+      if(!Number.isInteger(i)||i<0||i>2||!(r.owned.includes('P21')||achieved(s,17)))return false;
+      if(kind==='save'){p.presets[i]=r.laws.slice();p.targets[i]=p.boost;}
+      else if(kind==='load')preset(s,x,i);
+      else if(Number.isSafeInteger(level)&&level>=0)p.switchAt[i]=level;
+      else return false;
+      return true;
+    }
+    if(kind==='recommend'){r.manualLaws=false;recommend(s,x);return true;}
+    if(kind==='strategy'&&Number.isInteger(v)&&v>=0&&v<=3){p.strategy=v;reserve(s,x);return true;}
+    if(kind==='priority'&&own(C.byId,v)&&W.Cultivation.ScienceModel.known(x,v)){
+      p.order=[v,...p.order.filter(t=>t!==v)];return true;
+    }
+    if(kind==='block'&&own(C.byId,v)){toggle(p.blocked,v);return true;}
+    if(kind==='sim'&&Number.isInteger(v)&&C.simulations[v]&&achieved(s,2)){toggle(p.sim,v);return true;}
+    if(kind==='stop'&&Number.isSafeInteger(v)&&v>=3){p.stop=v;return true;}
+    if(['floor','hold'].includes(kind)&&typeof v==='string'&&/^\d{1,200}(e\d{1,3})?$/.test(v)){
+      p[kind]=D.decimal(v);return true;
+    }
+    if(kind==='upgrade'||(kind==='ascend'&&(r.high||achieved(s,19)))||(kind==='protect'&&(r.high||achieved(s,23)))){
+      p[kind]=!p[kind];return true;
+    }
+    const gates={auto:2,box:2};
+    if(own(gates,kind)&&achieved(s,gates[kind])){p[kind]=!p[kind];return true;}
+    return false;
+  }
+  function perform(s,kind,v){
+    const systems=s.cultivation.systems,old=systems.science,meta=s.meta;
+    if(old?.replay)return false;
+    const x=JSON.parse(JSON.stringify(old));
+    let ok=false;
+    try{
+      systems.science=x;
+      if(!edit(s,x,kind,v))return false;
+      finish(x);
+      W.Cultivation.Science.validate(x);
+      mark(s,x);
+      ok=true;return true;
+    }finally{
+      if(!ok){systems.science=old;if(s.meta!==meta)s.meta=meta;}
+      W.Core.Effects.invalidate();
+    }
+  }
+  function capture(s,x){
+    if(!x.reality)return;
+    const rates=R.rates(s,x);
+    let shares;
+    if(!x.trial&&s.cultivation.additional?.length){
+      const U=W.Meta.UniverseCoefficients,all=U.rates(s,null,null,true),ours=rates;
+      shares=ours.map((value,i)=>{
+        const total=i===2?H().rate(s,true):all[U.keys[i===3?2:i]];
+        return B.gt(total,0)?B.min(1,B.div(value,total)):B.ZERO;
+      });
+    }
+    return {hm:R.hm(s,x),rates,k:tier(s,x),trial:!!x.trial,shares};
+  }
+  function settle(s,x,unit){
+    const shot=unit.science.space;
+    if(!shot||!x.reality)return;
+    const r=run(x),seconds=unit.seconds,offline=unit.options?.offline||unit.options?.frozenOffline;
+    const dt=D.mul(seconds,unit.productionFactor||1),income=D.mul(shot.hm,dt);
+    r.age+=seconds;r.hm=D.add(r.hm,income);
+    if(!x.trial)W.Cultivation.ScienceModel.earned(x,'hm',income,r.hm);
+    if(D.cmp(r.hm,r.peak)>0)r.peak=r.hm;
+    reserve(s,x,income);
+    reward(s,x,0,income);
+    const keys=[...W.Meta.UniverseCoefficients.keys];keys.splice(2,0,H().key);
+    for(let i=0;i<4;i++){
+      let delta;
+      if(x.trial){
+        if(i===3)continue;
+        const key=['n','b','h'][i];
+        delta=D.mul(shot.rates[i],D.mul(dt,x.remaining?2:1));
+        r[key]=D.add(r[key],delta);
+        if(i===2&&D.cmp(r.h,r.best)>0)r.best=r.h;
+      }else{
+        if(!B.gt(shot.rates[i],0))continue;
+        const key=keys[i],gross=unit.plan.gains[key];
+        delta=gross??B.mul(shot.rates[i],B.mul(dt,x.remaining?2:1));
+        if(shot.shares)delta=B.mul(delta,shot.shares[i]);
+      }
+      reward(s,x,[1,2,3,7][i],delta);
+      if(i===2&&shot.k>=99)reward(s,x,6,B.div(delta,100));
+    }
+    if(!finish(x)&&!offline)automate(s,x);
+    mark(s,x);
+  }
+  W.Cultivation.Reality=Object.freeze({init,mark,progress,extra,need,reason,cost,feeFor,perform,capture,settle,promoted,projects});
+})(window.WIS);

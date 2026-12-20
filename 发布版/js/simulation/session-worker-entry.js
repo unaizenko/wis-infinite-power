@@ -122,12 +122,24 @@ proposal={type:'checkpoint',revision:revision+1,payload,...(incremental?{encodin
  // Telemetry is not part of the signed payload, save, delta or journal.
  proposal.timing={lastAckMs,lastBuildMs,ackBlockedMs,buildMs,online:engine.onlineTiming?.()};
  emit(proposal);}
+ // A one-shot nudge if the page's next interval is late. It carries no
+ // timestamp or economic input and cannot advance an unacknowledged state.
+ let wakeEnabled=false,wakeTimer=null;
+ function armWake(){
+  if(!wakeEnabled)return;
+  if(wakeTimer!==null)nativeClear(wakeTimer);
+  const seq=high;
+  wakeTimer=nativeTimer(()=>{
+   wakeTimer=null;
+   if(!dead&&seq===high)emit({type:'clockWake',seq});
+  },Math.ceil(W.Core.Config.fixedSettlement.discreteCadenceSeconds*1100));
+ }
  function processInput(m){
   const sig=JSON.stringify(m.body),old=receipts[m.seq];
   if(old){if(old.signature!==sig)throw Error('command identity changed');dirty=true;return;}
   if(Number.isSafeInteger(m.seq)&&m.seq>0&&m.seq<=high){emit({type:'retired',seq:m.seq,high});return;}
   if(!Number.isSafeInteger(m.seq)||m.seq!==high+1)throw Error('command sequence gap');
-  high=m.seq;receipts[m.seq]={signature:sig,status:'pending'};dirty=true;
+  high=m.seq;armWake();receipts[m.seq]={signature:sig,status:'pending'};dirty=true;
   try{const result=engine.command(m.body,m.seq);receipts[m.seq]={...receipts[m.seq],...result};if(result.status!=='pending')receipts[m.seq].completedAt=revision+1;}catch(e){
     const detail={...(e.savePhase?{savePhase:e.savePhase}:{}),...(typeof e.code==='string'?{code:e.code}:{}),...(typeof e.reason==='string'?{reason:e.reason}:{})};
     receipts[m.seq]={signature:sig,status:'failed',message:String(e.message||e),...detail,completedAt:revision+1};
@@ -155,7 +167,8 @@ engine=W.Simulation.SessionEngine.create(initial,{...host,historicalOnline:m.his
     // Export only after the checked domain and its time queue have been restored.
     // The first proposal installs the new blob and its reference atomically.
     if(m.rebuildExport===true)engine.rebuildExport();
-    publish();
+    wakeEnabled=m.clockWake===true;
+    publish();armWake();
    }catch(e){dead=true;emit({type:'fatal',savePhase:e.savePhase,code:typeof e.code==='string'?e.code:undefined,message:String(e.message||e)});}return;
   }
   if(!stamp||m.slot!==stamp.slot||m.epoch!==stamp.epoch)return;

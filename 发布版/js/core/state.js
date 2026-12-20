@@ -1502,7 +1502,18 @@
     WIS.Meta.UniverseCoefficients.bindLegacyView(domain);
     domain.cultivation.systems.martial = (yield ()=>(WIS.Cultivation.Martial.normalize(source.cultivation?.systems?.martial)));
     const science=source.cultivation?.systems?.science;
-    if(science!==undefined)domain.cultivation.systems.science=WIS.Cultivation.Science.validate(clone(science));
+    if(science!==undefined){
+      const current=domain.cultivation.systems.science=WIS.Cultivation.Science.validate(clone(science),domain);
+      if(current.universe||domain.meta.achievements.sci14)domain.meta.achievements.universe=true;
+      if(current.universe){
+        domain.meta.achievements.sci14=true;
+        const r=current.reality;
+        current.psionic=r.owned.includes('P22')?1+.03*WIS.Cultivation.RealityModel.view(domain,current).Uc:1;
+        if(current.universe>=2)domain.meta.achievements.sci18=true;
+        if(r.high)domain.meta.achievements.sci19=true;
+        if(current.universe===3)for(const id of ['infiniteBox','systemMastery','sci26'])domain.meta.achievements[id]=true;
+      }
+    }
     else if(domain.cultivation.active==='science'||source.cultivation?.additional?.includes('science'))throw Error('缺少科幻体系数据');
     const records=source.meta?.challenges;
     if(records?.dragonlessHistory!==undefined){
@@ -1857,5 +1868,5 @@
 
   const shallowBranch = state => attachLegacyAliases({...state});
   const presentationPreferenceKeys = Object.freeze(['theme', 'buttonConfirmationEnabled','disableAutoOnCultivationReset','askOfflineReward']);
-  WIS.Core.State = Object.freeze({ rockLevelForReset:domain=>validateLoadedRockLevel(domain,true),fixedOfflinePreferences,presentationPreferenceKeys,restoreCheckpointAchievements,recoverResetLedger,normalizeTimeLedger,createLoadNormalizationScope,loadNormalizationId:()=>loadNormalizationScope?.id,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
+  WIS.Core.State = Object.freeze({ rockLevelForReset:domain=>validateLoadedRockLevel(domain,true),fixedOfflinePreferences,presentationPreferenceKeys,restoreCheckpointAchievements,recoverResetLedger,normalizeTimeLedger,createLoadNormalizationScope,loadNormalizationId:()=>loadNormalizationScope?.id,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isDraftContainer:value=>draftOwners.has(value), isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
 }(window.WIS));

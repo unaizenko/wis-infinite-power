@@ -478,7 +478,7 @@
       yuanForce:quote('yuanForceDao',()=>applyDaoWuYa(state,B.mul(B.mul(yuanForce,achievement),yuanCrystalMultiplier(state)))),
       infiniteBoxCoefficient, ...thirdStepRates(state,quote) };
   }
-  function rates(state,income=null) {
+  function rates(state,income=null,mergeUniverse=false) {
     const quote=(key,fn)=>income?income(key,fn,()=>B.ZERO):fn();
     const raw = rawRates(state,quote),A=WIS.Core.Amount,penalized=key=>A?.enabled()?A.project(WIS.Core.Penalties.applyGoogolPenalty(key,fullAmount(state,key),A.from(raw[key]),state)):WIS.Core.Penalties.applyGoogolPenalty(key,amount(state,key),raw[key],state);
     const achievements = WIS.Meta.Achievements, boxExponent = achievements.infiniteBoxExponent(state);
@@ -488,13 +488,16 @@
     const result = {
       xianForce:quote('xianForce',()=>penalized('xianForce')),yuanForce:quote('yuanForce',()=>penalized('yuanForce')),
       nieForce:raw.nieForce,
-      universeCoefficient:achievements.applyInfiniteBoxReward(universe, boxExponent),
-      multiverseCoefficient:achievements.applyInfiniteBoxReward(multiverse, boxExponent),
+      universeCoefficient:mergeUniverse?universe:achievements.applyInfiniteBoxReward(universe, boxExponent),
+      multiverseCoefficient:mergeUniverse?multiverse:achievements.applyInfiniteBoxReward(multiverse, boxExponent),
       infiniteBoxCoefficient:raw.infiniteBoxCoefficient
     };
     const exponent = WIS.Core.Penalties.cultivationGainExponent(state);
     if (exponent === 1) return result;
-    for (const key of resourceKeys) result[key] = quote(key+'Exponent',()=>WIS.Core.Penalties.applyCultivationGain(result[key], exponent));
+    for (const key of resourceKeys) {
+      if(mergeUniverse&&WIS.Meta.UniverseCoefficients.keys.includes(key))continue;
+      result[key] = quote(key+'Exponent',()=>WIS.Core.Penalties.applyCultivationGain(result[key], exponent));
+    }
     return result;
   }
   function intervalSupport(){return WIS.Simulation.LegacySettlementCheckpoints.retired();}

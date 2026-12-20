@@ -151,7 +151,7 @@
       allowed:prerequisite&&qualified&&enoughCoefficient&&enoughPoints};
   }
   function promote(s){
-    WIS.Core.Runtime.assertMutable();const v=preview(s);if(!v.allowed)return false;
+    WIS.Core.Runtime.assertMutable();if(WIS.Cultivation.ScienceReplay?.isolated(s))return false;const v=preview(s);if(!v.allowed)return false;
     const n={version:1,order:v.nextOrder,owner:v.first?producer(s).id:get(s).owner,
       amount:v.nextAmount,total:v.nextAmount,peak:v.nextAmount,
       highest:highest(s)};
@@ -160,7 +160,9 @@
     n.highest=record(n);
     const infinity={...WIS.Meta.Infinity.get(s),...(A?.enabled()?A.fieldParts(A.subtract(WIS.Meta.Infinity.quantity(s),v.costQuantity),'points'):{points:nonnegative(B.sub(WIS.Meta.Infinity.get(s).points,v.cost))})};
     // One publication: do not debit N/N2 or put consumable promotion costs in the upgrade refund ledger.
-    s.meta={...s.meta,infinity,highMultiverse:n};WIS.Core.Effects.invalidate();return true;
+    s.meta={...s.meta,infinity,highMultiverse:n};
+    if(WIS.Cultivation.ScienceUniverse?.high(s))WIS.Cultivation.Reality.promoted(s,s.cultivation.systems.science);
+    WIS.Core.Effects.invalidate();return true;
   }
   function weaken(raw,order){
     const digits=integerOrder(order);if(digits==='0')return B.ZERO;
@@ -177,11 +179,20 @@
     const result=B.lt(x,'1e-5')?B.mul(x,B.add(B.add(1,B.div(x,2)),B.div(B.mul(x,x),6))):B.sub(B.BN(x).exp(),1);
     return nonnegative(result);
   }
-  function rate(s){
+  function rate(s,beforeFeedback=false){
     if(!active(s))return B.ZERO;
     // Owner base is weakened exactly once. Its optional final multiplier is
     // applied afterwards so higher orders do not erase the ability's benefit.
     const system=producer(s),M=WIS.Cultivation.Martial;
+    if(WIS.Cultivation.ScienceUniverse?.high(s)){
+      const X=WIS.Cultivation.Xiuzhen,divisor=B.pow(B.add(1,B.div(amount(s),10)),.5);
+      let raw=WIS.Cultivation.ScienceUniverse.base(s,2);
+      if(X.fifthStepActive(s))raw=B.add(raw,B.div(B.mul(weaken(X.highMultiverseRawRate(s),get(s).order),X.abilityMultiplier(s,'originMultiverse')),divisor));
+      if(M.level(s,'roadEnd'))raw=B.add(raw,B.div(B.mul(weaken(M.highMultiverseRawRate(s),get(s).order),M.coefficientBoost(s,key)),divisor));
+      if(beforeFeedback===true)return raw;
+      const A=WIS.Meta.Achievements;
+      return WIS.Core.Penalties.cultivationGain(s,A.applyInfiniteBoxReward(raw,A.infiniteBoxExponent(s)));
+    }
     let gain=weaken(system?.highMultiverseRate?.(s)??B.ZERO,get(s).order);
     let multiplier=nonnegative(system?.highMultiverseMultiplier?.(s)??B.ONE);
     if(M.level(s,'roadEnd')){
@@ -192,9 +203,6 @@
       multiplier=M.coefficientBoost(s,key);
     }
     const decay=WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.powerRatio(WIS.Core.Amount.add(WIS.Core.Amount.field(get(s)),10),10,.5):B.pow(B.add(1,B.div(amount(s),10)),.5);
-    if(system.id!=='science'&&WIS.Cultivation.ScienceUniverse?.stage(s)>=2){
-      gain=B.add(B.mul(gain,multiplier),weaken(WIS.Cultivation.ScienceUniverse.base(s,2),get(s).order));multiplier=B.ONE;
-    }
     const rate=WIS.Core.StableProductQuotient.evaluate([gain,multiplier],[decay]);
     const achievements=WIS.Meta.Achievements;
     return WIS.Core.Penalties.cultivationGain(s,achievements.applyInfiniteBoxReward(rate,achievements.infiniteBoxExponent(s)));
@@ -255,22 +263,31 @@
   const multiverseActive=s=>WIS.Cultivation.ScienceUniverse?.stage(s)>=2||martialMultiverse(s)||WIS.Cultivation.Xiuzhen.fourthStepActive(s);
   const infiniteBoxActive=s=>WIS.Cultivation.ScienceUniverse?.stage(s)===3||!!WIS.Cultivation.Martial?.level(s,'beyondDao')||WIS.Cultivation.Xiuzhen.tenthStepActive(s);
   const singleUniverseActive = s => WIS.Cultivation.ScienceUniverse?.stage(s)>=1||WIS.Cultivation.Xiuzhen.thirdStepActive(s) || martialSingleUniverse(s);
-  function rates(s,income=null,production=null) {
+  function rates(s,income=null,production=null,beforeFeedback=false) {
+    const merge=!!WIS.Cultivation.ScienceUniverse?.stage(s);
     const X=WIS.Cultivation.Xiuzhen;
     const immortal=WIS.Core.Registries.isCultivationActive(s,"immortal");
-    const result=immortal?X.rates(s,income):Object.fromEntries(X.resourceKeys.map(k=>[k,WIS.Core.BigNum.ZERO]));
+    const result=immortal?X.rates(s,income,merge):Object.fromEntries(X.resourceKeys.map(k=>[k,WIS.Core.BigNum.ZERO]));
     const M=WIS.Cultivation.Martial,B=WIS.Core.BigNum;
     if(M.active(s)){
       const add=(key,ability,rate)=>{
         if(!M.level(s,ability))return;
-        const gain=income?income(ability,()=>rate(s,production),()=>B.ZERO):rate(s,production);
+        const gain=income?income(ability,()=>rate(s,production,merge),()=>B.ZERO):rate(s,production,merge);
         result[key]=B.add(result[key],gain);
       };
       add('universeCoefficient','fiveRealms',M.fiveRealmsRate);
       add('multiverseCoefficient','daoAncestor',M.multiverseRate);
       add('infiniteBoxCoefficient','beyondDao',M.infiniteBoxRate);
     }
-    WIS.Cultivation.ScienceUniverse?.contribute(s,result);
+    if(merge){
+      const A=WIS.Meta.Achievements,exp=A.infiniteBoxExponent(s);
+      WIS.Cultivation.ScienceUniverse.contribute(s,result);
+      // Per-source decay precedes the common box feedback and cultivation penalty.
+      if(!beforeFeedback)for(const key of keys){
+        const sum=result[key];
+        result[key]=WIS.Core.Penalties.cultivationGain(s,key===keys[2]?sum:A.applyInfiniteBoxReward(sum,exp));
+      }
+    }
     return result;
   }
   function commitAutomaticGain(state,plan){

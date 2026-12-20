@@ -237,7 +237,7 @@
     return challengeUnlocked(challengeKey) && (WIS.Meta.Infinity.isChallengeActive(state,challengeKey) || !state.hideCompletedChallenges || !conquered);
   }
   function challengeStartable(challengeKey) {
-    return challengeUnlocked(challengeKey) && !state.activeChallenge &&
+    return !WIS.Cultivation.ScienceReplay?.isolated(state) && challengeUnlocked(challengeKey) && !state.activeChallenge &&
       (definitions[challengeKey]?.resetLevel!=='infinity'||WIS.Meta.Infinity.challengeEntryAllowed(state,challengeKey));
   }
   function challengeRequiredScaleIndex(challengeKey) {

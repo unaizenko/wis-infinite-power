@@ -200,6 +200,8 @@ const definitions={
 function accepts(group,method){return Object.prototype.hasOwnProperty.call(definitions,group)&&definitions[group][0].includes(method);}
 function target(group){return definitions[group][1].split('.').reduce((x,k)=>x[k],W);}
 function invoke(command){const {group,method,args=[],manual}=command;if(!accepts(group,method)||!Array.isArray(args)||args.length>8)throw Error('unsupported resource command');
+ // During an isolated reality trial the main run stays at its entry snapshot.
+ if(group!=='science'&&W.Cultivation.ScienceReplay.isolated(W.Core.Runtime.getState()))return false;
  const run=()=>target(group)[method](...(definitions[group][2]?[W.Core.Runtime.getState(),...args]:args));
  const I=W.Cultivation.ImmortalLogic;
  if(manual?.kind==='realm')return I.recordManualRealmBreakthrough(run);

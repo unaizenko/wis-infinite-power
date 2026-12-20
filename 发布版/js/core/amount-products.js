@@ -562,6 +562,51 @@
   return key;
  }
  function preparedInput(values){const entry=normalizedInputs.get(values);return entry&&(values===entry.words||values.length===entry.words.length&&entry.words.every((word,i)=>values[i]===word))?entry.rows:null;}
+ // Bound a short quantity's log10 to within 11000 of its largest tower's
+ // log10. Read prepared rows directly: printed aliases are not arithmetic.
+ // 0 denotes one scalar with |log10| <= 11000. Null means no proof.
+ function remoteTower(values){
+  if(!values.length||values.length>12)return null;
+  const rows=preparedInput(values);
+  let best=null;
+  if(rows){
+   if(!rows.length||rows.length>12)return null;
+   for(const {n,d,e,f} of rows){
+    if(!n||abs(n)>=remoteCoefficientLimit||d>=remoteCoefficientLimit||abs(e)>9999n)return null;
+    if(!f.size){
+     if(rows.length===1)return n>0n?0:null;
+     continue;
+    }
+    if(n<0n||f.size!==1)return null;
+    const [atom,count]=f.entries().next().value;
+    const mag=count===1n?remoteMagnitude(atom):null;
+    if(mag===null||mag<0&&rows.length!==1)return null;
+    if(best===null||mag>best)best=mag;
+   }
+  }else{
+   for(const word of values){
+    if(typeof word!=='string'||word.length>160)return null;
+    if(/^-?[1-9]\d{0,127}e-?\d{1,4}$/.test(word)){
+     if(values.length===1)return word[0]==='-'?null:0;
+     continue;
+    }
+    const mag=remoteMagnitude(word);
+    if(mag===null||mag<0&&values.length!==1)return null;
+    if(best===null||mag>best)best=mag;
+   }
+  }
+  // All towers are positive. The largest has coefficient >=10^-10127
+  // and the sum of at most 12 coefficients is <10^10129. Even signed
+  // decimal rows of the same size cannot cancel a layer-two term here.
+  return best;
+ }
+ const remoteCoefficientLimit=10n**128n;
+ function remoteMagnitude(word){
+  const match=/^ee(-?[3-9]\d\.\d{1,17})(?:\*[1-9]\d{0,23})?$/.exec(word);
+  if(!match)return null;
+  const mag=Number(match[1]);
+  return Math.abs(mag)>=36&&String(mag)===match[1]?mag:null;
+ }
  function samePreparedSum(values,known){
   const rows=preparedInput(values),other=preparedInput(known);
   return !!rows&&!!other&&(rows===other||rows.length===other.length&&rows.every((row,i)=>{
@@ -2371,7 +2416,7 @@
    }
    return out;
   }
-  for(const p of (W.Core.Amount?.enabled()?[32,80,160,320,512]:[80,160,320,512])){const c=C.context(p);try{const result=proof(r,c,true),log=result.log,magnitude=c.roundLayerOneExponent(log);if(Number.isFinite(magnitude)&&Math.abs(magnitude)<9e15)return B.Decimal.fromComponents(result.sign,1,magnitude);const negative=log.hi<0n,positive=negative?{lo:-log.hi,hi:-log.lo}:log,coordinate=c.round(c.log10(positive));return B.Decimal.fromComponents(result.sign,2,negative?-coordinate:coordinate);}catch(e){
+  for(const p of (W.Core.Amount?.enabled()?[32,80,160,320,512]:[80,160,320,512])){const c=C.context(p);try{const result=proof(r,c,true),log=result.log,magnitude=c.roundLayerOneExponent(log);if(Number.isFinite(magnitude)&&Math.abs(magnitude)<9e15)return B.Decimal.fromComponents(result.sign,1,magnitude);const negative=log.hi<0n,positive=negative?{lo:-log.hi,hi:-log.lo}:log,coordinate=c.shortLog10Round(positive)??c.round(c.log10(positive));return B.Decimal.fromComponents(result.sign,2,negative?-coordinate:coordinate);}catch(e){
    if(e.capacity){const tower=commonTowerProjection(r,s);if(tower)return tower;}
    if(e.code!=='rank-cost-unresolved')throw e;
   }}
@@ -2756,5 +2801,5 @@
     digits.length>4*width||!/^[0]+$/.test(digits.slice(width,-width));
   });
  };
- W.Core.AmountProducts=Object.freeze({exactFractionArchive,boundedTowerFunding,fundingUpperWord,fractionalTowerCredit,positiveFundingBins,loadNormalizationSteps,fundingKinds,creditFundingTail,retainFundingTail,isIndexedTail:words=>indexedTails.has(words),prepareFundingView,prepareTowerPrice,fundingOrder,samePreparedSum,positivePreparedView,ownFundingWords,isOwnedFundingWords:words=>ownedFundingWords.has(words),economyPolicy,finiteEconomic,continuousPolicy,needsContinuousCompaction,splitInteger,compact,boundFundingArchive,tailPolicy,needsCompaction,termCount:values=>prepare(values).length,wordKinds,compareRanges,scalarBounds,prepareFormulaQuotient,numericIdentity,preparedView:values=>{const rows=preparedInput(values);return rows?preparedWords.get(rows):null;},extended:values=>{const rows=preparedInput(values);return rows?extendedRows.get(rows):null;},wordView:values=>preparedWords.get(prepare(values)),copyPrepared,sumView,isPrepared:values=>preparedInput(values)!==null,separatedPositiveProduct,mathWorkMemo,workMemo,inputKey,releaseWorkMemo,numericLog,coordinatePower10,isProduct,hasProduct,validate:raw=>{token(raw);return String(raw);},normalize,prepareNormalization,multiply,divide,sign,value,logarithm});
+ W.Core.AmountProducts=Object.freeze({remoteTower,exactFractionArchive,boundedTowerFunding,fundingUpperWord,fractionalTowerCredit,positiveFundingBins,loadNormalizationSteps,fundingKinds,creditFundingTail,retainFundingTail,isIndexedTail:words=>indexedTails.has(words),prepareFundingView,prepareTowerPrice,fundingOrder,samePreparedSum,positivePreparedView,ownFundingWords,isOwnedFundingWords:words=>ownedFundingWords.has(words),economyPolicy,finiteEconomic,continuousPolicy,needsContinuousCompaction,splitInteger,compact,boundFundingArchive,tailPolicy,needsCompaction,termCount:values=>prepare(values).length,wordKinds,compareRanges,scalarBounds,prepareFormulaQuotient,numericIdentity,preparedView:values=>{const rows=preparedInput(values);return rows?preparedWords.get(rows):null;},extended:values=>{const rows=preparedInput(values);return rows?extendedRows.get(rows):null;},wordView:values=>preparedWords.get(prepare(values)),copyPrepared,sumView,isPrepared:values=>preparedInput(values)!==null,separatedPositiveProduct,mathWorkMemo,workMemo,inputKey,releaseWorkMemo,numericLog,coordinatePower10,isProduct,hasProduct,validate:raw=>{token(raw);return String(raw);},normalize,prepareNormalization,multiply,divide,sign,value,logarithm});
 }(window.WIS));

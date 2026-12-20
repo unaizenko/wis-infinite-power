@@ -1,9 +1,11 @@
 (function defineScienceActions(W){
   'use strict';
   const B=W.Core.BigNum,C=W.Cultivation.ScienceConfig,D=W.Cultivation.ScienceEconomy,M=W.Cultivation.ScienceModel;
+  const Replay=W.Cultivation.ScienceReplay;
   const {get,active,level,has,won}=M;
+  const Reality=W.Cultivation.Reality;
   const keys=x=>Object.keys(x.tech).filter(k=>/^[GMP]/.test(k));
-  const cost=(s,x,k)=>D.cost(x,k,s.activeChallenge==='sciHeat');
+  const cost=(s,x,k)=>D.cost(x,k,s.activeChallenge==='sciHeat',null,s);
   const need=(i,n)=>{
     if(i===1)return B.mul(80,B.pow(1+n/4,1.5));
     if(i===5||i===10)return B.mul(i===5?600:1500,B.pow(1+n/4,2));
@@ -24,33 +26,40 @@
     const metal=D.effective(prior,9);
     for(const i of eligible){
       const spice=t.P05&&eligible.includes(focus)?(focus===i?2:.8):1;
-      const mult=(t.P06?1.5:1)*(i===9?1:1+.03*metal)*spice*(t.P08&&lowest.includes(i)?1.5:1)*
+      const mult=(has(s,8)?1.1:1)*(i>=6&&has(s,1)?1.05:1)*Reality.progress(s,prior)*(t.P06?1.5:1)*(i===9?1:1+.03*metal)*spice*(t.P08&&lowest.includes(i)?1.5:1)*
         (won(s,2)?1.25:1)*(t.M20&&(i===5||i===10)?1.25:1);
-      const credit=B.mul(inputs[i],B.mul(factor,mult));
+      const seek=won(s,2)&&x.discovery===i&&!x.stock[i];
+      const credit=B.mul(inputs[i],B.mul(factor,seek?mult*1.25:mult));
+      if(s.activeChallenge==='sciEmpire'){
+        if(x.empire==null)x.empire=Array(11).fill('0');
+        x.empire[i]=String(B.min(need(i,0),B.add(x.empire[i],credit)));
+      }
       if(i===10)x.signal=String(B.add(x.signal,credit));
       let p=B.add(x.progress[i],credit),count=0;
       while(B.gte(p,need(i,x.stock[i]))){
         p=B.sub(p,need(i,x.stock[i]));
-        x.stock[i]+=award;
+        x.stock[i]+=award+Reality.extra(s,x,i,award);
         if(t.M05&&++x.copies[i]===5){x.copies[i]=0;x.stock[i]++;}
         if(++count>4096||!Number.isSafeInteger(x.stock[i]))throw Error('科幻宝物结算超过单段容量');
       }
+      if(seek&&x.stock[i])x.discovery=-1;
       x.progress[i]=String(p);
     }
   }
   function train(s,gain){
-    if(!active(s))return;
+    if(!active(s)||Replay.isolated(s))return;
     const x=get(s),A=W.Core.Amount,q=A?.isAmount(gain)?A.project(gain):gain;
     drop(s,x,{1:x.locks,2:q});
     const reached=v=>A?.isAmount(gain)?A.compare(gain,v)>=0:B.gte(q,v);
     if(reached('1e20'))x.trained=true;
     if(x.tech.G06)x.locks=Math.max(x.locks,['1e4','1e8','1e16','1e32'].filter(reached).length);
-    if(x.tech.P03){x.skill=x.age-x.lastTrain>60?1:Math.min(5,x.skill+1);x.lastTrain=x.age;}
+    if(x.tech.P03){x.skill=x.age-x.lastTrain>(won(s,3)?120:60)?1:Math.min(5,x.skill+1);x.lastTrain=x.age;}
     M.record(s,x);
   }
   function reason(s,x,id){
     if(!Object.prototype.hasOwnProperty.call(C.byId,id))return '无此项目';
     const [, ,deps,max]=C.byId[id],l=level(x),ch=s.activeChallenge,t=x.tech;
+    if(x.ceiling&&!M.known(x,id))return '重演仅限主线已学项目';
     if(t[id]>=max)return '已满级';
     if(id==='T1'||id==='T2'){
       if(ch==='sciHeat')return '热寂禁用';
@@ -66,7 +75,7 @@
     if(id==='P07'&&!C.challengeMap[ch])return '限科幻挑战';
     if(id==='P10'&&!M.victories(s))return '需科幻首胜';
     if(id==='P18'&&M.victories(s)!==6)return '需通关六项';
-    if(id[0]==='U'&&![x.universe>=1,x.universe>=2,W.Meta.HighMultiverse.active(s),x.universe===3][id[1]])return '待宇宙突破';
+    if(id[0]==='U')return '已并入现实科技';
     const missing=deps.filter(k=>!t[k]);
     return missing.length?'需 '+missing.join('、'):'';
   }
@@ -79,12 +88,13 @@
   }
   function research(s,x,id){
     if(reason(s,x,id)||!pay(x,D.price(x,id)))return false;
-    x.tech[id]=(x.tech[id]||0)+1;
+    x.tech[id]=(x.tech[id]||0)+1;M.remember(x,id);
     return true;
   }
   function order(s,x,future=false){
     const p=x.prefs,t=x.tech;
     const allowed=p.selected.filter(k=>{
+      if(k[0]==='U'||!M.known(x,k))return false;
       const why=reason(s,x,k);
       return future ? why&&!['已满级','已停售','挑战禁用','热寂禁用','名额已满','无此项目'].includes(why) : !why;
     });
@@ -133,16 +143,30 @@
       if(!research(s,x,hit.id))throw Error('研发报价已经变化');
     }
   }
-  function expand(x,inputs){
-    if(BigInt(x.acc)!==D.cap(x))return false;
-    const n=level(x)+1n;
+  function canExpand(s,x){
+    if(BigInt(x.acc)!==D.cap(x)||x.limit===x.ceiling)return false;
+    if(s.activeChallenge==='sciBrain'&&level(x)>=50n)return false;
+    return level(x)<D.retain||(x.credit??1)>=1;
+  }
+  function expand(s,x,inputs){
+    if(!canExpand(s,x))return false;
+    const {level:n,capacity}=D.expansion(x);
+    if(n<=level(x))return false;
+    if(n<D.keepToken){x.token='0';release(x);}
+    if(level(x)>=D.retain)x.credit=(x.credit??1)-1;
+    else if(n>=D.retain)x.credit=0;
+    if(x.rebuild)x.rebuild.spent=0;
+    x.capacity=String(capacity);
+    const delta=n-level(x);
     if(n<30n&&x.tech.G02&&x.acc===x.joules&&x.acc===x.power)x.seeds=Math.min(20,x.seeds+1);
     x.limit=String(n);
+    if(D.stop(x)&&n>=D.retain)x.credit=0;
+    Replay.remember(s,x);
     for(const k of M.devices){
       x.old[k]=x[k];
-      if(n<(k==='acc'?50n:30n))x[k]='1';
+      if(n<(k==='acc'?D.retain:30n))x[k]='1';
     }
-    inputs[3]++;
+    inputs[3]=D.add(inputs[3],delta);
     for(const v of x.prefs.stages)if(BigInt(v.limit)===n){x.funds={};x.prefs.mode=v.mode;x.prefs.ratio=v.ratio;}
     return true;
   }
@@ -152,35 +176,36 @@
     if(full(x,k))return false;
     const fee=cost(s,x,k);
     if(!manual&&D.cmp(D.sub(x.token,x.reserved),fee)<0||!pay(x,fee))return false;
+    if(x.reality)x.reality.paid=D.add(x.reality.paid,fee);
     x[k]=String(BigInt(x[k])+1n);
     if(k==='joules')inputs[0]++;
     if(k==='acc'){if(level(x)>=20000n&&s.activeChallenge!=='sciHeat')inputs[9]++;}
     else if(x.tech.T1===3)inputs[4]=D.add(inputs[4],fee);
     return true;
   }
-  // From limit 50 on, expansion keeps all three levels. Between two caps
-  // each paid row has the same order: accumulator, joule, power. Aggregate
-  // only complete rows. Leave partial rows for the ordinary buyer below.
+  // Reprice each expansion boundary. Synchronized rows share a root interval.
   function buyRows(s,x,inputs,remaining){
-    const first=BigInt(x.acc),end=D.cap(x);
+    const first=BigInt(x.acc),limit=level(x),end=D.cap(x);
     const available=BigInt(D.sub(x.token,x.reserved).split('.')[0]);
-    const heat=s.activeChallenge==='sciHeat';
+    const heat=s.activeChallenge==='sciHeat',quote={...x};
     let total=0n,generators=0n,n=first;
-    const quote={...x};
     while(n<end&&n-first<remaining){
       quote.acc=quote.joules=quote.power=String(n);
-      const acc=D.cost(quote,'acc',heat);
+      const bounds=n>1000000000n?new Map():null;
+      const acc=D.cost(quote,'acc',heat,bounds,s);
       if(total+acc>available)break;
-      const pair=D.cost(quote,'joules',heat)+D.cost(quote,'power',heat);
+      const joules=D.cost(quote,'joules',heat,bounds,s);
+      const pair=joules+(limit<1200n?joules:D.cost(quote,'power',heat,bounds,s));
       if(total+acc+pair>available)break;
       total+=acc+pair;generators+=pair;n++;
     }
     const count=Number(n-first);
     if(count){
       if(!pay(x,total))throw Error('设备批购余额发生变化');
+      if(x.reality)x.reality.paid=D.add(x.reality.paid,total);
       x.acc=x.joules=x.power=String(n);
       inputs[0]+=count;
-      if(level(x)>=20000n&&!heat)inputs[9]+=count;
+      if(limit>=20000n&&!heat)inputs[9]+=count;
       if(x.tech.T1===3)inputs[4]=D.add(inputs[4],generators);
     }
     return count;
@@ -192,23 +217,24 @@
       if(!B.eq(open,closed))x.foil=B.gt(open,closed);
     }
     // Work is bounded per settlement, not by converting asset quantities
-    // to Number. Crossing a cap always re-enters expand before repricing.
+    // to Number. A change in pricing or automation returns to expand().
     const sync=a.joules&&a.power&&a.acc;
-    let rows=BigInt(x.acc)<1000000000n?1024:96;
+    let rows=BigInt(x.acc)<1000000000n?2048:512;
     for(let step=0;step<512;step++){
-      const l=level(x);
-      if(l>=50n&&sync&&x.acc===x.joules&&x.acc===x.power&&!full(x,'acc')){
+      const l=level(x),early=!!x.ceiling||Replay.active(s,x);
+      if(x.limit===x.ceiling)break;
+      if(l>=D.retain&&sync&&x.acc===x.joules&&x.acc===x.power&&!full(x,'acc')){
         const count=buyRows(s,x,inputs,BigInt(rows));
         rows-=count;
         if(rows===0)break;
         if(count)continue;
       }
-      const missing=['joules','power'].find(k=>a[k]&&l>=5n&&!full(x,k));
+      const missing=['joules','power'].find(k=>a[k]&&(early||l>=5n)&&!full(x,k));
       if(missing){if(!buy(s,x,missing,inputs,false))break;}
       else if(full(x,'acc')){
-        if(!a.expand||l<10n||a.wait&&!(full(x,'joules')&&full(x,'power')))break;
-        expand(x,inputs);
-      }else if(l<6n||!a.acc||!buy(s,x,'acc',inputs,false))break;
+        if(!a.expand||!early&&l<10n||a.wait&&!(full(x,'joules')&&full(x,'power')))break;
+        if(!expand(s,x,inputs)||D.stop(x))break;
+      }else if(!early&&l<6n||!a.acc||!buy(s,x,'acc',inputs,false))break;
     }
   }
   function refresh(s,x){
@@ -240,14 +266,26 @@
   function perform(s,op,k,v){
     W.Core.Runtime.assertMutable();
     if(!active(s))return false;
+    const main=get(s);
+    if(op==='replay'){
+      const next=JSON.parse(JSON.stringify(main));
+      if(!Replay.edit(s,next,k))return false;
+      M.validate(next,s);
+      s.cultivation.systems.science=next;
+      W.Core.Effects.invalidate();return true;
+    }
+    if(main.replay&&['reality','universe','sign'].includes(op))return false;
+    if(op==='reality')return Reality.perform(s,k,v);
+    if(op==='universe'&&get(s).universe)return Reality.perform(s,'advance');
+    if(get(s).trial&&op!=='set'&&op!=='sign')return false;
     // Filtering is independent of research automation and never releases a budget.
     if(op==='set'&&k==='hideCompleted'){
       if(typeof v!=='boolean')return false;
-      const current=get(s);
+      const current=Replay.view(s);
       current.prefs={...current.prefs,hideCompleted:v};
       return true;
     }
-    const x=JSON.parse(JSON.stringify(get(s))),t=x.tech,inputs=counters();
+    const x=JSON.parse(JSON.stringify(Replay.view(s))),t=x.tech,inputs=counters();
     let ok=false;
     switch(op){
       case 'buy':{
@@ -256,7 +294,10 @@
         for(let n=0;n<count&&buy(s,x,k,inputs,true);n++)ok=true;
         break;
       }
-      case 'expand':ok=expand(x,inputs);break;
+      case 'expand':ok=expand(s,x,inputs);break;
+      case 'discovery':
+        if(won(s,2)&&Number.isInteger(k)&&(k===-1||C.relics[k]&&!x.stock[k])){x.discovery=k;ok=true;}
+        break;
       case 'research':ok=research(s,x,k);break;
       case 'sign':
         if(k===true&&!x.remaining&&pay(x,'1')){x.remaining=2592000;if(x.history.signed===undefined)x.history.signed=x.elapsed;ok=true;}
@@ -273,41 +314,75 @@
       case 'universe':ok=W.Cultivation.ScienceUniverse.breakthrough(s,x);break;
     }
     if(!ok)return false;
-    drop(s,x,inputs);M.validate(x);
+    drop(s,x,inputs);
+    if(main.replay){
+      M.validate(x,s,true);main.replay=x;Replay.checkpoint(main);
+      W.Core.Effects.invalidate();return true;
+    }
+    M.validate(x);
     s.cultivation.systems.science=x;
-    refresh(s,x);W.Core.Effects.invalidate();return true;
+    refresh(s,x);Reality.mark(s,x);W.Core.Effects.invalidate();return true;
   }
   function snapshot(s){
     if(!active(s))return null;
-    const x=get(s),[j,p]=M.generators(s,x);
+    const x=Replay.view(s);
+    if(x.ceiling)return {replay:true,rate:M.tokenRate(s,x),j:B.ZERO,p:B.ZERO};
+    const [j,p]=M.generators(s,x);
     const share=(v,values)=>B.gt(v,0)?B.div(v,B.max(v,values.reduce((a,b)=>B.add(a,b),B.ZERO))):B.ZERO;
     const S=W.Power.ScaleLogic;
-    return {rate:M.tokenRate(s,x),j:share(j,S.jSourceGains()),p:share(p,S.currentAutomaticPowerSourceGains())};
+    // Before other power sources open, the generator owns the entire credit.
+    const solo=!s.activeChallenge&&!s.cultivation.additional?.length&&!s.focusPurchased&&!s.rockLevel&&
+      !s.ghostBrainPurchased&&!s.ultimateIntentPurchased&&!B.gt(S.fiveSpiritStoneCount(),0);
+    return {space:Reality.capture(s,x),rate:M.tokenRate(s,x, x.foil,true),j:x.tech.P01?share(j,S.jSourceGains()):B.ZERO,p:!B.gt(p,0)?B.ZERO:solo?B.ONE:share(p,S.currentAutomaticPowerSourceGains())};
   }
   function settle(s,unit){
-    const {seconds,science,plan}=unit,x=get(s);
+    const {seconds,science,plan}=unit,main=get(s),x=main?.replay||main;
     if(!x)return;
     let produced;
     x.elapsed+=seconds;
-    if(science&&active(s)){
+    if(main.replay)main.elapsed+=seconds;
+    if(x.trial&&science&&active(s)){
+      Reality.settle(s,x,unit);
+    }else if(science&&active(s)){
       const prior={...x,tech:{...x.tech},stock:x.stock.slice()},inputs=counters();
-      const gain=D.mul(D.mul(science.rate,seconds),unit.productionFactor||1);
+      const online=!unit.options?.offline&&!unit.options?.frozenOffline;
+      const speed=Replay.speed(s,x);
+      const bonus=online&&!x.ceiling?Replay.boost(s,x):1;
+      let duration=D.decimal(seconds);
+      if(bonus>1){
+        const dt=Math.min(60-x.rebuild.spent,seconds);
+        duration=D.add(duration,D.mul(dt,bonus-1));
+        x.rebuild.spent=Math.min(60,x.rebuild.spent+dt);
+      }
+      if(online&&level(x)>=D.retain){
+        const credit=(x.credit??0)+seconds*speed;
+        x.credit=Math.min(512,Math.round(credit*1e9)/1e9);
+      }
+      const gain=D.mul(D.mul(science.rate,duration),unit.productionFactor||1);
       produced=gain;
-      x.age+=seconds;x.token=D.add(x.token,gain);
+      x.age+=seconds;x.token=D.add(x.token,gain);M.earned(x,'token',gain,x.token);
       inputs[6]=B.mul(plan.gains.joules,science.j);
       inputs[7]=B.mul(plan.gains.power,science.p);
       x.fed=String(B.add(x.fed,inputs[7]));
       inputs[8]=gain;inputs[5]=x.foil?seconds:0;inputs[10]=x.tech.T2&&B.gt(gain,0)?seconds:0;
-      allocate(s,x,gain);automate(s,x,inputs);drop(s,x,inputs,prior);refresh(s,x);
+      if(online){
+        allocate(s,x,gain);automate(s,x,inputs);
+        if(x.credit!=null)x.credit=Math.min(x.credit,Replay.speed(s,x));
+      }
+      drop(s,x,inputs,prior);
+      if(main.replay)Replay.checkpoint(main);
+      else {refresh(s,x);Reality.settle(s,x,unit);}
     }
-    if(x.remaining){
-      if(seconds>x.remaining+1e-8)throw Error('终末契约需按到期时间分段');
-      if(x.remaining-seconds<=1e-9)W.Cultivation.ScienceUniverse.liquidate(s,seconds);
-      else x.remaining-=seconds;
+    if(main.remaining){
+      if(seconds>main.remaining+1e-8)throw Error('终末契约需按到期时间分段');
+      if(main.remaining-seconds<=1e-9){
+        delete main.trial;delete main.replay;
+        W.Cultivation.ScienceUniverse.liquidate(s,seconds);
+      }else main.remaining-=seconds;
     }
     W.Core.Effects.invalidate();
     // Report gross production before the research and equipment debits.
     return produced;
   }
-  W.Cultivation.Science=Object.freeze({...M,reason,need,order,cost,perform,train,snapshot,settle});
+  W.Cultivation.Science=Object.freeze({...M,canExpand,reason,need,order,cost,perform,train,snapshot,settle});
 }(window.WIS));

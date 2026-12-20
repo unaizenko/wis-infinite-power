@@ -84,7 +84,7 @@
     const current=s.cultivation?.active;
     if(!['immortal','martial','science'].includes(current))return 'unselected';
     const infinity=get(s);
-    if(s.activeChallenge||infinity?.ringChallengeActive||(infinity?.daluoPath && target!==infinity.daluoPath))return 'challenge';
+    if(WIS.Cultivation.ScienceReplay?.isolated(s)||s.activeChallenge||infinity?.ringChallengeActive||(infinity?.daluoPath && target!==infinity.daluoPath))return 'challenge';
     if(resetSystem!==null && (target!==null || !WIS.Core.Registries.isCultivationActive(s,resetSystem)))return 'invalid-target';
     if(target!==null&&!['immortal','martial','science'].includes(target))return 'invalid-target';
     if(target!==null && WIS.Core.Registries.isCultivationActive(s,target))return 'same-system';
@@ -180,6 +180,10 @@
     const x=s.cultivation.systems.science;
     if(x?.remaining)m=B.mul(m,2);
     if(x&&WIS.Cultivation.Science.active(s)){
+      if(x.reality&&!x.trial){
+        const {p,amp}=WIS.Cultivation.RealityModel.view(s,x);
+        m=B.mul(m,1+.15*p*amp('R11'));
+      }
       if(x.tech.E0)m=B.mul(m,1.25**x.locks);
       if(x.tech.E1)m=B.mul(m,1+.2*WIS.Cultivation.ScienceEconomy.kinds(x));
     }
@@ -270,7 +274,7 @@
   function previewRebirth(s,{respec=false,challengeKey=null,terminal=false}={},n=get(s)) {
     const rank=WIS.Meta.BigNumbers.get(s).tree.rank;
     const reached=ranks().rankCompare(rank,C.minimumTree)>=0;
-    const allowed=challengeKey!=null?(!respec&&challengeEntryAllowed(s,challengeKey)):
+    const allowed=WIS.Cultivation.ScienceReplay?.isolated(s)?false:challengeKey!=null?(!respec&&challengeEntryAllowed(s,challengeKey)):
       n.unlocked&&(respec?n.upgradesUnlocked:reached);
     // Expiry can force the reset, never the eligibility for a payout.
     const noPoints=!reached||C.challenges[challengeKey]?.ringReset||(terminal&&!allowed);
@@ -379,6 +383,9 @@
       next.activeChallenge=null;delete next.meta.challenges.returnPoint;
     }
     const science=next.cultivation.systems.science;
+    if(science&&retained)WIS.Cultivation.ScienceReplay.restore(science,s.cultivation.systems.science);
+    if(science&&retained&&s.cultivation.systems.science?.wins)science.wins=s.cultivation.systems.science.wins.slice();
+    if(science?.spaceStock&&!retained)science.spaceStock=science.spaceStock.map(n=>B.gt(n,v.cap)?Number(v.cap):n);
     if(science&&!retained)science.stock=science.stock.map(n=>B.gt(n,v.cap)?Number(v.cap):n);
     if(challengeEntry){next.activeChallenge=options.challengeKey;next.activeChallengeElapsedSeconds=0;next.meta.challenges.discardedElapsedSeconds=0;}
     if(options.respec){if(amountModel())Object.assign(next.meta.infinity,amount().fieldParts(amount().add(amount().field(next.meta.infinity,'points'),v.quantities.refund),'points'));else next.meta.infinity.points=B.add(next.meta.infinity.points,v.refund);next.meta.infinity.upgrades={};next.meta.infinity.purchaseLedger=[];}

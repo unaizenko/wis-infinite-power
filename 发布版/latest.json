@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.4.0.0",
-  "versionCode": 40000,
+  "version": "0.4.1.0",
+  "versionCode": 40100,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.4.0.0/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.4.1.0/wis.apk",
     "mirror": null,
-    "sha256": "3f8160454e40fcdca5222a5c27046055e003a8c696e51cff9de20938cdb2d77e",
-    "sizeBytes": 7034753
+    "sha256": "9c6752a6e37ce22ca6cfb16901db4b7c95bcded3e1d9eb9c353ebc298d29267f",
+    "sizeBytes": 7095673
   },
-  "notes": "增加科幻体系；修复已知问题。可在设置中开启离线收益询问。更新前建议导出存档备份。",
-  "publishedAt": "2026-12-19T16:08:51Z"
+  "notes": "科幻体系至无限盒子。调整科幻体系结构前内容，修复性能问题。更新前建议导出存档备份。",
+  "publishedAt": "2026-12-20T02:23:44Z"
 }

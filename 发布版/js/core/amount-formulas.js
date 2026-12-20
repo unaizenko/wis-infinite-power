@@ -115,7 +115,9 @@
  function* fromLog(log,c,sign=1){
   if(log.lo>=-17n*c.scale&&log.hi<=17n*c.scale){const v=yield ()=>c.pow10(log),number=c.roundScalarComponent(v);if(number>0&&number>=1/9e15&&number<9e15)return B.Decimal.fromComponents_noNormalize(sign,0,number);}
   const magnitude=c.roundLayerOneExponent(log);if(Number.isFinite(magnitude)&&Math.abs(magnitude)<9e15)return B.Decimal.fromComponents(sign,1,magnitude);
-  if(log.lo<=0n&&log.hi>=0n)fail('formula exponent sign unresolved');const negative=log.hi<0n,positive=negative?neg(log):log,ln=yield ()=>c.ln(positive),ln10=yield ()=>c.logFraction(10n,1n),upper=c.round(c.div(ln,ln10));return B.Decimal.fromComponents(sign,2,negative?-upper:upper);
+  if(log.lo<=0n&&log.hi>=0n)fail('formula exponent sign unresolved');const negative=log.hi<0n,positive=negative?neg(log):log;
+  const upper=yield ()=>c.shortLog10Round(positive)??c.round(c.log10(positive));
+  return B.Decimal.fromComponents(sign,2,negative?-upper:upper);
  }
  function* fromInterval(value,c){if(value.lo===0n&&value.hi===0n)return B.ZERO;if(value.lo<=0n&&value.hi>=0n)fail('formula result sign unresolved');const negative=value.hi<0n,positive=negative?neg(value):value;
   const number=c.roundScalarComponent(value);if(Number.isFinite(number)&&number!==0&&Math.abs(number)>=1/9e15&&Math.abs(number)<9e15)return B.BN(number);
@@ -263,6 +265,20 @@
   return evaluate(input);
  }
  function evaluate(input){
+  // Large, positive single words already use the Decimal ratio in
+  // prepareSteps. Keep near-cancellation and signed tails on the proof path.
+  if((input.operation==='logRatio'||input.operation==='logOnePlusRatio')&&
+     A.enabled()&&!input.boundedRounding&&!B.coordinateArithmetic.active()&&
+     singlePositiveWord(input.value)&&singlePositiveWord(input.divisor)&&
+     !input.value.tail.length&&!input.divisor.tail.length){
+   const value=A.project(input.value),divisor=A.project(input.divisor);
+   if(value.layer>0||divisor.layer>0){
+    const ratio=B.div(value,divisor);
+    const argument=input.operation==='logRatio'?ratio:B.add(1,ratio);
+    if(!argument.eq(1)&&argument.gt(0)&&B.isFiniteBN(argument))
+     return Object.freeze(B.log10(argument));
+   }
+  }
   // The ordinary power branch already prices a single positive atom by
   // ordered Decimal division and power. No logarithm or resumable proof
   // is needed for large native atoms. Retain the proof owner's cache for
@@ -598,11 +614,70 @@
   }
   return null;
  }
+ // Only return a final rounded coordinate. Never drop a term from the
+ // ledger or use a projected quantity to authorize a payment.
+ function* shortTowerResult(input){
+  if(input.operation==='powerIncrement'||input.operation==='power'){
+   const increment=input.operation==='powerIncrement',{n,d}=input.q;
+   if(n*100n<d||n>10n*d||d>10n**64n)return null;
+   const remote=W.Core.AmountProducts.remoteTower;
+   const x=remote(A.wordView(input.value));
+   if(x===null||!increment&&!x)return null;
+   const y=increment?remote(A.wordView(input.delta)):0;
+   if(y===null||!x&&!y)return null;
+   const c=C.context(32),zero={lo:0n,hi:0n};
+   const left=x?(yield ()=>wordLog('ee'+x,c)).log:zero;
+   const right=y?(yield ()=>wordLog('ee'+y,c)).log:zero;
+   let log;
+   if(increment){
+    // With u = start/(start+delta), the exact increment is
+    // delta*(start+delta)^(p-1)*(1-u^p)/(1-u). The last factor
+    // lies between 1 and p. log10(start+delta) differs from
+    // max(log10(start),log10(delta)) by at most log10(2).
+    const peak={lo:left.lo>right.lo?left.lo:right.lo,hi:left.hi>right.hi?left.hi:right.hi};
+    log=c.add(right,c.times(peak,n-d,d));
+   }else log=c.times(left,n,d);
+   // For 0.01 <= p <= 10, both input log errors (<11000 each),
+   // the factor above and the sum correction fit inside this bound.
+   const margin=120000n*c.scale;
+   log={lo:log.lo-margin,hi:log.hi+margin};
+   const mag=yield ()=>c.shortLog10Round(log.hi<0n?neg(log):log);
+   return mag===null?null:B.Decimal.fromComponents(1,2,log.hi<0n?-mag:mag);
+  }
+  const ratio=input.operation==='logRatio',pair=input.numerators;
+  if(!ratio&&(input.operation!=='productQuotient'||pair.length!==2||input.denominators.length))return null;
+  const remote=W.Core.AmountProducts.remoteTower;
+  const x=remote(A.wordView(ratio?input.value:pair[1]));
+  if(x===null||ratio&&x<=0)return null;
+  const y=remote(A.wordView(ratio?input.divisor:pair[0]));
+  if(y===null||ratio&&y!==0||!x&&!y)return null;
+  if(x&&y){
+   // Each signed logarithm differs from its anchor by <11000. A close
+   // cancellation, ambiguous sign or midpoint uses the general proof.
+   const c=C.context(32);
+   const first=yield ()=>wordLog('ee'+x,c),second=yield ()=>wordLog('ee'+y,c);
+   const sum=c.add(first.log,second.log),margin=22000n*c.scale;
+   const log={lo:sum.lo-margin,hi:sum.hi+margin};
+   const mag=yield ()=>c.shortLog10Round(log.hi<0n?neg(log):log);
+   return mag===null?null:B.Decimal.fromComponents(1,2,log.hi<0n?-mag:mag);
+  }
+  // |delta log10| < 22000 at |log10| >= 1e36, so the change in
+  // log10(abs(log10)) is <1e-30. Bound both sides on the binary64 grid.
+  const m=x||y,parts=String(Math.abs(m)).split('.');
+  const scale=10n**30n,coord=BigInt(parts[0]+parts[1].padEnd(30,'0'));
+  const mag=C.roundFraction(coord-1n,scale);
+  if(mag!==C.roundFraction(coord+1n,scale)||mag!==Math.abs(m))return null;
+  return B.Decimal.fromComponents(1,ratio?1:2,m);
+ }
  function* steps(input){
   // Projection and comparison can themselves suspend. Keep them in an ordinary
   // thunk so a child proof never throws through (and closes) this iterator.
   if(input.capacityExponent)return yield ()=>capacityFormula(input);
   const prepared=yield ()=>prepareSteps(input);if(prepared.done)return prepared.value;
+  if(!input.boundedRounding&&A.enabled()&&!B.coordinateArithmetic.active()){
+   const short=yield* shortTowerResult(input);
+   if(short)return short;
+  }
   if(A.enabled()&&!B.coordinateArithmetic.active()&&
      (input.operation==='powerIncrement'||input.operation==='power'||input.operation==='productQuotient')){
    const result=prepared.direct?null:yield* scalarProof(input,prepared);

@@ -300,7 +300,9 @@
       if(completed)completed.first=first;
       const testPrice=value=>{
         const end=plus(start,value);
-        if(compare(end,start)<=0)return true;
+        // Amount addition retains every signed term, including gains
+        // smaller than the projected head. The scalar path can round away.
+        if(exact?compare(value,0)<=0:compare(end,start)<=0)return true;
         const price=delayed?withGoogolPenaltyLeftLimit(resource,end,()=>multiplier(end)):multiplier(end);
         return B.gte(price,factor) || compare(value,scale(budget,price))<=0;
       };
@@ -378,8 +380,16 @@
       };
       if(right>=low){
         check(right);
-        if(low===right+1n && low<=high)check(low);
-        else if(high===right-1n && low<=high)check(high);
+        // A rounded hint can be one or two cells inside either side.
+        // Bracket locally using the same full price check as the binary
+        // search. Only a checked point moves a bound or publishes a gain.
+        const direction=low===right+1n?1n:-1n;
+        for(let distance=1n;distance<=8n&&low<=high;distance*=2n){
+          const index=right+direction*distance;
+          if(index<low||index>high)break;
+          check(index);
+          if(direction>0n?high<index:low>index)break;
+        }
       }
       while(low<=high)check((low+high)/2n);
       return plus(free,best);

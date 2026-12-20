@@ -31,10 +31,33 @@
     if(d)throw Error('等级必须为整数');
     return v;
   }
-  const cap=x=>10n*(BigInt(x.limit)+1n);
+  const retain=120000000n, keepToken=30n;
+  const cap=x=>x.capacity?BigInt(x.capacity):10n*(BigInt(x.limit)+1n);
+  const milestones=W.Cultivation.ScienceConfig.milestones.map(row=>integer(row[0]));
+  function expansion(x){
+    const l=BigInt(x.limit);
+    let level=l+(l<30n?1n:l<50n?5n:l<retain?l/5n:l/200n);
+    const edge=BigInt(x.ceiling||x.rebuild?.boundary||0);
+    if(x.ceiling&&l>=edge)level=l;
+    else if(l<edge&&level>edge)level=edge;
+    if(level>10n**180n)level=10n**180n;
+    for(const stop of milestones)if(stop>l&&stop<level)level=stop;
+    for(const plan of x.prefs.stages){
+      const stop=BigInt(plan.limit);
+      if(stop>l&&stop<level)level=stop;
+    }
+    // Capacity follows the number of expansions, even when the limiter skips levels.
+    return {level,capacity:cap(x)+(level>l?10n:0n)};
+  }
   const batchSize=(x,k)=>BigInt(x[k])<1000000000n?2048:512;
   const kinds=x=>x.stock.filter(v=>v>0).length;
-  const effective=(x,i)=>i>=6&&x.tech.P17&&x.stock.slice(6).every(Boolean)?Math.max(...x.stock.slice(6)):x.stock[i];
+  const original=(x,i)=>i>=6&&x.tech.P17&&x.stock.slice(6).every(Boolean)?Math.max(...x.stock.slice(6)):x.stock[i];
+  function effective(x,i){
+    const n=original(x,i);
+    if(i<6||!x.reality)return n;
+    if(x.trial)return x.trial.owned.includes('P22')?n*(1+.03*Math.min(12,W.Cultivation.RealityModel.L(x.trial.n))):n;
+    return n*(x.psionic??1);
+  }
   function price(x,id){
     const row=W.Cultivation.ScienceConfig.byId[id],n=x.tech[id]||0;
     if(!row||n>=row[3])return null;
@@ -73,16 +96,25 @@
     // accumulated fixed-point errors are below 10^5 units.
     return [u+log/50n-100000n,u+log/50n+100000n];
   }
-  function cost(x,key,heat=false){
+  function stop(x){
+    const l=BigInt(x.limit);
+    return milestones.includes(l)||x.prefs.stages.some(p=>BigInt(p.limit)===l)||x.limit===x.ceiling||x.limit===x.rebuild?.boundary;
+  }
+  function cost(x,key,heat=false,row=null,s=null){
     const n=BigInt(x[key]),l=BigInt(x.limit),t=x.tech;
     let a=n*(155n*302500n+3100n*(n<550n?n*n:302500n)),b=302500n;
     const ratio=(v,w=100n)=>{a*=v;b*=w;};
     ratio(key==='acc'?60n:key==='power'&&l>=1200n?18n:20n);
     if(l>=50n)ratio(t.M03?95n:97n);
     else if(n<BigInt(x.old[key]))ratio(t.M03?35n:45n);
+    if(key==='acc'&&l>=50n&&s?.challengeCompletions?.sciRevolt)ratio(90n);
     if(key!=='acc'){
+      if(s?.challengeCompletions?.sciBrain&&n<BigInt(x.old[key]))ratio(90n);
       if(t.M11)ratio(98n);
-      if(t.G17)ratio(90n,90n+BigInt(effective(x,9)));
+      if(t.G17){
+        const [metal,digits]=parts(effective(x,9)),base=90n*10n**BigInt(digits);
+        ratio(base,base+metal);
+      }
       ratio(400n,400n+BigInt(x.stock[3]));
       if(heat&&x.overclock)ratio(130n);
     }
@@ -98,11 +130,18 @@
       if(!above(2n*q-1n)&&above(2n*q+1n))return q;
     }
     for(const precision of [40n,96n,256n]){
-      const u=10n**precision,y=n**3n*u**20n/1000000000n,r=root20(y);
-      const [lo,hi]=logFactor(n,u),value=round(a*r*lo,b*u*u);
-      if(value===round(a*(r**20n===y?r:r+1n)*hi,b*u*u))return value;
+      // The three devices share one proved interval at a synchronized level.
+      let interval=row?.get(precision);
+      if(!interval){
+        const u=10n**precision,y=n**3n*u**20n/1000000000n,r=root20(y);
+        interval=[u,r,r**20n===y?r:r+1n,...logFactor(n,u)];
+        row?.set(precision,interval);
+      }
+      const [u,r,upper,lo,hi]=interval,half=x.reality?.owned.includes('M32');
+      const value=half?round(a*r*(lo+u),2n*b*u*u):round(a*r*lo,b*u*u);
+      if(value===round(a*upper*(half?hi+u:hi),b*u*u*(half?2n:1n)))return value;
     }
     throw Error('设备单价无法确认，已保留余额');
   }
-  W.Cultivation.ScienceEconomy=Object.freeze({decimal,integer,add,sub,cmp,mul,price,cost,cap,batchSize,kinds,effective});
+  W.Cultivation.ScienceEconomy=Object.freeze({decimal,integer,add,sub,cmp,mul,price,cost,cap,expansion,stop,retain,keepToken,batchSize,kinds,effective});
 }(window.WIS));

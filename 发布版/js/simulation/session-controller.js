@@ -2,7 +2,7 @@
 const D=g.SessionDelta||(typeof require==='function'?require('./session-delta.js'):null);
 const copySlot=s=>Object.defineProperties({},Object.getOwnPropertyDescriptors(s));
 const clone=x=>JSON.parse(JSON.stringify(x)),bytes=x=>new TextEncoder().encode(JSON.stringify(x)).length;
-function create({factory,store,build,onView=()=>{},onError=()=>{},onSlow=()=>{},stopOnCommitError=()=>false,onPresentationError=()=>{},filter=()=>true}){
+function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},onSlow=()=>{},stopOnCommitError=()=>false,onPresentationError=()=>{},filter=()=>true}){
  let data=null,owner=null,display=null,error=null,presentationError=null,chain=Promise.resolve();const waiters=new Map(),highWatermarks=new Map(),packedBySlot=new Map();
  const loaded=store.load().then(x=>{data=x;});
  const queue=fn=>{const result=chain.then(()=>loaded).then(fn);chain=result.catch(()=>{});return result;};
@@ -63,6 +63,11 @@ function create({factory,store,build,onView=()=>{},onError=()=>{},onSlow=()=>{},
  }
  function accept(o,m){if(owner!==o||o.fatal||m.protocol!=='wis-session-v2'||m.build!==build||m.slot!==o.slot||m.epoch!==o.epoch||!filter('in',m))return;
   if(m.type==='fatal'){stopWorker(o,{code:m.code,savePhase:m.savePhase,message:m.message||'Worker error'});return;}
+  if(m.type==='clockWake'){
+   if(o.replayed&&m.seq===o.confirmedHigh&&o.reserved===0&&!o.stagedClock&&o.sentClock<=o.confirmedHigh)
+    onClockWake?.();
+   return;
+  }
   if(m.type==='status'){o.silence=0;return;}
   if(m.type!=='checkpoint')return;
   const receivedAt=g.performance?.now?.()??0;
@@ -134,7 +139,7 @@ function create({factory,store,build,onView=()=>{},onError=()=>{},onSlow=()=>{},
   const o={slot,silence:0,committing:0,loaded:false,epoch:0,worker:null,replayed:false,reserved:0,stagedClock:null,clockTimer:null,clockDue:false,lastClockAt:null,sentClock:0,confirmedHigh:0};owner=o;
   const ready=new Promise((resolve,reject)=>{o.resolve=resolve;o.reject=reject;});
   void queue(async()=>{if(owner!==o)throw Error('session replaced');if(options.replace&&Object.prototype.hasOwnProperty.call(data.slots,slot)){if(data.active===slot)throw Error('cannot replace active slot');await write(d=>{delete d.slots[slot];});}if(!Object.prototype.hasOwnProperty.call(data.slots,slot)&&typeof initial!=='string')throw Error('initial snapshot required');await write(d=>{if(!Object.prototype.hasOwnProperty.call(d.slots,slot))d.slots[slot]={initial,checkpoint:null,revision:0,receipts:{},journal:[],nextSeq:1,saveText:null};d.epoch++;});if(owner!==o)throw Error('session replaced');o.epoch=data.epoch;o.worker=factory();o.worker.onmessage=({data:m})=>accept(o,m);o.worker.onerror=e=>stopWorker(o,e.message||'Worker error');o.worker.onmessageerror=()=>stopWorker(o,'会话线程消息无法读取');const s=data.slots[slot];o.replayThrough=s.nextSeq-1;const rebuildExport=store.needsExport?.(slot,s.saveRef)===true;
-  const saveBlob=s.saveRef&&!rebuildExport?await store.readSave(slot,s.saveRef):undefined;if(owner!==o)throw Error('session replaced');const historicalOnline=(options.coldStart===true||options.replace===true)&&s.journal.length===0&&!Object.values(s.receipts).some(r=>r.status==='pending');o.loaded=true;send(o,{type:'load',replayThrough:o.replayThrough,historicalOnline,incremental:!!(D&&store.commit),revision:s.revision,payload:s.checkpoint||s.initial,restore:!!s.checkpoint,...(rebuildExport?{rebuildExport:true}:{}),...(saveBlob?{saveBlob}:{})});}).catch(e=>stopWorker(o,e));return ready;
+  const saveBlob=s.saveRef&&!rebuildExport?await store.readSave(slot,s.saveRef):undefined;if(owner!==o)throw Error('session replaced');const historicalOnline=(options.coldStart===true||options.replace===true)&&s.journal.length===0&&!Object.values(s.receipts).some(r=>r.status==='pending');o.loaded=true;send(o,{type:'load',...(onClockWake?{clockWake:true}:{}),replayThrough:o.replayThrough,historicalOnline,incremental:!!(D&&store.commit),revision:s.revision,payload:s.checkpoint||s.initial,restore:!!s.checkpoint,...(rebuildExport?{rebuildExport:true}:{}),...(saveBlob?{saveBlob}:{})});}).catch(e=>stopWorker(o,e));return ready;
  }
  // An admitted heartbeat already survives a crash as an ordinary journal row.
  // While it is still private to admission, adjacent observations can extend it.

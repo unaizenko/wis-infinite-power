@@ -25,6 +25,12 @@
     Object.assign(prefs,WIS.Core.State.fixedOfflinePreferences);
     delete prefs.onlineOverloadDiscardEnabled;
     WIS.Cultivation.Xiuzhen.restoreCheckpointResources(restored);
+    // Older active slots bypass JSON imports. Upgrade only this private copy.
+    const science=restored.cultivation.systems.science;
+    if(science&&(science.version===1||!science.rebuild||!science.stats||!science.learned)){
+      WIS.Cultivation.Science.validate(science,restored);
+      if(science.universe)restored.meta.achievements.universe=restored.meta.achievements.sci14=true;
+    }
     return restored;
   }
   function create(initial,host={}) {

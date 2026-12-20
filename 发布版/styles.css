@@ -508,12 +508,22 @@ button, input, select { font: inherit; }
 #science-hide-completed { font-size:13px; padding:7px 10px; }
 #science-hide-completed[aria-pressed="true"] { background:var(--accent); color:var(--surface); }
 .sci-tools { justify-content:flex-end; max-width:100%; }
-.sci-tools button,.sci-select { font-size:13px; min-width:62px; min-height:36px; padding:6px 10px; }
+.sci-select { font-size:13px; min-width:72px; min-height:42px; padding:6px 10px; }
+.sci-row .sci-tools button { box-sizing:border-box; width:104px; min-width:104px; height:44px; min-height:44px; padding:4px 6px; font-size:14px; line-height:1.2; white-space:normal; overflow-wrap:anywhere; }
+.sci-row .sci-tools button[data-wide] { width:216px; max-width:100%; }
+#science-progress .sci-tools { flex-shrink:1; }
+#treasure-list .sci-row .item-content p { display:block; line-height:1.6; }
 .sci-tools button.active { background:var(--accent-soft); }
+.sci-tools button[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:var(--primary-text); }
+.sci-tools button[aria-pressed="true"]:hover { background:var(--accent-hover); }
+#science-budget .sci-note { display:block; margin-top:5px; line-height:1.5; }
+#science-budget .sci-tools { max-width:min(100%, 300px); }
+.sci-percent { display:inline-flex; gap:6px; align-items:center; white-space:nowrap; font-size:14px; }
+.sci-percent .sci-select { width:78px; }
 .sci-select { width:126px; color:var(--text); background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); }
 .sci-row .item-content { min-width:0; overflow-wrap:anywhere; }
 #science-progress .sci-tabs { margin:8px 0; }
-#science-progress .sci-tabs button { flex:1 1 auto; }
+#science-progress .sci-tabs button { flex:1 1 88px; min-height:44px; }
 @media (max-width:730px){
   .item-row.sci-row { display:flex; flex-direction:column; align-items:stretch; gap:6px; }
   .sci-tools { justify-content:flex-start; }

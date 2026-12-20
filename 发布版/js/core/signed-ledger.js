@@ -249,9 +249,64 @@
     }
     return c?[String(c)+'e'+String(e)]:[];
   }
+  // Repeated late-game credits frequently cancel against their own
+  // displayed head. The general ledger groups these exact opaque atoms
+  // by canonical magnitude. Integral layer-two exponents use decimal words.
+  // In this range adjacent canonical tower exponents m differ by at
+  // least 1e-17. For |m| >= 20, the signed base-10 orders of
+  // adjacent towers differ by >2000. Neither
+  // 12 signed counts of at most 64 digits nor the one ordinary residual
+  // can cross this gap. Combine identical atoms exactly, order by m.
+  function shortTowerSum(values){
+    if(!values.length||values.length>12)return null;
+    let decimal=null,groups=null;
+    for(const raw of values){
+      if(typeof raw!=='string'||raw.length>160)return null;
+      const start=raw[0]==='-'?1:0;
+      if(raw[start]!=='e'){
+        if(decimal!==null||!(/^-?[1-9]\d{0,127}e(?:0|-?[1-9]\d{0,11})$/).test(raw))return null;
+        decimal=raw;continue;
+      }
+      const m=/^-?ee(-?[2-9]\d\.\d{1,17})(?:\*([1-9]\d{0,63}))?$/.exec(raw);
+      if(!m)return null;
+      const mag=Number(m[1]);
+      if(Math.abs(mag)<20||String(mag)!==m[1])return null;
+      const n=m[2]?BigInt(m[2]):1n;
+      if(!groups)groups=new Map();
+      groups.set(mag,(groups.get(mag)||0n)+(start?-n:n));
+    }
+    if(!groups)return null;
+    const result=[];
+    for(const mag of [...groups.keys()].sort((a,b)=>b-a)){
+      const n=groups.get(mag);
+      if(!n)continue;
+      if(mag<0&&decimal){result.push(decimal);decimal=null;}
+      const count=n<0n?-n:n;
+      result.push((n<0n?'-ee':'ee')+mag+(count===1n?'':'*'+count));
+    }
+    if(decimal)result.push(decimal);
+    return result;
+  }
+  function countedTowerSum(values) {
+    if(values.length<1||values.length>2)return null;
+    let base,count=0n;
+    for(const raw of values){
+      if(typeof raw!=='string'||raw.length>64)return null;
+      const match=/^(-?)(ee-?\d{2,3}\.\d{1,17})(?:\*([1-9]\d{0,23}))?$/.exec(raw);
+      if(!match||base!==undefined&&match[2]!==base)return null;
+      base=match[2];
+      const n=BigInt(match[3]||1);
+      count+=match[1]?-n:n;
+    }
+    const value=project(base);
+    if(value.layer!==2||Number.isInteger(value.mag)||String(value)!==base)return null;
+    if(!count)return [];
+    const magnitude=count<0n?-count:count;
+    return [(count<0n?'-':'')+base+(magnitude===1n?'':'*'+magnitude)];
+  }
   function uncached_normalize(values, limit = MAX_TERMS) {
     if(limit>=1&&Array.isArray(values)&&WIS.Core.Amount?.enabled()){
-      const short=shortDecimalSum(values);
+      const short=shortDecimalSum(values)||shortTowerSum(values)||countedTowerSum(values);
       if(short&&short.length<=limit)return short;
     }
     const words = [], opaque = new Map();
@@ -566,6 +621,10 @@
     return sign;
   }
   function sign(terms, limit = MAX_TERMS) {
+    if(limit>=1&&Array.isArray(terms)&&WIS.Core.Amount?.enabled()){
+      const short=shortTowerSum(terms);
+      if(short&&short.length<=limit)return !short.length?0:short[0][0]==='-'?-1:1;
+    }
     terms = safeNormalize(terms, limit);
     if (!terms.length) return 0;
     // Normalization has already validated atoms and removed exact zeros. A
@@ -698,7 +757,7 @@
     if(word && word.c!==0n && word.e<0) throw new LedgerError("宝物数量不能包含小数");
     return parsed;
   }
-  WIS.Core.SignedLedger=Object.freeze({...bounded(MAX_TERMS),setCache,parseScalar,shortDecimalSum,projectionDifference,trailingZeroCount,integerTrailingZeros,LedgerError,Credit,bounded,scale,integer,safeNormalize,negate,
+  WIS.Core.SignedLedger=Object.freeze({...bounded(MAX_TERMS),setCache,parseScalar,shortDecimalSum,shortTowerSum,projectionDifference,trailingZeroCount,integerTrailingZeros,LedgerError,Credit,bounded,scale,integer,safeNormalize,negate,
     strict:Object.freeze({normalize,sign,add,subtract,compare}),exactSign,expand,archiveChildren:page,MAX_TERMS,
     retryPrecision:()=>{retryGuardDigits=Math.min(65536,retryGuardDigits*2);}});
 }(window.WIS));

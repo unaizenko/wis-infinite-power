@@ -539,6 +539,30 @@
  function publish(state,key,record,count,balance){const own=v=>{const n=B.BN(v);return B.Decimal.fromComponents(n.sign,n.layer,n.mag);};const m=state.meta;(m.treasureBatch || (m.treasureBatch = {}))[key]=record;m.treasures[key]=own(count);(m.treasureProgress || (m.treasureProgress = {}))[key]=own(balance);(m.treasureProgressResidual || (m.treasureProgressResidual = {}))[key]=own(B.ZERO);if(m.treasureProgressResidualTail)delete m.treasureProgressResidualTail[key];if(m.treasureProgressFinite)delete m.treasureProgressFinite[key];if(m.treasureCredits)delete m.treasureCredits[key];}
  const treasureMaps=['treasures','treasureBatch','treasureStockResidual','treasureProgress','treasureProgressResidual','treasureProgressResidualTail','treasureProgressFinite','treasureCredits','treasureProgressPending','treasureProgressStatus','treasureQualifications'];
  function atomic(state,run){const original=state.meta,next={...original};for(const k of treasureMaps)next[k]={...(original[k]||{})};state.meta=next;try{return run();}catch(e){state.meta=original;W.Core.Effects?.invalidate?.();throw e;}}
+ // An initialized projection draft already isolates every map on first
+ // write. Ordinary synchronous postings update one key and qualification
+ // flags. Retain those entries for rollback, including a suspended proof.
+ // Paired postings, migrations and externally retained cursors stay atomic.
+ function draftPosting(state,key,run){
+  const m=state.meta,S=W.Core.State,R=W.Core.Runtime;
+  if(!R.isProjection()||R.getState()!==state||!S.isDraftContainer?.(m)||
+     !treasureMaps.every(name=>S.isDraftContainer(m[name])&&mapShape(m[name]))||
+     !T.keys.every(k=>m.treasureBatch[k]))return atomic(state,run);
+  const old=treasureMaps.map(name=>name==='treasureQualifications'?{...m[name]}:
+    hasOwn(m[name],key)?m[name][key]:absent);
+  try{return run();}
+  catch(error){
+   for(let i=0;i<treasureMaps.length;i++){
+    const name=treasureMaps[i];
+    if(name==='treasureQualifications')m[name]=old[i];
+    else if(old[i]===absent)delete m[name][key];
+    else m[name][key]=old[i];
+   }
+   W.Core.Effects?.invalidate?.();
+   throw error;
+  }
+ }
+ const absent=Symbol('missing treasure entry');
  function ensure(state){if(!enabled(state))return;if (!state.meta.treasureBatch) state.meta.treasureBatch = {};for(const key of T.keys)if(!state.meta.treasureBatch[key]){
   const stock=L.stock(state,key),progress=L.progress(state,key),award=finite(T.getTreasureAwardMultiplier(state,key),'award'),r=adopt(state,key,award);
   // Both differences may suspend. A published batch is the resume marker,
@@ -717,12 +741,14 @@
    }
    catch(error){W.Core.Effects?.invalidate?.();throw error;}
   }
-  return atomic(state,()=>{
-   const cursor=fundingCursor(advanceFunding(state,key,full,u,g,a,privateFunding,null));
-   // Only the online reward's private draft may retain this cursor between calls.
-   if(capturePrivateWork===slicedPosting)return cursor;
-   return privateFunding?capturePrivateWork(cursor):cursor.advance();
-  });
+  // The online origin work owns an isolated replayable draft. Its cursor
+  // resumes in that draft, and only a completed posting installs the result.
+  if(privateFunding)return capturePrivateWork(fundingCursor(advanceFunding(state,key,full,u,g,a,true,null)));
+  const run=()=>{
+   const cursor=fundingCursor(advanceFunding(state,key,full,u,g,a,false,null));
+   return capturePrivateWork===slicedPosting?cursor:cursor.advance();
+  };
+  return capturePrivateWork?atomic(state,run):draftPosting(state,key,run);
  }
  // The recovery owner already holds a private treasure transaction. Yield after
  // each arithmetic operation and keep the original row, award and price order.
@@ -1196,7 +1222,7 @@
     }
     return gained;
    }
-   return receipt?atomic(state,finish):finish();
+   return receipt?draftPosting(state,key,finish):finish();
  }
  function write(state,key,words,isStock=false){
   const A=W.Core.Amount,full=A.fromParts(0,words),main=A.project(full),stored=state.meta.treasureBatch[key],r=C.read(stored);

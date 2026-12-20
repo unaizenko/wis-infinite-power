@@ -47,7 +47,31 @@
     // rows. A parked discard is already counted and must not be counted twice.
     const timing={registeredClock:0,committedClock:0,discardedClock:0,lateStarts:0,
       commits:0,firstDispatchMs:0,workMs:0,maxWorkMs:0,dispatchMs:0,commitMs:0,preparationMs:0,quoteMs:0,creditMs:0};
-    const onlineTiming=()=>({...timing});
+    // Diagnostics are deliberately outside the ledger and the replay snapshot.
+    // Keep the first 30 seconds after the first foreground arrival, even when
+    // emergency export happens after the rolling minute has moved on.
+    Object.assign(timing,{lossBusy:0,lossRecovery:0,lossBarrier:0,lossIdle:0,
+      maxSliceMs:0,maxArrivalMs:0});
+    const recentWork=[];
+    let startupAt=null,startup=null,workIndex=0,distribution=null;
+    function sampleStartup(){
+      if(startupAt===null)return;
+      const elapsedMs=monotonicNow()-startupAt;
+      if(elapsedMs<=30000)startup={elapsedMs,...timing};
+    }
+    function recordWork(cost){
+      recentWork[workIndex]=cost;
+      workIndex=(workIndex+1)%120;
+      distribution=null;
+    }
+    function onlineTiming(){
+      if(!distribution){
+        const sorted=recentWork.slice().sort((a,b)=>a-b);
+        const percentile=p=>sorted[Math.ceil(sorted.length*p)-1]??0;
+        distribution={workSampleCount:sorted.length,workP50Ms:percentile(.5),workP95Ms:percentile(.95)};
+      }
+      return {...timing,...distribution,startup:startup&&{...startup}};
+    }
     let discardFailure=null,timeoutFailures=0,lastOnlineFailure=null;
     // Only a same-build checkpoint may re-arm a stopped reservation. Exported diagnostics never pause imports.
     function rememberFailure(stage,error,retryDelayMs=0,noProgressMs=null,detail=null){
@@ -458,6 +482,17 @@
             reservedClock=cadence;
         }
       }
+      else if(heartbeat&&reserveFirst&&typeof context.prepareOnlineWork==='function'&&
+              speed===1&&limit.waitingClock===stepSeconds&&currentCadence()===stepSeconds&&
+              !ledger().pendingDiscard&&onlineIntervals.length===2&&
+              onlineIntervals[0].source==='online'&&onlineIntervals[0].clock===stepSeconds&&
+              onlineIntervals[1].source==='discard'&&onlineIntervals[1].reason==='online-overload'&&
+              onlineIntervals.every(p=>p.speed===1&&!p.legacyPricing)){
+        // A complete first job is already funded before the loss marker.
+        // Reserve only that job. New time stays AFTER the marker and can
+        // use the regular waiting allowance, never the extra idle slot.
+        reservedClock=stepSeconds;
+      }
       else if(reserveFirst&&typeof context.prepareOnlineWork==='function'&&!hasDiscardBarrier()){
         // A single logical cadence may span several rates or compensation intervals.
         let remainingGame=currentCadence();
@@ -468,12 +503,12 @@
           if(remainingGame===0)break;
         }
         reservedClock=clockMath.add(reservedClock,Math.min(seconds,clockMath.divide(remainingGame,speed)));
-        // An early heartbeat can leave nearly a whole cadence outstanding.
-        // Keep at most one extra cadence of actual input on a normal pulse.
-        // Busy jobs, discard barriers, explicit captures and long gaps retain
-        // their original limit. Never borrow time from the next heartbeat.
-        if(heartbeat&&seconds*speed<=stepSeconds*1.5+epsilon&&
-           onlineIntervals.every(part=>part.source==='online'&&part.speed===speed)){
+        // Cap the total queue, not the gap between callbacks. At normal
+        // speed a clean idle pulse can fund the current cadence plus two
+        // waiting cadences. Never grant the extra slot to a busy owner.
+        const regular=speed===1&&limit.waitingClock===stepSeconds;
+        if(heartbeat&&(regular||seconds*speed<=stepSeconds*1.5+epsilon)&&
+           onlineIntervals.every(part=>part.source==='online'&&part.speed===speed&&(!regular||!part.legacyPricing))){
           reservedClock=clockMath.add(reservedClock,clockMath.divide(stepSeconds,speed));
         }
       }
@@ -490,7 +525,7 @@
       }
       const seconds=Math.max(0,now-previous)/1000;
       if(!(seconds>0))return 0;
-      const speed=effectiveDevSpeed();
+      const speed=effectiveDevSpeed()*(WIS.Cultivation?.RealityModel?.speed(getState())??1);
       // Preserve a historical discard between its original prefix and new time.
       const recovering=status.phase==='running'||status.pendingGameSeconds>epsilon||status.worker?.running;
       if(bounded&&ledger().pendingDiscard)parkTrailingDiscard();
@@ -499,14 +534,30 @@
       const reserved=onlineIntervals.reduce((sum,part)=>clockMath.add(sum,part.source==='online'&&part.compensationEligible?part.clock:0),0);
       const available=eligible()?Math.min(seconds,WIS.Simulation.Compensation.usableSeconds(Math.max(0,clockMath.subtract(offline.availableCompensationClockSeconds(),reserved)))):0;
       const covered=available>epsilon?available:0;
-      const reserveFirst=!recovering&&!status.treasureRecovery?.active&&!onlineFailure&&!discardFailure&&
+      const unblocked=!status.treasureRecovery?.active&&!onlineFailure&&!discardFailure&&
         !queuedAction&&!deferredAction&&!manualQi&&trainingPrefix===null&&!onlineIntervals.some(part=>part.source==='offline');
+      const reserveFirst=!recovering&&unblocked;
+      // During the final two half-steps, recovery still owns the engine.
+      // Hold a single additional pulse behind it without starting a job.
+      const handoff=bounded&&heartbeat&&recovering&&unblocked&&!onlineWork&&speed===1&&
+        limit.waitingClock===stepSeconds&&status.phase==='running'&&
+        status.pendingGameSeconds>0&&status.pendingGameSeconds<=2*stepSeconds&&
+        !hasDiscardBarrier()&&onlineIntervals.every(p=>p.speed===1&&!p.legacyPricing);
       // Explicit captures seal ordinary input at its boundary. Their compensated
       // prefix retains the strict limit. Record loss before any ordinary suffix.
       const limited=heartbeat?seconds:covered;
-      const admitted=bounded&&limited>0?admittedForegroundClock(limited,speed,reserveFirst,heartbeat):limited;
+      const admitted=handoff?Math.min(limited,Math.max(0,clockMath.subtract(2*stepSeconds,onlineAccumulator))):
+        bounded&&limited>0?admittedForegroundClock(limited,speed,reserveFirst,heartbeat):limited;
       const paid=Math.min(covered,admitted),lost=clockMath.subtract(limited,admitted);
+      if(startupAt===null)startupAt=monotonicNow();
+      timing.maxArrivalMs=Math.max(timing.maxArrivalMs,Math.round(seconds*1000));
       timing.registeredClock+=seconds;timing.discardedClock+=Math.max(0,lost);
+      if(lost>0){
+        const kind=recovering?'lossRecovery':onlineWork?'lossBusy':
+          !heartbeat||!reserveFirst||hasDiscardBarrier()?'lossBarrier':'lossIdle';
+        timing[kind]+=lost;
+      }
+      sampleStartup();
       function appendOnline(clock,compensationEligible){
         if(!(clock>0))return;
         const tail=onlineIntervals[onlineIntervals.length-1];
@@ -662,6 +713,10 @@
               timing.commitMs+=Math.max(0,monotonicNow()-installAt);
               if(stages)for(const k of ['preparationMs','quoteMs','creditMs'])timing[k]+=stages[k];
               timing.workMs+=cost;timing.maxWorkMs=Math.max(cost,timing.maxWorkMs);
+              if(owner.job.elapsedWorkMs){
+                recordWork(cost);
+                timing.maxSliceMs=Math.max(timing.maxSliceMs,limit?.describe?.(owner.job)?.maxSliceMs||0);
+              }
             } catch(error){
               if(error?.code==='rank-work-stale'){cancelOnlineWork();break;}
               stopFailedWork(error,null,false);blocked=true;break;
@@ -683,6 +738,7 @@
           progressed=true;steps++;publishedSinceRender=true;timeoutFailures=0;lastOnlineFailure=null;
           const clock=clockMath.divide(processed,part.speed);
           timing.commits++;timing.committedClock+=clock;
+          sampleStartup();
           part.clock=Math.max(0,clockMath.subtract(part.clock,clock));
           onlineAccumulator=Math.max(0,clockMath.subtract(onlineAccumulator,clock));
           if(part.clock<=epsilon)takeHead();
@@ -1030,7 +1086,7 @@
         if(!bounded||importHold||isHidden()||!ready()||onlineBlocked()||onlineWork||deferredAction||queuedAction||manualQi||hasDiscardBarrier()||onlineIntervals.some(p=>p.source==='offline'))return;
         const available=onlineIntervals.reduce((n,p)=>n+p.clock*p.speed,0),missing=currentCadence()-available;
         if(!(available>epsilon&&missing>epsilon))return;
-        const speed=effectiveDevSpeed();if(!(speed>0))return;const generation=schedulerGeneration;
+        const speed=effectiveDevSpeed()*(WIS.Cultivation?.RealityModel?.speed(getState())??1);if(!(speed>0))return;const generation=schedulerGeneration;
         alignmentTimer=setTimeout(()=>{alignmentTimer=null;if(generation===schedulerGeneration&&!isHidden()&&!importHold)scheduledTick();},Math.max(1,Math.ceil((missing-epsilon)/speed*1000)));
       };window.setInterval(scheduledTick,context.logicIntervalMs);
     }

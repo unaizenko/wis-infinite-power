@@ -3477,6 +3477,7 @@
   }
 
   function applyCultivationSelection(current,systemName) {
+    if(WIS.Cultivation.ScienceReplay?.isolated(current))return null;
     const id = systemName === "仙道" ? "immortal" : systemName === "武道" ? "martial" : systemName==="科幻"?"science":null;
     if (!id || cultivationSelectionStatus(current,id) !== "ready") return null;
     runtime.assertMutable();
@@ -3499,6 +3500,7 @@
   }
 
   function canStopCultivation(current,id) {
+    if(WIS.Cultivation.ScienceReplay?.isolated(current))return false;
     return Boolean(current.cultivation.additional?.length &&
       WIS.Core.Registries.isCultivationActive(current,id) && !current.meta.infinity?.daluoPath &&
       WIS.Core.Config.challenges[current.activeChallenge]?.system !== id);

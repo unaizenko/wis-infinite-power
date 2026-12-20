@@ -485,6 +485,10 @@
   // All three phases share one private candidate and one atomic receipt.
   // In particular, martial credits cannot fund a purchase in this unit.
   function* commitParts(state,unit,options={}) {
+    if(unit.science?.replay&&state.cultivation.systems.science?.replay||unit.science?.space?.trial&&state.cultivation.systems.science?.trial){
+      WIS.Cultivation.Science.settle(state,unit);
+      return {gainedPearls:0,resourceGains:Object.fromEntries(Object.keys(unit.plan.gains).map(k=>[k,B.ZERO])),operations:0};
+    }
     const policy=R.getMathPolicy(),schema=WIS.Core.Config.saveVersion;
     const numericScope=options.numericScope??(WIS.Core.Amount?.enabled()&&options.projection&&typeof options.rewardDeadline==='function'?WIS.Core.CertifiedRankMath.createNumericScope({isCurrent:()=>R.getState()===state&&R.isProjection()&&R.getMathPolicy()===policy&&WIS.Core.Config.saveVersion===schema}):null);
     try{

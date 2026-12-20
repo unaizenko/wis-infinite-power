@@ -245,7 +245,36 @@
   const roundOpen=a=>{const lo=a.openLo?interiorRound(a.lo,S,1):roundFraction(a.lo,S),hi=a.openHi?interiorRound(a.hi,S,-1):roundFraction(a.hi,S);if(!Object.is(lo,hi))return round(a);return lo;};
   const roundLayerOneExponent=a=>a.lo>=9000000000000000n*S||a.hi<=-9000000000000000n*S?null:roundOpen(a);
   const roundScalarComponent=a=>a.lo>0n&&a.hi*100000000000000000n<S||a.hi<0n&&-a.lo*100000000000000000n<S?null:roundLayerOneExponent(a);
-  const result=Object.freeze({scale:S,places,fraction,number,add,sub,mul,div,times:scale,ln,logFraction,exp,sqrt,round,roundOpen,roundLayerOneExponent,roundScalarComponent,log10:a=>div(ln(a),logFraction(10n,1n)),pow10:a=>exp(mul(a,logFraction(10n,1n))),power:(a,n,d=1n)=>exp(scale(ln(a),n,d))});contexts.set(places,result);return result;
+  // Terminal log10 rounding only. Reduce x to 2^e * (k/128) * z
+  // with 1 <= z <= 129/128. The small table contains ordinary certified
+  // logFraction results, never a rounded display coordinate or state.
+  const anchors=[];
+  function shortLog10Round(a){
+   if(places!==32||!W.Core.Amount?.enabled()||a.lo<1000000000000000n*S||
+      a.hi<a.lo||a.hi>10n**180n||a.hi-a.lo>a.lo/1000000000000000000n)return null;
+   let e=BigInt(a.lo.toString(2).length-S.toString(2).length);
+   if(a.lo<(S<<e))e--;
+   const unit=S<<e,k=(a.lo<<7n)/unit,base=unit*k;
+   const l=a.lo<<7n,h=a.hi<<7n;
+   if((h-base)*128n>base)return null;
+   const index=Number(k-128n);
+   const anchor=anchors[index]||(anchors[index]=Object.freeze({...logFraction(k,128n)}));
+   const offset=add(anchor,scale(logTwo(),e));
+   // log(z)=2*atanh(y), 0<=y=(z-1)/(z+1)<=1/257.
+   // Four positive terms leave < y^9. Round every endpoint outward.
+   let lo=(l-base)*S/(l+base),hi=((h-base)*S+h+base-1n)/(h+base);
+   const ll=lo*lo/S,hh=(hi*hi+S-1n)/S;
+   let lower=lo,upper=hi;
+   for(let j=3n;j<=7n;j+=2n){
+    lo=lo*ll/S;hi=(hi*hh+S-1n)/S;
+    lower+=lo/j;upper+=(hi+j-1n)/j;
+   }
+   const enclosure=add(offset,{lo:2n*lower,hi:2n*upper+(hi*hh+S-1n)/S});
+   const decimal=div(enclosure,logFraction(10n,1n));
+   const left=roundFraction(decimal.lo,S),right=roundFraction(decimal.hi,S);
+   return left===right?left:null;
+  }
+  const result=Object.freeze({scale:S,places,shortLog10Round,fraction,number,add,sub,mul,div,times:scale,ln,logFraction,exp,sqrt,round,roundOpen,roundLayerOneExponent,roundScalarComponent,log10:a=>div(ln(a),logFraction(10n,1n)),pow10:a=>exp(mul(a,logFraction(10n,1n))),power:(a,n,d=1n)=>exp(scale(ln(a),n,d))});contexts.set(places,result);return result;
  }
  function certify(op,x){if(typeof x!=='number'||!Number.isFinite(x)||op==='log10'&&x<=0)fail('transcendental input');if(op==='pow10'&&x>309)return Infinity;if(op==='pow10'&&x< -325)return 0;
   for(const p of [80,160,320,512]){const c=context(p);try{return c.round(c[op](c.number(x)));}catch(e){if(e.code!=='rank-cost-unresolved')throw e;}}fail('binary64 rounding not certified');

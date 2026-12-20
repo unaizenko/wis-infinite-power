@@ -3,9 +3,9 @@
 const D=g.SessionDelta,empty=()=>({active:null,epoch:0,slots:{}}),validSlot=s=>typeof s==='string'&&/^[a-zA-Z0-9_.-]{1,64}$/.test(s)&&!['__proto__','constructor','prototype'].includes(s),validRef=r=>typeof r==='string'&&/^[1-9]\d*:[1-9]\d*$/.test(r);
 const digest=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
 const hash=(v,text=JSON.stringify(v))=>digest(new TextEncoder().encode(text));
-// Both export writers construct a plain {id,text} object. Adding the last
+// Exports and redo entries are plain, nonempty objects. Adding the last
 // hash field replaces the closing brace with a comma and the field plus brace.
-async function prepareExport(blob){
+async function prepareHashedRow(blob){
  const bytes=new TextEncoder().encode(JSON.stringify(blob));
  const hash=await digest(bytes);
  return {row:{...blob,hash},size:bytes.length+D.bytes({hash})-1};
@@ -167,7 +167,7 @@ async function open({name,recoverExport=false,existingOnly=false,mode='delta',ma
   for(const input of inputs){const {slot,value,commands}=input,text=JSON.stringify(value),commandText=JSON.stringify(commands),old=cache.get(slot),changed=old?.text!==text,ref=value.checkpoint?.engine?.saveRef||null;let state=null;
    const stateFormat=changed?stateReaderFormat(value):old.stateFormat;
    root.format=Math.max(root.format,slotReaderFormat(stateFormat,commands));
-   if(ref&&!validRef(ref))throw Error('save reference');if(exportInput?.slot===slot){const b=exportInput.blob;if(ref!==b.id||b.id!==root.epoch+':'+value.revision||typeof b.text!=='string'||ref===old?.saveRef)throw Error('save version mismatch');exportRow=await prepareExport(b);}else if(ref!==(old?.saveRef||null))throw Error('missing new saved export');
+   if(ref&&!validRef(ref))throw Error('save reference');if(exportInput?.slot===slot){const b=exportInput.blob;if(ref!==b.id||b.id!==root.epoch+':'+value.revision||typeof b.text!=='string'||ref===old?.saveRef)throw Error('save version mismatch');exportRow=await prepareHashedRow(b);}else if(ref!==(old?.saveRef||null))throw Error('missing new saved export');
    if(changed){
     const serial=(old?.head.serial||0)+1;
     let row=null,size=0,full=!old||!!old.head.integrity||mode==='full'||old.head.count>=maxRecords;
@@ -210,16 +210,16 @@ async function open({name,recoverExport=false,existingOnly=false,mode='delta',ma
    if(!full){
     const ops=[...wire.map(op=>({...op,path:['checkpoint',...op.path]})),{path:['revision'],value:revision}];
     const content={previous:serial-1,serial,previousHash:old.head.hash,ops};
-    const hashText=await hash(content);
-    row={...content,hash:hashText};
-    rowBytes=D.bytes(row);
-    if(old.head.bytes+rowBytes<=maxBytes)return hashText;
+    const encoded=await prepareHashedRow(content);
+    row=encoded.row;
+    rowBytes=encoded.size;
+    if(old.head.bytes+rowBytes<=maxBytes)return row.hash;
     full=true;
    }
    return hash(value);
   }
   const [stateHash,commandHash,exportRow]=await Promise.all([prepareState(),
-   commandText!==old.commandText?hash(commands,commandText):null,blob?prepareExport(blob):null]);
+   commandText!==old.commandText?hash(commands,commandText):null,blob?prepareHashedRow(blob):null]);
   const head={serial,baseSerial:full?serial:old.head.baseSerial,count:full?0:old.head.count+1,bytes:full?0:old.head.bytes+rowBytes,hash:stateHash,integrity:'chain-v1'};
   const commandRow=commandHash===null?null:{value:commands,hash:commandHash};
   const prep=performance.now()-start;metrics.prepareMs+=prep;metrics.maxPrepareMs=Math.max(metrics.maxPrepareMs,prep);

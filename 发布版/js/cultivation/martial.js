@@ -530,11 +530,11 @@
     if(!lv(s,'daoAncestor'))return B.ZERO;
     return B.mul(.75,B.sqrt(B.div(fiveRealmsBaseRate(s,production),1000)));
   }
-  function multiverseRate(s,production) {
+  function multiverseRate(s,production,mergeUniverse=false) {
     if(!lv(s,'daoAncestor'))return B.ZERO;
     const X=WIS.Cultivation.Xiuzhen,ach=WIS.Meta.Achievements,key='multiverseCoefficient';
     const rate=X.stockAdjustedRate(X.compressUniverseRate(multiverseBaseRate(s,production)),completeUniverse(s,key),coefficientBoost(s,key));
-    return WIS.Core.Penalties.cultivationGain(s,ach.applyInfiniteBoxReward(rate,ach.infiniteBoxExponent(s)));
+    return mergeUniverse?rate:WIS.Core.Penalties.cultivationGain(s,ach.applyInfiniteBoxReward(rate,ach.infiniteBoxExponent(s)));
   }
   function completeUniverse(s,key) {
     const U=WIS.Meta.UniverseCoefficients;
@@ -546,14 +546,16 @@
     const base=B.mul(.6,B.pow(B.div(fiveRealmsBaseRate(s),1000),.25));
     return WIS.Cultivation.Xiuzhen.compressUniverseRate(base);
   }
-  function infiniteBoxRate(s) {
-    return lv(s,'beyondDao')?WIS.Core.Penalties.cultivationGain(s,B.mul(.8,infiniteBoxStockFactor(s))):B.ZERO;
+  function infiniteBoxRate(s,production,mergeUniverse=false) {
+    if(!lv(s,'beyondDao'))return B.ZERO;
+    const value=B.mul(.8,infiniteBoxStockFactor(s));
+    return mergeUniverse?value:WIS.Core.Penalties.cultivationGain(s,value);
   }
-  function fiveRealmsRate(s,production) {
+  function fiveRealmsRate(s,production,mergeUniverse=false) {
     const base = B.mul(singleUniverseBaseRate(s,production),coefficientBoost(s,'universeCoefficient'));
     if (B.eq(base,0)) return B.ZERO;
     const achievements = WIS.Meta.Achievements;
-    return WIS.Core.Penalties.cultivationGain(s, achievements.applyInfiniteBoxReward(base, achievements.infiniteBoxExponent(s)));
+    return mergeUniverse?base:WIS.Core.Penalties.cultivationGain(s, achievements.applyInfiniteBoxReward(base, achievements.infiniteBoxExponent(s)));
   }
   function soulExponent(s,level=lv(s,'immortalPlatform')){return level?B.add(1,B.mul(completed(s,'martialSeverDao')?.04:.025,logOnePlus(effectiveStock(s,'heart')))):B.ONE;}
   function limitPositiveRate(s,value){if(!active(s)||challenge(s)!=='martialSeverDao')return value;const A=WIS.Core.Amount;if(A?.isAmount(value))return A.from(WIS.Core.AmountFormulas.powerOnePlusMinusOne(value,.5));const v=B.BN(value),root=B.sqrt(B.add(1,v));return B.gt(v,1)&&B.eq(root,v)?B.sub(root,1):B.div(v,B.add(1,root));}
@@ -1296,13 +1298,21 @@
     commitTiming(s,n,previousLevel); return true;
   }
   function buyCheapestAbility(s) {
-    let cheapest;
+    let cheapest,other;
     const {abilities:owned,history}=get(s);
     if(!history)return false;
     for (const ability of C.abilities) {
       if (!history.unlockedAbilities[ability.key] || owned[ability.key] >= ability.maxLevel) continue;
       const view = abilityView(s,ability.key);
-      if (view.allowed && (!cheapest || B.lt(view.cost,cheapest.cost))) cheapest = view;
+      if(!view.allowed)continue;
+      if(ability.key!=='acupoints'&&(!other||B.lt(view.cost,other.cost)))other=view;
+      if(!cheapest||B.lt(view.cost,cheapest.cost))cheapest=view;
+    }
+    if(cheapest?.key==='acupoints'){
+      // Buy only the consecutive levels that still win the price comparison.
+      let count=1;
+      while(count<cheapest.maxLevel-cheapest.level&&(!other||B.lt(acupointPrice(cheapest.level+count),other.cost)))count++;
+      return purchaseDraft(s,trial=>purchaseLevels(trial,'acupoints',count));
     }
     return cheapest ? buy(s,cheapest.key) : false;
   }

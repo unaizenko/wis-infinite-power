@@ -2467,7 +2467,8 @@
       ? pow(STAR_ENHANCEMENT_CONFIG.starSpirit.perChallengeMultiplier, completedChallengeLayers())
       : ONE;
     const seeking = source.stellarTreasureSeekingPurchased ? huntian(11,STAR_ENHANCEMENT_CONFIG.stellarTreasureSeeking.progressMultiplier,1,source) : 1;
-    return mul(huntian(10,starSpiritMultiplier,1,source),seeking);
+    const base=mul(huntian(10,starSpiritMultiplier,1,source),seeking);
+    return source.cultivation?.systems?.science?.reality?mul(base,WIS.Cultivation.RealityModel.globalProgress(source)):base;
   }
 
   function treasureAwardMultiplier(source = state) {
@@ -2758,6 +2759,7 @@
       },cancel(){if(status==='committed')return;status='cancelled';gain=null;math.cancel();effects.cancel();},waiting:()=>math.waiting?.()===true,onReady:fn=>math.onReady?.(fn),valid});
   }
   function performTrain(manualClick = false,preparedGain=null) {
+    if(WIS.Cultivation.ScienceReplay?.isolated(state))return;
     const whole=WIS.Core.Amount?.enabled(),gained=preparedGain??(whole?conversionGainQuantity():conversionGain());
     if(whole?WIS.Core.Amount.compare(gained,1)<0:lt(gained,ONE))return;
 

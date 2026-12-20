@@ -1,11 +1,11 @@
 (function defineScienceUI(W){
   'use strict';
   const S=W.Cultivation.Science,C=W.Cultivation.ScienceConfig,D=W.Cultivation.ScienceEconomy;
+  const Replay=W.Cultivation.ScienceReplay;
   const R=W.Core.Runtime,B=W.Core.BigNum,H=W.Meta.HighMultiverse;
   const $=id=>document.getElementById(id);
   function create(ctx){
     const actions=ctx.session?ctx.session.facade('science',S):S;
-    const high=ctx.session?ctx.session.facade('high',H):H;
     const f=n=>ctx.format(B.BN(String(n)),3);
     const text=ctx.setTextIfChanged;
     let busy=false,page='milestones';
@@ -22,6 +22,11 @@
     }
     function button(root,label,click,cls='secondary-button'){
       const b=el(root,'button',cls,label);b.type='button';b.addEventListener('click',click);return b;
+    }
+    function showAuto(btn,enabled,label='',available=true){
+      const pressed=available&&enabled;
+      btn.setAttribute('aria-pressed',String(pressed));
+      text(btn,label+(!available?'未解锁':pressed?'已开启':'已关闭'));
     }
     function item(root,name,desc){
       const row=el(root,'article','item-row sci-row'),body=el(row,'div','item-content');
@@ -42,11 +47,11 @@
     const root=$('science-progress'),daily=$('science-actions');
     const topline=el(root,'div','sci-stats'),balance=el(topline,'strong'),income=el(topline,'span'),status=el(topline,'span');
     const filter=button(topline,'隐藏满级科技和已解锁里程碑',()=>{
-      act('set','hideCompleted',S.get(R.getState()).prefs.hideCompleted!==true);
+      act('set','hideCompleted',Replay.view(R.getState()).prefs.hideCompleted!==true);
     });
     filter.id='science-hide-completed';
     const nav=el(root,'div','cultivation-tabs sci-tabs'),panels={},tabs={};
-    const names={milestones:'里程碑',G:'基因',M:'机械',P:'灵能',auto:'自动化',space:'宇宙工程'};
+    const names={milestones:'里程碑',G:'基因',M:'机械',P:'灵能',auto:'自动化',space:'宇宙工程',reality:'现实操纵',laws:'现实改写'};
     for(const [k,label] of Object.entries(names)){
       tabs[k]=button(nav,label,()=>{page=k;render();},'cultivation-tab');
       tabs[k].dataset.sciencePage=k;
@@ -73,7 +78,7 @@
         const size=D.batchSize(x,k);
         text(batch,cap-BigInt(x[k])>BigInt(size)?'批购 '+size+' 级':'批购');
         batch.title='按余额逐级支付，单次最多 '+size+' 级';
-        text(row.hint,max?(k==='acc'?'已满级，可免费扩容':'先提升 Token 累加器'):'下一级 '+f(cost)+' Token');
+        text(row.hint,max?(k==='acc'?D.expansion(x).level<D.keepToken?'已满级，扩容会清空 Token':'已满级，可免费扩容':'先提升 Token 累加器'):'下一级 '+f(cost)+' Token');
         one.disabled=batch.disabled=locked()||max||D.cmp(x.token,cost)<0;
       };
     }
@@ -91,6 +96,7 @@
     }
     const research=[],calculators=[];
     for(const [id,name,pre,max,,effect] of C.research){
+      if(id[0]==='U')continue;
       const calculator=id[0]==='T';
       const key=panels[id[0]]?id[0]:'space';
       const r=item(calculator?dailyList:panels[key],name,effect);
@@ -105,11 +111,25 @@
         if(r.row.hidden)return;
         const why=S.reason(s,x,id),fee=D.price(x,id);
         text(r.title,id+' · '+name+'  '+n+'/'+max);
-        text(r.hint,[pre.length?'前置 '+pre.join(' + '):'',why,fee?f(fee)+' Token':'',x.funds[id]?'已存 '+f(x.funds[id]):''].filter(Boolean).join(' · '));
+        let detail='';
+        if(id==='G02')detail='持有 '+x.seeds+'/20 枚 · 两台生成器 +'+(x.seeds*2)+'%';
+        if(id==='G05'&&n){
+          const maxExp=256+256*(x.tech.G10||0)+(x.tech.G09?64*D.kinds(x):0)+(x.reality&&W.Cultivation.RealityModel.acquired(x,'G26')?256:0);
+          const base=x.reality?W.Cultivation.RealityModel.devices(s,x).base:1.003;
+          detail=['joules','power'].map((k,i)=>{
+            const times=Math.min(maxExp,Number(x[k])-1);
+            return (i?'战力':'J')+' 表达 '+times+'/'+maxExp+' 次，×'+f(base**times);
+          }).join(' · ');
+        }
+        if(id==='G06')detail='已解开 '+x.locks+'/4 阶 · '+(!n?'先研发，再锻炼':x.locks<4?'下阶需一次锻炼获得 '+['1e4','1e8','1e16','1e32'][x.locks]+' 战力':'全部解开');
+        if(id==='P03'&&n)detail='当前技巧 '+(x.age-x.lastTrain<=(S.won(s,3)?120:60)?x.skill:0)+'/5 层';
+        if(id==='M06')detail='可同时资助 '+(1+n)+' 项 · '+(S.has(s,2)&&x.prefs.auto.research?'按预算分配':'自动研发未开启');
+        text(r.hint,[detail,pre.length?'前置 '+pre.join(' + '):'',why,fee?f(fee)+' Token':'',x.funds[id]?'已存 '+f(x.funds[id]):''].filter(Boolean).join(' · '));
         text(buy,n===max?'已满级':n?'升级':'研发');
         buy.disabled=locked()||!!why||D.cmp(x.token,fee)<0;
-        pick.hidden=priority.hidden=!S.has(s,2)||n===max;
-        text(pick,x.prefs.selected.includes(id)?'自动 ✓':'自动 −');
+        pick.hidden=priority.hidden=!S.has(s,2)||n===max||!S.known(x,id);
+        const selected=x.prefs.selected.includes(id);
+        showAuto(pick,selected,'复购');
         priority.disabled=!x.prefs.selected.includes(id);
       };
       (calculator?calculators:research).push(draw);
@@ -130,13 +150,61 @@
     const toggles=[['joules','自动升级 J',5],['power','自动升级战力',5],['acc','自动升级累加器',6],['expand','自动扩容',10],['wait','等待两台生成器满级',10],['research','自动研发'],['foil','自动择优展开二向箔']].map(([k,n,l])=>{
       const row=item(panels.auto,n,l?'上限器 '+l+' 级开放':'技术奇点解锁');
       const toggle=button(row.tools,'',()=>act('set',k));
-      return (s,x)=>{toggle.disabled=locked()||(l?S.level(x)<l:!S.has(s,2));text(toggle,x.prefs.auto[k]?'开启':'关闭');};
+      toggle.dataset.scienceAuto=k;
+      return (s,x)=>{
+        const available=l?!!x.ceiling||Replay.active(s,x)||S.level(x)>=l:S.has(s,2);
+        toggle.disabled=locked()||!available;
+        showAuto(toggle,x.prefs.auto[k],'',available);
+      };
     });
-    const budget=item(panels.auto,'研发预算','达到上限器 100 级后永久开放。自定义模式可在科技列表置顶目标。');
+    const rebuild=item(panels.auto,'文明重建','获得「休谟读数」后，在主线历史等级以内加速。每级最多享受 60 游戏秒的 Token 加成。');
+    const enable=button(rebuild.tools,'',()=>act('replay','toggle'));
+    enable.dataset.scienceAuto='rebuild';
+    const discovery=item(panels.auto,'失落帝国 · 指定宝物','选择一种尚未持有的宝物，获取进度额外 ×1.25。获得首件后自动解除。');
+    const seek=select(discovery.tools,'指定宝物',[[-1,'不指定'],...C.relics.map((r,i)=>[i,r[0]])],v=>act('discovery',+v));
+    const budget=item(panels.auto,'研发预算','');
+    budget.row.id='science-budget';
+    const allocation=el(budget.info.parentNode,'small','sci-note');
     const mode=select(budget.tools,'研发策略',S.modes.map((t,i)=>[i,t]),v=>act('set','mode',+v));
-    const ratio=el(budget.tools,'input','sci-select');ratio.type='number';ratio.min=0;ratio.max=100;
+    const percent=el(budget.tools,'label','sci-percent','研发占比');
+    const ratio=el(percent,'input','sci-select');
+    ratio.type='number';ratio.min=0;ratio.max=100;ratio.required=true;
     ratio.setAttribute('aria-label','研发预算百分比');
-    button(budget.tools,'设置比例',()=>act('set','ratio',Number(ratio.value)));
+    el(percent,'span','','%');
+    const applyRatio=button(budget.tools,'设置比例',()=>{
+      if(ratio.reportValidity())act('set','ratio',ratio.valueAsNumber);
+    });
+    ratio.addEventListener('keydown',e=>{if(e.key==='Enter')applyRatio.click();});
+    function renderBudget(s,x,rate){
+      const p=x.prefs,unlocked=S.has(s,2),share=p.ratio;
+      budget.tools.hidden=!unlocked;
+      allocation.hidden=!unlocked;
+      if(!unlocked){
+        text(budget.info,'获得「技术奇点」后开放。只复购曾研发的项目，首次研发需手动。');
+        text(budget.hint,'');
+        return;
+      }
+      mode.value=p.mode;
+      if(document.activeElement!==ratio&&document.activeElement!==applyRatio)ratio.value=share;
+      applyRatio.disabled=locked();
+      const active=p.auto.research&&!x.trial;
+      const queue=active?S.order(s,x):[];
+      text(budget.info,'当前设置 '+share+'% · 有复购目标时，每新增 100 Token，研发预留 '+share+'，其余 '+(100-share)+' 可供设备自动升级。');
+      let note;
+      if(x.trial)note='现实挑战期间暂停分配 Token。';
+      else if(!p.auto.research)note='自动研发已关闭，预留已释放。开启后只复购曾经研发的项目。';
+      else if(!share)note='不再新增预留。已有预算仍可复购，关闭自动研发可释放余额。';
+      else if(!queue.length){
+        const next=x.tech.M09&&S.order(s,x,true)[0];
+        note=next?'等待 '+next.id+'，分布式存储最多预留其费用的 '+(25*x.tech.M09)+'%。':'暂无可复购项目，全部收入可用于设备。首次研发需手动。';
+      }else{
+        note='预计研发 '+f(B.mul(rate,share/100))+' Token/秒 · '+queue.length+' 项'+(queue.length>1?'平分新增预算':'')+' · '+
+          queue.map(v=>v.id+' 已存 '+f(x.funds[v.id]||0)+' / '+f(v.cost)).join('，');
+        if(share===100)note+='。全部新收入用于研发，设备可能暂停升级。';
+      }
+      text(budget.hint,note);
+      text(allocation,'已预留 '+f(x.reserved)+' Token · 设备可用 '+f(D.sub(x.token,x.reserved))+' Token。手动购买可动用预留。Hm 单独结算。');
+    }
     const stages=item(panels.auto,'分阶段研发','填写未来上限器等级，保存当前策略与比例。');
     const at=el(stages.tools,'input','sci-select');at.inputMode='numeric';at.placeholder='上限器等级';
     button(stages.tools,'保存',()=>act('set','stage',at.value));button(stages.tools,'清除计划',()=>act('set','clearStages'));
@@ -206,10 +274,34 @@
     const reserveNote=el(panels.auto,'p','sci-note');
     const universe=item(panels.space,'模拟宇宙','');
     const go=button(universe.tools,'突破',()=>act('universe'));
-    const promote=button(universe.tools,'高阶升阶',()=>run(()=>high.promote(R.getState())));
     const treasureList=catalog('treasure-list'),challengeList=catalog('challenge-list');
-    // Keep unopened science relics out of startup layout. Later unlocks
-    // insert in catalogue order, including when tech paths unlock in reverse.
+    const replay=item(challengeList,'文明重演','「休谟读数」解锁 · 临时副本 Token ×10，自动化从 0 级可用，只能复购主线已学科技。主线建设冻结，终末继续计时。主动结算保留更高成绩，不带回资源。');
+    replay.row.dataset.challengeKey=C.replay.id;
+    replay.row.dataset.catalogSystem='科幻';
+    replay.row.hidden=true;
+    const start=button(replay.tools,'从零开始',()=>act('replay','start'),'primary-button');
+    const resume=button(replay.tools,'接续档位',()=>act('replay','resume'));
+    const finish=button(replay.tools,'结算重演',()=>act('replay','finish'),'primary-button');
+    const returnToMain=button(topline,'结算重演',()=>act('replay','finish'),'primary-button');
+    returnToMain.hidden=true;
+    function replayText(x){
+      const a=x.rebuild,[,factor,speed]=Replay.tier(a.best);
+      return '主线最高 '+f(a.peak)+' 级 · 历史最佳 '+f(a.record)+' 级 · 有效成绩 '+f(a.best)+' 级 · 重建 Token ×'+factor+'，地表后每秒最多 '+speed+' 次扩容';
+    }
+    function renderReplay(s){
+      const main=S.get(s),run=main?.replay;
+      replay.row.hidden=!S.active(s)||!Replay.unlocked(s);
+      if(replay.row.hidden)return;
+      text(replay.title,run?'文明重演 · 进行中':'文明重演');
+      const next=Replay.tiers.find(([n])=>BigInt(n)>BigInt(run?.limit||main.rebuild.best));
+      text(replay.hint,[replayText(main),run?'当前 '+f(run.limit)+' / '+f(run.ceiling)+' 级，前往行动或体系推进':'',
+        main.archive?'可接续 '+f(main.archive.limit)+' 级':'',
+        next?'下一档 '+f(next[0])+' 级 · 重建 ×'+next[1]+'，每秒最多 '+next[2]+' 次':'已达最高奖励档',
+        main.rebuild.peak==='0'?'请先在主线提升上限器':''].filter(Boolean).join(' · '));
+      start.hidden=!!run;resume.hidden=!!run||!main.archive;finish.hidden=!run;
+      start.disabled=resume.disabled=locked()||!!main.trial||Replay.locked(s)||main.rebuild.peak==='0';
+      finish.disabled=locked();
+    }
     const relicRows=[];
     const treasures=C.relics.map(([name,k,source,effect],i)=>{
       return x=>{
@@ -217,16 +309,25 @@
         let r=relicRows[i];
         if(!r){
           if(hidden)return;
-          r=relicRows[i]=item(treasureList,name,source+' '+effect);
+          r=relicRows[i]=item(treasureList,name,'');
           r.row.dataset.catalogSystem='科幻';
           r.row.classList.add('treasure-card');
-          const next=relicRows.slice(i+1).find(Boolean);
-          if(next)treasureList.insertBefore(r.row,next.row);
+          const next=relicRows.slice(i+1).find(Boolean)?.row||treasureList.querySelector('[data-reality-relic]');
+          if(next)treasureList.insertBefore(r.row,next);
         }
         W.UI.Treasures.showCard(r.row,hidden);
         if(hidden)return;
-        text(r.title,name+' ×'+x.stock[i]+' · 效果按 '+D.effective(x,i)+' 件计算');
-        text(r.hint,(x.tech[k]?'进度 ':'暂停 · 需 '+k+'  ')+f(x.progress[i])+' / '+f(S.need(i,x.stock[i])));
+        const n=x.stock[i],m=D.effective(x,i),multiple=a=>'×'+f(a);
+        const value=['每级 +'+5*n+' J/秒','战力生成器 '+multiple(1+.01*n*x.locks),'锻炼 '+multiple(1+.05*n),
+          '生成器费用 ÷'+f(1+.0025*n),'点火损失 '+f(30/(1+.2*n))+'%','挑战中 Token '+multiple(1+.005*n),
+          'J 生成器 '+multiple(1+(x.tech.P13?.12:.06)*m),'战力生成器 '+multiple(1+(x.tech.P13?.12:.06)*m),
+          'Token '+multiple(1+.0025*m),'其他原科幻宝物进度 '+multiple(1+.03*m),'J、战力 '+multiple(1+.02*m)][i];
+        text(r.title,name+' ×'+n+' · '+value);
+        const formula=effect.replace('0.06m',x.tech.P13?'0.12m':'0.06m').replace('nk','n × k').replace(/([0-9])([nm])/g,'$1 × $2')
+          .replace(/(?<![A-Za-z])[nmk](?![A-Za-z])/g,key=>({n:String(n),m:f(m),k:String(x.locks)})[key]);
+        text(r.info,'获取 · '+source.replace('k 点',x.locks+' 点')+'　效果 · '+formula+(i>=6?' 按 '+f(m)+' 件生效。':''));
+        const waiting=!x.tech[k]?'需 '+k:i===1&&!x.locks?'需要基因锁至少一阶':i===4&&x.tech.T1!==3?'需乘法器满级':i===5&&!x.foil?'请展开二向箔':i===9&&S.level(x)<20000n?'需上限器 2 万级':i===10&&!x.tech.T2?'请激活指数器':'';
+        text(r.hint,(waiting?'暂停 · '+waiting+' · ':'')+'进度 '+f(x.progress[i])+' / '+f(S.need(i,x.stock[i])));
       };
     });
     const challenges=C.challenges.map(({id,name,goal,description,rewardDescription})=>{
@@ -236,29 +337,43 @@
       return s=>{
         const playing=s.activeChallenge===id;
         r.row.hidden=!W.Meta.Challenges.challengeVisible(id);
-        text(r.hint,playing?'进行中 · 退出保留本轮进度':s.challengeCompletions[id]?'已通关':'尚未通关');
+        text(r.hint,playing?'进行中 · 退出保留本轮进度'+(id==='sciEmpire'?' · 首件进度达标 '+S.empireCount(S.get(s))+'/3':''):s.challengeCompletions[id]?'已通关':'尚未通关');
         text(btn,playing?'退出挑战':'开始挑战');btn.disabled=locked()||!playing&&!W.Meta.Challenges.challengeStartable(id);
       };
     });
+    let drawReality;
+    tabs.reality.hidden=tabs.laws.hidden=true;
+    function reality(x){
+      if(!drawReality&&(x?.reality||x?.spaceStock)){
+        drawReality=W.UI.Reality.create({el,item,button,select,text,act,f,showAuto,locked,panels,tabs,treasureList,challengeList,ctx});
+      }
+      return drawReality;
+    }
     function render(){
-      const s=R.getState(),x=S.get(s);
+      const s=R.getState(),x=Replay.view(s);
       if(!S.active(s)||!x)return;
+      returnToMain.hidden=!x.ceiling;
+      contract.row.hidden=!!x.ceiling;
+      go.disabled=!!x.ceiling;
       const l=S.level(x),rate=S.tokenRate(s,x);
+      if(!x.reality&&['laws','reality'].includes(page))page='space';
       const hiding=x.prefs.hideCompleted===true;
       filter.disabled=locked();
       filter.setAttribute('aria-pressed',String(hiding));
       text(filter,hiding?'显示全部科技和里程碑':'隐藏满级科技和已解锁里程碑');
-      text(balance,f(x.token)+' Token');text(income,'+'+f(rate)+' / 秒');
-      text(status,'上限器 '+f(x.limit)+' 级 · 种子 '+x.seeds+' · 基因锁 '+x.locks+' 阶');
+      const penalty=S.penalize(s,'token',x.token,B.ONE);
+      text(balance,f(x.token)+' Token');text(income,'+'+f(rate)+' / 秒'+(B.lt(penalty,1)?' · 古戈尔惩罚 ×'+f(penalty):''));
+      text(status,(x.ceiling?'文明重演 · 上限 '+f(x.ceiling)+' 级 · ':'')+'上限器 '+f(x.limit)+' 级 · 基因种子 '+x.seeds+'/20 · 基因锁 '+x.locks+'/4 阶');
       for(const k in panels){
         panels[k].hidden=k!==page;tabs[k].classList.toggle('active',k===page);
         tabs[k].setAttribute('aria-pressed',String(k===page));
       }
 
+      reality(x)?.(s,x,page);
       if(page==='G'){
         mutations.row.hidden=!x.tech.G10||l<29n||x.seeds>=10;
         const fee=500000000000000n*2n**BigInt(x.replanted);
-        seed.disabled=locked()||D.cmp(x.token,fee)<0;text(seed,'补种 '+f(fee)+' Token');
+        seed.disabled=locked()||D.cmp(x.token,fee)<0;text(seed,'补种 1 枚');text(mutations.hint,'持有 '+x.seeds+' 枚 · 消耗 '+f(fee)+' Token');
       }
       if(page==='P'){
         const seconds=Math.ceil(x.remaining);
@@ -268,12 +383,21 @@
         C.relics.forEach((r,i)=>focus.options[i+2].disabled=!x.tech[r[1]]);
       }
       if(page==='auto'){
-        toggles.forEach(fn=>fn(s,x));mode.value=x.prefs.mode;
-        if(document.activeElement!==ratio)ratio.value=x.prefs.ratio;
-        budget.tools.hidden=!S.has(s,2);stages.row.hidden=l<30000000000n;
-        text(budget.hint,'预留 '+f(x.reserved)+' Token · '+x.prefs.ratio+'% · '+S.order(s,x).map(v=>v.id).join(' / '));
-        text(reserveNote,(x.prefs.ratio===100?'预算已设为 100%，设备可能停止升级。':'')+
-          (x.prefs.mode===4?'自定义顺序 · '+(x.prefs.priority.filter(k=>x.prefs.selected.includes(k)).join(' → ')||'尚未置顶项目'):''));
+        toggles.forEach(fn=>fn(s,x));
+        renderBudget(s,x,rate);
+        rebuild.row.hidden=!Replay.unlocked(s)||!!x.ceiling;
+        if(!rebuild.row.hidden){
+          showAuto(enable,x.rebuild.enabled);
+          enable.disabled=locked()||!!x.trial||Replay.locked(s);
+          text(rebuild.hint,replayText(x)+' · 本轮终点 '+f(x.rebuild.boundary)+' 级 · '+(Replay.active(s,x)?'当前 ×'+Replay.boost(s,x)+'，本级剩余 '+Math.ceil(60-x.rebuild.spent)+' 秒':'当前未加速'));
+        }
+        discovery.row.hidden=!S.won(s,2);
+        if(!discovery.row.hidden){
+          seek.value=x.discovery??-1;
+          x.stock.forEach((n,i)=>seek.options[i+1].disabled=n>0);
+        }
+        stages.row.hidden=l<30000000000n;
+        text(reserveNote,S.has(s,2)&&x.prefs.mode===4?'自定义顺序 · '+(x.prefs.priority.filter(k=>x.prefs.selected.includes(k)).join(' → ')||'尚未置顶项目'):'');
         text(stages.hint,x.prefs.stages.map(v=>v.limit+' 级 '+S.modes[v.mode]+' '+v.ratio+'%').join(' · '));
       }
       if(page==='milestones')renderMilestones(s,x,l);
@@ -282,32 +406,36 @@
         const stock=U.keys.slice(0,x.universe).map((key,i)=>['N','N²','N^N'][i]+' '+f(U.amount(s,key)));
         if(x.universe>=2&&H.active(s))stock.push(H.symbol(H.get(s).order)+' '+f(H.amount(s)));
         text(universe.hint,stock.join(' · '));
-        text(universe.info,['递归宇宙、C1、1e49 Token','C5、N ≥ 1000、1e51 Token','C8、N^99 且系数 ≥ 10、1e58 Token','已达无限盒子'][x.universe]);
-        go.hidden=x.universe===3;go.disabled=locked()||!x.tech.E3;
-        promote.hidden=x.universe<2;
-        if(!promote.hidden){const v=H.preview(s);text(promote,v.toSymbol+' · '+f(v.cost)+' 无限点');promote.disabled=locked()||!v.allowed;}
+        text(universe.info,x.universe?'后续突破、升阶请前往「现实操纵」':'递归宇宙、C1、1e49 Token');
+        go.hidden=x.universe!==0||!!x.ceiling;go.disabled=locked()||!x.tech.E3;
       }
       for(const draw of research)draw(s,x);
       if(empty[page])empty[page].hidden=!hiding||!!panels[page].querySelector('[data-science-tech]:not([hidden])');
     }
     return {render,renderActions(){
-      const s=R.getState(),x=S.get(s);daily.hidden=!S.active(s);
+      const s=R.getState(),x=Replay.view(s);daily.hidden=!S.active(s);
       if(daily.hidden)return;
       const l=S.level(x),rate=S.tokenRate(s,x);
       const rates=S.generators(s,x);generators.forEach((fn,i)=>fn(s,x,rates[i]));
       acc(s,x,rate);
-      text(limit.title,'上限器 '+f(l)+' 级 · 下次上限 '+f(D.cap(x)+10n));
-      text(limit.info,l<29n?'扩容重置全部设备至 1 级。':l<49n?'扩容保留两台生成器。':'扩容保留全部设备。');
+      const target=D.expansion(x);
+      text(limit.title,'上限器 '+f(l)+' → '+f(target.level)+' 级');
+      text(expand,target.level<D.keepToken?'扩容并清零':'免费扩容');
+      text(limit.info,'设备等级上限 '+f(D.cap(x))+' → '+f(target.capacity)+' 级 · '+(target.level<D.keepToken?'清空 Token 和预留，三台设备重置至 1 级。':target.level<D.retain?'保留 Token 和两台生成器，累加器重置至 1 级。':'保留 Token 和全部设备。')+' 基因种子 '+x.seeds+'/20 枚。');
       const next=nextMilestone(x,l);
       const gap=next?next.n-l:0n;
       const eta=Number(gap)/Number(l||1n)*x.age;
       const preview=l>=1000000000000000n&&next?' · 尚差 '+f(gap)+' 级，按本轮平均扩容速度'+(eta>0?'预计还需 '+ctx.formatElapsedTime(Math.ceil(eta)):'暂无法估时'):'';
-      text(limit.hint,l===28n&&!x.tech.G02?'本次扩容后基因种子停售。':next?'下一里程碑 '+next.value+' · '+next.desc+preview:'已完成全部里程碑');
-      expand.disabled=locked()||BigInt(x.acc)!==D.cap(x);
+      const hint=l===28n&&!x.tech.G02?'本次扩容后基因种子停售。':next?'下一里程碑 '+next.value+' · '+next.desc+preview:'已完成全部里程碑';
+      const pace=x.ceiling?'文明重演 · 上限 '+f(x.ceiling)+' 级':Replay.active(s,x)?'重建至 '+f(x.rebuild.boundary)+' 级 · Token ×'+Replay.boost(s,x):'';
+      const wait=l>=D.retain?'每秒最多 '+Replay.speed(s,x)+' 次 · 当前可扩容 '+Math.floor(x.credit??1)+' 次':'';
+      text(limit.hint,[pace,wait,hint].filter(Boolean).join(' · '));
+      expand.disabled=locked()||target.level===l||!S.canExpand(s,x);
       switches.forEach(fn=>fn(s,x));
       calculators.forEach(draw=>draw(s,x));
-    },renderChallenges:()=>challenges.forEach(fn=>fn(R.getState())),renderTreasures:()=>{
-      const x=S.get(R.getState());
+    },renderChallenges:()=>{renderReplay(R.getState());reality(S.get(R.getState()))?.catalog();challenges.forEach(fn=>fn(R.getState()));},renderTreasures:()=>{
+      reality(S.get(R.getState()))?.catalog();
+      const x=Replay.view(R.getState());
       if(x||relicRows.length)treasures.forEach(fn=>fn(x));
     }};
   }
