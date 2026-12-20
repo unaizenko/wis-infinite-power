@@ -33,6 +33,7 @@
     if(d)throw Error('等级必须为整数');
     return v;
   }
+  const maxLevel=10n**180n;
   const retain=120000000n, keepToken=30n;
   const cap=x=>x.capacity?BigInt(x.capacity):10n*(BigInt(x.limit)+1n);
   const milestones=W.Cultivation.ScienceConfig.milestones.map(row=>integer(row[0]));
@@ -54,10 +55,9 @@
   function expansion(x){
     const l=BigInt(x.limit);
     let level=l+(l<30n?1n:l<50n?5n:l<retain?l/5n:l/200n);
-    const edge=BigInt(x.ceiling||x.rebuild?.boundary||0);
-    if(x.ceiling&&l>=edge)level=l;
-    else if(l<edge&&level>edge)level=edge;
-    if(level>10n**180n)level=10n**180n;
+    const edge=x.rebuild?.best==='0'?BigInt(x.rebuild.boundary):0n;
+    if(l<edge&&level>edge)level=edge;
+    if(level>maxLevel)level=maxLevel;
     for(const stop of milestones)if(stop>l&&stop<level)level=stop;
     for(const plan of x.prefs.stages){
       const stop=BigInt(plan.limit);
@@ -120,7 +120,7 @@
   }
   function stop(x){
     const l=BigInt(x.limit);
-    return milestones.includes(l)||x.prefs.stages.some(p=>BigInt(p.limit)===l)||x.limit===x.ceiling||x.limit===x.rebuild?.boundary;
+    return milestones.includes(l)||x.prefs.stages.some(p=>BigInt(p.limit)===l)||(x.rebuild?.best==='0'&&x.limit===x.rebuild.boundary);
   }
   function fraction(x,key,n,heat,s){
     const l=BigInt(x.limit),t=x.tech;
@@ -235,5 +235,5 @@
     }
     return count;
   }
-  W.Cultivation.ScienceEconomy=Object.freeze({decimal,integer,add,sub,cmp,comparePrice,dropCount,mul,price,cost,batchPrices,cap,maxCapacity,expansion,stop,retain,keepToken,repurchasePercent,kinds,effective});
+  W.Cultivation.ScienceEconomy=Object.freeze({decimal,integer,add,sub,cmp,comparePrice,dropCount,mul,price,cost,batchPrices,cap,maxCapacity,maxLevel,expansion,stop,retain,keepToken,repurchasePercent,kinds,effective});
 }(window.WIS));

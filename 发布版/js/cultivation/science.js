@@ -31,6 +31,21 @@
     }
     return {credits,focus};
   }
+  // One steady second or a single isolated action, with the same eligibility,
+  // target selection and progress multipliers as settlement. Never award items.
+  function relicPreview(s,x){
+    if(!active(s)||x.trial)return [];
+    const [j,p]=M.generators(s,x),token=M.tokenRate(s,x);
+    const rates=Object.fromEntries((relicCredits(s,x,{
+      5:x.foil?1:0,6:j,7:p,8:token,10:x.tech.T2&&B.gt(token,0)?1:0
+    },x)?.credits||[]).map(([i,v])=>[i,v]));
+    const units=[1,x.locks,1,1,x.tech.T1===3?1:0,0,0,0,0,M.available(s,x,20000n)?1:0];
+    for(const i of [0,1,2,3,4,9]){
+      if(!units[i]||!x.tech[C.relics[i][1]]||x.replaying&&(i===1||i===2))continue;
+      rates[i]=relicCredits(s,x,{[i]:units[i]},x).credits[0][1];
+    }
+    return rates;
+  }
   function signalRate(s,x){
     if(!x.tech.P14||!x.tech.T2||!B.gt(M.tokenRate(s,x),0))return B.ZERO;
     const [j,p]=M.generators(s,x);
@@ -80,7 +95,7 @@
   function reason(s,x,id){
     if(!Object.prototype.hasOwnProperty.call(C.byId,id))return '无此项目';
     const [, ,deps,max]=C.byId[id],ch=s.activeChallenge,t=x.tech;
-    if(x.ceiling&&!M.known(x,id))return '重演仅限主线已学项目';
+    if(x.replaying&&!M.known(x,id))return '重演仅限主线已学项目';
     if(t[id]>=max)return '已满级';
     if(id==='T1'||id==='T2'){
       const gate=id==='T1'?2n:3000000n;
@@ -174,7 +189,7 @@
     }
   }
   function canExpand(s,x){
-    if(BigInt(x.acc)!==D.cap(x)||x.limit===x.ceiling)return false;
+    if(BigInt(x.acc)!==D.cap(x)||level(x)>=D.maxLevel)return false;
     if(s.activeChallenge==='sciBrain'&&level(x)>=50n)return false;
     return level(x)<D.retain||(x.credit??1)>=1;
   }
@@ -350,7 +365,7 @@
       if(!B.eq(open,closed))x.foil=B.gt(open,closed);
     }
     const wait=a.wait&&deviceMode(s,x)!==3;
-    while(x.limit!==x.ceiling){
+    while(level(x)<D.maxLevel){
       const work=deviceQuote(s,x);
       let q;
       while(!(q=advanceQuote(work,options.rewardDeadline?.()))){
@@ -503,7 +518,7 @@
   function snapshot(s){
     if(!active(s))return null;
     const x=Replay.view(s);
-    if(x.ceiling)return {replay:true,rate:M.tokenRate(s,x),generatorRates:null,p:B.ZERO};
+    if(x.replaying)return {replay:true,rate:M.tokenRate(s,x),generatorRates:null,p:B.ZERO};
     // Scope these values to this read-only snapshot. Never reuse them after a purchase.
     const view=x.reality?W.Cultivation.RealityModel.view(s,x):null;
     const outputs=M.generators(s,x,null,view),p=outputs[1];
@@ -528,16 +543,20 @@
       const prior={...x,tech:{...x.tech},stock:x.stock.slice()},inputs=counters();
       const online=!unit.options?.offline&&!unit.options?.frozenOffline;
       const speed=Replay.speed(s,x);
-      const bonus=online&&!x.ceiling?Replay.boost(s,x):1;
+      // Replay snapshots already include their fixed bonus. Only unscored
+      // rebuilding consumes an online time allowance.
+      const sustained=x.rebuild&&x.rebuild.best!=='0';
+      const bonus=!x.replaying&&(online||sustained)?Replay.boost(s,x):1;
       let duration=D.decimal(seconds);
-      if(bonus>1){
+      if(bonus>1&&sustained)duration=D.mul(duration,bonus);
+      else if(bonus>1){
         const dt=Math.min(60-x.rebuild.spent,seconds);
         duration=D.add(duration,D.mul(dt,bonus-1));
         x.rebuild.spent=Math.min(60,x.rebuild.spent+dt);
       }
       if(online&&level(x)>=D.retain){
         const credit=(x.credit??0)+seconds*speed;
-        x.credit=Math.min(512,Math.round(credit*1e9)/1e9);
+        x.credit=Math.round(credit*1e9)/1e9;
       }
       const gain=D.mul(D.mul(science.rate,duration),unit.productionFactor||1);
       produced=gain;
@@ -577,5 +596,5 @@
     do{next=parts.next();}while(!next.done);
     return next.value;
   }
-  W.Cultivation.Science=Object.freeze({...M,pay,canExpand,seedPoints,reason,need,order,empireSlots,signalRate,cost,perform,createBatchWork,train,snapshot,deviceMode,settleParts,settle});
+  W.Cultivation.Science=Object.freeze({...M,pay,canExpand,seedPoints,reason,need,order,empireSlots,relicPreview,signalRate,cost,perform,createBatchWork,train,snapshot,deviceMode,settleParts,settle});
 }(window.WIS));

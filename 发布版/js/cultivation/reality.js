@@ -43,13 +43,16 @@
     r.bonus[i]=points%100;
     return Math.floor(points/100);
   }
-  function reward(s,x,i,base){
-    if(!B.gt(base,0))return;
+  function progressRate(s,x,i,base){
     const r=run(x),T=W.Meta.Treasures;
     const factor=(achieved(s,24)&&tier(s,x)>=80?1.2:1)*(achieved(s,27)?1.1:1)*progress(s,x)*(r.owned.includes('P25')&&x.prefs.reality.focus===i?2:1);
-    const award=Number(T.getTreasureAwardMultiplier(s));
     const common=B.mul(T.getTreasureChanceMultiplier(s),W.Meta.Achievements.otherShoreMultiplier(s));
-    let value=B.add(r.progress[i],B.mul(base,B.mul(common,factor))),fee;
+    return B.mul(base,B.mul(common,factor));
+  }
+  function reward(s,x,i,base){
+    if(!B.gt(base,0))return;
+    const r=run(x),award=Number(W.Meta.Treasures.getTreasureAwardMultiplier(s));
+    let value=B.add(r.progress[i],progressRate(s,x,i,base)),fee;
     while(B.gte(value,fee=need(i,r.stock[i]))){
       const next=B.sub(value,fee),n=D.dropCount(value,next,need,i,r.stock[i],award);
       value=next;
@@ -353,5 +356,5 @@
     if(!finish(x)&&!offline)automate(s,x);
     mark(s,x);
   }
-  W.Cultivation.Reality=Object.freeze({init,mark,progress,debit,extra,need,reason,cost,feeFor,perform,capture,settle,promoted,projects});
+  W.Cultivation.Reality=Object.freeze({init,mark,progress,progressRate,debit,extra,need,reason,cost,feeFor,perform,capture,settle,promoted,projects});
 })(window.WIS);

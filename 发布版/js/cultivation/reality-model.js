@@ -123,6 +123,9 @@
     const base=mul(y,ten*(has('M21')?1+.05*Uc:1)*(has('M23')?1+.1*p:1)*(has('M35')?1+.05*z:1));
     return mul(has('M26')&&B.gt(base,1)?pow(base,1+.05*Math.log1p(v/2)):base,1+.08*r.sim[1]);
   }
+  // J and power feed subsequent production. Bound only G33's exponent,
+  // including orders too large to project to a finite Number.
+  const dimensionExponent=k=>1+.0002*(1-80/(k+80));
   function effects(s){
     const x=get(s);
     if(!x?.reality||x.trial||!active(s))return [];
@@ -131,7 +134,7 @@
       const put=(id,name,layer,value)=>list.push({id:'science'+id+target,name,group:'科幻',target,layer,value});
       if(has('G31'))put('G31','概念生命','regionMultiplier',1+.05*p);
       if(has('P30'))put('P30','阿卡夏记录','regionMultiplier',1+.001*Math.min(count,200));
-      if(has('G33'))put('G33','全维存在','regionExponent',1+.15*Math.log1p(k/20));
+      if(has('G33'))put('G33','全维存在','regionExponent',dimensionExponent(k));
     }
     return list;
   }
@@ -187,5 +190,5 @@
     const x=s?.cultivation?.systems?.science;
     return x?.reality&&active(s)&&view(s,x).law('R05')?1.2:1;
   }
-  W.Cultivation.RealityModel=Object.freeze({fresh,options,run,stage,tier,slots,acquired,achieved,migrate,validate,view,devices,token,effects,hm,rates,globalProgress,speed,L});
+  W.Cultivation.RealityModel=Object.freeze({fresh,options,run,stage,tier,slots,acquired,achieved,migrate,validate,view,devices,token,dimensionExponent,effects,hm,rates,globalProgress,speed,L});
 })(window.WIS);

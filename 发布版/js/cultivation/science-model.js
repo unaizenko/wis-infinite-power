@@ -67,7 +67,7 @@
   const surface=W.Core.Config.scales.find(v=>v.name==='地表').powerLiteral;
   function atSurface(s,x){
     if(x.surfaceReached)return true;
-    if(x.ceiling)return false;
+    if(x.replaying)return false;
     const A=W.Core.Amount;
     const reached=k=>A?.enabled()?A.compare(W.Core.Resources.readExact('core.'+k,s),surface)>=0:gte(s[k],surface);
     return reached('power')||reached('joules');
@@ -76,7 +76,7 @@
     if(blocked(s,n))return false;
     if(level(x)>=n)return true;
     if(retained(s,x,n))return n!==D.retain||atSurface(s,x);
-    return (n===5n||n===6n||n===10n)&&(!!x.ceiling||Replay.active(s,x));
+    return (n===5n||n===6n||n===10n)&&(!!x.replaying||Replay.active(s,x));
   }
   function expansionRetention(s,x,target){
     return {generators:target>=D.keepToken||retained(s,x,D.keepToken),
@@ -152,7 +152,7 @@
     if(x.elapsed<0||x.age>x.elapsed+Math.max(1,x.elapsed*1e-6)||x.lastTrain>x.age||x.focus>=0&&!x.tech[C.relics[x.focus][1]])fail();
     if(x.universe&&!x.tech.E3||x.locks&&!x.tech.G06||x.skill&&!x.tech.P03)fail();
     if(x.capacity!=null&&(!money(x.capacity)||D.integer(x.capacity)<10n||D.integer(x.capacity)>D.maxCapacity(D.integer(x.limit))))fail();
-    if(!money(x.limit)||D.integer(x.limit)>10n**180n)fail();
+    if(!money(x.limit)||D.integer(x.limit)>D.maxLevel)fail();
     for(const k of devices){
       if(!money(x[k])||!money(x.old[k])||D.integer(x.old[k])<1n||D.integer(x[k])<1n||D.integer(x[k])>D.cap(x)||D.integer(x.old[k])>D.cap(x))fail();
     }

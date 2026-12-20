@@ -522,6 +522,12 @@ button, input, select { font: inherit; }
 .sci-percent .sci-select { width:78px; }
 .sci-select { width:126px; color:var(--text); background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); }
 .sci-row .item-content { min-width:0; overflow-wrap:anywhere; }
+.sci-explain { color:var(--muted); font-size:13px; line-height:1.6; overflow-wrap:anywhere; }
+.sci-explain summary { color:var(--accent,inherit); cursor:pointer; padding:6px 0; font-weight:600; }
+.sci-explain[open] { padding-bottom:6px; }
+.sci-explain .sci-note { display:block; white-space:pre-line; }
+.sci-guide { padding:6px 14px; }
+.sci-row .sci-lines { white-space:pre-line; }
 #science-progress .sci-tabs { margin:8px 0; }
 #science-progress .sci-tabs button { flex:1 1 88px; min-height:44px; }
 @media (max-width:730px){

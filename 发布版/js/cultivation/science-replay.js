@@ -2,18 +2,31 @@
   'use strict';
   const D=W.Cultivation.ScienceEconomy;
   const copy=v=>JSON.parse(JSON.stringify(v));
-  const tiers=[[0,4,1],[100,10,2],[1200,20,4],[20000,40,8],[3000000,70,16],[120000000,100,32]];
-  function tier(best){
-    for(let i=tiers.length-1;i>=0;i--)if(BigInt(best)>=BigInt(tiers[i][0]))return tiers[i];
-    return tiers[0];
+  // Preserve the old payouts at their exact scores. Between them the
+  // multipliers grow with log(score + 1), then continue per decade.
+  const anchors=[[0,4,1],[100,10,2],[1200,20,4],[20000,40,8],[3000000,70,16],[120000000,100,32]];
+  const round=n=>Math.round(n*1e9)/1e9;
+  function reward(score){
+    const n=Number(score);
+    for(let i=1;i<anchors.length;i++){
+      const [end,factor,speed]=anchors[i];
+      if(n>end)continue;
+      if(n===end)return {factor,speed};
+      const [start,f,v]=anchors[i-1];
+      const t=Math.log((n+1)/(start+1))/Math.log((end+1)/(start+1));
+      return {factor:round(f+(factor-f)*t),speed:round(v+(speed-v)*t)};
+    }
+    const [last,f,v]=anchors[anchors.length-1],decades=Math.log10(n/last);
+    return {factor:round(f+20*decades),speed:round(v+4*decades)};
   }
+  const checkpointLevel=limit=>anchors.some(([n])=>n>0&&String(n)===limit);
   const locked=s=>!!(s.activeChallenge||s.meta?.challenges?.activeChallenge||s.meta?.infinity?.ringChallengeActive||s.meta?.infinity?.daluoPath);
   const isolated=s=>!!(s?.cultivation?.systems?.science?.trial||s?.cultivation?.systems?.science?.replay);
   const view=s=>{const main=s.cultivation.systems.science;return main?.replay||main;};
   const initial=peak=>({peak,boundary:'0',best:'0',record:'0',spent:0,enabled:true});
   const unlocked=s=>W.Meta.Achievements.has(s,W.Cultivation.ScienceConfig.replay.unlockAchievementKey);
   function remember(s,x){
-    if(x.rebuild&&!x.ceiling&&!x.trial&&!locked(s)&&BigInt(x.limit)>BigInt(x.rebuild.peak))x.rebuild.peak=x.limit;
+    if(x.rebuild&&!x.replaying&&!x.trial&&!locked(s)&&BigInt(x.limit)>BigInt(x.rebuild.peak))x.rebuild.peak=x.limit;
   }
   function reset(x,old,kind){
     const a=old.rebuild||initial(old.limit);
@@ -29,37 +42,47 @@
   }
   function active(s,x){
     const a=x.rebuild;
-    return !!(a?.enabled&&!x.trial&&!x.replay&&unlocked(s)&&BigInt(x.limit)<BigInt(a.boundary)&&!locked(s));
+    return !!(a?.enabled&&!x.trial&&!x.replay&&unlocked(s)&&!locked(s)&&
+      (a.best!=='0'||BigInt(x.limit)<BigInt(a.boundary)));
   }
   function speed(s,x){
-    return active(s,x)?tier(x.rebuild.best)[2]:1;
+    return active(s,x)?reward(x.rebuild.best).speed:1;
   }
   function boost(s,x){
-    if(x.ceiling)return 10;
-    return active(s,x)&&x.rebuild.spent<60?tier(x.rebuild.best)[1]:1;
+    if(x.replaying)return 10;
+    if(!active(s,x))return 1;
+    return x.rebuild.best==='0'&&x.rebuild.spent>=60?1:reward(x.rebuild.best).factor;
   }
   function validate(x,s,nested,fail){
-    const grade=v=>typeof v==='string'&&/^(0|[1-9]\d{0,180})$/.test(v)&&BigInt(v)<=10n**180n;
-    if(x.credit!=null&&(!Number.isFinite(x.credit)||x.credit<0||x.credit>32))fail();
+    const grade=v=>typeof v==='string'&&/^(0|[1-9]\d{0,180})$/.test(v)&&BigInt(v)<=D.maxLevel;
+    if(x.credit!=null&&(!Number.isFinite(x.credit)||x.credit<0||nested&&x.credit>1))fail();
     if(nested){
-      if(!grade(x.ceiling)||BigInt(x.limit)>BigInt(x.ceiling)||x.rebuild||x.archive||x.replay||x.trial||x.reality||x.remaining||x.universe)fail();
+      if(x.replaying!==true||x.ceiling!==undefined||x.rebuild||x.archive||x.replay||x.trial||x.reality||x.remaining||x.universe)fail();
       return;
     }
-    if(x.ceiling!==undefined)fail();
+    if(x.ceiling!==undefined||x.replaying!==undefined)fail();
     if(x.rebuild===undefined)x.rebuild=initial(s&&locked(s)?'0':x.limit);
     const a=x.rebuild;
     if(!a||![a.peak,a.boundary,a.best,a.record].every(grade)||BigInt(a.boundary)>BigInt(a.peak)||
-       BigInt(a.record)>BigInt(a.peak)||BigInt(a.best)>BigInt(a.record)||typeof a.enabled!=='boolean'||
+       BigInt(a.best)>BigInt(a.record)||typeof a.enabled!=='boolean'||
        !Number.isFinite(a.spent)||a.spent<0||a.spent>60)fail();
     if(x.returning!==undefined&&typeof x.returning!=='boolean')fail();
     if(x.replay&&(x.trial||s&&(locked(s)||!unlocked(s))))fail();
-    if(x.replay&&x.replay.ceiling!==a.peak)fail();
+    if(x.credit!=null&&x.credit>reward(a.best).speed)fail();
     for(const y of [x.archive,x.replay]){
       if(y===undefined)continue;
-      if(!y||y.replay||y.archive||BigInt(y.ceiling)>BigInt(a.peak))fail();
+      if(!y||y.replay||y.archive)fail();
+      // Old saves bounded the run by the main peak. Check that relationship
+      // once, before removing the obsolete stop from both live and saved runs.
+      if(y.ceiling!==undefined){
+        if(y.replaying!==undefined||!grade(y.ceiling)||!grade(y.limit)||BigInt(y.limit)>BigInt(y.ceiling)||
+           (y===x.replay?y.ceiling!==a.peak:BigInt(y.ceiling)>BigInt(a.peak)))fail();
+        delete y.ceiling;y.replaying=true;
+      }
       W.Cultivation.ScienceModel.validate(y,s,true);
     }
-    if(x.archive&&!tiers.slice(1).some(([n])=>String(n)===x.archive.limit))fail();
+    if(x.archive&&!checkpointLevel(x.archive.limit)&&
+       (x.archive.limit==='0'||BigInt(x.archive.limit)>BigInt(a.record)))fail();
   }
   function edit(s,main,op){
     if(locked(s)||main.trial||!unlocked(s))return false;
@@ -70,21 +93,23 @@
       const level=main.replay.limit,a=main.rebuild;
       if(BigInt(level)>BigInt(a.record))a.record=level;
       if(BigInt(level)>BigInt(a.best))a.best=level;
+      checkpoint(main,true);
       delete main.replay;return true;
     }
-    if(main.rebuild.peak==='0'||main.replay||!(op==='start'||op==='resume'&&main.archive))return false;
+    if(main.replay||!(op==='start'||op==='resume'&&main.archive))return false;
     const run=op==='start'?W.Cultivation.ScienceModel.fresh():copy(main.archive);
     delete run.rebuild;
-    run.ceiling=main.rebuild.peak;
+    delete run.ceiling; // The source archive is validated separately on commit.
+    run.replaying=true;
     run.milestoneLevel=main.milestoneLevel;
     if(op==='start')run.prefs=copy(main.prefs);
     run.learned=main.learned.slice();
     main.replay=run;return true;
   }
-  function checkpoint(main){
+  function checkpoint(main,settled=false){
     const run=main.replay;
-    if(!run||main.archive&&BigInt(main.archive.limit)>=BigInt(run.limit))return;
-    if(tiers.slice(1).some(([n])=>String(n)===run.limit))main.archive=copy(run);
+    if(!run||run.limit==='0'||main.archive&&BigInt(main.archive.limit)>=BigInt(run.limit))return;
+    if(settled||checkpointLevel(run.limit))main.archive=copy(run);
   }
-  W.Cultivation.ScienceReplay=Object.freeze({tiers,tier,locked,isolated,view,initial,unlocked,remember,reset,restore,active,speed,boost,validate,edit,checkpoint});
+  W.Cultivation.ScienceReplay=Object.freeze({reward,locked,isolated,view,initial,unlocked,remember,reset,restore,active,speed,boost,validate,edit,checkpoint});
 }(window.WIS));

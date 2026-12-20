@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.4.3.0",
-  "versionCode": 40300,
+  "version": "0.4.4.0",
+  "versionCode": 40400,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.4.3.0/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.4.4.0/wis.apk",
     "mirror": null,
-    "sha256": "1845627baed05e8990ba5a5c9655f02f89adb489f7a42737ed38e4d3a0a58808",
-    "sizeBytes": 7125089
+    "sha256": "37549451b8e93f20dff6297e1534d350ca1b222fed1f3afcbf86ffe4f51a14fc",
+    "sizeBytes": 7135285
   },
-  "notes": "新增四种设备购买策略，优化批购和自动升级，累加器旧等级重购分档打折。基因种子改为扩容培育，修复一证永证对现实挑战和文明重演的保留。更新前建议导出存档备份。",
-  "publishedAt": "2026-12-20T10:59:30Z"
+  "notes": "文明重演成绩和奖励不再封顶，结算后在常规主线持续生效。修复现实挑战通关后无法隐藏的问题，优化科幻说明，移除在线结算积压弹窗。更新前建议导出存档备份。",
+  "publishedAt": "2026-12-20T15:43:56Z"
 }

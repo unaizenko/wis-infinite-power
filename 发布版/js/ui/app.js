@@ -885,6 +885,7 @@
   // threshold the normal presentation uses, so a trivial import stays silent.
   function shouldPresentRecoveryBeforeStart(status) {
     if (status?.phase === 'paused') return true;
+    if (status?.sessionSource === 'online' && !status.locked && !status.treasureRecovery?.active) return false;
     // The import handoff gate lasts until the running window has painted.
     if (status?.awaitingStart === true) return true;
     return status?.presentation === 'blocking' && status?.pendingGameSeconds > 0 &&
@@ -985,7 +986,7 @@
   }
 
   let offlineProgressRenderedAt=-Infinity, offlineProgressRenderKey=null;
-  let foregroundNotice = null, queueSample=null;
+  let queueSample=null;
   function foregroundMetrics() {
     const owner=completionAcknowledgementOwner(),ledger=state.core.runtime.timeLedger;
     const discarded=ledger.discardedClock||0;
@@ -1003,52 +1004,22 @@
   function renderCatchUpNotice(offlineCatchUpStatus) {
     const notice = rawById("catch-up-notice");
     if (!notice) return;
-    // Foreground debt is owned by Loop, not the recovery runner. Display its
-    // ledger read-only; do not transfer time or change settlement precision.
-    if (!(offlineCatchUpStatus.pendingGameSeconds > 0) && !offlineCatchUpStatus.locked &&
-        offlineCatchUpStatus.phase !== 'paused' && !offlineCatchUpStatus.treasureRecovery?.active) {
-      const {clockSeconds:clock,gameSeconds:game}=foregroundMetrics();
-      if (typeof session!=='undefined' && session?.recentOnlineLoss?.() && session.foregroundLoad?.()===3) {
-        foregroundNotice=null;
-        notice.hidden=false;
-        rawById('show-paused-catch-up').hidden=true;
-        rawById('convert-quiet-catch-up').hidden=true;
-        setTextIfChanged(rawById('catch-up-notice-text'),'结算负载较高，近期部分在线时间未计入收益');
-        return;
-      }
-      if (clock >= 1) {
-        const owner = completionAcknowledgementOwner(), now = performance.now();
-        if (!foregroundNotice || foregroundNotice.owner !== owner) foregroundNotice = {owner, since:now};
-        // An ordinary heartbeat can register up to two seconds at once. Show a
-        // smaller delay only if it persists across updates of this same slot.
-        if (clock < 2 && now - foregroundNotice.since < 1000) {
-          notice.hidden = true;
-          return;
-        }
-        notice.hidden = false;
-        rawById('show-paused-catch-up').hidden = true;
-        rawById('convert-quiet-catch-up').hidden = true;
-        setTextIfChanged(rawById('catch-up-notice-text'),'正在追赶在线进度 · 待处理 ' + formatElapsedTime(game));
-        return;
-      }
-    }
-    foregroundNotice = null;
-    const quiet = offlineCatchUpStatus.presentation !== 'blocking' && offlineCatchUpStatus.phase !== 'paused' &&
-      offlineCatchUpStatus.awaitingStart !== true;
-    const catchUpNotice = rawById("catch-up-notice");
-    if (catchUpNotice) {
-      const delayed = Number(offlineCatchUpStatus.recoveryElapsedSeconds) >= 1;
-      const paused = offlineCatchUpStatus.phase === 'paused';
-      const smallOnline=offlineCatchUpStatus.sessionSource==='online'&&!offlineCatchUpStatus.clockSuspended&&offlineCatchUpStatus.pendingClockSeconds<1;
-      catchUpNotice.hidden = !paused && (!quiet || !delayed || smallOnline || !(offlineCatchUpStatus.pendingGameSeconds > 0) || offlineCatchUpStatus.waitingForFrame);
-      rawById('show-paused-catch-up').hidden = !paused;
-      rawById('convert-quiet-catch-up').hidden = paused || !(offlineCatchUpStatus.convertibleClockSeconds > 0);
-      const label = offlineCatchUpStatus.sessionSource==='online' ? '正在追赶在线进度' :
-        offlineCatchUpStatus.sessionSource==='offline' ? '正在结算离线收益' : '正在恢复游戏进度';
-      const summary = paused ? '恢复已暂停，剩余时间已保留。'
-        : label + ' · 待处理 ' + formatElapsedTime(offlineCatchUpStatus.pendingGameSeconds || 0) + '。';
-      setTextIfChanged(rawById("catch-up-notice-text"), summary + foregroundClockDescription(offlineCatchUpStatus));
-    }
+    const paused=offlineCatchUpStatus.phase==='paused';
+    const pending=offlineCatchUpStatus.pendingGameSeconds>0;
+    // Preserve queue diagnostics for save rescue without notifying on pressure.
+    if(!pending&&!paused&&!offlineCatchUpStatus.locked&&!offlineCatchUpStatus.treasureRecovery?.active)
+      foregroundMetrics();
+    const quiet=offlineCatchUpStatus.presentation!=='blocking'&&!offlineCatchUpStatus.awaitingStart;
+    const showProgress=quiet&&pending&&offlineCatchUpStatus.sessionSource!=='online'&&
+      !offlineCatchUpStatus.waitingForFrame&&Number(offlineCatchUpStatus.recoveryElapsedSeconds)>=1;
+    notice.hidden=!paused&&!showProgress;
+    rawById('show-paused-catch-up').hidden=!paused;
+    rawById('convert-quiet-catch-up').hidden=paused||!showProgress||!(offlineCatchUpStatus.convertibleClockSeconds>0);
+    if(notice.hidden)return;
+    const label=offlineCatchUpStatus.sessionSource==='offline'?'正在结算离线收益':'正在恢复游戏进度';
+    const summary=paused?'恢复已暂停，剩余时间已保留。'
+      :label+' · 待处理 '+formatElapsedTime(offlineCatchUpStatus.pendingGameSeconds)+'。';
+    setTextIfChanged(rawById('catch-up-notice-text'),summary+foregroundClockDescription(offlineCatchUpStatus));
   }
 
   function handleOfflineCatchUpStatus(status, force=true) {
@@ -1083,8 +1054,9 @@
     scheduleRecoveryAfterPaint(offlineCatchUpStatus);
 
     if(offlineCatchUpStatus.treasureRecovery?.active){openOfflineProgressDialog();return;}
-    const quiet = offlineCatchUpStatus.presentation !== "blocking" && offlineCatchUpStatus.phase !== "paused" &&
-      offlineCatchUpStatus.awaitingStart !== true;
+    const quiet = offlineCatchUpStatus.phase !== "paused" && (
+      (offlineCatchUpStatus.sessionSource === "online" && !settlementLocked) ||
+      (offlineCatchUpStatus.presentation !== "blocking" && !offlineCatchUpStatus.awaitingStart));
     renderCatchUpNotice(offlineCatchUpStatus);
     if (quiet || offlineCatchUpStatus.phase === 'completed') {
       closeOfflineProgressDialog();
@@ -2634,7 +2606,7 @@
     if(sci){
       const tokens=BN(sci.token);
       setTextIfChanged(byId("token"),format(tokens));
-      setTextIfChanged(byId("token-rate"),sci.trial?"现实挑战中暂停":sci.ceiling?"+"+format(science.tokenRate(state,sci))+"/秒":committedRateText("token",tokens,published?.rates?.tokenPerSecond??null,rateStatus));
+      setTextIfChanged(byId("token-rate"),sci.trial?"现实挑战中暂停":sci.replaying?"+"+format(science.tokenRate(state,sci))+"/秒":committedRateText("token",tokens,published?.rates?.tokenPerSecond??null,rateStatus));
     }
     const manaVisible = immortalCultivationActive() && state.qiRefiningUnlocked;
     const spiritVisible = immortalPowerUnlocked();
