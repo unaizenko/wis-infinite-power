@@ -80,7 +80,7 @@
     if(legacyRewardReplay()){
       if(source.dragonlessBestHeart)target.dragonlessBestHeart=clone(source.dragonlessBestHeart);
       if(systems)next.bestQiLayer=s.bestQiLayer;
-      return;
+      return false;
     }
     if(systems){
       next.bestQiLayer=s.bestQiLayer;
@@ -90,11 +90,12 @@
       if(source.dragonlessBestHeart)target.dragonlessHistory=A.fieldParts(M.dragonlessHistory(s));
       if(s.bestQiLayer>0)target.qiLayerHistory=Math.max(s.bestQiLayer,source.qiLayerHistory||0);
     }
+    return systems;
   }
   function challengeSummary(s,kind){
     if(legacyRewardReplay())return "";
     const plan=challengePlan(s,kind);
-    const text=[plan.systems?'保留体系挑战、已购三尸入口和无龙、炼气有效纪录':'重置体系挑战、三尸入口和无龙、炼气有效纪录，保留历史最高'];
+    const text=[plan.systems?'保留体系挑战（含现实挑战）、已购三尸入口、无龙与炼气有效纪录、文明重演有效纪录和快照':'重置体系挑战（含现实挑战）、三尸入口、无龙与炼气有效纪录、文明重演有效纪录和快照，保留历史最高'];
     if(plan.clear.length)text.push('清除本轮完成 '+plan.clear.join('、'));
     if(plan.preserved.length)text.push('保留完成 '+plan.preserved.join('、'));
     if(s.activeChallenge&&WIS.Core.Config.challenges[s.activeChallenge]?.manualCompletion)text.push('本次尚未退出结算的纪录不会计入');
@@ -248,7 +249,7 @@
     if (preserve.includes("treasureImprints")) progressKeys.forEach(key => { result.meta[key] = clone(currentDomain.meta[key]); });
     if (clear.includes("treasureImprints") || clearPaths.includes("meta.treasures"))
       progressKeys.forEach(key => { result.meta[key] = clone(freshDomain.meta[key]); });
-    if(profile.rebirthLevel)applyChallengePlan(result,currentDomain,id);
+    const keepSystemChallenges=profile.rebirthLevel&&applyChallengePlan(result,currentDomain,id);
     if (profile.rebirthLevel) {
       currentRebirthStatistics.forEach((key) => { result[key] = clone(fresh[key]);if(A?.enabled())delete result.meta.statistics.amountTails[key]; });
       result.reincarnationElapsedSeconds = clone(fresh.reincarnationElapsedSeconds);
@@ -289,6 +290,13 @@
     const science=currentDomain.cultivation.systems.science;
     if(science)result.cultivation.systems.science=['challenge','infinity'].includes(id)?
       WIS.Cultivation.Science.reset(science,id):clone(science);
+    // These records live outside challengeCompletions. Only restore completed
+    // results and the saved checkpoint, never the active trial or replay.
+    if(science&&id==='infinity'&&keepSystemChallenges){
+      const next=result.cultivation.systems.science;
+      WIS.Cultivation.ScienceReplay.restore(next,science);
+      if(science.wins)next.wins=science.wins.slice();
+    }
     preservePlayerRecords(result, currentState);
     const normalized = WIS.Core.State.normalizeDomain(WIS.Core.State.toSerializable(result));
     // Match Save.finishMigration at this committed reset boundary.

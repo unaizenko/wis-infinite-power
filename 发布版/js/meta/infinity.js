@@ -396,8 +396,6 @@
       next.activeChallenge=null;delete next.meta.challenges.returnPoint;
     }
     const science=next.cultivation.systems.science;
-    if(science&&retained)WIS.Cultivation.ScienceReplay.restore(science,s.cultivation.systems.science);
-    if(science&&retained&&s.cultivation.systems.science?.wins)science.wins=s.cultivation.systems.science.wins.slice();
     if(science?.spaceStock&&!retained)science.spaceStock=science.spaceStock.map(n=>B.gt(n,v.cap)?Number(v.cap):n);
     if(science&&!retained)science.stock=science.stock.map(n=>B.gt(n,v.cap)?Number(v.cap):n);
     if(challengeEntry){next.activeChallenge=options.challengeKey;next.activeChallengeElapsedSeconds=0;next.meta.challenges.discardedElapsedSeconds=0;}

@@ -963,6 +963,24 @@
       checkedText(envelope(loaded.state,false,{offlineRecoveryOverride:loaded.offlineRecovery}));
       return {text:output,keys:[],rock:0,note};
     }
+    if(error.code==='closed-form-batch'&&error.imprintRollback){
+      const {key,before,after,count}=error.imprintRollback;
+      if(file.game!=='WIS-无限战力系统'||file.version!==file.schemaVersion||![76,77].includes(file.version)||
+         file.numericModelVersion!==2||file.numericTailPolicyVersion!==3||file.numericEconomyPolicyVersion!==1||
+         file.settlementRule!==4||file.imprintPriceVersion!==undefined||file.pricingRuleVersion!==undefined||
+         file.paymentReceiptVersion!==undefined||file.pendingTrainingCombo||meta?.challenges?.activeChallenge||
+         meta?.challenges?.returnPoint||meta?.infinity?.ringChallengeActive||meta?.infinity?.daluoPath||
+         meta?.treasures?.[key]!==before)throw error;
+      // One decrement only. Revalidate the full copy and its current-format
+      // export; a second invalid batch or unrelated failure blocks repair.
+      meta.treasures[key]=after;
+      const output=JSON.stringify(file),loaded=prepare(JSON.parse(output));
+      if(String(loaded.state.meta.treasures[key])!==after)throw error;
+      checkedText(envelope(loaded.state,false,{offlineRecoveryOverride:loaded.offlineRecovery}));
+      const name=WIS.Meta.Treasures.definitions[key].name;
+      return {text:output,keys:[],rock:0,
+        note:name+'旧版相邻批次同价，最后一批付款无法核实。仅回退 1 批共 '+count+' 枚，库存从 '+before+' 调整为 '+after+'。'};
+    }
     const rockFailure=error.message==='打岩等级超过已购强化的历史上限';
     if(!rockFailure&&error.message!=='Ambiguous legacy paid batches')throw error;
     if(file.game!=='WIS-无限战力系统'||file.version!==file.schemaVersion||

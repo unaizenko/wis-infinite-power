@@ -59,7 +59,7 @@
   }
   try{return overview(S.prepare(input));}
   catch(error){
-   if(error.code==='recovery-invalid'||['Ambiguous legacy paid batches','打岩等级超过已购强化的历史上限'].includes(error.message)){
+   if(error.imprintRollback||error.code==='recovery-invalid'||['Ambiguous legacy paid batches','打岩等级超过已购强化的历史上限'].includes(error.message)){
     try{
      const copy=S.repairCopy(text);
      return {...overview(S.prepare(JSON.parse(copy.text))),repaired:copy.text,

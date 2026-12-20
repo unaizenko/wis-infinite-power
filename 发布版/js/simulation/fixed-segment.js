@@ -486,7 +486,7 @@
   // In particular, martial credits cannot fund a purchase in this unit.
   function* commitParts(state,unit,options={}) {
     if(unit.science?.replay&&state.cultivation.systems.science?.replay||unit.science?.space?.trial&&state.cultivation.systems.science?.trial){
-      WIS.Cultivation.Science.settle(state,unit);
+      yield* WIS.Cultivation.Science.settleParts(state,unit,options);
       return {gainedPearls:0,resourceGains:Object.fromEntries(Object.keys(unit.plan.gains).map(k=>[k,B.ZERO])),operations:0};
     }
     const policy=R.getMathPolicy(),schema=WIS.Core.Config.saveVersion;
@@ -668,7 +668,7 @@
       }else passive=resolve();
     }
     WIS.Cultivation.Martial.awardPassive(state,passive,unit.options.frozenOffline ? unit.snapshot : null,unit.income,onCredit);
-    const tokenGain=state.cultivation.systems.science?WIS.Cultivation.Science.settle(state,unit):undefined;
+    const tokenGain=state.cultivation.systems.science?yield* WIS.Cultivation.Science.settleParts(state,unit,options):undefined;
     E.invalidate();
     for(const key of WIS.Simulation.FixedSources.keys) WIS.tmp.rates[key+"PerSecond"]=sources.rates[key];
     const resourceGains={...plan.gains};

@@ -1296,7 +1296,7 @@
  // The old geometric curve ran the exponent through ln/exp. Its rounded
  // quotes cannot be reconstructed from the new integer decade coordinate.
  // Only import can grandfather a proven purchase. Live solves stay strict.
- function migrateImprint(state,key,stored,r,n,award,batches,tail,funds,cost){
+ function migrateImprint(state,key,stored,r,n,award,batches,tail,funds,cost,curve,covered){
   const rule=P.rules[key],m=state.meta;
   if(!pricedImprints.has(key)||
      !W.Core.Amount?.enabled()||stored.sourcePrefix||m.treasureProgressPending?.[key]?.length||
@@ -1310,12 +1310,25 @@
   const legacy=C.geometric(first,ratio.ln().mul(award));
   const paid=legacy.cost(batches),next=legacy.cost(batches.add(1));
   // Check the adjacent quotes too: very high exponents can lose monotonicity.
-  if(paid.eq(cost)||!legacy.cost(batches.sub(1)).lt(paid)||!next.gt(paid)||
-     C.compareFunds(funds,paid)<0)return null;
+  const previous=batches.sub(1),priorQuote=legacy.cost(previous);
+  if(paid.eq(cost)||priorQuote.gt(paid)||!next.gt(paid)||C.compareFunds(funds,paid)<0)return null;
   const balance=B.max(0,r.funding.sub(paid));
   if(!balance.eq(m.treasureProgress[key]??0))return null;
   const purse=fundingWords(r,tail);
   if(L.compare(purse,[String(paid)])<0||L.compare(purse,[String(next)])>=0)return null;
+  if(!priorQuote.lt(paid)){
+   // Tied legacy quotes cannot prove the last award. Never migrate the
+   // purchase. Give copy repair a hint only for an exactly funded prefix.
+   if(covered||!priorQuote.eq(paid)||r.version!==1||!previous.gt(0)||
+      m.treasureProgressResidual?.[key]?.length||
+      ![n,r.n0,batches].every(v=>v.layer===0&&Number.isSafeInteger(v.toNumber())))return null;
+   const priorCost=curve.cost(previous),after=n.sub(award);
+   if(!priorCost.lt(cost)||!r.n0.add(previous.mul(award)).eq(after)||
+      !B.max(0,r.funding.sub(priorCost)).eq(balance)||
+      !C.coversLedger(purse,curve,previous,priorCost)||C.coversLedger(purse,curve,batches,cost))return null;
+   throw Object.assign(Error('Closed treasure unpaid inventory'),{code:'closed-form-batch',
+    imprintRollback:{key,before:String(n),after:String(after),count:String(award)}});
+  }
   const remaining=L.subtract(purse,[String(paid)]);
   const anchor=C.create({n0:n,context:canonical,funding:balance});
   const residual=L.subtract(remaining,[String(balance)]);
@@ -1424,7 +1437,7 @@
    // An ambiguous or already-current purse must never get a second credit.
    if(legacyPricing&&imprint&&(!covered||
       !B.max(0,r.funding.sub(cost)).eq(state.meta.treasureProgress[key]??0))){
-    const replacement=yield ()=>migrateImprint(state,key,stored,r,n,award,batches,tail,funds,cost);
+    const replacement=yield ()=>migrateImprint(state,key,stored,r,n,award,batches,tail,funds,cost,curve,covered);
     if(replacement){replacements.push([key,replacement]);continue;}
    }
    if(!covered)throw Object.assign(Error('Closed treasure unpaid inventory'),{code:'closed-form-batch'});

@@ -36,6 +36,21 @@
   const retain=120000000n, keepToken=30n;
   const cap=x=>x.capacity?BigInt(x.capacity):10n*(BigInt(x.limit)+1n);
   const milestones=W.Cultivation.ScienceConfig.milestones.map(row=>integer(row[0]));
+  const tiers=W.Cultivation.ScienceConfig.capacityTiers.map(([at,step])=>[integer(at),BigInt(step)]);
+  function capacityGain(l){
+    for(let i=tiers.length-1;i>0;i--)if(l>=tiers[i][0])return tiers[i][1];
+    return tiers[0][1];
+  }
+  // Old saves may already have 10*(L+1). Stops can shorten a jump to one
+  // level, but cannot grant more than one expansion per limiter level.
+  function maxCapacity(l){
+    let max=10n;
+    for(let i=tiers.length-1;i>=0;i--){
+      const [at,step]=tiers[i];
+      if(l>at){max+=(l-at)*step;l=at;}
+    }
+    return max;
+  }
   function expansion(x){
     const l=BigInt(x.limit);
     let level=l+(l<30n?1n:l<50n?5n:l<retain?l/5n:l/200n);
@@ -49,9 +64,14 @@
       if(stop>l&&stop<level)level=stop;
     }
     // Capacity follows the number of expansions, even when the limiter skips levels.
-    return {level,capacity:cap(x)+(level>l?10n:0n)};
+    return {level,capacity:cap(x)+(level>l?capacityGain(l):0n)};
   }
-  const batchSize=(x,k)=>BigInt(x[k])<1000000000n?2048:512;
+  const repurchase=W.Cultivation.ScienceConfig.repurchaseTiers.map(([at,pct])=>[integer(at),BigInt(pct)]);
+  function repurchasePercent(l){
+    if(l<50n||l>=retain)return 100n;
+    for(let i=repurchase.length-1;i>=0;i--)if(l>=repurchase[i][0])return repurchase[i][1];
+    return 100n;
+  }
   const kinds=x=>x.stock.filter(v=>v>0).length;
   const original=(x,i)=>i>=6&&x.tech.P17&&x.stock.slice(6).every(Boolean)?Math.max(...x.stock.slice(6)):x.stock[i];
   function effective(x,i){
@@ -102,14 +122,20 @@
     const l=BigInt(x.limit);
     return milestones.includes(l)||x.prefs.stages.some(p=>BigInt(p.limit)===l)||x.limit===x.ceiling||x.limit===x.rebuild?.boundary;
   }
-  function cost(x,key,heat=false,row=null,s=null){
-    const n=BigInt(x[key]),l=BigInt(x.limit),t=x.tech;
+  function fraction(x,key,n,heat,s){
+    const l=BigInt(x.limit),t=x.tech;
     let a=n*(155n*302500n+3100n*(n<550n?n*n:302500n)),b=302500n;
     const ratio=(v,w=100n)=>{a*=v;b*=w;};
     ratio(key==='acc'?60n:key==='power'&&l>=1200n?18n:20n);
     if(l>=50n)ratio(t.M03?95n:97n);
     else if(n<BigInt(x.old[key]))ratio(t.M03?35n:45n);
-    if(key==='acc'&&l>=50n&&s?.challengeCompletions?.sciRevolt)ratio(90n);
+    if(key==='acc'){
+      // Scale with the current limiter, not the device or retained milestone.
+      // Fold into the exact price fraction before the single per-level rounding.
+      if(l>550n)ratio(2200n+(l<retain?l:retain)-550n,2200n);
+      if(l>=50n&&s?.challengeCompletions?.sciRevolt)ratio(90n);
+      if(l>=50n&&l<retain&&n<BigInt(x.old.acc))ratio(repurchasePercent(l));
+    }
     if(key!=='acc'){
       if(s?.challengeCompletions?.sciBrain&&n<BigInt(x.old[key]))ratio(90n);
       if(t.M11)ratio(98n);
@@ -120,6 +146,10 @@
       ratio(400n,400n+BigInt(x.stock[3]));
       if(heat&&x.overclock)ratio(130n);
     }
+    return [a,b];
+  }
+  function cost(x,key,heat=false,row=null,s=null){
+    const n=BigInt(x[key]),[a,b]=fraction(x,key,n,heat,s);
     const round=(v,w)=>(2n*v+w)/(2n*w);
     if(n<=1000n)return round(a,b);
     // Before the logarithmic surcharge, an inexpensive estimate can propose
@@ -145,6 +175,51 @@
     }
     throw Error('设备单价无法确认，已保留余额');
   }
+  // For 1001 <= n <= 1e9, price = fixed ratio * n*(n/1000)^(3/20).
+  // Enclose the latter once per block with the degree-7 Taylor polynomial
+  // of (1+k/n)^(23/20). All coefficients and error bounds are integers.
+  const scale=10n**32n,radicand=scale**20n/1000000000n;
+  function priceBlock(n){
+    const width=n<65536n?n/128n:512n;
+    const c=[n*root20(n**3n*radicand)];
+    for(let j=1n;j<=8n;j++)c.push(c[c.length-1]*(43n-20n*j)/(20n*j*n));
+    // c0 is low by < n units. Recurrence truncation gives < 3 units
+    // for each subsequent coefficient. The alternating tail is bounded
+    // by term 8 since 0 <= k/n <= 1/128.
+    const eighth=c.pop();
+    const error=n+21n*width**7n+((eighth<0n?-eighth:eighth)+3n)*width**8n;
+    return {start:n,end:n+width,c,error};
+  }
+  // Quote-local only. The device ratios can change at each old-level
+  // discount boundary. Recreate the quote after every expansion.
+  function batchPrices(x,heat,s){
+    const ratios={},quote={...x};
+    let block,last,base,bounds;
+    return function price(key,n){
+      if(last!==n){
+        last=n;bounds=n>1000000000n?new Map():null;
+        if(n>1000n&&n<=1000000000n){
+          if(!block||n<block.start||n>=block.end)block=priceBlock(n);
+          const k=n-block.start,c=block.c;
+          base=c[7];
+          for(let i=6;i>=0;i--)base=base*k+c[i];
+        }
+      }
+      if(n>1000n&&n<=1000000000n){
+        let r=ratios[key];
+        if(!r||r.discount!==(n<r.old)){
+          const [a,b]=fraction(x,key,n,heat,s),old=BigInt(x.old[key]);
+          r=ratios[key]={a:a/n,b:b*scale,old,discount:n<old};
+        }
+        // a is exactly divisible by n in the linear part of fraction().
+        const v=base*r.a+r.b/2n,err=block.error*r.a;
+        const price=v/r.b,rem=v-price*r.b;
+        if(rem>=err&&rem+err<r.b)return price;
+      }
+      quote[key]=String(n);
+      return cost(quote,key,heat,bounds,s);
+    };
+  }
   // Only group consecutive drops whose subtraction cannot change the represented balance.
   // Prices increase with stock. P27 adds at most one per unit and M05 at most one per drop.
   function dropCount(value,after,need,i,stock,award){
@@ -160,5 +235,5 @@
     }
     return count;
   }
-  W.Cultivation.ScienceEconomy=Object.freeze({decimal,integer,add,sub,cmp,comparePrice,dropCount,mul,price,cost,cap,expansion,stop,retain,keepToken,batchSize,kinds,effective});
+  W.Cultivation.ScienceEconomy=Object.freeze({decimal,integer,add,sub,cmp,comparePrice,dropCount,mul,price,cost,batchPrices,cap,maxCapacity,expansion,stop,retain,keepToken,repurchasePercent,kinds,effective});
 }(window.WIS));

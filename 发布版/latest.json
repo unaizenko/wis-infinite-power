@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.4.2.0",
-  "versionCode": 40200,
+  "version": "0.4.3.0",
+  "versionCode": 40300,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.4.2.0/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.4.3.0/wis.apk",
     "mirror": null,
-    "sha256": "9ebb7642b5e0e438c3860bd326da45af63d991260781bdd08a0a49e00bc1b735",
-    "sizeBytes": 7116033
+    "sha256": "1845627baed05e8990ba5a5c9655f02f89adb489f7a42737ed38e4d3a0a58808",
+    "sizeBytes": 7125089
   },
-  "notes": "科幻成就可永久保留部分里程碑，调整挑战并修复批购和进度恢复。轮回之终末改按游戏日计时，离线清算后剩余时间转为等时双倍在线收益。更新前建议导出存档备份。",
-  "publishedAt": "2026-12-20T05:08:24Z"
+  "notes": "新增四种设备购买策略，优化批购和自动升级，累加器旧等级重购分档打折。基因种子改为扩容培育，修复一证永证对现实挑战和文明重演的保留。更新前建议导出存档备份。",
+  "publishedAt": "2026-12-20T10:56:05Z"
 }

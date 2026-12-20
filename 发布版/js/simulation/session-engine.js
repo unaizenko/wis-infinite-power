@@ -250,7 +250,9 @@
    if(!A.accepts(m.group,m.method))throw Error('unsupported resource command');
    if(activeAction!==null||loop.isDeferredActionPending()||h.offline.getCatchUpStatus().locked)throw Error('action already pending');
    const training=m.group==='scale'&&m.method==='train';
-   const cooperative=training||m.group==='immortal'&&['breathe','explore'].includes(m.method);
+   const batch=m.group==='science'&&m.method==='perform'&&Array.isArray(m.args)&&m.args.length===3&&
+    m.args[0]==='buy'&&m.args[2]===true&&!m.manual;
+   const cooperative=batch||training||m.group==='immortal'&&['breathe','explore'].includes(m.method);
    if(!cooperative)return afterForeground(m,id,()=>{
     if(loop.beforePlayerAction()===false)return {status:'cancelled',value:false};
     loop.invalidateOnlineScheduler();
@@ -274,7 +276,8 @@
    activeAction=id;
    const promise=loop.requestDeferredAction(state=>{
     const I=W.Cultivation.ImmortalLogic;
-    const raw=m.group==='scale'&&m.method==='train'?W.Power.ScaleLogic.createTrainingActionWork(state,m.args?.[0]!==false,{worker:false})
+    const raw=batch?W.Cultivation.Science.createBatchWork(state,m.args[1])
+     :m.group==='scale'&&m.method==='train'?W.Power.ScaleLogic.createTrainingActionWork(state,m.args?.[0]!==false,{worker:false})
      :m.group==='immortal'&&m.method==='breathe'?I.createBreathingActionWork(state)
      :m.group==='immortal'&&m.method==='explore'?I.createExplorationActionWork(state):null;
     if(!raw)throw Error('missing cooperative action');
@@ -284,6 +287,10 @@
      try{
       const result=R.atomic(()=>{
        const value=raw.commit();
+       if(batch){
+        if(!value)return false;
+        W.Meta.Challenges.checkActiveChallengeCompletion();
+       }
        // The installed candidate can still share unchanged branches with the
        // previous owner. Keep completion writes in their own private draft.
        const completion=S.createDraft(h.getState());
@@ -291,8 +298,10 @@
        R.setState(completion.finish());
        return value;
       });
+      if(batch&&!result)return false;
       rateOwners.set(h.getState(),rateOwner(state));
       publishCompletedAction();
+      if(batch)detachReturnPoint();
       return result;
      }catch(error){
       R.setState(state);

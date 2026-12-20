@@ -87,7 +87,7 @@
   const modes=['均衡','工业','生物','灵能','自定义'];
   const strategies=['均衡生产','超频生产'];
   const settings=()=>({auto:{acc:true,joules:true,power:true,expand:true,wait:true,research:true,foil:false},
-    hideCompleted:false,ratio:25,mode:0,priority:[],stages:[],selected:C.research.filter(r=>!/^[EU]/.test(r[0])).map(r=>r[0])});
+    deviceMode:0,hideCompleted:false,ratio:25,mode:0,priority:[],stages:[],selected:C.research.filter(r=>!/^[EU]/.test(r[0])).map(r=>r[0])});
   const emptyStats=()=>({token:'0',hm:'0',peakToken:'0',peakHm:'0'});
   function earned(x,key,gain,balance){
     const peak=key==='token'?'peakToken':'peakHm';
@@ -102,7 +102,7 @@
   const known=(x,id)=>!!x.tech[id]||x.learned.includes(id);
   function fresh(){
     return {version:2,milestoneLevel:0,surfaceReached:false,rebuild:Replay.initial('0'),token:'0',reserved:'0',funds:{},limit:'0',acc:'1',joules:'1',power:'1',
-      old:{acc:'1',joules:'1',power:'1'},tech:{},seeds:0,replanted:0,locks:0,skill:0,age:0,lastTrain:-61,
+      old:{acc:'1',joules:'1',power:'1'},tech:{},seeds:0,seedProgress:0,replanted:0,locks:0,skill:0,age:0,lastTrain:-61,
       stock:make(0),progress:make('0'),copies:make(0),early:[false,false,false],fed:'0',signal:'0',
       trained:false,foil:false,ignite:false,drive:0,overclock:false,focus:-1,universe:0,claimed:false,
       contractClock:1,remaining:0,elapsed:0,history:{},learned:[],stats:{total:emptyStats(),current:emptyStats()},prefs:settings()};
@@ -131,8 +131,11 @@
       x.contractClock=1;
     }
     if(x.contractClock!==1)fail();
+    // Legacy paid seeds are already included in seeds. Never credit past expansions.
+    if(x.seedProgress===undefined)x.seedProgress=0;
     if(![x.old,x.tech,x.prefs,x.prefs?.auto,x.funds,x.history].every(record)||![1,2].includes(x.version)||!money(x.token)||!money(x.reserved)||D.cmp(x.reserved,x.token)>0||
        !range(x.locks,4)||!range(x.skill,5)||!range(x.seeds,20)||!range(x.replanted,Math.min(x.seeds,10))||
+       !range(x.seedProgress,x.tech.G02&&x.seeds<20?1:0)||
        !range(x.universe,3)||!range(x.focus,10,-2)||!range(x.drive,x.tech.M13||0)||
        ![x.remaining,x.elapsed,x.age,x.lastTrain].every(Number.isFinite)||x.remaining<0||x.remaining>signedContract(x).seconds||x.age<0||
        !arr(x.stock,11,n=>range(n,Number.MAX_SAFE_INTEGER))||!arr(x.copies,11,n=>range(n,4))||
@@ -141,14 +144,14 @@
     if(x.accBatch!==undefined){
       const b=x.accBatch;
       if(!record(b)||![b.from,b.to,b.paid].every(money)||D.integer(b.from)<1n||D.integer(b.to)>D.cap(x)||
-         D.integer(b.to)<=D.integer(b.from)||D.integer(b.to)-D.integer(b.from)>2048n||D.cmp(b.paid,0)<=0||
+         D.integer(b.to)<=D.integer(b.from)||D.cmp(b.paid,0)<=0||
          (b.resetAt!==undefined&&(!money(b.resetAt)||D.integer(b.resetAt)<1n||D.integer(b.resetAt)>D.integer(x.limit)||!money(b.cleared))))fail();
     }
     if(x.forestTrained!==undefined&&typeof x.forestTrained!=='boolean')fail();
     if(Object.entries(x.history).some(([key,v])=>!['first','best','expand','signed','boxFirst','boxBest'].includes(key)||!Number.isFinite(v)||v<0))fail();
     if(x.elapsed<0||x.age>x.elapsed+Math.max(1,x.elapsed*1e-6)||x.lastTrain>x.age||x.focus>=0&&!x.tech[C.relics[x.focus][1]])fail();
     if(x.universe&&!x.tech.E3||x.locks&&!x.tech.G06||x.skill&&!x.tech.P03)fail();
-    if(x.capacity!=null&&(!money(x.capacity)||D.integer(x.capacity)<10n||D.integer(x.capacity)>10n*(D.integer(x.limit)+1n)))fail();
+    if(x.capacity!=null&&(!money(x.capacity)||D.integer(x.capacity)<10n||D.integer(x.capacity)>D.maxCapacity(D.integer(x.limit))))fail();
     if(!money(x.limit)||D.integer(x.limit)>10n**180n)fail();
     for(const k of devices){
       if(!money(x[k])||!money(x.old[k])||D.integer(x.old[k])<1n||D.integer(x[k])<1n||D.integer(x[k])>D.cap(x)||D.integer(x.old[k])>D.cap(x))fail();
@@ -164,6 +167,8 @@
     }
     const p=x.prefs;
     for(const ids of [p.selected,p.priority])if(!Array.isArray(ids)||!ids.every(valid)||new Set(ids).size!==ids.length)fail();
+    if(p.deviceMode===undefined)p.deviceMode=0;
+    if(!range(p.deviceMode,C.deviceModes.length-1))fail();
     if(p.hideCompleted!==undefined&&typeof p.hideCompleted!=='boolean')fail();
     if(!record(p.auto)||!range(p.ratio,100)||!range(p.mode,4)||!Array.isArray(p.stages)||p.stages.length>24||
        p.stages.some(v=>!money(v.limit)||D.integer(v.limit)<(x.milestoneLevel>=3e10?1n:30000000000n)||!range(v.mode,4)||!range(v.ratio,100)))fail();
@@ -219,7 +224,7 @@
     x.claimed=true;s.cultivation.systems.science=x;
   }
   const gates=['3','18','42','550','18000','550000','3.5e6','1.2e8','5e10','6e13','1e17','2e18','2e20'].map(D.integer);
-  const early=[['1e16','1e45','1e44'],['2e17','1e47','1e46'],['5e18','1e60','5e58']];
+  const early=[['1e16','5e29','1e29'],['2e17','2e31','4e30'],['5e18','1e33','2e32']];
   const level=x=>BigInt(x.limit);
   const equal=x=>x.acc===x.joules&&x.acc===x.power;
   const isOpen=(x,i)=>level(x)>=gates[i]||i>=10&&x.early[i-10];
