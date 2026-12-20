@@ -390,7 +390,7 @@
           pendingClockSeconds: remainingClockSeconds,
           ...sourceView,
           ...(paymentLocked()?{protectedBatchRetry:true,autoConversionSourcesSafe:false}:{}),
-          ...(catchUpPaused?{skipOnline:skipPreview()}:{}),
+          ...(catchUpPaused?{skipOnline:skipPreview(),retrySkip:skipPreview(true)}:{}),
           convertibleClockSeconds: paymentLocked()?0:offlineCreditSeconds(),
           compensation: {...getState().core.runtime.compensation},
           processedClockSeconds,
@@ -519,6 +519,31 @@
         catchUpNoticePromise = null;
         if (resolver) resolver("");
         publishCatchUpStatus();
+      }
+
+      // Only the contiguous remainder of this absence converts. Never consume an
+      // online/discard barrier or use accelerated game seconds as compensation.
+      function convertTerminalRemainder(task,snapshot) {
+        let count=1,clock=task.remainingClockSeconds,game=task.remainingGameSeconds;
+        while(catchUpTasks[count]?.source==='offline'){
+          const next=catchUpTasks[count++];
+          clock=clockMath.add(clock,next.remainingClockSeconds);
+          game=clockMath.add(game,next.remainingGameSeconds);
+        }
+        const state=getState(),receipt=state.cultivation.systems.science.offlineSettlement;
+        if(!receipt)throw Error('缺少离线契约清算记录');
+        const credit=WIS.Simulation.Compensation.usableSeconds(clock);
+        if(credit){
+          WIS.Simulation.Compensation.grant(state,credit);
+          receipt.clockSeconds=credit;
+        }
+        // The head remains in place until transaction finalization. Its snapshot
+        // already contains both cursors. The suffix has not started any work.
+        snapshot.terminalTail=catchUpTasks.splice(1,count-1);
+        task.remainingGameSeconds=task.remainingClockSeconds=0;
+        pendingCatchUpSeconds=subtractFixedTime(pendingCatchUpSeconds,game);
+        pendingCatchUpClockSeconds=subtractFixedTime(pendingCatchUpClockSeconds,clock);
+        catchUpOriginalClockSeconds=clockMath.add(catchUpSessionProcessedClockSeconds,pendingCatchUpClockSeconds);
       }
 
       function offlineCreditSeconds() {
@@ -919,27 +944,52 @@
         pauseCatchUp(loadedRecoveryTasks.has(task)?{...diagnostic,loadedTask:true}:diagnostic);
       }
 
-      function skipPreview(){
+      function skipPreview(retry=false){
         const t=catchUpTasks[0],d=catchUpPauseReason,state=getState();
-        if(!catchUpPaused||!t||t.source!=='online'||!t.sealed||t.compensationEligible||
+        const rolledBack=retry&&d?.reason==='exception'&&d.stepRolledBack===true;
+        const noProgress=retry&&d?.reason==='zero-progress'&&d.error===null;
+        const offline=retry&&t?.source==='offline'&&(d?.reason==='fixed-income-failed'||rolledBack||noProgress);
+        if(!catchUpPaused||!t||(!offline&&t.source!=='online')||!t.sealed||t.compensationEligible||
            !t.id||!(t.remainingClockSeconds>epsilon)||t.unverifiableBatchPrecision||
            protectedBatchHead()||treasureRecoveryJob||awaySuspended||state.activeChallenge||
            state.meta?.infinity?.ringChallengeActive||state.meta?.infinity?.daluoPath||
            state.core.runtime.timeLedger.pendingDiscard||!d||batchPaymentPause(d)||
            d.eventCommitted!==false||d.reportedProcessedSeconds!==0||
            d.task?.id!==t.id||d.task.clockCursor!==t.clockCursor||
-           !['online-frame-exception','online-plan-failed','fixed-income-failed','zero-progress','online-step-failed'].includes(d.reason)||
-           !['online-candidate-timeout','online-no-progress','amount-formula-unresolved','incomplete-settlement'].includes(d.error?.code))return null;
-        return {id:t.id,cursor:t.clockCursor,clock:t.remainingClockSeconds,game:t.remainingGameSeconds,
-          speed:t.speed,remaining:pendingCatchUpClockSeconds,reason:d.reason,code:d.error.code};
+           (!rolledBack&&!['online-frame-exception','online-plan-failed','fixed-income-failed','zero-progress','online-step-failed'].includes(d.reason))||
+           (!noProgress&&!['online-candidate-timeout','online-no-progress','amount-formula-unresolved','incomplete-settlement'].includes(d.error?.code)))return null;
+        const preview={id:t.id,cursor:t.clockCursor,clock:t.remainingClockSeconds,game:t.remainingGameSeconds,
+          speed:t.speed,remaining:pendingCatchUpClockSeconds,reason:d.reason,code:d.error?.code??null};
+        if(!retry)return preview;
+        // A single task can represent hours. Limit consent to the attempted
+        // step, bounded by one fixed interval in both clocks.
+        const requested=d.requestedStepSeconds??(preview.game<=CONFIG.fixedSettlement.onlineBatchSeconds?preview.game:0);
+        if(!Number.isFinite(requested)||requested<=epsilon||!(preview.speed>0))return null;
+        const limit=CONFIG.fixedSettlement.offlineSeconds;
+        const game=Math.min(requested,preview.game,limit,limit*preview.speed);
+        const clock=game===preview.game?preview.clock:clockMath.multiply(game,preview.clock/preview.game);
+        if(!(clock>epsilon)||game<preview.game&&(preview.game-game<=epsilon||preview.clock-clock<=epsilon))return null;
+        return {...preview,source:t.source,headGame:preview.game,headClock:preview.clock,game,clock};
       }
-      function skipOnlineHead(expected){
-        const actual=skipPreview();
-        if(!actual||!expected||internalWork||catchUpInProgress||
-            !Object.keys(actual).every(key=>actual[key]===expected[key]))return false;
+      function matchesPreview(actual,expected){
+        return !!actual&&!!expected&&Object.keys(actual).every(key=>actual[key]===expected[key]);
+      }
+      function skipOnlineHead(expected){return skipFailedHead(expected,false);}
+      function skipFailedHead(expected,retry){
+        const actual=skipPreview(retry);
+        if(!matchesPreview(actual,expected)||internalWork||catchUpInProgress)return false;
         const task=catchUpTasks[0],oldPause=catchUpPauseReason,restored=pauseRestored;
+        const oldBudget=offlineSegmentBudget;
+        let tail=null;
+        if(actual.game<task.remainingGameSeconds){
+          tail=makeCatchUpTask(clockMath.subtract(task.remainingGameSeconds,actual.game),
+            clockMath.subtract(task.remainingClockSeconds,actual.clock),
+            {...task,clockCursor:clockMath.add(task.clockCursor,actual.clock)});
+          retainPlayerTask(tail);
+        }
+        if(task.source==='offline')offlineSegmentBudget=null;
         catchUpPaused=false;catchUpPauseReason=null;pauseRestored=false;
-        catchUpAwaitingStart=catchUpTasks.length>1;
+        catchUpAwaitingStart=!!tail||catchUpTasks.length>1;
         catchUpStartReason=catchUpAwaitingStart?'skip-online':null;
         // The consent covers just this head. Persist the suffix in that
         // same checkpoint, before cold-start overload rules can see it.
@@ -949,8 +999,9 @@
           retained.push([next,loadedRecoveryTasks.has(next)]);
           retainPlayerTask(next);
         }
-        try{confirmQueuedDiscard(task,'player-abandoned');}
+        try{confirmQueuedDiscard(task,'player-abandoned',tail,actual);}
         catch(error){
+          offlineSegmentBudget=oldBudget;
           for(const [next,loaded] of retained){
             delete next.playerRetained;
             if(loaded)loadedRecoveryTasks.add(next);
@@ -960,7 +1011,7 @@
         }
         task.onlineWork?.close?.();task.fixedWork?.close?.();
         if(!catchUpTasks.length){
-          catchUpCompleted=true;catchUpCompletedReport='已跳过未完成的在线片段';
+          catchUpCompleted=true;catchUpCompletedReport=task.source==='offline'?'已跳过未完成的离线片段':'已跳过未完成的在线片段';
         }
         publishCatchUpStatus();requestRender();return true;
       }
@@ -1094,6 +1145,7 @@
             consecutivePlanningYields: task.consecutivePlanningYields,
             logicalTickRemaining: task.logicalTickRemaining || 0
           } : null,
+          originalClockSeconds:catchUpOriginalClockSeconds,
           pendingGameSeconds: pendingCatchUpSeconds,
           pendingClockSeconds: pendingCatchUpClockSeconds,
           processedClockSeconds: catchUpSessionProcessedClockSeconds,
@@ -1117,6 +1169,11 @@
         if (snapshot?.state !== null && typeof restoreState === "function") {
           try { restoreState(snapshot.state); } catch (error) { restoreError = error; }
         }
+        if(snapshot.terminalTail){
+          catchUpTasks.splice(1,0,...snapshot.terminalTail);
+          delete snapshot.terminalTail;
+        }
+        catchUpOriginalClockSeconds=snapshot.originalClockSeconds;
         if (task && snapshot?.task) Object.assign(task, snapshot.task);
         sessionGains = snapshot.sessionGains;
         sessionErrorEstimates = snapshot.sessionErrorEstimates;
@@ -1377,15 +1434,17 @@
         return catchUpPromise || Promise.resolve("");
       }
 
-      function retryCatchUp() {
+      function retryCatchUp(expected,canSkip=()=>true) {
         if (!catchUpPaused || !(pendingCatchUpSeconds > 0)) return catchUpPromise || Promise.resolve("");
         // An explicit retry is also an explicit player start.
         catchUpAwaitingStart = false;
         catchUpStartReason = null;
         if (catchUpInProgress) {
           const activePromise = catchUpPromise || Promise.resolve("");
-          return activePromise.then(() => retryCatchUp());
+          return activePromise.then(() => retryCatchUp(expected,canSkip));
         }
+        const preview=expected&&skipPreview(true);
+        const allowSkip=matchesPreview(preview,expected)&&canSkip();
         if(catchUpPauseReason?.error?.code==='signed-interval')WIS.Core.SignedLedger?.retryPrecision?.();
         catchUpPaused = false;
         catchUpPauseReason = null;
@@ -1398,22 +1457,35 @@
           task.legacyRetryUsed = false;
           clearAssignedCatchUpStep(task);
         }
-        return simulateOfflineProgress(0, 0);
+        const run=simulateOfflineProgress(0, 0);
+        if(!allowSkip)return run;
+        return run.then(async report=>{
+          // An intervening success, a new failure or a changed owner cancels
+          // the skip. The suffix gets a normal run, never a recursive retry.
+          if(task!==catchUpTasks[0]||!canSkip()||!skipFailedHead(preview,true))return report;
+          if(catchUpAwaitingStart)await startCatchUp();
+          return '已跳过 '+preview.clock+' 秒异常片段，这段时间不计收益或双倍额度。';
+        });
       }
 
-      function confirmQueuedDiscard(task,reason=task.reason) {
+      function confirmQueuedDiscard(task,reason=task.reason,tail=null,part=null) {
         const world=snapshotState();
         const oldGame=pendingCatchUpSeconds,oldClock=pendingCatchUpClockSeconds,oldTotal=catchUpOriginalClockSeconds;
         try {
           const draft={...world,domain:WIS.Core.State.cloneForSimulation(world.domain)};
-          WIS.Simulation.DiscardEffects.apply(draft.domain,[{source:'online',clock:task.remainingClockSeconds,speed:task.speed,compensationEligible:false}],reason);
-          restoreState(draft);catchUpTasks.shift();
-          pendingCatchUpSeconds=catchUpTasks.length?Math.max(0,oldGame-task.remainingGameSeconds):0;
-          pendingCatchUpClockSeconds=catchUpTasks.length?Math.max(0,oldClock-task.remainingClockSeconds):0;
-          catchUpOriginalClockSeconds=Math.max(0,oldTotal-task.remainingClockSeconds);
+          const clock=part?.clock??task.remainingClockSeconds,game=part?.game??task.remainingGameSeconds;
+          WIS.Simulation.DiscardEffects.apply(draft.domain,[{source:task.source==='offline'?'offline':'online',clock,speed:task.speed,compensationEligible:false}],reason);
+          restoreState(draft);
+          if(tail)catchUpTasks[0]=tail;
+          else catchUpTasks.shift();
+          pendingCatchUpSeconds=catchUpTasks.length?Math.max(0,clockMath.subtract(oldGame,game)):0;
+          pendingCatchUpClockSeconds=catchUpTasks.length?Math.max(0,clockMath.subtract(oldClock,clock)):0;
+          catchUpOriginalClockSeconds=Math.max(0,clockMath.subtract(oldTotal,clock));
           if(typeof context.checkpoint!=='function'||context.checkpoint()===false)throw Error('舍弃片段保存失败；剩余时间保留');
         }catch(error){
-          restoreState(world);if(catchUpTasks[0]!==task)catchUpTasks.unshift(task);
+          restoreState(world);
+          if(tail&&catchUpTasks[0]===tail)catchUpTasks[0]=task;
+          else if(catchUpTasks[0]!==task)catchUpTasks.unshift(task);
           pendingCatchUpSeconds=oldGame;pendingCatchUpClockSeconds=oldClock;catchUpOriginalClockSeconds=oldTotal;
           throw error;
         }
@@ -1612,6 +1684,7 @@
               let stepSnapshot = null;
               let stepRolledBack = false;
               try {
+                const deadline=task.source==='offline'&&getState().cultivation.systems.science?.remaining;
                 stepSnapshot = captureCatchUpStep(task, true);
                 beginTransaction();
                 transactionStarted = true;
@@ -1688,12 +1761,15 @@
                   catchUpSessionProcessedClockSeconds += acceptedClockSeconds;
                   confirmedSources[task.source]=true;
                   catchUpOriginalProcessedClockSeconds += acceptedClockSeconds;
+                  const terminal=deadline&&Math.abs(deadline-acceptedSeconds)<=1e-8&&
+                    getState().cultivation.systems.science?.remaining===0;
+                  if(terminal)convertTerminalRemainder(task,stepSnapshot);
                   madeProgress = true;
                   // Persist assets, source cursor, remaining debt and bonus debit
                   // at this same unit boundary. A failed write is handled by the
                   // surrounding unit rollback, before the task can be removed.
                   if (typeof context.checkpoint === "function" &&
-                      (pendingCatchUpSeconds <= epsilon || Date.now()-lastCheckpointAt >= (context.checkpointIntervalMs||1000))) {
+                      (terminal || pendingCatchUpSeconds <= epsilon || Date.now()-lastCheckpointAt >= (context.checkpointIntervalMs||1000))) {
                     const saveStarted=catchUpClockNow();
                     if(context.checkpoint()===false)throw Error('恢复检查点未提交');
                     settlementCosts.checkpointMs+=catchUpClockNow()-saveStarted;
@@ -1746,7 +1822,7 @@
                   planningYieldRequested=true;break;
                 }
                 const diagnostic=catchUpDiagnostic("exception",task,requestedSeconds,result,stepError);
-                if(stepRolledBack&&!transactionEndFailed)pauseFailedTask(task,diagnostic);
+                if(stepRolledBack&&!transactionEndFailed)pauseFailedTask(task,{...diagnostic,stepRolledBack:true});
                 else pauseCatchUp(diagnostic);
                 break;
               }

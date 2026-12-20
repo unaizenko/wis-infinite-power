@@ -225,22 +225,22 @@
       if(sources.changSheng?.kinds)gainOptions.changShengProgress={};
     }
     const quote=()=>WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,gainOptions);
-    const contract=!!snapshot.cultivation.systems.science?.remaining;
+    const contract=WIS.Cultivation.Science.contractMultiplier(snapshot.cultivation.systems.science);
     const normalChangSheng=yield ()=>income?income('changSheng',quote,undefined,
       ()=>WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,{state:snapshot}),
       ()=>WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,{state:snapshot,conservative:true})):quote();
     const passiveCredit=(key,value)=>{
       const gain=factor===1?value:C.scale(key,value,factor);
-      return contract?WIS.Cultivation.Science.scaleGain(gain,2):gain;
+      return contract!==1?WIS.Cultivation.Science.scaleGain(gain,contract):gain;
     };
     const changShengGain=yield ()=>finalGain(passiveCredit('changSheng',normalChangSheng));
     // The proof bounds raw gain by dt. A doubled credit still stays
     // below one. Re-price from the retained snapshot if posting needs it.
-    if(!contract&&!options.offline&&!gainOptions.frozen&&(options.onlineIncome||options.foregroundSource)&&
+    if(contract===1&&!options.offline&&!gainOptions.frozen&&(options.onlineIncome||options.foregroundSource)&&
        seconds>0&&seconds<=.1&&seconds*factor<1)
       gainOptions.deferred=[];
     const martialPassiveGains=yield* WIS.Cultivation.MartialAmount.passiveGainStages(sources.martialPassive,seconds,gainOptions);
-    if(contract||factor!==1)for(const key of Object.keys(martialPassiveGains)){
+    if(contract!==1||factor!==1)for(const key of Object.keys(martialPassiveGains)){
       const value=martialPassiveGains[key];
       martialPassiveGains[key]=yield ()=>passiveCredit(key,value);
     }

@@ -22,7 +22,7 @@
       return Object.fromEntries(WIS.Cultivation.Xiuzhen.resourceKeys.map(k=>[k,B.ZERO]));
     return R.withState(snapshot, () => E.withFrozenState(snapshot, () => {
       const raw = WIS.Meta.UniverseCoefficients.rates(snapshot);
-      if(snapshot.cultivation.systems.science?.remaining)factor*=2;
+      factor*=WIS.Cultivation.Science.contractMultiplier(snapshot.cultivation.systems.science);
       return Object.fromEntries(WIS.Cultivation.Xiuzhen.resourceKeys.map(key => [key,finite(B.mul(raw[key],factor),key)]));
     }));
   }
@@ -83,10 +83,10 @@
           award: finite(T.getTreasureAwardMultiplier(snapshot,key),key) };
       }));
       const XP=WIS.Cultivation.ExplorationProgress, cap=yield ()=>once('natural-cap',()=>XP.capWords(snapshot));
-      const contract=!!snapshot.cultivation.systems.science?.remaining;
+      const contract=WIS.Cultivation.Science.contractMultiplier(snapshot.cultivation.systems.science);
       const produced=(k,v)=>{
         const amount=WIS.Simulation.Compensation.scale(k,v,factor);
-        return contract?WIS.Cultivation.Science.scaleGain(amount,2):amount;
+        return contract!==1?WIS.Cultivation.Science.scaleGain(amount,contract):amount;
       };
       const silverSeaQuantityRate=whole?yield ()=>once('silver-sea-quantity',()=>{
         const quote=()=>produced('silverSea',WIS.Meta.Infinity.silverSeaQuantityRate(snapshot));
@@ -95,7 +95,7 @@
       const silverSeaRate=yield ()=>once('silver-sea-rate',()=>whole?A.project(silverSeaQuantityRate):produced('silverSea',WIS.Meta.Infinity.silverSeaRate(snapshot)));
       const sheng=yield ()=>once('sheng',()=>{
         const source=X.captureSheng(snapshot);
-        if(!contract&&factor===1||!source.keys.length)return source;
+        if(contract===1&&factor===1||!source.keys.length)return source;
         const value=produced('sheng',source.quantityRate??source.rate);
         return source.quantityRate?{...source,quantityRate:value,rate:A.project(value)}:{...source,rate:value};
       }),changSheng=yield ()=>once('chang-sheng',()=>income?income('changShengSource',()=>WIS.Cultivation.Martial.captureChangSheng(snapshot,{includeFrozenRates:false}),()=>({kinds:0})):WIS.Cultivation.Martial.captureChangSheng(snapshot,{includeFrozenRates:includeFrozenMartialRates}));

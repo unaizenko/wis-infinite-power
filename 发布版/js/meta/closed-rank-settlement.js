@@ -116,7 +116,7 @@
   const curve=yield ()=>G.model(initial.n0,initial.context);
   const factor=options.productionFactor??1;
   const qRate=seconds>0&&!options.fixedSources?yield ()=>{
-   const rate=W.Core.Penalties.cultivationGain(state,I.fractalGainMultiplier(state,4));
+   const rate=I.finalBigGain(state,I.fractalGainMultiplier(state,4));
    return factor===1?rate:W.Simulation.Compensation.scale('fractal5',rate,factor);
   }:B.ONE;
   const fixed=seconds>0&&options.fixedSources?yield ()=>M.fractalMultiplier(q,n.beyondFractal):null;

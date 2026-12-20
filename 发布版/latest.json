@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.4.1.0",
-  "versionCode": 40100,
+  "version": "0.4.2.0",
+  "versionCode": 40200,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.4.1.0/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.4.2.0/wis.apk",
     "mirror": null,
-    "sha256": "9c6752a6e37ce22ca6cfb16901db4b7c95bcded3e1d9eb9c353ebc298d29267f",
-    "sizeBytes": 7095673
+    "sha256": "9ebb7642b5e0e438c3860bd326da45af63d991260781bdd08a0a49e00bc1b735",
+    "sizeBytes": 7116033
   },
-  "notes": "科幻体系至无限盒子。调整科幻体系结构前内容，修复性能问题。更新前建议导出存档备份。",
-  "publishedAt": "2026-12-20T02:28:49Z"
+  "notes": "科幻成就可永久保留部分里程碑，调整挑战并修复批购和进度恢复。轮回之终末改按游戏日计时，离线清算后剩余时间转为等时双倍在线收益。更新前建议导出存档备份。",
+  "publishedAt": "2026-12-20T05:00:55Z"
 }

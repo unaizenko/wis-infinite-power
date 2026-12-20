@@ -98,6 +98,7 @@
     if(plan.clear.length)text.push('清除本轮完成 '+plan.clear.join('、'));
     if(plan.preserved.length)text.push('保留完成 '+plan.preserved.join('、'));
     if(s.activeChallenge&&WIS.Core.Config.challenges[s.activeChallenge]?.manualCompletion)text.push('本次尚未退出结算的纪录不会计入');
+    if(s.cultivation.systems.science?.remaining)text.push('本次操作将结束轮回之终末契约，不触发到期清算');
     if(kind==='outer')text.push('已获快速奖励、大罗胜利和永久解锁资格保留，一证永证不豁免此次入场');
     return text.join('。')+'。';
   }
@@ -187,9 +188,12 @@
     if(science){
       const restored=next.cultivation.systems.science||WIS.Cultivation.Science.fresh();
       next.cultivation.systems.science=restored;
-      for(const k of ['remaining','elapsed','claimed','stock','history','prefs'])restored[k]=science[k];
+      WIS.Cultivation.Science.copyContract(restored,science);
+      for(const k of ['elapsed','claimed','stock','history','prefs'])restored[k]=science[k];
+      restored.milestoneLevel=Math.max(restored.milestoneLevel||0,science.milestoneLevel||0);
       if(science.rebuild){
-        restored.rebuild=clone(science.rebuild);
+        // The challenge disables rebuilding. Its zero boundary/spent are not main-run progress.
+        restored.rebuild.enabled=science.rebuild.enabled;
         if(science.archive)restored.archive=clone(science.archive);
       }
       if(science.wins)restored.wins=science.wins.slice();

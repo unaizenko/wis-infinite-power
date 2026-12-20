@@ -173,12 +173,18 @@
     const b=has(s,early?'B3-1':'B3-2')?C.softcapWeakening:0,e=tempoValue(s,C.softcapTempo,'E3-');return 1-(1-b)*(1-e);}
   function interpolate(softened,raw,w){if(w<=0)return softened;if(w>=1)return raw;if(B.lte(raw,0))return B.BN(0);if(B.lte(softened,0))return B.BN(0);
     return B.pow10(B.add(B.mul(B.log10(softened),1-w),B.mul(B.log10(raw),w)));}
+  // The contract multiplies the final income, after the cultivation exponent.
+  function finalBigGain(s,value){
+    const gain=WIS.Core.Penalties.cultivationGain(s,value),x=s.cultivation.systems.science;
+    if(!x?.remaining)return gain;
+    const science=WIS.Cultivation.Science;
+    return science.scaleGain(gain,science.contractMultiplier(x));
+  }
   function fractalGainMultiplier(s,order){const N=WIS.Meta.BigNumbers;
     const A=WIS.Core.Amount,F=WIS.Core.AmountFormulas,whole=A?.enabled();
     const factor=i=>B.add(1,B.pow(whole?F.logOnePlusRatio(N.quantity(s,i)):B.log10(B.add(N.amount(s,i),C.fractalLogOffset)),C.fractalPower));
     let m=B.BN(lateTempoMultiplier(s,4));
     const x=s.cultivation.systems.science;
-    if(x?.remaining)m=B.mul(m,2);
     if(x&&WIS.Cultivation.Science.active(s)){
       if(x.reality&&!x.trial){
         const {p,amp}=WIS.Cultivation.RealityModel.view(s,x);
@@ -243,7 +249,7 @@
       return B.mul(total,B.add(1,B.mul(weight,log)));
     },tempo);
   }
-  const treeGainMultiplier=s=>B.mul((s.cultivation.systems.science?.remaining?2:1)*(s.cultivation.systems.science?.tech.E2&&WIS.Cultivation.Science.active(s)?1+.05*WIS.Cultivation.Science.victories(s):1),B.mul(has(s,'D2-2')?WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.power(WIS.Core.Amount.add(1,WIS.Core.Amount.divide(ranks().rankQuantity(ranks().get(s).gIndex),C.gTreeDivisor)),C.gTreePower):B.pow(B.add(1,B.div(exact()?projected(ranks().get(s).gIndex):ranks().get(s).gIndex,C.gTreeDivisor)),C.gTreePower):1,lateTempoMultiplier(s,6)*(rewardUnlocked(s,'trueTree3')?C.treeReward:1)));
+  const treeGainMultiplier=s=>B.mul((s.cultivation.systems.science?.tech.E2&&WIS.Cultivation.Science.active(s)?1+.05*WIS.Cultivation.Science.victories(s):1),B.mul(has(s,'D2-2')?WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.power(WIS.Core.Amount.add(1,WIS.Core.Amount.divide(ranks().rankQuantity(ranks().get(s).gIndex),C.gTreeDivisor)),C.gTreePower):B.pow(B.add(1,B.div(exact()?projected(ranks().get(s).gIndex):ranks().get(s).gIndex,C.gTreeDivisor)),C.gTreePower):1,lateTempoMultiplier(s,6)*(rewardUnlocked(s,'trueTree3')?C.treeReward:1)));
   function effects(s){return [
     {id:'infinityJ',name:'无限节奏',group:'无限',target:'joules',layer:'regionMultiplier',value:tempoMultiplier(s)},
     {id:'infinityPower',name:'无限节奏',group:'无限',target:'power',layer:'regionMultiplier',value:tempoMultiplier(s)},
@@ -331,10 +337,10 @@
   }
   // A serialized UI command cannot impersonate a settlement boundary.
   const deadline=Symbol('science deadline');
-  function prepareTerminal(s,seconds){
+  function prepareTerminal(s,seconds,offline=false){
     const remaining=s.cultivation.systems.science?.remaining;
     if(!(remaining>0&&Math.abs(remaining-seconds)<=1e-8))throw Error('终末契约未到期');
-    return prepareRebirth(s,{terminal:deadline});
+    return prepareRebirth(s,{terminal:deadline,offline});
   }
   function prepareRebirth(s,options={}) {
     WIS.Core.Runtime.assertMutable();const old=normalize(get(s),s.unlockedAchievements.tree3===true),v=previewRebirth(s,options,old);
@@ -379,6 +385,13 @@
     }
     next.meta.infinity={...old,...(amountModel()?{...amount().fieldParts(amount().add(amount().field(old,'points'),v.quantities.points),'points'),...amount().fieldParts(amount().add(amount().field(old,'totalPointsEarned'),v.quantities.points),'totalPointsEarned')}:{points:B.add(old.points,v.points),totalPointsEarned:B.add(old.totalPointsEarned,v.points)}),rebirthCount:old.rebirthCount+(v.allowed?1:0),unlocked:old.unlocked||v.allowed,upgradesUnlocked:old.upgradesUnlocked||v.allowed,runElapsed:retained?old.runElapsed:0,discardedRunElapsed:retained?old.discardedRunElapsed:0};
     if(terminal){
+      if(options.offline){
+        const signed=s.cultivation.systems.science;
+        // Display receipt only. Points and eligibility use this exact rebirth quote.
+        next.cultivation.systems.science.offlineSettlement={
+          stamp:signed.elapsed,tier:signed.contractTier??0,counted:v.allowed,points:String(v.points),clockSeconds:0
+        };
+      }
       next.meta.infinity.daluoPath=null;next.meta.infinity.ringChallengeActive=false;
       next.activeChallenge=null;delete next.meta.challenges.returnPoint;
     }
@@ -404,5 +417,5 @@
     return next;
   }
   WIS.Meta.Infinity=Object.freeze({cultivationActionStatus,prepareCultivationAction,changeCultivation,fresh,normalize,get,quantity,investedQuantity,silverSeaQuantityRate,has,hasInfinityUpgrade:has,status,purchase,invested,previewRebirth,silverSeaRate,awardSilverSea,prepareRebirth,
-    prepareTerminal,commitRebirth,completed,rewardUnlocked,isInfinityChallenge,isChallengeActive,challengeEntryAllowed,recordChallengeReward,rapidChallengeStepSeconds,rapidPointMultiplier,tempoMultiplier,lateTempoMultiplier,dynamicTempo,softcapWeakening,interpolate,fractalGainMultiplier,gDivisorFactor,gBaseRequirement,gRequirementBeforeRank,gRequirementDivisor,gRequirementAfterRank,gRankPolynomial,gRequirement,gSpeedMultiplier,treeGainMultiplier,effects});
+    prepareTerminal,commitRebirth,completed,rewardUnlocked,isInfinityChallenge,isChallengeActive,challengeEntryAllowed,recordChallengeReward,rapidChallengeStepSeconds,rapidPointMultiplier,tempoMultiplier,lateTempoMultiplier,dynamicTempo,softcapWeakening,interpolate,finalBigGain,fractalGainMultiplier,gDivisorFactor,gBaseRequirement,gRequirementBeforeRank,gRequirementDivisor,gRequirementAfterRank,gRankPolynomial,gRequirement,gSpeedMultiplier,treeGainMultiplier,effects});
 }(window.WIS));

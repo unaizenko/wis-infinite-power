@@ -20,6 +20,8 @@
       const limit=definition.timeToLimitSeconds||0;
       challenge.discardedElapsedSeconds=limit?Math.min(Math.max(0,limit-challenge.activeChallengeElapsedSeconds),add(challenge.discardedElapsedSeconds||0,game)):add(challenge.discardedElapsedSeconds||0,game);
       if(definition.deadlineSeconds && challenge.activeChallengeElapsedSeconds+challenge.discardedElapsedSeconds>=definition.deadlineSeconds-1e-9) {
+        if(definition.resetLevel==='infinity'&&state.cultivation?.systems?.science)
+          WIS.Cultivation.Science.copyContract(state.cultivation.systems.science);
         challenge.activeChallenge=null;challenge.activeChallengeElapsedSeconds=0;challenge.discardedElapsedSeconds=0;
         events.push({type:'challenge-failed',challenge:key,reason:'deadline'});
       }

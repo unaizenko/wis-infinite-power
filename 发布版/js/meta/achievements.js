@@ -268,7 +268,9 @@
     const positions=new Map(order.map((key,i)=>[key,i]));
     if(WIS.Cultivation.ScienceConfig)WIS.Cultivation.ScienceConfig.achievements.forEach(([name,description,reward],i)=>{
       const key='sci'+i;
-      definitions.push({key,name,description,reward,system:'科幻',completed:hasAchievement(key)});
+      const completed=hasAchievement(key);
+      if(includeDetails&&completed)reward=WIS.Cultivation.ScienceConfig.rewardText(i,state.cultivation.systems.science?.milestoneLevel);
+      definitions.push({key,name,description,reward,system:'科幻',completed});
     });
     return definitions.sort((a,b)=>(positions.get(a.key)??order.length)-(positions.get(b.key)??order.length));
   }

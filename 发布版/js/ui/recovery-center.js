@@ -4,12 +4,15 @@
  const box=document.getElementById('recovery-center');
  if(!box)return;
  const node=id=>document.getElementById('rc-'+id),save=()=>W.Core.Save;
+ const pendingImport='wis-recovery-import-v1';
+ const scriptsFailed=()=>window.WIS_BOOT.diagnostics().firstError?.stage==='scripts';
  const status=message=>{node('status').textContent=message;};
  const storage=()=>window.SessionStore.open({name:W.Core.Config.saveKey+'-session-v2',existingOnly:true,recoverExport:true});
  let trialTimer=null,accessTimer=null,original='',exportText='';
  let generation=0,worker=null,waiting=null,choice=null,owner=null,installing=false,live=null;
  function cancel(){
   clearTimeout(trialTimer);original=exportText='';
+  node('editor').hidden=true;node('input').value='';
   node('probe').hidden=node('recheck').hidden=node('original').hidden=true;
   node('access').textContent='';
   generation++;worker?.terminate();worker=null;clearInterval(waiting);waiting=null;
@@ -263,11 +266,27 @@
    worker.postMessage(text);
   }catch{fallback();}
  }
- async function select(read){
+ async function select(read,external=false){
   if(installing)return;
   const job=begin();
   owner=live?.session?.displayOwner?.();
-  try{const text=await read();check(job,text);}
+  try{
+   const text=await read();
+   if(job!==generation)return;
+   if(external&&scriptsFailed()){
+    finish();
+    if(!text?.trim()){status('请选择非空存档。');return;}
+    if(!confirm('游戏脚本加载异常。是否在本标签页临时保留所选存档并重新加载？加载成功后将检查存档，确认导入前不会替换进度。')){
+     status('已取消导入，原进度不变。');return;
+    }
+    try{
+     sessionStorage.setItem(pendingImport,JSON.stringify({at:Date.now(),text}));
+     location.reload();
+    }catch{status('无法临时保存文件。请保留副本，重新加载游戏后再次导入。');}
+    return;
+   }
+   check(job,text);
+  }
   catch(error){if(job===generation){finish();status('读取失败。'+String(error.message||error).slice(0,100));}}
  }
  async function checkpoint(){
@@ -294,7 +313,8 @@
    const b=document.createElement('button');b.type='button';b.textContent=i?'校验备份 '+(i+1):'最新校验备份';
    b.onclick=()=>select(()=>text);list.append(b);
   }
-  status('可先检查进度和时间。读取副本不会覆盖原档，检查点不含未确认的指令。');
+  status(scriptsFailed()?'游戏脚本加载异常。选择存档后可重新加载并继续导入，原进度会保留。':
+   '先检查存档，再确认导入。检查不会覆盖原档。本机检查点不含未确认的指令。');
   if(!box.open){if(typeof box.showModal==='function')box.showModal();else box.setAttribute('open','');}
  }
  async function emergency({text,job,note}){
@@ -344,7 +364,17 @@
  };
  node('file').onchange=e=>{
   const file=e.target.files[0];e.target.value='';
-  if(file)select(()=>W.UI.readSaveFileText(file));
+  if(file)select(()=>W.UI.readSaveFileText?W.UI.readSaveFileText(file):file.text(),true);
+ };
+ node('paste').onclick=()=>{
+  if(installing)return;
+  cancel();node('editor').hidden=false;node('input').focus();
+  status('粘贴完整存档后先检查，确认导入前不会替换进度。');
+ };
+ node('read').onclick=()=>{
+  const text=node('input').value.trim();
+  if(!text){status('请先粘贴存档。');return;}
+  select(()=>text,true);
  };
  node('choose').onclick=()=>node('file').click();
  node('mirror').onclick=()=>select(()=>localStorage.getItem(W.Core.Config.saveKey));
@@ -380,5 +410,28 @@
  box.oncancel=e=>{if(installing)e.preventDefault();};
  box.onclose=()=>{clearInterval(accessTimer);node('archives').replaceChildren();cancel();node('history').replaceChildren();};
  for(const button of document.querySelectorAll('[data-open-recovery]')){button.hidden=false;button.onclick=open;}
+ // Resume only the inspection, never the write. Consume before checking
+ // the new boot so a second failure cannot cause a reload loop.
+ document.addEventListener('DOMContentLoaded',()=>{
+  let pending;
+  try{
+   const raw=sessionStorage.getItem(pendingImport);
+   if(!raw)return;
+   sessionStorage.removeItem(pendingImport);
+   pending=JSON.parse(raw);
+  }catch{return;}
+  const age=Date.now()-pending?.at,job=generation;
+  if(!(age>=0&&age<600000)||typeof pending?.text!=='string')return;
+  const deadline=performance.now()+30000;
+  function resume(){
+   if(job!==generation)return;
+   const boot=window.WIS_BOOT.diagnostics();
+   if(!boot.ready&&!boot.failed&&performance.now()<deadline){setTimeout(resume,200);return;}
+   open();
+   if(scriptsFailed()){status('脚本仍未正常加载，未导入。请更新完整游戏或刷新页面后重新选择存档。');return;}
+   select(()=>pending.text);
+  }
+  resume();
+ },{once:true});
  W.UI.RecoveryCenter=Object.freeze({open,bind:opts=>{live=opts;}});
 })(window.WIS);

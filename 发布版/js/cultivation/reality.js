@@ -51,8 +51,9 @@
     const common=B.mul(T.getTreasureChanceMultiplier(s),W.Meta.Achievements.otherShoreMultiplier(s));
     let value=B.add(r.progress[i],B.mul(base,B.mul(common,factor))),fee;
     while(B.gte(value,fee=need(i,r.stock[i]))){
-      value=B.sub(value,fee);
-      r.stock[i]+=award+extra(s,x,i+11,award);
+      const next=B.sub(value,fee),n=D.dropCount(value,next,need,i,r.stock[i],award);
+      value=next;
+      r.stock[i]+=n*award+extra(s,x,i+11,n*award);
       if(!Number.isSafeInteger(r.stock[i])||award<1)throw Error('现实宝物件数无效');
     }
     r.progress[i]=String(value);
@@ -190,7 +191,7 @@
     debit(s,x,fee);rankChanged(s,x);return true;
   }
   function goal(r){
-    return r.id===3?D.cmp(r.n,'1e5')>=0:r.k>=[2,3,3,0,5,10,10][r.id];
+    return r.id===3?D.cmp(r.n,C.cageTarget)>=0:r.k>=[2,3,3,0,5,10,10][r.id];
   }
   function finish(x){
     if(x.trial&&goal(x.trial)){x.wins[x.trial.id]=true;delete x.trial;return true;}
@@ -204,6 +205,8 @@
       const allowed=(!box?p.auto:p.box)&&!collect;
       if(allowed&&advance(s,x,true)){if(finish(x))return;continue;}
       if(promote(s,x,true)){if(finish(x))return;continue;}
+      const research=achieved(s,2)&&x.prefs.auto.research;
+      if(!collect&&!p.upgrade&&!research)break;
       const choices=projects.filter(id=>!reason(s,x,id));
       if(collect&&!choices.length&&p.box&&advance(s,x))continue;
       const priority=new Set();
@@ -215,11 +218,18 @@
         for(const id of highPriority)if(C.byId[id][2]<=k)add(id);
       }
       const weight=id=>p.order.includes(id)?p.order.indexOf(id):99;
-      const candidates=choices.filter(id=>!p.blocked.includes(id)&&(id[0]==='F'?p.upgrade:achieved(s,2)&&x.prefs.auto.research&&W.Cultivation.ScienceModel.known(x,id)))
-        .sort((a,b)=>Number(priority.has(b))-Number(priority.has(a))||weight(a)-weight(b)||D.cmp(cost(x,a,s),cost(x,b,s))||a.localeCompare(b));
-      const bought=candidates.find(id=>purchase(s,x,id));
-      if(!bought)break;
-      if(bought[0]==='R')recommend(s,x);
+      const available=D.sub(r.hm,r.reserve).split('.')[0];
+      let best;
+      for(const id of choices){
+        if(p.blocked.includes(id)||!(id[0]==='F'?p.upgrade:research&&W.Cultivation.ScienceModel.known(x,id)))continue;
+        const fee=cost(x,id,s);
+        if(D.comparePrice(fee,available)>0)continue;
+        const high=Number(priority.has(id)),order=weight(id);
+        if(!best||(best.high-high||order-best.order||D.comparePrice(fee,best.fee)||id.localeCompare(best.id))<0)
+          best={id,fee,high,order};
+      }
+      if(!best||!purchase(s,x,best.id))break;
+      if(best.id[0]==='R')recommend(s,x);
     }
     if(!x.trial&&achieved(s,2)&&r.owned.length===60&&count(r)===48){
       for(const i of p.sim){
@@ -299,9 +309,9 @@
       W.Core.Effects.invalidate();
     }
   }
-  function capture(s,x){
+  function capture(s,x,view=null,outputs=null){
     if(!x.reality)return;
-    const rates=R.rates(s,x);
+    const rates=R.rates(s,x,null,view,outputs);
     let shares;
     if(!x.trial&&s.cultivation.additional?.length){
       const U=W.Meta.UniverseCoefficients,all=U.rates(s,null,null,true),ours=rates;
@@ -310,7 +320,7 @@
         return B.gt(total,0)?B.min(1,B.div(value,total)):B.ZERO;
       });
     }
-    return {hm:R.hm(s,x),rates,k:tier(s,x),trial:!!x.trial,shares};
+    return {hm:R.hm(s,x,view),rates,k:tier(s,x),trial:!!x.trial,shares};
   }
   function settle(s,x,unit){
     const shot=unit.science.space;
@@ -328,13 +338,13 @@
       if(x.trial){
         if(i===3)continue;
         const key=['n','b','h'][i];
-        delta=D.mul(shot.rates[i],D.mul(dt,x.remaining?2:1));
+        delta=D.mul(shot.rates[i],D.mul(dt,W.Cultivation.ScienceModel.contractMultiplier(x)));
         r[key]=D.add(r[key],delta);
         if(i===2&&D.cmp(r.h,r.best)>0)r.best=r.h;
       }else{
         if(!B.gt(shot.rates[i],0))continue;
         const key=keys[i],gross=unit.plan.gains[key];
-        delta=gross??B.mul(shot.rates[i],B.mul(dt,x.remaining?2:1));
+        delta=gross??B.mul(shot.rates[i],B.mul(dt,W.Cultivation.ScienceModel.contractMultiplier(x)));
         if(shot.shares)delta=B.mul(delta,shot.shares[i]);
       }
       reward(s,x,[1,2,3,7][i],delta);
@@ -343,5 +353,5 @@
     if(!finish(x)&&!offline)automate(s,x);
     mark(s,x);
   }
-  W.Cultivation.Reality=Object.freeze({init,mark,progress,extra,need,reason,cost,feeFor,perform,capture,settle,promoted,projects});
+  W.Cultivation.Reality=Object.freeze({init,mark,progress,debit,extra,need,reason,cost,feeFor,perform,capture,settle,promoted,projects});
 })(window.WIS);

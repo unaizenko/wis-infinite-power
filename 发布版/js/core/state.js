@@ -1504,6 +1504,7 @@
     const science=source.cultivation?.systems?.science;
     if(science!==undefined){
       const current=domain.cultivation.systems.science=WIS.Cultivation.Science.validate(clone(science),domain);
+      WIS.Cultivation.Science.restoreMilestones(domain,current);
       if(current.universe||domain.meta.achievements.sci14)domain.meta.achievements.universe=true;
       if(current.universe){
         domain.meta.achievements.sci14=true;

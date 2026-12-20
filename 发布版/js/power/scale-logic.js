@@ -1693,7 +1693,7 @@
     const rate=WIS.Core.Penalties.cultivationGain(owner, WIS.Cultivation.Martial.limitPositiveRate(owner, value));
     const sci=WIS.Cultivation.Science;
     if(!sci||!sci.get(owner))return rate;
-    return sci.scaleGain(sci.finalGain(owner,rate,training),sci.get(owner).remaining?2:1);
+    return sci.scaleGain(sci.finalGain(owner,rate,training),sci.contractMultiplier(sci.get(owner)));
   }
   function quantityRateAt(key,value,profile,settled){
     const A=WIS.Core.Amount,S=WIS.Core.State,Q=WIS.Core.Resources,base=runtime.getState(),q=A.from(value),id='core.'+key;

@@ -41,7 +41,7 @@
             stage={output,entries:[],quantity:null};pending?.set(group,stage);
           }
           while(stage.entries.length<group.keys.length){const key=group.keys[stage.entries.length],raw=snapshot.cultivation.systems.science?.remaining&&group.id!=='scale'
-              ?WIS.Cultivation.Science.scaleGain(stage.output[key],2):stage.output[key];
+              ?WIS.Cultivation.Science.scaleGain(stage.output[key],WIS.Cultivation.Science.contractMultiplier(snapshot.cultivation.systems.science)):stage.output[key];
             if(quantities&&raw==null)throw Object.assign(Error('ResourceGroup 缺失产出 '+key),{code:'formula-representation'});
             const quantity=quantities?(stage.quantity || (stage.quantity = WIS.Core.Amount.from(raw))):null,value=quantity?WIS.Core.Amount.project(quantity):raw;
             if(value==null||!B.isFiniteBN(value)||B.lt(value,0))throw Object.assign(Error('ResourceGroup 非有限产出 '+key),{code:'formula-representation'});

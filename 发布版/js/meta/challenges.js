@@ -255,7 +255,7 @@
   function canRestoreChallenge(key) {
     const def = definitions[key];
     // Historical rulesets cannot write the protected recovery envelope.
-    return WIS.Core.Config.saveVersion >= 76 && !!def && def.system!=="science" && def.resetLevel !== "infinity" && !def.manualCompletion;
+    return WIS.Core.Config.saveVersion >= 76 && !!def && def.resetLevel !== "infinity" && !def.manualCompletion;
   }
 
   function exitLabel(current, key) {
@@ -425,7 +425,7 @@
     const recoverable = canRestoreChallenge(challengeKey);
     const rule = recoverable
       ? (challenge.resetBigNumbers?"大数进度也将重置。":"")+"放弃时仅恢复入场重置的内容，完成后保留当前进度。"
-      : challenge.system==='science'?'退出时保留本轮进度，不发通关奖励。':"退出时直接结算纪录，不恢复原进度。";
+      : "退出时直接结算纪录，不恢复原进度。";
     const outerRule = recoverable && (state.meta.infinity.ringChallengeActive || state.meta.infinity.daluoPath)
       ? "外层无限挑战结束后将无法恢复。" : "";
     if (!window.confirm(`开启「${challenge.name}」${runLabel}将重置行动、强化与体系进度，本轮散功、转世次数归零。${rule}${outerRule}确定开启吗？`)) return false;
@@ -468,17 +468,19 @@
     if (!challengeKey || !WIS.Meta.Infinity.isChallengeActive(state,challengeKey)) return false;
     if (definitions[challengeKey].ringReset) {
       const ring=challengeKey==='infinityRing',field=ring?'ringChallengeActive':'daluoPath';
-      const previous=state.meta.infinity[field],name=definitions[challengeKey].name;
+      const name=definitions[challengeKey].name;
       const point = state.meta.challenges.returnPoint;
       if (point && !window.confirm(`退出「${name}」会同时失去当前内层挑战的恢复资格。确定退出吗？`)) return false;
-      delete state.meta.challenges.returnPoint;
-      state.meta.infinity[field]=ring?false:null;
-      WIS.Core.Effects.invalidate();
-      try { if (saveState() === false) throw Error("保存失败"); }
-      catch (error) {
-        if (point) state.meta.challenges.returnPoint = point;
-        state.meta.infinity[field]=previous;
-        WIS.Core.Effects.invalidate();showNotice(`退出未完成：保存失败，${name}仍在进行中`);return false;
+      try {
+        commitTransition(begin=>{
+          begin();
+          delete state.meta.challenges.returnPoint;
+          state.meta.infinity[field]=ring?false:null;
+          endContract();
+          return true;
+        });
+      }catch(error){
+        showNotice(`退出未完成：保存失败，${name}仍在进行中`);return false;
       }
       render();showNotice(`已退出挑战：${name}`);return true;
     }
@@ -502,6 +504,7 @@
           state.challengeCompletions[challengeKey] = 1;
         }
       }
+      if(definitions[challengeKey].resetLevel==='infinity')endContract();
       delete state.meta.challenges.returnPoint;
       state.activeChallenge = null;
       state.activeChallengeElapsedSeconds = 0;state.meta.challenges.discardedElapsedSeconds=0;
@@ -513,14 +516,19 @@
     return true;
   }
 
+  function endContract(){
+    WIS.Cultivation.Science.copyContract(state.cultivation.systems.science);
+  }
   // Capture only on a winning/expiry edge. A nested win has ONE checkpoint.
   // These hooks are synchronous. The session worker separately owns durable ACKs.
   function commitTransition(run) {
-    let before;
+    let before,contract;
     const notices=[];
     function begin(){
       if(before)return;
       const meta=runtime.getState().meta;
+      const science=state.cultivation.systems.science;
+      if(science?.remaining)contract={remaining:science.remaining,contractTier:science.contractTier};
       before={challenges:{...meta.challenges,challengeCompletions:{...meta.challenges.challengeCompletions}},
         infinity:{...meta.infinity,daluoVictories:[...(meta.infinity.daluoVictories||[])]},
         achievements:{...meta.achievements},martialQualifications:{...meta.martialQualifications}};
@@ -533,7 +541,11 @@
         if(saveState()===false)throw Error("挑战结算保存失败");
       }
     }catch(error){
-      if(before){Object.assign(runtime.getState().meta,before);WIS.Core.Effects.invalidate();}
+      if(before){
+        Object.assign(runtime.getState().meta,before);
+        if(contract)WIS.Cultivation.Science.copyContract(state.cultivation.systems.science,contract);
+        WIS.Core.Effects.invalidate();
+      }
       throw error;
     }
     for(const message of notices)showNotice(message);
@@ -556,7 +568,7 @@
       begin();
       const first=!infinity.daluoVictories.includes(path);
       if(first)infinity.daluoVictories.push(path);
-      infinity.daluoPath=null;
+      infinity.daluoPath=null;endContract();
       delete state.meta.challenges.returnPoint;
       WIS.Core.Effects.invalidate();
       notify(first?'大罗兼修完成：兼修指数 +0.05':'大罗兼修完成：该体系的奖励已获得');
@@ -564,7 +576,7 @@
     }
     if (WIS.Meta.Infinity.isChallengeActive(state,'infinityRing') && (WIS.Cultivation.Xiuzhen.get(state).realm >= 7 || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state) || WIS.Cultivation.ScienceUniverse?.stage(state)>=1)) {
       begin();
-      state.meta.infinity.ringChallengeActive=false;
+      state.meta.infinity.ringChallengeActive=false;endContract();
       delete state.meta.challenges.returnPoint;
       state.challengeCompletions.infinityRing=1;
       WIS.Meta.Achievements.record(state,'eternalWitness');
@@ -609,7 +621,9 @@
     }
     if (challenge.deadlineSeconds && (observedElapsed > challenge.deadlineSeconds + 1e-9 ||
         (!targetReached && observedElapsed >= challenge.deadlineSeconds - 1e-9))) {
-      begin();state.activeChallenge=null;state.activeChallengeElapsedSeconds=0;state.meta.challenges.discardedElapsedSeconds=0;WIS.Core.Effects.invalidate();notify(`挑战失败：${challenge.name}（超时）`);return true;
+      begin();
+      if(challenge.resetLevel==='infinity')endContract();
+      state.activeChallenge=null;state.activeChallengeElapsedSeconds=0;state.meta.challenges.discardedElapsedSeconds=0;WIS.Core.Effects.invalidate();notify(`挑战失败：${challenge.name}（超时）`);return true;
     }
     if (!targetReached) return ringCompleted;
     begin();
@@ -618,6 +632,7 @@
     state.challengeCompletions[challengeKey] = Math.min(challenge.maxCompletions, previousCompletions + 1);
     if(challenge.system==='science')WIS.Cultivation.Science.record(state,WIS.Cultivation.Science.get(state));
     if (challenge.achievementKey) WIS.Meta.Achievements.record(state, challenge.achievementKey);
+    if(challenge.resetLevel==='infinity')endContract();
     if (challenge.rewardKey) WIS.Meta.Infinity.recordChallengeReward(state,challengeKey);
     delete state.meta.challenges.returnPoint;
     state.activeChallenge = null;

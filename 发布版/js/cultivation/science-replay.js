@@ -76,10 +76,8 @@
     const run=op==='start'?W.Cultivation.ScienceModel.fresh():copy(main.archive);
     delete run.rebuild;
     run.ceiling=main.rebuild.peak;
-    if(op==='start'){
-      run.prefs=copy(main.prefs);
-      for(const key of ['acc','joules','power','expand'])run.prefs.auto[key]=true;
-    }
+    run.milestoneLevel=main.milestoneLevel;
+    if(op==='start')run.prefs=copy(main.prefs);
     run.learned=main.learned.slice();
     main.replay=run;return true;
   }

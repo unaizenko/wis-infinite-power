@@ -268,10 +268,10 @@
   const powerQuantity=state=>WIS.Core.Resources.readExact('core.power',state);
   function baseYQuantityRate(power){const A=WIS.Core.Amount,p=A.from(power);return A.compare(p,1)<=0?A.from(0):A.divide(WIS.Core.AmountFormulas.log10(p),'1e8');}
   function baseQuantityRate(state,n,i){const A=WIS.Core.Amount;return !n.unlocked?A.from(0):i===0?n.ySample?.remaining>1e-10?A.field(n.ySample,'rate'):A.add(baseYQuantityRate(powerQuantity(state)),n.fractalLevel>=1?1:0):A.from(n.fractalLevel>=i+1?1:0);}
-  const cultivationGain = (state, value) => WIS.Core.Penalties.cultivationGain(state, value);
+  const finalBigGain = (state, value) => I.finalBigGain(state, value);
   function fractalRate(state, rate, order) {
     const A = WIS.Core.Amount, multiplier = I.fractalGainMultiplier(state, order);
-    return cultivationGain(state, A?.isAmount(rate) ? A.multiply(rate, multiplier) : B.mul(rate, multiplier));
+    return finalBigGain(state, A?.isAmount(rate) ? A.multiply(rate, multiplier) : B.mul(rate, multiplier));
   }
   function quantityRates(state,income=null){
     const n=get(state);
@@ -324,7 +324,7 @@
       return sampledYGain(owner,state,seconds,{...options,sampleRate:rate=>fractalRate(state,rate,0)});
     }
     const gain=sampledYGain(owner,state,seconds,options), multiplier=I.fractalGainMultiplier(state,0);
-    return WIS.Core.Amount?.isAmount(gain)?WIS.Core.Amount.multiply(gain,multiplier):B.mul(gain,multiplier);
+    return finalBigGain(state,WIS.Core.Amount?.isAmount(gain)?WIS.Core.Amount.multiply(gain,multiplier):B.mul(gain,multiplier));
   }
   function currentBaseYRate(state) {
     const sample=get(state).ySample;
@@ -413,10 +413,10 @@
     const base=B.mul(rule.cost, B.pow(rule.growth, level));
     return rule.growthStep ? B.mul(base,B.pow(rule.growthStep,B.div(B.mul(level,B.sub(level,1)),2))) : base;
   };
-  const treeConstructionRate = state => cultivationGain(state,B.mul(B.mul(B.div(rankSchema()?rankProjection(get(state).gIndex):get(state).gIndex, 64), treeEffect(state, "node")), I.treeGainMultiplier(state)));
+  const treeConstructionRate = state => finalBigGain(state,B.mul(B.mul(B.div(rankSchema()?rankProjection(get(state).gIndex):get(state).gIndex, 64), treeEffect(state, "node")), I.treeGainMultiplier(state)));
   const treeConstructionGain = (state, seconds) => B.mul(treeConstructionRate(state), seconds);
   const rankQuantity=value=>WIS.Core.Amount.fromParts(0,WIS.Core.Rank.difference(value,0));
-  function treeConstructionQuantityRate(state){const A=WIS.Core.Amount;return cultivationGain(state,A.multiply(A.multiply(A.divide(rankQuantity(get(state).gIndex),64),treeEffect(state,'node')),I.treeGainMultiplier(state)));}
+  function treeConstructionQuantityRate(state){const A=WIS.Core.Amount;return finalBigGain(state,A.multiply(A.multiply(A.divide(rankQuantity(get(state).gIndex),64),treeEffect(state,'node')),I.treeGainMultiplier(state)));}
   function treeConstructionQuantityGain(state,duration,factor=1){
     const gain=baseConstructionGain(state,duration);
     return factor===1?gain:WIS.Simulation.Compensation.scale('construction',gain,factor);
@@ -736,7 +736,7 @@
     n.gIndex=next;writeGProgress(n,remainder);
   }
   function advanceLargeG(n,seconds,q,state,options){
-    const qRate=cultivationGain(state,I.fractalGainMultiplier(state,4)),work=options.fixedSources?B.mul(seconds,B.mul(BASE_SUPER_SPEED,fractalMultiplier(q,n.beyondFractal))):B.eq(qRate,1)?exposure(q,seconds,n.beyondFractal):B.div(exposure(q,B.mul(seconds,qRate),n.beyondFractal),qRate);
+    const qRate=finalBigGain(state,I.fractalGainMultiplier(state,4)),work=options.fixedSources?B.mul(seconds,B.mul(BASE_SUPER_SPEED,fractalMultiplier(q,n.beyondFractal))):B.eq(qRate,1)?exposure(q,seconds,n.beyondFractal):B.div(exposure(q,B.mul(seconds,qRate),n.beyondFractal),qRate);
     if(!B.isFiniteBN(work))throw Error('无限超分形时间无法表示');
     settleLargeG(n,state,B.mul(B.mul(work,I.gSpeedMultiplier(state)),milestoneMultiplier(n.gIndex)));return 0;
   }
@@ -771,7 +771,7 @@
       progress=L.subtract(progress,[levels*100]);n.gIndex+=levels;
     }
     const firstIndex=n.gIndex,initialK=milestoneMultiplier(n.gIndex);
-    const qRate=modified?cultivationGain(state,I.fractalGainMultiplier(state,4)):B.ONE,speed=modified?I.gSpeedMultiplier(state):B.ONE;
+    const qRate=modified?finalBigGain(state,I.fractalGainMultiplier(state,4)):B.ONE,speed=modified?I.gSpeedMultiplier(state):B.ONE;
     const work=options.fixedSources?B.mul(seconds,B.mul(BASE_SUPER_SPEED,fractalMultiplier(q,n.beyondFractal))):
       B.eq(qRate,1)?exposure(q,seconds,n.beyondFractal):B.div(exposure(q,B.mul(seconds,qRate),n.beyondFractal),qRate);
     if(!B.isFiniteBN(work))throw Error('超分形时间无法表示');
@@ -932,7 +932,7 @@
     const unlimited=cap===null;if(unlimited&&(!safeRank(n.gIndex)||n.gIndex===SAFE_RANK))return advanceLargeG(n,seconds,q,state,options);cap=cap??SAFE_RANK;
     if(n.superResidual?.length)return advanceGrahamLedger(n,seconds,q,state,options,unlimited?null:cap);
     if(!n.gIndex)return 0;
-    const old=n.gIndex, qRate=cultivationGain(state,I.fractalGainMultiplier(state,4)), speed=I.gSpeedMultiplier(state);
+    const old=n.gIndex, qRate=finalBigGain(state,I.fractalGainMultiplier(state,4)), speed=I.gSpeedMultiplier(state);
     const work=options.fixedSources?B.mul(seconds,B.mul(BASE_SUPER_SPEED,fractalMultiplier(q,n.beyondFractal))):
       B.eq(qRate,1)?exposure(q,seconds,n.beyondFractal):B.div(exposure(q,B.mul(seconds,qRate),n.beyondFractal),qRate);
     if(!B.isFiniteBN(work))throw Error('无限超分形时间无法表示');

@@ -112,11 +112,16 @@
     return formatScientificParts(mantissa, exponent, 1, 3);
   }
 
-  function formatGameCalendar(totalRealSeconds) {
-    // Statistics display only: one elapsed real second represents one game minute.
-    const totalMinutes = Math.max(0, Math.floor(totalRealSeconds));
-    let totalHours = Math.floor(totalMinutes / 60);
-    const hoursPerDay = 24;
+  function formatGameRemaining(seconds) {
+    const {secondsPerDay,secondsPerHour}=WIS.Core.Config.calendar;
+    const left=Math.max(0, Math.ceil(seconds));
+    const days=Math.floor(left/secondsPerDay), hours=Math.floor(left%secondsPerDay/secondsPerHour);
+    return (days?days+'天':'')+(hours||days?hours+'小时':'')+left%secondsPerHour+'分钟（游戏时间）';
+  }
+  function formatGameCalendar(totalSeconds) {
+    const {hoursPerDay,secondsPerHour}=WIS.Core.Config.calendar;
+    const totalMinutes = Math.max(0, Math.floor(totalSeconds));
+    let totalHours = Math.floor(totalMinutes / secondsPerHour);
     const hoursPerMonth = hoursPerDay * 30;
     const hoursPerYear = hoursPerMonth * 12;
     const years = Math.floor(totalHours / hoursPerYear);
@@ -187,7 +192,7 @@
   }
   const formatCost = (value) => formatNumber(WIS.Core.Amount?.enabled()?WIS.Core.Amount.project(WIS.Core.Amount.price(value)):value, 0);
   WIS.UI.Format = Object.freeze({
-    elapsedTime: formatElapsedTime, gameCalendar: formatGameCalendar, multiplierGroups: formatMultiplierGroups, progressPercentage,
+    elapsedTime: formatElapsedTime, gameCalendar: formatGameCalendar, gameRemaining: formatGameRemaining, multiplierGroups: formatMultiplierGroups, progressPercentage,
     compact: formatCompact,
     number: formatNumber, quantity: formatQuantity, rank: formatRank,
     cost: formatCost,

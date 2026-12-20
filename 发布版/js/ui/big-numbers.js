@@ -87,7 +87,7 @@
         const holdings = `当前资源：${quantity(v.amounts[i], i)}`;
         if (stock.textContent !== holdings) stock.textContent = holdings;
         const rateText = `当前获取：+${quantity(preview('fractal'+(i+1),v.rates[i]), i)}/秒` + (done ? ""
-          : `\n强化后新增来源：+${quantity(WIS.Meta.Infinity.fractalGainMultiplier(state, i), i)}/秒${i === 4 ? "；解锁 G1" : ""}`);
+          : `\n强化后新增来源：+${quantity(WIS.Meta.Infinity.finalBigGain(state,WIS.Meta.Infinity.fractalGainMultiplier(state, i)), i)}/秒${i === 4 ? "；解锁 G1" : ""}`);
         if (effect.textContent !== rateText) effect.textContent = rateText;
         el.hidden = !done && !next;
         el.classList.toggle("fractal-complete", done);

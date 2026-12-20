@@ -22,6 +22,8 @@
   const add=(a,b)=>align(a,b,(x,y,d)=>format(x+y,d));
   const sub=(a,b)=>align(a,b,(x,y,d)=>format(x-y,d));
   const cmp=(a,b)=>align(a,b,(x,y)=>x>y?1:x<y?-1:0);
+  // Both prices are canonical nonnegative integer strings.
+  const comparePrice=(a,b)=>a.length-b.length||(a===b?0:a<b?-1:1);
   function mul(a,b){
     const [x,i]=parts(a),[y,j]=parts(b);
     return format(x*y,i+j);
@@ -143,5 +145,20 @@
     }
     throw Error('设备单价无法确认，已保留余额');
   }
-  W.Cultivation.ScienceEconomy=Object.freeze({decimal,integer,add,sub,cmp,mul,price,cost,cap,expansion,stop,retain,keepToken,batchSize,kinds,effective});
+  // Only group consecutive drops whose subtraction cannot change the represented balance.
+  // Prices increase with stock. P27 adds at most one per unit and M05 at most one per drop.
+  function dropCount(value,after,need,i,stock,award){
+    const B=W.Core.BigNum;
+    if(!B.eq(value,after))return 1;
+    let count=1;
+    for(let n=32;n<=65536;n*=2){
+      const upper=stock+(n-1)*(2*award+1);
+      if(!Number.isSafeInteger(upper)||!Number.isSafeInteger(n*award*100+99))break;
+      const fee=need(i,upper);
+      if(B.lt(value,fee)||!B.eq(B.sub(value,fee),value))break;
+      count=n;
+    }
+    return count;
+  }
+  W.Cultivation.ScienceEconomy=Object.freeze({decimal,integer,add,sub,cmp,comparePrice,dropCount,mul,price,cost,cap,expansion,stop,retain,keepToken,batchSize,kinds,effective});
 }(window.WIS));

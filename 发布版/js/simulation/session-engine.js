@@ -333,8 +333,8 @@
    return null;
   }
   function recoveryStatus(){
-   const status=h.offline.getCatchUpStatus(),reason=status.skipOnline&&skipBlocker();
-   return reason?{...status,skipOnline:null,skipBlockedReason:reason}:status;
+   const status=h.offline.getCatchUpStatus(),reason=(status.skipOnline||status.retrySkip)&&skipBlocker();
+   return reason?{...status,skipOnline:null,retrySkip:null,skipBlockedReason:reason}:status;
   }
   function command(m,id){
    if(!m||typeof m.type!=='string')throw Error('unsupported command');
@@ -395,7 +395,9 @@
     const observesRecovery=(m.method==='simulateOfflineProgress' && !(m.args?.[0]>0)) ||
      m.method==='startCatchUp' || m.method==='acknowledgeCatchUp';
     if(!observesRecovery || !loop.isDeferredActionPending())loop.invalidateOnlineScheduler();
-    const result=h.offline[m.method](...(m.args||[]));
+    const result=m.method==='retryCatchUp'
+      ?h.offline.retryCatchUp(m.args?.[0],()=>!skipBlocker())
+      :h.offline[m.method](...(m.args||[]));
     if(result&&typeof result.then==='function'){result.then(value=>{host.completed(id,'done',typeof value==='string'?value:true);publish();},error=>{host.completed(id,'failed',String(error.message||error));publish();});publish();return {status:'pending'};}
     publish();
     if(m.method==='convertOfflineToCompensation'||m.method==='abandonCatchUp')return {status:'done',value:result};

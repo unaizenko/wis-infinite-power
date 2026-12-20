@@ -194,7 +194,12 @@
         a.row.hidden=!S.active(s)||!R.achieved(s,C.trialUnlock[i]);
         if(a.row.hidden)return;
         const playing=x?.trial?.id===i;
-        text(a.hint,playing?'进行中 · '+duration(x.trial.age)+' · 在现实操纵中推进':(x?.wins?.[i]?'已通关':'未通关')+' · 从单体开始，临时无限点与主线隔离');
+        const requirements=i===3?[]:i===0?['C5']:['C5','C6'];
+        const missing=requirements.filter(k=>!W.Meta.Infinity.has(s,k));
+        let hint=playing?'进行中 · '+duration(x.trial.age)+' · 在现实操纵中推进':(x?.wins?.[i]?'已通关':'未通关')+' · 从单体开始，临时无限点与主线隔离';
+        if(requirements.length)hint+=' · 通关需要 '+requirements.join('、')+(missing.length?'（尚缺 '+missing.join('、')+'）':'（已具备）');
+        if(playing&&i===3)hint+=' · n '+f(x.trial.n)+' / '+f(C.cageTarget);
+        text(a.hint,hint);
         text(b,playing?'退出挑战':'开始挑战');
         b.disabled=locked()||!S.active(s)||!x?.reality||!!x.replay||!!s.activeChallenge||!!x.trial&&!playing;
       };

@@ -110,16 +110,16 @@
     const count=has('P30')?Object.values(s.meta.achievements).filter(v=>v===true).length:0;
     return {r,k,n,b,h,u,v,z,p,w,phase,has,law,amp,win,Dg,E,W3,ten,Uc,Vc,count};
   }
-  function devices(s,x,preview){
-    const {r,k,z,p,has,amp,Dg,W3,ten,Uc,Vc}=view(s,x,preview);
+  function devices(s,x,preview,computed=null){
+    const {r,k,z,p,has,amp,Dg,W3,ten,Uc,Vc}=computed||view(s,x,preview);
     return {
       base:1.003+(has('G21')?.00003*Uc:0),
       exponent:(has('G27')?.004*Math.log10(k):0)+(has('G35')?.01*z*(has('G36')?1+.05*p:1):0)+.02*amp('R01'),
       factor:ten*W3*(1+.03*r.stock[6])*(1+.1*r.sim[0])*(has('G22')?(1+.2*p*Dg)*(1+.05*Uc):1)*(has('G25')?1+.06*Vc:1)
     };
   }
-  function token(s,x,y){
-    const {r,has,ten,Uc,p,v,z}=view(s,x);
+  function token(s,x,y,computed=null){
+    const {r,has,ten,Uc,p,v,z}=computed||view(s,x);
     const base=mul(y,ten*(has('M21')?1+.05*Uc:1)*(has('M23')?1+.1*p:1)*(has('M35')?1+.05*z:1));
     return mul(has('M26')&&B.gt(base,1)?pow(base,1+.05*Math.log1p(v/2)):base,1+.08*r.sim[1]);
   }
@@ -135,8 +135,8 @@
     }
     return list;
   }
-  function hm(s,x){
-    const {r,has,amp,win,u,v,k,w,z,p,E,count}=view(s,x);
+  function hm(s,x,computed=null){
+    const {r,has,amp,win,u,v,k,w,z,p,E,count}=computed||view(s,x);
     const [a,d]=r.fac.map(n=>n*E),m=r.stock;
     const base=(2+2*a+1.5*u)*(1+.025*u)*(1+.4*v)*Math.max(1,k-1)**1.55*(1+.1*w)*
       (has('M33')?1.24:1.22)**d*(1+.04*m[0])*(1+.03*m[5]);
@@ -154,11 +154,11 @@
     const challengeFactor=win(4)&&!r.owned.includes('R08')?1.1:1;
     const lawFactor=achieved(s,17)&&r.owned.some(id=>id[0]==='R')?1.1:1;
     const bonusRate=mul(rate,challengeFactor*lawFactor*(achieved(s,21)?1.05:1)*(achieved(s,25)?1.05:1)*(achieved(s,29)?1.1:1));
-    return mul(W.Cultivation.ScienceModel.penalize(s,'hm',r.hm,bonusRate),x.remaining?2:1);
+    return mul(W.Cultivation.ScienceModel.penalize(s,'hm',r.hm,W.Core.Penalties.cultivationGain(s,bonusRate)),W.Cultivation.ScienceModel.contractMultiplier(x));
   }
-  function rates(s,x=get(s),preview=null){
-    const {r,n,b,h,k,u,v,w,p,z,phase,has,amp,win,Dg,E,W3}=view(s,x,preview);
-    const [j,combat]=W.Cultivation.Science.generators(s,x,preview),R=L(B.min(div(j,10),combat))/50;
+  function rates(s,x=get(s),preview=null,computed=null,outputs=null){
+    const {r,n,b,h,k,u,v,w,p,z,phase,has,amp,win,Dg,E,W3}=computed||view(s,x,preview);
+    const [j,combat]=outputs||W.Cultivation.Science.generators(s,x,preview,computed),R=L(B.min(div(j,10),combat))/50;
     const compress=y=>10*Math.log1p(log(div(y,10)));
     const both=(has('G29')?1+.01*k*Dg:1)*(has('M28')?1+.25*Math.log10(k):1)*(win(3)?1.15:1)*
       (1+.6*amp('R06'))*(1+.015*k*amp('R10'));

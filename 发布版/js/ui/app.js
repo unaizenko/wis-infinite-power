@@ -422,7 +422,7 @@
     let offlineDialogDelayTimer = null;
     // Presentation survives the next online task; it never blocks simulation.
     let offlineAbandonPending = false;
-    let attemptedConversion=null;
+    let attemptedConversion=null,changingRecovery=false;
     let offlineAcknowledgement = null;
 
     const AUTOMATION_GROUPS = Object.freeze([
@@ -739,7 +739,8 @@
     setText('offline-progress-total-label',online?'本次追赶时间':offline?'本次离线时间':'本次恢复时间');
     setText('offline-progress-pending-label',online?'待追赶':offline?'待结算':'待恢复');
     setText('offline-pause-title',activity+'已暂停');
-    setText('retry-offline-progress',online?'重试追赶':'重试结算');
+    const retryLabel=online?'重试追赶':'重试结算';
+    setText('retry-offline-progress',status?.retrySkip?retryLabel+'（仍失败则跳过 '+status.retrySkip.clock+' 秒）':retryLabel);
     const intro = online ? '正在处理此前积压的前台在线时间。'
       : offline ? '按离开时的速率结算离线资源与宝物进度。新增宝物效果在返回后生效。'
       : mixed ? '本次包含在线积压和实际离线时间，每段按各自的规则结算。'
@@ -825,6 +826,8 @@
       percent.textContent = pendingTime(status.convertibleClockSeconds);
       remaining.textContent = "可转换的离线时间";
       detail.textContent = "放弃离线收益可获得等时的双倍在线收益。自动产出和自然进度翻倍，计时和操作频率不变。";
+      if(WIS.Cultivation.Science.get(state)?.remaining)
+        detail.textContent += "选择结算时，若轮回之终末在离线期间到期，将强制清算，余下离线时间自动转为双倍在线收益。";
       if(status.onlinePendingGameSeconds>0)
         detail.textContent += "选择双倍还会放弃 " + pendingTime(status.onlinePendingGameSeconds) + " 在线积压，不计入补偿。";
       if(conversionHelp)conversionHelp.hidden=true;
@@ -849,6 +852,7 @@
         ? "暂停进度保存成功后，重新打开游戏或导入该存档仍可继续结算。"
         : "待结算时间已暂停。可重试，或检查存档副本。关闭提示不会继续结算。")+(status?.convertibleClockSeconds>0?"仅尚未处理的实际离线时间可以转换为两倍在线收益。":"");
       if(status.skipOnline)detail.textContent='可以单独跳过本次异常在线片段。之后还有 '+Number((status.skipOnline.remaining-status.skipOnline.clock).toFixed(6))+' 秒，确认跳过后继续结算。';
+      if(status.retrySkip)detail.textContent='重试成功会正常发放收益。同一片段再次出现相同错误时，自动跳过 '+status.retrySkip.clock+' 秒并继续结算。跳过的时间不发收益，也不增加双倍额度。';
       if(status.skipBlockedReason)detail.textContent+=' '+status.skipBlockedReason+'，暂不可跳过。';
       if(status.protectedBatchRetry)detail.textContent='宝物付款尚未核实，不能舍弃或转换。可先导出检查点，再检查副本或重试。';
       else if(status.pauseReason?.error?.code==='closed-form-batch')detail.textContent='宝物付款记录未通过校验。放弃剩余时间无法修复已有记录，请使用修复与导出。';
@@ -927,10 +931,12 @@
     const id=offlineSessionId(status)+'|'+status.phase+'|'+status.pendingClockSeconds;
     if(attemptedConversion===id)return;
     attemptedConversion=id;
+    // A player retry already owns this failure and any retained suffix.
+    if(changingRecovery)return;
     const owner=completionAcknowledgementOwner();
     window.setTimeout(async()=>{
       const latest=getCatchUpStatus();
-      if(attemptedConversion!==id||owner!==completionAcknowledgementOwner()||offlineAbandonPending||
+      if(changingRecovery||attemptedConversion!==id||owner!==completionAcknowledgementOwner()||offlineAbandonPending||
          !recoveryOwnerAvailable(latest)||offlineSessionId(latest)!==offlineSessionId(status)||
          !WIS.Simulation.Offline.canAutoConvertFailure(latest))return;
       offlineAbandonPending=true;
@@ -1070,6 +1076,9 @@
       else appShell.removeAttribute("aria-busy");
     }
     renderOfflineCatchUpStatus(offlineCatchUpStatus);
+    // Publish the post-reset scale, resources and receipt together even before the next tick.
+    if(offlineCatchUpStatus.phase==="completed"&&WIS.Cultivation.Science.get(state)?.offlineSettlement)
+      runtime.call("renderAfterAction",activePage);
     scheduleAutomaticConversion(offlineCatchUpStatus);
     scheduleRecoveryAfterPaint(offlineCatchUpStatus);
 
@@ -2546,8 +2555,51 @@
     focusedRows=next;
   }
 
+  function renderContractReport(receipt) {
+    const report=byId("contract-report");
+    setHiddenIfChanged(report,!receipt);
+    if(!receipt||!report)return;
+    const tier=WIS.Cultivation.ScienceConfig.contractTiers[receipt.tier];
+    setTextIfChanged(byId("contract-report-title"),"轮回之终末 · 离线清算 · "+tier.days+" 游戏日 ×"+tier.multiplier);
+    setTextIfChanged(byId("contract-report-result"),receipt.counted
+      ?"已无限转生，获得 "+format(BN(receipt.points))+" 无限点，转生次数 +1。"
+      :"未达转生条件，已重置。未发无限点，未计次。");
+    const seconds=receipt.clockSeconds;
+    const time=seconds<1?"不足 1 秒":seconds%3600===0?seconds/3600+"小时":formatElapsedTime(seconds);
+    setTextIfChanged(byId("contract-report-credit"),seconds
+      ?"余时已转为 "+time+" 双倍在线收益。":"离线时间已用完，未新增双倍额度。");
+  }
+
+  function renderGlobalEffects() {
+    // Read the signed main-run contract even when another system or a replay is visible.
+    const science=WIS.Cultivation.Science, main=science.get(state);
+    renderContractReport(main?.offlineSettlement);
+    const effect=byId("contract-effect");
+    if(!effect)return;
+    setHiddenIfChanged(effect,!main?.remaining);
+    if(!main?.remaining){
+      if(effect.open)effect.open=false;
+      return;
+    }
+    const tier=science.signedContract(main);
+    toggleClassIfChanged(effect,"expiring",main.remaining<=WIS.Core.Config.calendar.secondsPerDay);
+    setTextIfChanged(byId("contract-name"),"轮回之终末 ×"+tier.multiplier);
+    setTextIfChanged(byId("contract-time"),"距清算 "+WIS.UI.Format.gameRemaining(main.remaining));
+    if(!effect.open)return;
+    setTextIfChanged(byId("contract-terms"),"签约 "+tier.days+" 个游戏日 · 全局正常收益 ×"+tier.multiplier);
+    // Isolated challenges end before eligibility is checked at expiry.
+    let preview="到期先退出临时挑战，再按主线进度清算。";
+    if(!WIS.Cultivation.ScienceReplay.isolated(state)){
+      const v=WIS.Meta.Infinity.previewRebirth(state);
+      preview=v.allowed?"当前符合转生条件，预计获得 "+format(v.points)+" 无限点，转生次数 +1。"
+        :"当前未达转生条件，到期仍会重置，不发无限点、不计次。";
+    }
+    setTextIfChanged(byId("contract-preview"),preview);
+  }
+
   function renderGlobal() {
     renderOnlineCompensation();
+    renderGlobalEffects();
     const published=context.getCommittedRates?.();
     const rateStatus={...getCatchUpStatus(),rateSource:published?.source,rateStale:published?.stale,rateStopped:published?.stopped};
     const gain = published?.rates?.joulesPerSecond ?? null;
@@ -2582,7 +2634,7 @@
     if(sci){
       const tokens=BN(sci.token);
       setTextIfChanged(byId("token"),format(tokens));
-      setTextIfChanged(byId("token-rate"),sci.ceiling?"+"+format(science.tokenRate(state,sci))+"/秒":committedRateText("token",tokens,published?.rates?.tokenPerSecond??null,rateStatus));
+      setTextIfChanged(byId("token-rate"),sci.trial?"现实挑战中暂停":sci.ceiling?"+"+format(science.tokenRate(state,sci))+"/秒":committedRateText("token",tokens,published?.rates?.tokenPerSecond??null,rateStatus));
     }
     const manaVisible = immortalCultivationActive() && state.qiRefiningUnlocked;
     const spiritVisible = immortalPowerUnlocked();
@@ -5572,6 +5624,15 @@
       syncResourceMode();
       markPagesDirty(activePage);
     });
+    byId("dismiss-contract-report")?.addEventListener("click",()=>{
+      const science=WIS.Cultivation.Science,receipt=science.get(state)?.offlineSettlement;
+      if(!receipt)return;
+      performSavedAction(()=>actionFacade("science",science).perform(state,"dismissSettlement",receipt.stamp),
+        ()=>renderContractReport(science.get(state)?.offlineSettlement));
+    });
+    byId("contract-effect")?.addEventListener("toggle",event=>{
+      if(event.currentTarget.open)runtime.call("renderImmediately",activePage);
+    });
     byId("toggle-resource-panel").addEventListener("click", () => {
       if(compactResources?.matches)phoneExpanded=!phoneExpanded;
       else desktopExpanded=!desktopExpanded;
@@ -5591,7 +5652,6 @@
     byId("close-announcements").addEventListener("click",()=>WIS.UI.Dialog.close(announcements));
     byId("open-settings").addEventListener("click", openSettings);
     byId("offline-open-settings").addEventListener("click", openSettings);
-    let changingRecovery = false;
     async function changeRecovery(button, action) {
       if (changingRecovery || offlineAbandonPending || !canChangeRecovery()) return;
       changingRecovery = true;
@@ -5681,7 +5741,12 @@
       }
     });
     byId("retry-offline-progress").addEventListener("click", event =>
-      changeRecovery(event.currentTarget, () => retryCatchUp()));
+      changeRecovery(event.currentTarget, async()=>{
+        const preview=offlineCatchUpStatus.retrySkip;
+        const receipt=await (preview?retryCatchUp(preview):retryCatchUp());
+        const report=receipt?.value??receipt;
+        if(typeof report==='string'&&report.startsWith('已跳过'))safeOperationNotice(report);
+      }));
     byId("abandon-offline-progress").addEventListener("click", () => {
       void abandonOfflineProgress();
     });
