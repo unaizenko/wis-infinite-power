@@ -6,7 +6,7 @@
   const $=id=>document.getElementById(id);
   function create(ctx){
     const actions=ctx.session?ctx.session.facade('science',S):S;
-    const f=n=>ctx.format(B.BN(String(n)),3);
+    const f=n=>ctx.format(B.BN(D.project(String(n))),3);
     const text=ctx.setTextIfChanged;
     let busy=false,pendingBatch=null,page='milestones';
     const frozen='现实挑战期间主线暂停';
@@ -85,7 +85,7 @@
     const dailyList=daily.querySelector('.item-list');
     const guide=explain(daily,'如何升级设备和扩容',true);
     dailyList.parentNode.insertBefore(guide.details,dailyList);
-    text(guide.body,'先升级累加器，增加 Token 秒产并提高两台生成器的等级上限。J 生成器和战力生成器分别持续产出 J 和战力。累加器满级后可手动扩容，无需等生成器满级。扩容会提升上限器等级和设备上限，解锁新里程碑。扩容前请查看本次保留与重置的项目。');
+    text(guide.body,'先升级累加器，增加 Token 秒产并提高两台生成器的等级上限。J 生成器和战力生成器分别持续产出 J 和战力。累加器满级后可手动扩容，无需等生成器满级。扩容会提升上限器等级和设备上限，解锁新里程碑。扩容前请查看本次保留与重置的项目。设备按目标等级与当前等级的累计价格之差收费。折扣相同时，批购和逐次升级同价。');
     const preview=(before,after)=>f(before)+' → '+f(after)+'/秒'+(B.gt(before,0)&&!B.eq(before,after)?'（×'+f(B.div(after,before))+'）':'');
     function sciencePreview(s,x,id,n){
       const level=n+1;
@@ -121,7 +121,7 @@
         let info='独立产量 '+f(r)+' / 秒';
         if(k==='acc'&&x.accBatch){
           const b=x.accBatch;
-          info+=' · 上次批购 +'+(BigInt(b.to)-BigInt(b.from))+' 级，支付 '+f(b.paid)+' Token';
+          info+=' · 上次批购 +'+f(BigInt(b.to)-BigInt(b.from))+' 级，支付 '+f(b.paid)+' Token';
           if(b.to.length<=12)info+='（'+b.from+' → '+b.to+'）';
           if(b.resetAt)info+=' · 随后扩容至 '+f(b.resetAt)+' 级，累加器回到 1 级'+(D.cmp(b.cleared,0)>0?'，另清空 '+f(b.cleared)+' Token':'');
           row.info.title=b.from+' → '+b.to+'，支付 '+b.paid+' Token';
@@ -130,7 +130,7 @@
         row.title.title=x[k]+' / '+String(cap);
         const cost=max?null:S.cost(s,x,k);
         text(batch,pendingBatch===k?'批购中':'批购');
-        batch.title='按每级实际价格购买，直到满级或 Token 不足';
+        batch.title='按累计价差购买到当前余额可负担的最高等级';
         let hint=max?(k==='acc'?!S.expansionRetention(s,x,D.expansion(x).level).generators?'已满级，扩容会清空 Token':S.canExpand(s,x)?'已满级，可免费扩容':'已满级，扩容条件见下方':'先提升 Token 累加器'):'下一级 '+f(cost)+' Token';
         if(!max&&k==='acc'&&BigInt(x.acc)<BigInt(x.old.acc)){
           const pct=D.repurchasePercent(S.level(x));
@@ -497,7 +497,8 @@
         const waiting=!x.tech[k]?'需 '+k:i===1&&!x.locks?'需要基因锁至少一阶':i===4&&x.tech.T1!==3?'需乘法器满级':i===5&&!x.foil?'请展开二向箔':i===9&&!S.available(s,x,20000n)?(S.blocked(s,20000n)?'挑战禁用':'需上限器 2 万级'):i===10&&!x.tech.T2?'请激活指数器':'';
         const unit=['级 J 生成器','次同阶锻炼','战力（锻炼获得）','级上限器','Token（升级生成器）','','','','','级累加器',''][i];
         const need=S.need(i,n),rate=rates[i];
-        const reason=x.trial?frozen:!S.active(s)?'科幻未启用':waiting||
+        const reason=B.gte(x.progress[i],need)?'进度已保留，库存可容纳时随下次获取继续结算':
+          x.trial?frozen:!S.active(s)?'科幻未启用':waiting||
           (x.replaying&&(i===1||i===2)?'重演期间暂停锻炼':!rate?'当前无对应产出':'');
         const extra=x.reality?.owned.includes('P27')?' · 额外奖励 '+x.reality.bonus[i]+'/100':'';
         const copies=x.tech.M05?' · 复制进度 '+x.copies[i]+'/5':'';
@@ -597,7 +598,7 @@
         }
         stages.row.hidden=!S.available(s,x,30000000000n);
         text(reserveNote,S.has(s,2)&&x.prefs.mode===4?'自定义顺序 · '+(x.prefs.priority.filter(k=>x.prefs.selected.includes(k)).join(' → ')||'尚未置顶项目'):'');
-        text(stages.hint,x.prefs.stages.map(v=>v.limit+' 级 '+S.modes[v.mode]+' '+v.ratio+'%').join(' · '));
+        text(stages.hint,x.prefs.stages.map(v=>f(v.limit)+' 级 '+S.modes[v.mode]+' '+v.ratio+'%').join(' · '));
       }
       if(page==='milestones')renderMilestones(s,x,l);
       if(page==='space'){
@@ -642,7 +643,9 @@
       const capacity=l>=D.retain?(x.credit??1)>=1:true;
       const reason=!ready&&target.level!==l?(BigInt(x.acc)<D.cap(x)?'累加器升满后可扩容':!capacity?'等待扩容额度':'本挑战已达扩容上限'):'';
       const policy=S.has(s,31)?'购买策略 · '+C.deviceModes[S.deviceMode(s,x)]:'';
-      text(limit.hint,[reason,policy,pace,wait,hint].filter(Boolean).join(' · '));
+      const growth=l>=D.selfGrowth?'自增长 · 每游戏秒 +0.01%（下次 +'+f(l/10000n)+' 级），离线有效':'';
+      const percent=l>=D.proportional?'扩容额外增加设备上限 '+f(l/100000n)+' 级（已计入）':'';
+      text(limit.hint,[reason,growth,percent,policy,pace,wait,hint].filter(Boolean).join(' · '));
       if(x.trial)text(limit.hint,frozen);
       expand.disabled=locked()||!ready;
       switches.forEach(fn=>fn(s,x));

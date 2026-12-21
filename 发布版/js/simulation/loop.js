@@ -17,6 +17,8 @@
   }
   WIS.Simulation.Loop=Object.freeze({paymentFailure,onlineFailureKey,committedRateIdentity,create(context){
     const {getState,offline,requestRender,flushRender,saveState,effectiveDevSpeed,isInitialLoadComplete}=context;
+    // Capture once at registration. Queued rows retain their original game/clock ratio.
+    const gameSpeed=()=>effectiveDevSpeed()*(WIS.Cultivation?.RealityModel?.speed(getState())??1);
     const epsilon=context.epsilon;
     let nativeHidden=false;
     const isHidden=()=>document.hidden||nativeHidden;
@@ -305,7 +307,7 @@
       }
       scheduleOnlineContinuation();return true;
     }
-    function requestDeferredAction(factory,{waitForHistory=false}={}){
+    function requestDeferredAction(factory,{waitForHistory=false,order=null}={}){
       if(!bounded){
         if(deferredAction||queuedAction||manualQi||context.hasDeferredQi?.()||deferredActionBlocked()||discardFailure||failureStillCurrent())return Promise.resolve(false);
         cancelOnlineWork();cancelOnlineContinuation();return beginDeferredAction(factory);
@@ -315,7 +317,7 @@
       return new Promise((resolve,reject)=>{
         const accepted=requestActionBoundary(()=>{
           beginDeferredAction(factory).then(resolve,reject);
-        },()=>resolve(false),{waitForHistory});
+        },()=>resolve(false),{waitForHistory,order});
         if(!accepted)resolve(false);
       });
     }
@@ -323,6 +325,7 @@
       const original=getState(),generation=schedulerGeneration;
       let job;
       try{job=typeof factory==='function'?factory(original):factory;
+        if(job===false)return Promise.resolve(false);
         if(!job||typeof job.advance!=='function'||typeof job.commit!=='function')throw Error('动作工作接口无效');
       }catch(error){return Promise.reject(error);}
       return new Promise((resolve,reject)=>{
@@ -525,7 +528,7 @@
       }
       const seconds=Math.max(0,now-previous)/1000;
       if(!(seconds>0))return 0;
-      const speed=effectiveDevSpeed()*(WIS.Cultivation?.RealityModel?.speed(getState())??1);
+      const speed=gameSpeed();
       // Preserve a historical discard between its original prefix and new time.
       const recovering=status.phase==='running'||status.pendingGameSeconds>epsilon||status.worker?.running;
       if(bounded&&ledger().pendingDiscard)parkTrailingDiscard();
@@ -847,7 +850,7 @@
       }
       const from=Math.max(left,p.registeredUntil||0),seconds=Math.max(0,now-from)/1000;
       offline.invalidateSourceModels();
-      if(seconds>0){const speed=effectiveDevSpeed();
+      if(seconds>0){const speed=gameSpeed();
         if(onlineIntervals.length||trainingPrefix!==null){if(ledger().version===2)parkTrailingDiscard();onlineIntervals.push({source:'offline',clock:seconds,speed,compensationEligible:false});syncPendingLedger();}
         else offline.appendCatchUpTask(seconds*speed,seconds,{source:'offline',compensationEligible:false,
           randomMode:'state',speed,sealed:true,presentation,external:true});}
@@ -868,7 +871,7 @@
       if(importHold)return null;
       captureForegroundTime(now);
       invalidateOnlineScheduler();
-      importHold={token:`import-${++importHoldSequence}`,startedAt:now,speed:effectiveDevSpeed()};
+      importHold={token:`import-${++importHoldSequence}`,startedAt:now,speed:gameSpeed()};
       // Retire any already scheduled recovery slice without discarding debt.
       // The picker/read/install transaction owns the foreground until commit or rollback.
       offline.suspendForAway();
@@ -1086,7 +1089,7 @@
         if(!bounded||importHold||isHidden()||!ready()||onlineBlocked()||onlineWork||deferredAction||queuedAction||manualQi||hasDiscardBarrier()||onlineIntervals.some(p=>p.source==='offline'))return;
         const available=onlineIntervals.reduce((n,p)=>n+p.clock*p.speed,0),missing=currentCadence()-available;
         if(!(available>epsilon&&missing>epsilon))return;
-        const speed=effectiveDevSpeed()*(WIS.Cultivation?.RealityModel?.speed(getState())??1);if(!(speed>0))return;const generation=schedulerGeneration;
+        const speed=gameSpeed();if(!(speed>0))return;const generation=schedulerGeneration;
         alignmentTimer=setTimeout(()=>{alignmentTimer=null;if(generation===schedulerGeneration&&!isHidden()&&!importHold)scheduledTick();},Math.max(1,Math.ceil((missing-epsilon)/speed*1000)));
       };window.setInterval(scheduledTick,context.logicIntervalMs);
     }

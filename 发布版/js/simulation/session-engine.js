@@ -232,14 +232,17 @@
     (['buyRunning','buyRock','buyGym','buyExercise'].includes(m.method) ||
      (m.manual?.kind==='scale' && m.method.startsWith('buy') && m.method!=='buyUpgrade'));
    // TREE continuous advancement also reads this flag during a super run.
-   const cadencePreference=m.type==='preference'&&
+   const science=m.type==='action'&&m.group==='science'&&m.method==='perform'&&Array.isArray(m.args);
+   const cadencePreference=science&&m.args[0]==='set'&&['hideCompleted','deviceMode'].includes(m.args[1])||
+    m.type==='preference'&&
     (['scaleUpgradeAutomationEnabled','scaleFitnessAutomationEnabled','scaleRockAutomationEnabled',
       'immortalAbilityAutomationEnabled','immortalRealmAutomationEnabled','fractalAutomationEnabled',
       'treeSuperAutomationMultiplier','treeUpgradeAutomationEnabled','cultivationAutomationTarget'].includes(m.key)||
       m.key==='martialAbilityAutomationEnabled'&&!W.Core.Registries.isCultivationActive(h.getState(),'martial')||
       m.key==='treeSuperAutomationEnabled'&&h.getState().meta.bigNumbers?.tree?.phase!=='super');
    try{accepted=loop.requestActionBoundary(applyAtBoundary,cancelled,{afterPrefixCommit:simplePurchase,cadencePreference,
-     order:m.type==='action'&&['scale','martial','immortal'].includes(m.group)&&
+     order:science&&['buy','research','expand','sign','reality'].includes(m.args[0])||
+       m.type==='action'&&['scale','martial','immortal'].includes(m.group)&&
        /^(buy|unlock|convert$|setAutomation$)/.test(m.method)?m:null});}
    catch(error){activeAction=null;throw error;}
    immediate=false;
@@ -275,6 +278,8 @@
    captureActionTime(m);
    activeAction=id;
    const promise=loop.requestDeferredAction(state=>{
+    // A prior settlement can end a trial. Decide on the actual action boundary.
+    if(!A.allowed(state,m.group))return false;
     const I=W.Cultivation.ImmortalLogic;
     const raw=batch?W.Cultivation.Science.createBatchWork(state,m.args[1])
      :m.group==='scale'&&m.method==='train'?W.Power.ScaleLogic.createTrainingActionWork(state,m.args?.[0]!==false,{worker:false})
@@ -282,6 +287,7 @@
      :m.group==='immortal'&&m.method==='explore'?I.createExplorationActionWork(state):null;
     if(!raw)throw Error('missing cooperative action');
     return {...raw,commit(){
+     if(!A.allowed(h.getState(),m.group)){raw.cancel('isolated');return false;}
      const {powerTransient,cultivationTransient}=h.snapshot({borrow:true});
      const before=committed,revision=previewActionRevision;
      try{
@@ -311,7 +317,7 @@
       throw error;
      }
     },cancel(reason){raw.cancel(reason);W.tmp.tick=committed.tick;W.tmp.rates=copy(committed.rates);}};
-   },{waitForHistory:training&&h.offline.getCatchUpStatus().historicalOnlinePending});
+   },{order:batch?m:null,waitForHistory:training&&h.offline.getCatchUpStatus().historicalOnlinePending});
    promise.then(value=>finish(id,value===false?'cancelled':'done',value),error=>finish(id,'failed',String(error.message||error)));
    host.changed();return {status:'pending'};
   }

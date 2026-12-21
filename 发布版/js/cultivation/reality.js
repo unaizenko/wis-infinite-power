@@ -36,12 +36,25 @@
     const {has,Vc,p}=R.view(s,x);
     return (has('P23')?1+.04*p:1)*(has('P24')?1.30*(1+.04*Vc):1);
   }
-  function extra(s,x,i,amount){
+  function extra(s,x,i,amount,room=Number.MAX_SAFE_INTEGER){
     const r=run(x);
     if(!r?.owned.includes('P27'))return 0;
     const points=r.bonus[i]+Math.min(100,tier(s,x))*amount;
+    if(!Number.isSafeInteger(points))throw Error('科幻宝物奖励点无效');
+    if(Math.floor(points/100)>room)return null;
     r.bonus[i]=points%100;
     return Math.floor(points/100);
+  }
+  // A drop and its P27/M05 extras must fit together. On a full inventory
+  // leave both remainders and the unspent price untouched.
+  function issue(s,x,i,stock,n,award,copy=false){
+    const copies=copy?x.copies[i]+n:0,base=n*award;
+    const next=stock+base+Math.floor(copies/5);
+    if(!Number.isSafeInteger(next))return null;
+    const bonus=extra(s,x,i,base,Number.MAX_SAFE_INTEGER-next);
+    if(bonus===null)return null;
+    if(copy)x.copies[i]=copies%5;
+    return next+bonus;
   }
   function progressRate(s,x,i,base){
     const r=run(x),T=W.Meta.Treasures;
@@ -52,12 +65,13 @@
   function reward(s,x,i,base){
     if(!B.gt(base,0))return;
     const r=run(x),award=Number(W.Meta.Treasures.getTreasureAwardMultiplier(s));
+    if(!Number.isSafeInteger(award)||award<1)throw Error('现实宝物件数无效');
     let value=B.add(r.progress[i],progressRate(s,x,i,base)),fee;
     while(B.gte(value,fee=need(i,r.stock[i]))){
       const next=B.sub(value,fee),n=D.dropCount(value,next,need,i,r.stock[i],award);
-      value=next;
-      r.stock[i]+=n*award+extra(s,x,i+11,n*award);
-      if(!Number.isSafeInteger(r.stock[i])||award<1)throw Error('现实宝物件数无效');
+      const stock=issue(s,x,i+11,r.stock[i],n,award);
+      if(stock===null)break;
+      value=next;r.stock[i]=stock;
     }
     r.progress[i]=String(value);
   }
@@ -102,10 +116,14 @@
     if(D.cmp(r.reserve,r.hm)>0)r.reserve=r.hm;
     reward(s,x,5,fee);
   }
-  function purchase(s,x,id,override=false){
-    if(typeof id!=='string'||reason(s,x,id))return false;
+  function purchaseFee(s,x,id,override=false){
+    if(typeof id!=='string'||reason(s,x,id))return null;
     const r=run(x),fee=cost(x,id,s);
-    if(D.cmp(override?r.hm:D.sub(r.hm,r.reserve),fee)<0)return false;
+    return D.cmp(override?r.hm:D.sub(r.hm,r.reserve),fee)<0?null:fee;
+  }
+  function purchase(s,x,id,override=false){
+    const r=run(x),fee=purchaseFee(s,x,id,override);
+    if(fee===null)return false;
     debit(s,x,fee);
     if(id[0]==='F'){r.facSpent=D.add(r.facSpent||0,fee);r.fac[+id[1]]++;reward(s,x,4,1);}
     else if(id[0]==='S')r.sim[+id[1]]++;
@@ -353,8 +371,8 @@
       reward(s,x,[1,2,3,7][i],delta);
       if(i===2&&shot.k>=99)reward(s,x,6,B.div(delta,100));
     }
-    if(!finish(x)&&!offline)automate(s,x);
+    if(!finish(x)&&!offline&&!unit.options?.deferAutomation)automate(s,x);
     mark(s,x);
   }
-  W.Cultivation.Reality=Object.freeze({init,mark,progress,progressRate,debit,extra,need,reason,cost,feeFor,perform,capture,settle,promoted,projects});
+  W.Cultivation.Reality=Object.freeze({init,mark,progress,progressRate,debit,extra,issue,need,reason,cost,purchaseFee,feeFor,perform,capture,settle,promoted,projects});
 })(window.WIS);

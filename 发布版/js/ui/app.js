@@ -1216,8 +1216,10 @@
     byId("save-export-text").value = text;
     byId("save-export-text-panel").hidden = true;
     // The generated envelope puts its schema before the potentially large game state.
-    const fileVersion = kind === "save" && /"schemaVersion"\s*:\s*(77|78|79|80|81|82)\s*[,}]/.exec(text.slice(0, 200))?.[1];
-    byId("save-export-status").textContent = fileVersion === "82" ? "这份存档含独立的挑战历史纪录，请用支持格式 82 的新版导入。" : fileVersion === "81"
+    const fileVersion = kind === "save" && /"schemaVersion"\s*:\s*(\d+)\s*[,}]/.exec(text.slice(0, 200))?.[1];
+    byId("save-export-status").textContent = fileVersion === "83"
+      ? "这份存档包含科幻体系进度或自动选择设置，请用支持格式 83 的版本导入。"
+      : fileVersion === "82" ? "这份存档含独立的挑战历史纪录，请用支持格式 82 的新版导入。" : fileVersion === "81"
       ? "这份存档含天材地宝分页账本，请用支持格式 81 的新版导入。"
       : fileVersion === "80"
       ? "这份存档含大数批量购买记录，请使用支持格式 80 的新版导入。"
@@ -1225,7 +1227,7 @@
       ? "这份存档包含挑战前的进度，请用支持格式 79 的新版导入。"
       : fileVersion === "78"
       ? "闪电五连鞭已达成，将在当前结算结束后入账。请用支持格式 78 的新版导入。结算结束后可重新导出常规格式。"
-      : fileVersion === "77" ? "这份存档含旧版无法完整保留的进度。请用当前开发版或支持此格式的新版导入。"
+      : Number(fileVersion) >= 77 ? `这份存档含旧版无法完整保留的进度，请用支持格式 ${fileVersion} 的版本导入。`
       : "已固定当前备份内容。请选择保存、分享或查看完整文本。";
     byId("save-export-share").hidden = !WIS.UI.NativePlatform?.isNative();
     byId("save-export-generic").hidden = !WIS.UI.NativePlatform?.isNative();
@@ -2604,7 +2606,7 @@
     const sci=science.active(state)&&WIS.Cultivation.ScienceReplay.view(state);
     setHiddenIfChanged(byId("token-resource"),!sci);
     if(sci){
-      const tokens=BN(sci.token);
+      const tokens=BN(WIS.Cultivation.ScienceEconomy.project(sci.token));
       setTextIfChanged(byId("token"),format(tokens));
       setTextIfChanged(byId("token-rate"),sci.trial?"现实挑战中暂停":sci.replaying?"+"+format(science.tokenRate(state,sci))+"/秒":committedRateText("token",tokens,published?.rates?.tokenPerSecond??null,rateStatus));
     }
@@ -3181,11 +3183,14 @@
       else setSourcePreviewStatus(breathingElement, "正在计算收益…");
       const nextManaJ = WIS.Core.Amount?.enabled()?snapshot?.value?.nextManaJ:joulesForNextBaseMana();
       setTextIfChanged(byId("next-mana-j"), snapshot?.error ? "暂时无法计算下一档需求。" : breathingNextBaseManaRequirementText(nextManaJ,state.joules));
-      // Only the completed formal action decides gain eligibility.
+      renderBreathingControls();
+  }
+  function renderBreathingControls() {
+      // Read current isolation even when an earlier preview finishes late.
       const breathingBusy=context.isDeferredActionPending?.()===true;
       setTextIfChanged(byId("breathing-button"),breathingBusy?"计算中…":"吐纳");
       byId("breathing-button").setAttribute("aria-busy",breathingBusy?"true":"false");
-      setDisabledIfChanged(byId("breathing-button"),ltBN(state.joules,3000));
+      setDisabledIfChanged(byId("breathing-button"),WIS.Cultivation.ScienceReplay.isolated(state)||ltBN(state.joules,3000));
   }
   // Presentation only: these level controls depend on upgrades/achievements,
   // not online balances. Never feed this retained view into a formal purchase.
@@ -3300,7 +3305,7 @@
     if (breathingVisible && previewVisible(byId("breathing-preview"))) {
       const breathingElement = byId("breathing-preview");
       renderBreathingPreviewResult(explorationPreviewSnapshot('breathing',breathingElement),breathingElement);
-    }
+    } else if (breathingVisible) renderBreathingControls();
     if (explorationVisible) {
     const explorationBusy=context.isDeferredActionPending?.()===true;
     setTextIfChanged(byId("exploration-button"),explorationBusy?"计算中…":"探寻");
@@ -3308,7 +3313,7 @@
     setTextIfChanged(byId("exploration-cost"), "消耗当前 10% 战力，至少消耗 1M");
     // A stale low-yield preview must never prevent a newly valid live action.
     // The formal action is the authority for gain and payment eligibility.
-    setDisabledIfChanged(byId("exploration-button"), !Immortal.explorationEnabled() ||
+    setDisabledIfChanged(byId("exploration-button"), WIS.Cultivation.ScienceReplay.isolated(state) || !Immortal.explorationEnabled() ||
       ltBN(explorationPowerCost(), EXPLORATION_MINIMUM_POWER_COST));
     }
     }
@@ -4500,7 +4505,7 @@
       if(!x)continue;
       const stats=x.stats?.[scope];
       const values=[stats?.peakToken,stats?.token,stats?.peakHm,stats?.hm];
-      section.querySelectorAll('b').forEach((el,i)=>setTextIfChanged(el,format(BN(values[i]||0))));
+      section.querySelectorAll('b').forEach((el,i)=>setTextIfChanged(el,format(BN(WIS.Cultivation.ScienceEconomy.project(values[i]||0)))));
       setTextIfChanged(section.lastChild,(scope==='total'?'历史累计':'本次无限转生')+' · 收入按消费前实收统计，挑战临时 Hm 单独结算。'+(x.stats?.partial?'旧档缺失的历史收入从更新后开始记录。':''));
     }
   }

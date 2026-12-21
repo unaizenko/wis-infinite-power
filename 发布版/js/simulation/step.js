@@ -101,6 +101,10 @@
         flushDeferredSave();
       }
 
+      function advancesMainClock(state,seconds){
+        const science=state.cultivation.systems.science;
+        return !science||WIS.Cultivation.Science.advancesMainClock(science,seconds);
+      }
       function projectStepTimes(projection, elapsedSeconds) {
         projection.meta.infinity = {...projection.meta.infinity,runElapsed:projection.meta.infinity.runElapsed + elapsedSeconds};
         projection.reincarnationElapsedSeconds += elapsedSeconds;
@@ -775,7 +779,8 @@
         function prepareCadence(dt,defer,boundary,covered){
           return C.withFactor(covered?2:1,()=>F.prepareWork(candidate,dt,{
             resumeRates:pricing.version===6&&!legacySampling(candidate,timeSegment)&&!timeSegment.legacyPricing,
-            onPhase,onPreparedProgress:completed,borrowSources:true,production,numericScope,incomeScope:proofs?.income,onlineIncome:timeSegment.source==="online",runAchievementAutomations:defer?undefined:runAchievementAutomations,
+            onPhase,onPreparedProgress:completed,borrowSources:true,production,numericScope,incomeScope:proofs?.income,onlineIncome:timeSegment.source==="online",
+            deferAutomation:defer,runAchievementAutomations:defer?undefined:runAchievementAutomations,
             automationOpportunities:boundary.continuous?Math.max(1,Math.ceil(dt/simulationStepSeconds-1e-9)):1,
             offline:false
           }));
@@ -822,6 +827,7 @@
             if(draft)candidate=draft.state;R.setState(candidate);
             // The start snapshot stays immutable while commits copy only changed containers.
             const powerPeak={};
+            const advanceMain=advancesMainClock(candidate,dt);
             const iterator=F.commitParts(candidate,unit,{projection:true,numericScope,powerPeak,onNaturalCredit,onCostStage,onCommitProgress:completed,rewardDeadline:()=>sliceDeadline,...(WIS.Core.Amount?.enabled()?{privateResources:callback=>WIS.Core.Resources.withPrivateCandidate(candidate,callback)}:{})});activeCommit=iterator;let part;
             do {part=C.withFactor(covered?2:1,()=>iterator.next());if(!part.done)yield;}while(!part.done);
             activeCommit=null;completed('committed');const value=part.value;
@@ -830,8 +836,10 @@
               if(result.incomeIssues==null)result.incomeIssues={};
               for(const issue of unit.income.issues)result.incomeIssues[issue.key]=issue;
             }
-            projectStepTimes(candidate,dt);
-            WIS.Core.Registries.getActivePower(candidate)?.afterStep?.(candidate,dt,powerPeak);
+            if(advanceMain){
+              projectStepTimes(candidate,dt);
+              WIS.Core.Registries.getActivePower(candidate)?.afterStep?.(candidate,dt,powerPeak);
+            }
             updateLifetimeStatistics();recordCurrentAchievements();WIS.Meta.BigNumbers?.syncUnlock(candidate);checkActiveChallengeCompletion();
             if(covered)C.consume(candidate,clock.multiply(dt,timeSegment.clockRatio));
             // Match the old ordering: the play-time achievement is checked after
@@ -956,7 +964,8 @@
         const value = onlinePrepared.get(token);
         if (!value || !value.current() || value.result.incomeIssues ||
             value.result.processedSeconds !== token.seconds) return false;
-        const rules = order.group==='martial' ? WIS.Cultivation.Martial :
+        const rules = order.group==='science' ? WIS.Cultivation.Science :
+          order.group==='martial' ? WIS.Cultivation.Martial :
           order.group==='immortal' ? WIS.Cultivation.ImmortalLogic : WIS.Power.ScaleLogic;
         const allowed = rules.canPurchaseAt(value.candidate, order.method, order.args);
         if (allowed !== false) return false;
@@ -1117,6 +1126,7 @@
           isOffline ? (options.fixedCandidate?.unit.seconds ?? options.macroSeconds ?? CONFIG.fixedSettlement.offlineSeconds) : simulationStepSeconds));
         if (!(seconds > 0)) return { processedSeconds: 0, remainingSeconds: requested };
         const unit = options.fixedCandidate ? null : WIS.Simulation.FixedSegment.prepare(state, seconds, {
+          deferAutomation:options.deferAutomation,
           runAchievementAutomations: options.deferAutomation ? undefined : runAchievementAutomations,
           skipTreasureRolls: options.skipTreasureRolls,
           borrowSources: options.foreground === true,
@@ -1131,6 +1141,7 @@
         // Online keeps the observation private until its existing afterStep.
         const initialCadence=state.core.runtime.onlineCadenceRemaining||simulationStepSeconds;
         const powerPeak=isOffline ? undefined : {};
+        const advanceMain=!options.fixedCandidate?.unit.options.beforeEndEvents&&advancesMainClock(state,seconds);
         const result = options.fixedCandidate
           ? WIS.Simulation.FixedSegment.installPrepared(state,options.fixedCandidate)
           : WIS.Simulation.FixedSegment.commit(state, unit, {...options,powerPeak});
@@ -1140,10 +1151,10 @@
           delete state.core.runtime.incomeWindow;
           state.core.runtime.onlineCadenceRemaining=clock.remaining(initialCadence,seconds,simulationStepSeconds,epsilon);
         }
-        if(!options.fixedCandidate?.unit.options.beforeEndEvents)projectStepTimes(state, seconds);
+        if(advanceMain)projectStepTimes(state, seconds);
         // All new effects start in the next unit. No ordinary scale bisection,
         // no re-query after income, loot or any of the end-unit purchases.
-        if(!options.fixedCandidate?.unit.options.beforeEndEvents)WIS.Core.Registries.getActivePower(state)?.afterStep?.(state, seconds,powerPeak);
+        if(advanceMain)WIS.Core.Registries.getActivePower(state)?.afterStep?.(state, seconds,powerPeak);
         updateLifetimeStatistics();
         if (recordCurrentAchievements() && !options.projection) markAchievementsDirty();
         WIS.Meta.BigNumbers?.syncUnlock(state);

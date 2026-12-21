@@ -1540,6 +1540,7 @@
     delete domain.cultivation.additional;
     delete domain.cultivation.paused;
     yield* reconcileLoadedDomain(domain,source,source.meta?.statistics?.martialConversionAchievementsVersion || 0);
+    if(science)WIS.Cultivation.ScienceReplay.validateMembership(domain);
     return domain;
   }
 

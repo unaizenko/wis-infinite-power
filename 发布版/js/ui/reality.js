@@ -56,7 +56,7 @@
       return rows.join('\n');
     }
     function currentEffect(s,x,v,id){
-      const {Dg,k,r,p,u,z,w,has,amp,Uc,Vc}=v;
+      const {Dg,order:k,r,p,u,z,w,has,amp,Uc,Vc}=v;
       const times=n=>'×'+f(n),mult=n=>times(1+n);
       switch(id){
         case 'G21':return '单体 '+mult(.25*x.locks*Dg)+' · 每次表达 ×'+(1.003+.00003*Uc).toFixed(6);
@@ -69,12 +69,12 @@
         case 'G30':return '高阶 '+mult(.035*p*Dg);
         case 'G31':return '强化系数 +'+f(.025*p)+' · J 和战力 '+mult(.05*p);
         case 'G33':return '高阶 '+mult(.04*u*Dg);
-        case 'G35':return '指数 +'+f(.01*z*(has('G36')?1+.05*p:1));
-        case 'G36':return 'G35 增量 '+mult(.05*p)+' · 盒子 '+mult(.05*x.locks)+' · 强化系数 +'+f(.02*Math.min(z,20));
+        case 'G35':return '指数 +'+f(.01*z*(has('G36')?v.g35Boost:1));
+        case 'G36':return 'G35 增量 '+times(v.g35Boost)+' · 盒子 '+mult(.05*x.locks)+' · 强化系数 +'+f(.02*v.expression);
         case 'M21':return '现实度 '+mult(.01*R.L(x.limit))+' · Token '+mult(.05*Uc);
         case 'M22':return '现实度 '+mult(.08*u);
         case 'M23':return 'Token '+mult(.1*p);
-        case 'M24':return '基础强度 +'+f(.02*v.v);
+        case 'M24':return '基础强度 +'+f(.02*v.industry);
         case 'M25':return '现实度 '+mult(.03*p);
         case 'M26':return '现实度 '+mult(.08*R.L(W.Meta.Infinity.get(s).rebirthCount))+' · Token 追加指数 '+f(1+.05*Math.log1p(v.v/2));
         case 'M27':return '高阶 '+mult(.011*k);
@@ -113,7 +113,10 @@
       G27:'指数增量 = 0.004 × log₁₀(宇宙阶数)。',
       G33:'高阶倍率 = 1 + 0.04 × 单体数量级 × 基因表达强化系数。全局指数加成 = 0.02% × 宇宙阶数 ÷ (宇宙阶数 + 80)。',
       M26:'Token 追加指数 = 1 + 0.05 × ln(1 + 多元数量级 ÷ 2)。ln 为自然对数。',
-      M35:'现实度指数增量 = 0.012 × log₁₀(1 + 盒子系数的数量级)。',
+      G35:'盒子数量级 z 超过 10 后按 20 − 100 ÷ z 计算，指数增量最多 0.2，另受 G36 强化。',
+      G36:'峰值数量级 p 超过 20 后按 40 − 400 ÷ p 强化 G35，最高为原增量的 3 倍。',
+      M35:'盒子数量级 z 超过 10 后按 20 − 100 ÷ z 计算。现实度指数增量 = 0.012 × log₁₀(1 + 有效数量级)。',
+      P35:'盒子数量级 z 超过 10 后按 20 − 100 ÷ z 计算，进度倍率最高 ×3.4。',
       P29:'高阶库存衰减指数 = 基础指数 ÷ (1 + 0.04 × 现实度峰值数量级)。基础为 0.5，研发 G28 后为 0.35。',
       R11:'现实度加成 = 2.5% × log₁₀(1 + 设备累计支出 ÷ 1e45)，最高 15%。重点强化仅提高分形加成。'
     };
@@ -315,6 +318,7 @@
         if(i===4&&r.id===6)note=' · 本次挑战禁用设施';
         if(i===6&&inputs&&B.gt(inputs[8]||0,0))note+='，或按自然产量估算'+estimate(remaining,A.progressRate(state(),x,i,inputs[8]),'');
         if(!inputs)note=' · 当前暂停';
+        if(B.gte(r.progress[i],need))note=' · 库存已达发放上限，剩余进度已保留';
         text(a.hint,'进度 '+f(r.progress[i])+' / '+f(need)+extra+note);
       };
     });

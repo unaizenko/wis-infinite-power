@@ -2,7 +2,10 @@
   'use strict';
   const B=W.Core.BigNum,D=W.Cultivation.ScienceEconomy,C=W.Cultivation.RealityConfig;
   const {add,mul,div,pow,log10,BN}=B;
-  const L=n=>Number(log10(add(1,n))),log=n=>L(n)*Math.LN10;
+  const L=n=>Math.min(1e30,Number(log10(add(1,D.project(n))))),log=n=>L(n)*Math.LN10;
+  // Shared coefficients can predate this science run. A continuous tail keeps
+  // the initial slope and approaches twice the threshold, even for +Infinity.
+  const soften=(value,start)=>value<=start?value:start*(2-start/value);
   const get=s=>s.cultivation.systems.science;
   const active=s=>W.Core.Registries.isCultivationActive(s,'science');
   const run=x=>x?.trial||x?.reality;
@@ -66,7 +69,7 @@
       if(!r)continue;
       const trial=r===x.trial;
       if(trial?(!int(r.id,6)||!int(r.k,99)||!r.k||!int(r.points,51762934)||![r.n,r.b,r.h,r.best].every(money)||r.high!==(r.k>=3)):r.id!==-1||typeof r.high!=='boolean'||r.high&&x.universe<2||x.universe===3&&!r.high)fail();
-      if(![r.hm,r.peak,r.spent,r.paid,r.reserve].every(money)||D.cmp(r.hm,r.peak)>0||D.cmp(r.reserve,r.hm)>0||
+      if(!D.money(r.paid)||![r.hm,r.peak,r.spent,r.reserve].every(money)||D.cmp(r.hm,r.peak)>0||D.cmp(r.reserve,r.hm)>0||
         !Number.isFinite(r.age)||r.age<0||!list(r.fac,5,(n,i)=>int(n,C.facilities[i][1]))||!list(r.sim,3,n=>int(n,13000))||
         !unique(r.owned,tech)||!unique(r.laws,id=>law(id)&&r.owned.includes(id))||r.laws.length>7||
         !list(r.stock,8,n=>int(n))||!list(r.bonus,19,n=>int(n,99))||!list(r.progress,8,v=>typeof v==='string'&&B.parseFinite(v)&&B.gte(v,0)))fail();
@@ -96,25 +99,29 @@
     if(!r)return null;
     const U=W.Meta.UniverseCoefficients,H=W.Meta.HighMultiverse,k=preview?.k??tier(s,x),phase=stage(x);
     const n=x.trial?r.n:U.amount(s,U.keys[0]),b=phase<2?0:x.trial?r.b:U.amount(s,U.keys[1]);
-    const h=preview?.h??(k<3?0:x.trial?r.h:H.amount(s)),u=L(n),v=L(b),p=L(r.peak),z=phase===3?L(U.amount(s,U.keys[2])):0;
+    const h=preview?.h??(k<3?0:x.trial?r.h:H.amount(s)),u=L(n),v=L(b),p=L(r.peak);
+    const box=phase===3?L(U.amount(s,U.keys[2])):0,z=soften(box,10),expression=Math.min(box,20);
+    // Keep unlocks, G33 and the saved order exact. Only the production
+    // formulas use a finite order so M29 drops fit the safe integer stock.
+    const order=Math.min(k,1e15),industry=soften(v,100),g35Boost=1+.05*soften(p,20);
     const w=k<3?0:L(x.trial?r.best:H.get(s).peak);
     const win=i=>!!x.wins[i];
     const has=id=>r.owned.includes(id)&&(C.byId[id][2]===-1?phase===3:k>=C.byId[id][2])&&
       !(r.id===1&&id[0]==='G'||r.id===5&&id[0]==='R');
     const law=id=>has(id)&&(id==='R04'||has('P36')||r.laws.slice(0,slots(s,x,k)).includes(id));
     const amp=id=>!law(id)?0:!C.enhanced.includes(id)?1:1+(has('P33')?.1:0)+(has('P36')&&x.prefs.reality.boost===id?(win(5)?.35:.25):0);
-    const Dg=1+(has('G25')?.03*v:0)+(has('G31')?.025*p:0)+(win(1)?.12:0)+(has('G36')?.02*Math.min(z,20):0);
-    const E=(1+.04*r.fac[4]+(has('M24')?.02*v:0))*(1+.02*r.stock[4])*(win(2)?1.1:1)*(achieved(s,28)?1.05:1);
+    const Dg=1+(has('G25')?.03*v:0)+(has('G31')?.025*p:0)+(win(1)?.12:0)+(has('G36')?.02*expression:0);
+    const E=(1+.04*r.fac[4]+(has('M24')?.02*industry:0))*(1+.02*r.stock[4])*(win(2)?1.1:1)*(achieved(s,28)?1.05:1);
     const W3=1+.025*r.fac[2]*E*p,ten=has('M29')?1+.02*Math.min(20,Math.floor(k/10)):1;
     const Uc=Math.min(u,12),Vc=Math.min(v,12);
     const count=has('P30')?Object.values(s.meta.achievements).filter(v=>v===true).length:0;
-    return {r,k,n,b,h,u,v,z,p,w,phase,has,law,amp,win,Dg,E,W3,ten,Uc,Vc,count};
+    return {r,k,order,industry,n,b,h,u,v,z,expression,g35Boost,p,w,phase,has,law,amp,win,Dg,E,W3,ten,Uc,Vc,count};
   }
   function devices(s,x,preview,computed=null){
-    const {r,k,z,p,has,amp,Dg,W3,ten,Uc,Vc}=computed||view(s,x,preview);
+    const {r,order:k,z,g35Boost,p,has,amp,Dg,W3,ten,Uc,Vc}=computed||view(s,x,preview);
     return {
       base:1.003+(has('G21')?.00003*Uc:0),
-      exponent:(has('G27')?.004*Math.log10(k):0)+(has('G35')?.01*z*(has('G36')?1+.05*p:1):0)+.02*amp('R01'),
+      exponent:(has('G27')?.004*Math.log10(k):0)+(has('G35')?.01*z*(has('G36')?g35Boost:1):0)+.02*amp('R01'),
       factor:ten*W3*(1+.03*r.stock[6])*(1+.1*r.sim[0])*(has('G22')?(1+.2*p*Dg)*(1+.05*Uc):1)*(has('G25')?1+.06*Vc:1)
     };
   }
@@ -139,15 +146,15 @@
     return list;
   }
   function hm(s,x,computed=null){
-    const {r,has,amp,win,u,v,k,w,z,p,E,count}=computed||view(s,x);
+    const {r,has,amp,win,u,v,order:k,w,z,p,E,count}=computed||view(s,x);
     const [a,d]=r.fac.map(n=>n*E),m=r.stock;
     const base=(2+2*a+1.5*u)*(1+.025*u)*(1+.4*v)*Math.max(1,k-1)**1.55*(1+.1*w)*
       (has('M33')?1.24:1.22)**d*(1+.04*m[0])*(1+.03*m[5]);
-    const tech=(has('M21')?1+.01*L(x.limit):1)*(has('M22')?1+.08*u:1)*(has('M25')?1+.03*p:1)*
+    const tech=(has('M21')?1+.01*L(D.project(x.limit)):1)*(has('M22')?1+.08*u:1)*(has('M25')?1+.03*p:1)*
       (has('M26')?1+.08*L(W.Meta.Infinity.get(s).rebirthCount):1)*(has('M31')?1.12:1)*(has('G34')?1.15:1)*
       (has('P22')?1+.02*D.kinds(x):1)*(has('P26')?1.08:1)*(has('P28')?1+.05*w:1)*(1+.002*count)*(has('P34')?1.1:1);
     const laws=(1+amp('R03')*(has('P31')?.55:.35))*(1+amp('R08')*(has('P32')?.06:.04)*(win(4)?1.5:1)*L(r.spent))*
-      (1+(amp('R11')?Math.min(.15,.025*L(div(r.paid,'1e45'))):0));
+      (1+(amp('R11')?Math.min(.15,.025*L(div(D.project(r.paid),'1e45'))):0));
     const bonus=(win(6)?1+.04*x.wins.filter(Boolean).length:1)*(1+.03*r.sim[1]);
     const I=1+(has('M32')?.01:0)+(has('M35')?.012*L(z):0)+(win(0)?.01:0);
     let rate=pow(base*tech*laws*bonus,I);
@@ -160,7 +167,7 @@
     return mul(W.Cultivation.ScienceModel.penalize(s,'hm',r.hm,W.Core.Penalties.cultivationGain(s,bonusRate)),W.Cultivation.ScienceModel.contractMultiplier(x));
   }
   function rates(s,x=get(s),preview=null,computed=null,outputs=null){
-    const {r,n,b,h,k,u,v,w,p,z,phase,has,amp,win,Dg,E,W3}=computed||view(s,x,preview);
+    const {r,n,b,h,order:k,u,v,w,p,z,phase,has,amp,win,Dg,E,W3}=computed||view(s,x,preview);
     const [j,combat]=outputs||W.Cultivation.Science.generators(s,x,preview,computed),R=L(B.min(div(j,10),combat))/50;
     const compress=y=>10*Math.log1p(log(div(y,10)));
     const both=(has('G29')?1+.01*k*Dg:1)*(has('M28')?1+.25*Math.log10(k):1)*(win(3)?1.15:1)*

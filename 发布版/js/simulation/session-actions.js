@@ -199,9 +199,10 @@ const definitions={
 };
 function accepts(group,method){return Object.prototype.hasOwnProperty.call(definitions,group)&&definitions[group][0].includes(method);}
 function target(group){return definitions[group][1].split('.').reduce((x,k)=>x[k],W);}
+function allowed(state,group){return group==='science'||!W.Cultivation.ScienceReplay.isolated(state);}
 function invoke(command){const {group,method,args=[],manual}=command;if(!accepts(group,method)||!Array.isArray(args)||args.length>8)throw Error('unsupported resource command');
  // During an isolated reality trial the main run stays at its entry snapshot.
- if(group!=='science'&&W.Cultivation.ScienceReplay.isolated(W.Core.Runtime.getState()))return false;
+ if(!allowed(W.Core.Runtime.getState(),group))return false;
  const run=()=>target(group)[method](...(definitions[group][2]?[W.Core.Runtime.getState(),...args]:args));
  const I=W.Cultivation.ImmortalLogic;
  if(manual?.kind==='realm')return I.recordManualRealmBreakthrough(run);
@@ -209,5 +210,5 @@ function invoke(command){const {group,method,args=[],manual}=command;if(!accepts
  return run();
 }
 function facade(group,original,dispatch){const out={...original};if(!Object.prototype.hasOwnProperty.call(definitions,group))throw Error('unknown action group');for(const method of definitions[group][0])out[method]=(...args)=>dispatch({type:'action',group,method,args:definitions[group][2]?args.slice(1):args});return Object.freeze(out);}
-W.Simulation.SessionActions=Object.freeze({accepts,invoke,facade,definitions:Object.freeze(definitions)});
+W.Simulation.SessionActions=Object.freeze({accepts,allowed,invoke,facade,definitions:Object.freeze(definitions)});
 }(window.WIS));

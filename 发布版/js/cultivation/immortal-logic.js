@@ -3590,6 +3590,7 @@
 
   function breathe() { return performBreathing(); }
   function performBreathing(prepareOnly = false) {
+    if(WIS.Cultivation.ScienceReplay?.isolated(state))return false;
     if (!state.qiRefiningUnlocked) return;
     if (WIS.Core.Amount?.enabled()?WIS.Core.Amount.compare(stockValue('joules'),3000)<0:lt(state.joules,3000)) return;
     if (!gt(manualPreparationTask('breathing-eligibility',function*(){return yield ()=>breathingManaGain();}), ZERO)) return;
@@ -4211,6 +4212,7 @@
   }
 
   function performExploration(prepareOnly = false) {
+    if(WIS.Cultivation.ScienceReplay?.isolated(state))return false;
     const prefix=manualPreparationTask('exploration-prefix',function*(){
       if (!(yield ()=>explorationEnabled())) return;
       const powerCost = yield ()=>explorationPowerCostValue();

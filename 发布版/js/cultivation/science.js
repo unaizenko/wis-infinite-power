@@ -3,7 +3,8 @@
   const B=W.Core.BigNum,C=W.Cultivation.ScienceConfig,D=W.Cultivation.ScienceEconomy,M=W.Cultivation.ScienceModel;
   const Replay=W.Cultivation.ScienceReplay;
   const {get,active,level,has,won}=M;
-  const Reality=W.Cultivation.Reality;
+  const Reality=W.Cultivation.Reality,RM=W.Cultivation.RealityModel;
+  const dropBudget=4096;
   const keys=x=>Object.keys(x.tech).filter(k=>/^[GMP]/.test(k));
   const cost=(s,x,k)=>D.cost(x,k,s.activeChallenge==='sciHeat',null,s);
   const need=(i,n)=>{
@@ -13,7 +14,7 @@
     return B.mul(base[i],B.pow([100,0,1e7,100,C.battery.growth,0,1e8,1e8,1000,40][i],n));
   };
   function relicCredits(s,x,inputs,prior){
-    const eligible=Object.keys(inputs).map(Number).filter(i=>prior.tech[C.relics[i][1]]&&B.gt(inputs[i],0));
+    const eligible=Object.keys(inputs).map(Number).filter(i=>prior.tech[C.relics[i][1]]&&B.gt(D.project(inputs[i]),0));
     if(!eligible.length)return;
     const min=Math.min(...eligible.map(i=>prior.stock[i]));
     const lowest=eligible.filter(i=>prior.stock[i]===min);
@@ -27,7 +28,7 @@
       const mult=(has(s,8)?1.1:1)*(i>=6&&has(s,1)?1.05:1)*Reality.progress(s,prior)*(t.P06?1.5:1)*(i===9?1:1+.03*metal)*spice*(t.P08&&lowest.includes(i)?1.5:1)*
         (won(s,2)?1.25:1)*(t.M20&&(i===5||i===10)?1.25:1);
       const seek=won(s,2)&&x.discovery===i&&!x.stock[i];
-      credits.push([i,B.mul(inputs[i],B.mul(factor,seek?mult*1.25:mult)),seek]);
+      credits.push([i,B.mul(D.project(inputs[i]),B.mul(factor,seek?mult*1.25:mult)),seek]);
     }
     return {credits,focus};
   }
@@ -67,15 +68,23 @@
       let p=B.add(x.progress[i],credit),count=0;
       let fee;
       while(B.gte(p,fee=need(i,x.stock[i]))){
-        const next=B.sub(p,fee),n=D.dropCount(p,next,need,i,x.stock[i],award);
-        p=next;
-        x.stock[i]+=n*award+Reality.extra(s,x,i,n*award);
-        if(prior.tech.M05){
-          const copies=x.copies[i]+n;
-          x.copies[i]=copies%5;
-          x.stock[i]+=Math.floor(copies/5);
+        // Keep normal awards on the original path. The upper bound
+        // covers every P27 bonus and at most one M05 copy per drop.
+        const quadratic=i===5||i===10;
+        if(quadratic&&(count===dropBudget||(!count&&
+            B.gte(p,B.mul(dropBudget+1,need(i,x.stock[i]+dropBudget*(2*award+1))))))){
+          const r=RM.run(x),rate=r?.owned.includes('P27')?Math.min(100,RM.tier(s,x)):0;
+          const batch=D.quadraticDrops(p,i,x.stock[i],award,rate,r?.bonus[i]??0,prior.tech.M05,x.copies[i]);
+          x.stock[i]=batch.stock;x.copies[i]=batch.copies;
+          if(rate)r.bonus[i]=batch.bonus;
+          p=batch.progress;
+          break;
         }
-        if(++count>4096||!Number.isSafeInteger(x.stock[i]))throw Error('科幻宝物结算超过单段容量');
+        if(count>=dropBudget)break;
+        const next=B.sub(p,fee),n=D.dropCount(p,next,need,i,x.stock[i],award);
+        const stock=Reality.issue(s,x,i,x.stock[i],n,award,prior.tech.M05);
+        if(stock===null)break;
+        p=next;x.stock[i]=stock;count++;
       }
       if(seek&&x.stock[i])x.discovery=-1;
       x.progress[i]=String(p);
@@ -160,10 +169,11 @@
     const list=allowed.map(k=>({id:k,score:score(k),cost:D.price(x,k),index:researchIndex.get(k)}));
     return list.sort((a,b)=>a.score-b.score||D.comparePrice(a.cost,b.cost)||a.index-b.index).slice(0,1+(t.M06||0));
   }
-  function allocate(s,x,income){
+  function allocate(s,x,income,defer){
     const p=x.prefs;
     if(!has(s,2)||!p.auto.research){release(x);return;}
     x.reserved=D.add(x.reserved,D.mul(income,p.ratio/100));
+    if(defer)return; // Reserve each credit, spend only at the automation boundary.
     for(let round=0;round<C.research.length*3;round++){
       const targets=order(s,x);
       if(!targets.length){
@@ -189,7 +199,7 @@
     }
   }
   function canExpand(s,x){
-    if(BigInt(x.acc)!==D.cap(x)||level(x)>=D.maxLevel)return false;
+    if(BigInt(x.acc)!==D.cap(x))return false;
     if(s.activeChallenge==='sciBrain'&&level(x)>=50n)return false;
     return level(x)<D.retain||(x.credit??1)>=1;
   }
@@ -228,8 +238,39 @@
       if(!(k==='acc'?keep.acc:keep.generators))x[k]='1';
     }
     inputs[3]=D.add(inputs[3],delta);
-    for(const v of x.prefs.stages)if(BigInt(v.limit)===n){x.funds={};x.prefs.mode=v.mode;x.prefs.ratio=v.ratio;}
+    applyStages(x,n-delta,n);
     return true;
+  }
+  function applyStages(x,from,to){
+    for(const v of x.prefs.stages){
+      const threshold=BigInt(v.limit);
+      if(threshold>from&&threshold<=to){x.funds={};x.prefs.mode=v.mode;x.prefs.ratio=v.ratio;}
+    }
+  }
+  // One discrete compound step per completed game second, independent of
+  // segment boundaries. Only actual expansions award seeds and device space.
+  function* growLimiter(s,x,seconds,unit,options){
+    const from=level(x);
+    if(from<D.selfGrowth)return;
+    const elapsed=(x.growthRemainder||0)+seconds;
+    const ticks=Math.floor(elapsed+1e-9);
+    x.growthRemainder=Math.max(0,elapsed-ticks);
+    if(!ticks)return;
+    let to=from;
+    // Keep the exact per-second floor and the local cursor private until installation.
+    for(let i=0;i<ticks;){
+      const end=Math.min(ticks,i+2048);
+      for(;i<end;i++)to+=to/10000n;
+      if(i<ticks&&options.projection){
+        unit.options.onPhase?.('science-growth');
+        options.onCommitProgress?.('science-growth');
+        yield;
+      }
+    }
+    if(!x.capacity)x.capacity=String(D.cap(x));
+    x.limit=String(to);
+    applyStages(x,from,to);
+    Replay.remember(s,x);
   }
   const counters=()=>({0:0,3:0,4:'0',9:0});
   const full=(x,k)=>BigInt(x[k])>=(k==='acc'?D.cap(x):BigInt(x.acc));
@@ -239,47 +280,69 @@
     const cap=D.cap(x),funds=manualKey?x.token:D.sub(x.token,x.reserved);
     const q={acc:BigInt(x.acc),joules:BigInt(x.joules),power:BigInt(x.power),fee:0n,gen:0n};
     const budget=BigInt(funds.split('.')[0]),price=D.batchPrices(x,s.activeChallenge==='sciHeat',s);
-    // Repeated purchase order. Cumulative totals include per-level rounding.
-    // Only the final block needs a binary search. Never accumulate across an expansion.
+    // Search complete rows first. A partial final row follows the same key
+    // order, including the linked prefix and duplicate acc in Token priority.
     function* run(keys,rows,linked=1){
-      const width=keys.length,totals=[0n],generators=[0n];
-      let block=1;
-      while(rows>0n){
-        const size=Number(rows<BigInt(block)?rows:BigInt(block));
-        const cursor={...q};
-        let n=0;
-        for(let i=0;i<size;i++){
-          for(const key of keys){
-            const fee=price(key,cursor[key]++);
-            totals[n+1]=totals[n]+fee;
-            generators[n+1]=generators[n]+(key==='acc'?0n:fee);
-            n++;
+      if(rows<=0n)return true;
+      const counts=new Map();
+      for(const k of keys)counts.set(k,(counts.get(k)||0n)+1n);
+      const quote=n=>{
+        let fee=0n,gen=0n;
+        for(const [k,count] of counts){
+          const amount=price(k,q[k],q[k]+n*count);
+          fee+=amount;
+          if(k!=='acc')gen+=amount;
+        }
+        return {fee,gen};
+      };
+      const remaining=budget-q.fee;
+      let lo=0n,hi=rows,best={fee:0n,gen:0n};
+      if(rows>1n)yield;
+      let upper=quote(rows);
+      if(upper.fee<=remaining){lo=rows;best=upper;}
+      else {
+        // For huge gaps, bracket the affordable order of magnitude first.
+        // A marginal price can propose a closer endpoint. Only exact totals
+        // move the bracket, even at a discount or curve boundary.
+        let attempts=0;
+        while(hi-lo>1n){
+          let mid=(lo+hi)/2n;
+          if(hi>65536n&&attempts++%8!==7){
+            if(!lo)mid=1n;
+            else if(hi>lo*4n)mid=1n<<BigInt((hi.toString(2).length+lo.toString(2).length-1)>>1);
+            else{
+              const slope=upper.fee-quote(hi-1n).fee;
+              if(slope>0n){
+                const step=(upper.fee-remaining)/slope||1n;
+                // If the tangent leaves the bracket, interpolate between
+                // the two known bills rather than walking individual levels.
+                const next=step<hi-lo?hi-step:lo+(hi-lo)*(remaining-best.fee)/(upper.fee-best.fee);
+                mid=next>lo?next:lo+1n;
+              }
+            }
           }
+          const r=quote(mid);
+          if(r.fee<=remaining){lo=mid;best=r;}else{hi=mid;upper=r;}
+          yield;
         }
-        const remaining=budget-q.fee;
-        let count=n;
-        if(totals[n]>remaining){
-          let lo=0,hi=n;
-          while(lo+1<hi){
-            const mid=(lo+hi)>>1;
-            if(totals[mid]<=remaining)lo=mid;else hi=mid;
-          }
-          // Token priority funds the next half-level pair with the accumulator.
-          count=lo%width<linked?lo-lo%width:lo;
-        }
-        q.fee+=totals[count];q.gen+=generators[count];
-        if(count===n){
-          for(const key of keys)q[key]=cursor[key];
-        }else{
-          for(let i=0;i<width;i++)q[keys[i]]+=BigInt(Math.floor((count+width-1-i)/width));
-          return false;
-        }
-        rows-=BigInt(size);
-        // Bound memory and the work between deadline checks, never purchase quantity.
-        block=Math.min(q.acc>=1000000000n?8:128,block*4);
-        if(rows>0n)yield;
       }
-      return true;
+      if(rows>1n)yield;
+      q.fee+=best.fee;q.gen+=best.gen;
+      for(const [k,count] of counts)q[k]+=lo*count;
+      if(lo===rows)return true;
+      let fee=0n,gen=0n;
+      const partial={...q};
+      for(let i=0;i<keys.length;i++){
+        const k=keys[i],amount=price(k,partial[k]++);
+        fee+=amount;
+        if(k!=='acc')gen+=amount;
+        if(q.fee+fee>budget)break;
+        if(i+1>=linked){
+          for(const key of counts.keys())q[key]=partial[key];
+          q.fee+=fee;q.gen+=gen;fee=gen=0n;
+        }
+      }
+      return false;
     }
     if(manualKey){
       const end=manualKey==='acc'?cap:q.acc;
@@ -365,7 +428,7 @@
       if(!B.eq(open,closed))x.foil=B.gt(open,closed);
     }
     const wait=a.wait&&deviceMode(s,x)!==3;
-    while(level(x)<D.maxLevel){
+    for(;;){
       const work=deviceQuote(s,x);
       let q;
       while(!(q=advanceQuote(work,options.rewardDeadline?.()))){
@@ -394,7 +457,7 @@
       p.selected=p.selected.includes(v)?p.selected.filter(a=>a!==v):[...p.selected,v];
     }else if(k==='priority'&&Object.prototype.hasOwnProperty.call(C.byId,v)){
       p.priority=[v,...p.priority.filter(a=>a!==v)];p.mode=4;
-    }else if(k==='stage'&&M.available(s,x,30000000000n)&&typeof v==='string'&&/^\d{1,180}$/.test(v)&&BigInt(v)>level(x)&&(p.stages.length<24||p.stages.some(a=>a.limit===D.decimal(v)))){
+    }else if(k==='stage'&&M.available(s,x,30000000000n)&&typeof v==='string'&&/^\d+$/.test(v)&&BigInt(v)>level(x)&&(p.stages.length<24||p.stages.some(a=>a.limit===D.decimal(v)))){
       p.stages=p.stages.filter(a=>a.limit!==D.decimal(v));
       p.stages.push({limit:D.decimal(v),ratio:p.ratio,mode:p.mode});
       p.stages.sort((a,b)=>D.cmp(a.limit,b.limit));
@@ -434,6 +497,24 @@
         return ok;
       }
     };
+  }
+  // A speculative action cut owns no time until the first unit can actually be paid.
+  // For a batch the full search still belongs to the cooperative quote.
+  function canPurchaseAt(s,method,args=[]){
+    const [op,k,v]=args,main=get(s);
+    if(method!=='perform'||!main||!active(s))return false;
+    const x=Replay.view(s);
+    if(op==='reality'){
+      if(main.replay||!main.reality)return false;
+      if(['buy','confirm','batch'].includes(k))return Reality.purchaseFee(s,x,v,k==='confirm')!==null;
+      return undefined;
+    }
+    if(main.trial&&op!=='sign')return false;
+    if(op==='buy')return M.devices.includes(k)&&!full(x,k)&&D.cmp(x.token,cost(s,x,k))>=0;
+    if(op==='research')return !reason(s,x,k)&&D.cmp(x.token,D.price(x,k))>=0;
+    if(op==='expand')return canExpand(s,x)&&D.expansion(x).level>level(x);
+    if(op==='sign')return k===true&&!main.replay&&!x.remaining&&D.cmp(x.token,'1')>=0;
+    return undefined;
   }
   function perform(s,op,k,v){return execute(s,op,k,v,null);}
   function execute(s,op,k,v,prepared){
@@ -531,6 +612,9 @@
       generatorRates:x.tech.P01?outputs:null,
       p:!B.gt(p,0)?B.ZERO:solo?B.ONE:share(p,S.currentAutomaticPowerSourceGains())};
   }
+  const terminalDue=(x,dt)=>x.remaining>0&&x.remaining-dt<=1e-9;
+  // Capture at segment entry: finishing a trial or liquidating can replace the active run.
+  const advancesMainClock=(x,dt)=>!x||!(x.trial||x.replay||terminalDue(x,dt));
   function* settleParts(s,unit,options={}){
     const {seconds,science,plan}=unit,main=get(s),x=main?.replay||main;
     if(!x)return;
@@ -571,8 +655,10 @@
       // Bidirectional supply still counts the actual credited power share.
       x.fed=String(B.add(x.fed,B.mul(plan.gains.power,science.p)));
       inputs[8]=gain;inputs[5]=x.foil?seconds:0;inputs[10]=x.tech.T2&&B.gt(gain,0)?seconds:0;
+      yield* growLimiter(s,x,seconds,unit,options);
       if(online){
-        allocate(s,x,gain);yield* automate(s,x,inputs,options);
+        allocate(s,x,gain,unit.options?.deferAutomation);
+        if(!unit.options?.deferAutomation)yield* automate(s,x,inputs,options);
         if(x.credit!=null)x.credit=Math.min(x.credit,Replay.speed(s,x));
       }
       drop(s,x,inputs,prior);
@@ -581,7 +667,7 @@
     }
     if(main.remaining){
       if(seconds>main.remaining+1e-8)throw Error('终末契约需按到期时间分段');
-      if(main.remaining-seconds<=1e-9){
+      if(terminalDue(main,seconds)){
         delete main.trial;delete main.replay;
         W.Cultivation.ScienceUniverse.liquidate(s,seconds,!!unit.options?.offline&&!unit.options.historicalOnline);
       }else main.remaining-=seconds;
@@ -596,5 +682,5 @@
     do{next=parts.next();}while(!next.done);
     return next.value;
   }
-  W.Cultivation.Science=Object.freeze({...M,pay,canExpand,seedPoints,reason,need,order,empireSlots,relicPreview,signalRate,cost,perform,createBatchWork,train,snapshot,deviceMode,settleParts,settle});
+  W.Cultivation.Science=Object.freeze({...M,pay,canExpand,seedPoints,reason,need,order,empireSlots,relicPreview,signalRate,cost,canPurchaseAt,perform,createBatchWork,train,snapshot,deviceMode,advancesMainClock,settleParts,settle});
 }(window.WIS));

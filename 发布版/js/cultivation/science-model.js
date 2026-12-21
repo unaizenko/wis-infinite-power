@@ -111,7 +111,7 @@
     const fail=()=>{throw Error('科幻体系存档无效');};
     const range=(v,max,min=0)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
     const valid=id=>typeof id==='string'&&Object.prototype.hasOwnProperty.call(C.byId,id);
-    const money=v=>typeof v==='string'&&v.length<8200&&D.decimal(v)===v;
+    const money=D.money;
     const arr=(v,n,check)=>Array.isArray(v)&&v.length===n&&v.every(check);
     const record=v=>v&&typeof v==='object'&&!Array.isArray(v);
     if(!record(x)||!Number.isFinite(x.remaining)||x.remaining<0)fail();
@@ -143,18 +143,19 @@
        ![x.fed,x.signal].every(v=>B.parseFinite(v)&&B.gte(v,0)))fail();
     if(x.accBatch!==undefined){
       const b=x.accBatch;
-      if(!record(b)||![b.from,b.to,b.paid].every(money)||D.integer(b.from)<1n||D.integer(b.to)>D.cap(x)||
+      if(!record(b)||!D.grade(b.from)||!D.grade(b.to)||!money(b.paid)||D.integer(b.from)<1n||D.integer(b.to)>D.cap(x)||
          D.integer(b.to)<=D.integer(b.from)||D.cmp(b.paid,0)<=0||
-         (b.resetAt!==undefined&&(!money(b.resetAt)||D.integer(b.resetAt)<1n||D.integer(b.resetAt)>D.integer(x.limit)||!money(b.cleared))))fail();
+         (b.resetAt!==undefined&&(!D.grade(b.resetAt)||D.integer(b.resetAt)<1n||D.integer(b.resetAt)>D.integer(x.limit)||!money(b.cleared))))fail();
     }
     if(x.forestTrained!==undefined&&typeof x.forestTrained!=='boolean')fail();
     if(Object.entries(x.history).some(([key,v])=>!['first','best','expand','signed','boxFirst','boxBest'].includes(key)||!Number.isFinite(v)||v<0))fail();
     if(x.elapsed<0||x.age>x.elapsed+Math.max(1,x.elapsed*1e-6)||x.lastTrain>x.age||x.focus>=0&&!x.tech[C.relics[x.focus][1]])fail();
     if(x.universe&&!x.tech.E3||x.locks&&!x.tech.G06||x.skill&&!x.tech.P03)fail();
-    if(x.capacity!=null&&(!money(x.capacity)||D.integer(x.capacity)<10n||D.integer(x.capacity)>D.maxCapacity(D.integer(x.limit))))fail();
-    if(!money(x.limit)||D.integer(x.limit)>D.maxLevel)fail();
+    if(!D.grade(x.limit))fail();
+    if(x.growthRemainder!==undefined&&(!Number.isFinite(x.growthRemainder)||x.growthRemainder<0||x.growthRemainder>=1||level(x)<D.selfGrowth))fail();
+    if(x.capacity!=null&&(!D.grade(x.capacity)||D.integer(x.capacity)<10n||D.integer(x.capacity)>D.maxCapacity(D.integer(x.limit))))fail();
     for(const k of devices){
-      if(!money(x[k])||!money(x.old[k])||D.integer(x.old[k])<1n||D.integer(x[k])<1n||D.integer(x[k])>D.cap(x)||D.integer(x.old[k])>D.cap(x))fail();
+      if(!D.grade(x[k])||!D.grade(x.old[k])||D.integer(x.old[k])<1n||D.integer(x[k])<1n||D.integer(x[k])>D.cap(x)||D.integer(x.old[k])>D.cap(x))fail();
     }
     if(x.milestoneLevel===undefined)x.milestoneLevel=0;
     if(x.surfaceReached===undefined)x.surfaceReached=false;
@@ -171,7 +172,7 @@
     if(!range(p.deviceMode,C.deviceModes.length-1))fail();
     if(p.hideCompleted!==undefined&&typeof p.hideCompleted!=='boolean')fail();
     if(!record(p.auto)||!range(p.ratio,100)||!range(p.mode,4)||!Array.isArray(p.stages)||p.stages.length>24||
-       p.stages.some(v=>!money(v.limit)||D.integer(v.limit)<(x.milestoneLevel>=3e10?1n:30000000000n)||!range(v.mode,4)||!range(v.ratio,100)))fail();
+       p.stages.some(v=>!D.grade(v.limit)||D.integer(v.limit)<(x.milestoneLevel>=3e10?1n:30000000000n)||!range(v.mode,4)||!range(v.ratio,100)))fail();
     if(!Object.keys(settings().auto).every(k=>typeof p.auto[k]==='boolean')||
        !['trained','foil','ignite','overclock','claimed'].every(k=>typeof x[k]==='boolean')||
        (x.foil&&(!x.tech.M14||x.tech.T1!==3||x.tech.T2!==2))||(x.ignite&&!x.tech.M12))fail();
@@ -183,7 +184,7 @@
     RM.migrate(x,s);RM.validate(x,s);
     if(x.learned===undefined)x.learned=[];
     if(!Array.isArray(x.learned)||new Set(x.learned).size!==x.learned.length||
-       x.learned.some(id=>typeof id!=='string'||!(valid(id)&&id[0]!=='U'||Object.hasOwn(W.Cultivation.RealityConfig.byId,id))))fail();
+       x.learned.some(id=>typeof id!=='string'||!(valid(id)&&id[0]!=='U'||Object.prototype.hasOwnProperty.call(W.Cultivation.RealityConfig.byId,id))))fail();
     for(const id of [...Object.keys(x.tech),...(x.reality?.owned||[])])remember(x,id);
     if(x.stats===undefined){
       const previous={...emptyStats(),peakToken:x.token,peakHm:x.reality?.peak||'0'};
@@ -244,7 +245,7 @@
       (won(s,0)?1.5:1)*(s.activeChallenge==='sciHeat'&&x.overclock?.5:1);
     const single=(key,base,id,i)=>{
       const exp=t.G05?Math.min(k,Number(x[key])-1):0;
-      const raw=mul(mul(x[key],l>=4n?x.limit:1),base*genes*(t[id]?2:1)*(extra?.base||1.003)**exp);
+      const raw=mul(mul(D.project(x[key]),l>=4n?D.project(x.limit):1),base*genes*(t[id]?2:1)*(extra?.base||1.003)**exp);
       return mul(pow(raw,exponent),common*(1+(t.P13?.12:.06)*D.effective(x,i)));
     };
     let j=mul(single('joules',100*(1+(t.G07||0))+5*x.stock[0],'G03',6),
@@ -269,7 +270,7 @@
       if(!foil)factor*=1.1**(t.T1||0);
       if(available(s,x,20000n))factor*=((t.M08?1.0015:1.0014)+(won(s,4)?.0002:0))**Math.min(Number(x.acc)-1,won(s,4)?768:512);
     }
-    let raw=mul(mul(x.acc,l>=2n?x.limit:1),10*factor);
+    let raw=mul(mul(D.project(x.acc),l>=2n?D.project(x.limit):1),10*factor);
     if(available(s,x,1000000000000n))raw=mul(raw,add(1,mul(.004,log10(add(1,x.fed)))));
     if(x.reality&&!view)view=RM.view(s,x);
     const delta=view?.law('R02')?5:0;
@@ -296,7 +297,7 @@
   }
   function penalize(s,key,stock,rate){
     if(stock.split('.')[0].length<101)return rate;
-    return W.Core.Penalties.applyGoogolPenalty(key,W.Core.Amount.from(stock),rate,s);
+    return W.Core.Penalties.applyGoogolPenalty(key,D.exact(stock),rate,s);
   }
   function scaleGain(v,f){
     if(f===1)return v;

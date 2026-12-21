@@ -16,7 +16,10 @@
       const t=Math.log((n+1)/(start+1))/Math.log((end+1)/(start+1));
       return {factor:round(f+(factor-f)*t),speed:round(v+(speed-v)*t)};
     }
-    const [last,f,v]=anchors[anchors.length-1],decades=Math.log10(n/last);
+    const [last,f,v]=anchors[anchors.length-1];
+    const digits=String(score);
+    const decades=Number.isFinite(n)?Math.log10(n/last):
+      digits.length-16+Math.log10(Number(digits.slice(0,16))/last);
     return {factor:round(f+20*decades),speed:round(v+4*decades)};
   }
   const checkpointLevel=limit=>anchors.some(([n])=>n>0&&String(n)===limit);
@@ -53,8 +56,13 @@
     if(!active(s,x))return 1;
     return x.rebuild.best==='0'&&x.rebuild.spent>=60?1:reward(x.rebuild.best).factor;
   }
+  // Membership is restored after the science record (including additional systems).
+  function validateMembership(s){
+    if(isolated(s)&&!W.Core.Registries.isCultivationActive(s,'science'))
+      throw Error('科幻隔离进度缺少生效中的科幻体系');
+  }
   function validate(x,s,nested,fail){
-    const grade=v=>typeof v==='string'&&/^(0|[1-9]\d{0,180})$/.test(v)&&BigInt(v)<=D.maxLevel;
+    const grade=D.grade;
     if(x.credit!=null&&(!Number.isFinite(x.credit)||x.credit<0||nested&&x.credit>1))fail();
     if(nested){
       if(x.replaying!==true||x.ceiling!==undefined||x.rebuild||x.archive||x.replay||x.trial||x.reality||x.remaining||x.universe)fail();
@@ -111,5 +119,5 @@
     if(!run||run.limit==='0'||main.archive&&BigInt(main.archive.limit)>=BigInt(run.limit))return;
     if(settled||checkpointLevel(run.limit))main.archive=copy(run);
   }
-  W.Cultivation.ScienceReplay=Object.freeze({reward,locked,isolated,view,initial,unlocked,remember,reset,restore,active,speed,boost,validate,edit,checkpoint});
+  W.Cultivation.ScienceReplay=Object.freeze({reward,locked,isolated,view,initial,unlocked,remember,reset,restore,active,speed,boost,validate,validateMembership,edit,checkpoint});
 }(window.WIS));

@@ -50,11 +50,14 @@
     '\n无龙 · 历史最高心 '+String(W.Core.Amount.project(M.dragonlessHistory(s)))+
     ' · 当前 ×'+String(M.dragonlessMultiplier(s))+' · 本轮完成 '+(c.challengeCompletions.martialDragonless||0):'';
    const qi=c.qiLayerHistory||c.bestQiLayer?'\n炼气 · 历史最高 '+Math.max(c.qiLayerHistory||0,c.bestQiLayer||0)+' · 当前有效 '+c.bestQiLayer:'';
+   const sci=s.cultivation?.systems?.science;
+   const boxTech=sci?.universe===3&&sci.reality?.owned?.filter(id=>['G35','M35','P35','G36'].includes(id));
+   const boxNote=boxTech?.length?'\n无限盒子 · 已购 '+boxTech.join('、')+'。新版按递减公式计算，保留已购科技和库存。可先试算再导入。':'';
    const summary='战力 '+String(s.power)+'　J '+String(s.joules)+'\n'+
     '累计游戏时间 '+Math.floor(s.totalElapsedSeconds)+' 秒　'+(systems.join('、')||'未选择体系')+'\n'+
     '原存档时间 '+date+(lost?'\n迁移检查时间 '+new Date(lost.loadedAt).toLocaleString():'')+
     (r?'\n恢复任务 '+r.tasks.length+' 段，剩余 '+Number(r.tasks.reduce((n,t)=>n+t.clockSeconds,0).toFixed(3))+' 秒'+(r.paused?'（已暂停）':''):'')+
-    record+qi+(warning?'\n'+warning:'');
+    record+qi+boxNote+(warning?'\n'+warning:'');
    return {summary,warning,recentFailure:input.lastOnlineFailure?.code==='closed-form-batch'};
   }
   try{return overview(S.prepare(input));}

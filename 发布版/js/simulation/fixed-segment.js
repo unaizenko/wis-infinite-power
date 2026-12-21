@@ -672,7 +672,7 @@
     E.invalidate();
     for(const key of WIS.Simulation.FixedSources.keys) WIS.tmp.rates[key+"PerSecond"]=sources.rates[key];
     const resourceGains={...plan.gains};
-    if(tokenGain!==undefined)resourceGains.token=B.BN(tokenGain);
+    if(tokenGain!==undefined)resourceGains.token=B.BN(WIS.Cultivation.ScienceEconomy.project(tokenGain));
     for(const [key,value] of Object.entries(natural)){
       resourceGains[key]=amounts?.enabled()?amounts.project(value):value;
       WIS.tmp.rates[key+"PerSecond"]=B.div(resourceGains[key],seconds);
@@ -702,7 +702,7 @@
     const mathPolicy=options.offline===true ? R.MathPolicy.OFFLINE_APPROX : R.MathPolicy.ONLINE_EXACT;
     if(!options.frozenOffline)R.withMathPolicy(mathPolicy,()=>R.withState(candidate,()=>R.withOfflineExecution(()=>E.withIsolatedState(candidate,()=>WIS.Cultivation.ExplorationProgress.settleRetained(candidate)))));
     let unit, preparation, parts, closed=false, workMs=0,revision=0,phase='prepare';
-    const notifyPhase=options.onPhase;options={...options,onPhase(next){if(phase!==next){phase=next;revision++;}notifyPhase?.(next);}};
+    const notifyPhase=options.onPhase;options={...options,onPhase(next){if(phase!==next||next==='science-growth'){phase=next;revision++;}notifyPhase?.(next);}};
 
     return {
       progress(){return {phase,revision};},
@@ -710,7 +710,7 @@
         const proofStart=WIS.Core.CertifiedRankMath.progressVersion();
         try {
         if(closed) throw Error("固定段候选已失效");
-        let next;
+        let next,growthBlocks=0;
         do {
           const began=clock(),rates={...WIS.tmp.rates};
           try {next=R.withMathPolicy(mathPolicy,()=>R.withState(candidate,()=>R.withProjection(()=>R.withOfflineExecution(()=>
@@ -737,6 +737,8 @@
             prepared.set(token,{candidate,roots,unit,result:next.value,workMs});
             return {done:true,token};
           }
+          // Bound work even on hosts with a coarse clock. Unbounded callers may still drain the candidate.
+          if(phase==='science-growth'&&Number.isFinite(deadline)&&++growthBlocks>=16)break;
         } while(clock()<deadline);
         return {done:false};
          } catch(error) {closed=true;preparation?.cancel();parts?.return?.();throw failed(error);}

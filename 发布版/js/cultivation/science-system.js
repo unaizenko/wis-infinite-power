@@ -22,7 +22,9 @@
     W.Meta.Achievements.record(next,'sci12');
     if(S.active(next)&&!S.has(s,12)){x.claimed=false;S.select(next);}
     for(const key of ['powerSystem','meta','cultivation'])s[key]=next[key];
-    s.core={...next.core,runtime:s.core.runtime};
+    // Keep the live queue and wall clock, but use the reset's new run clocks.
+    const {reincarnationElapsedSeconds,currentScaleElapsedSeconds}=next.core.runtime;
+    s.core={...next.core,runtime:{...s.core.runtime,reincarnationElapsedSeconds,currentScaleElapsedSeconds}};
     W.Meta.UniverseCoefficients.bindLegacyView(s);
   }
   const sources=s=>{
@@ -52,7 +54,7 @@
         else up=D.add(up,v);
       }
       const result=D.sub(up,down);
-      if(result.length>=8200)throw Error('科幻资源余额超出存档范围');
+      if(hm&&result.length>=8200)throw Error('科幻资源余额超出存档范围');
       return result;
     }
     function replace(x,v){
@@ -65,7 +67,7 @@
         x.token=v;
         if(D.cmp(v,x.reserved)<0){x.reserved=v;x.funds={};}
       }
-      return B.BN(v);
+      return B.BN(D.project(v));
     }
     function spend(s,fee){
       const x=writable(s);
@@ -79,17 +81,17 @@
     const available=s=>!!S.get(s)&&(!hm||!!S.get(s).reality)&&!W.Cultivation.ScienceReplay.isolated(s);
     W.Core.Registries.resources.register({
       id:'cultivation.science.'+key,kind:'cultivation',owner:'science',shortName:key,snapshot:false,exactFees:true,storage:'finite-decimal',
-      get:s=>B.BN(balance(S.get(s))),getExact:s=>W.Core.Amount.from(balance(S.get(s))),
+      get:s=>B.BN(D.project(balance(S.get(s)))),getExact:s=>D.exact(balance(S.get(s))),
       set:(s,v)=>replace(writable(s),D.decimal(v)),setExact:(s,a)=>replace(writable(s),exact(a)),
       add(s,value,terms){
         const x=writable(s),old=balance(x),v=decimal(terms||[value],old);
         if(D.cmp(v,old)<0)spend(s,D.sub(old,v));
         else {
           replace(x,v);S.earned(x,key,D.sub(v,old),v);
-          if(x.stats.total[key].length>=8200||x.stats.current[key].length>=8200)
+          if(hm&&(x.stats.total[key].length>=8200||x.stats.current[key].length>=8200))
             throw Error('科幻资源累计收入超出存档范围');
         }
-        return B.BN(v);
+        return B.BN(D.project(v));
       },
       specialCanAfford:(s,v)=>available(s)&&D.cmp(balance(S.get(s)),v)>=0,
       specialSpend:(s,v)=>spend(s,D.decimal(v)),
