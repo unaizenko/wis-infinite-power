@@ -117,8 +117,11 @@
     return String(cost);
   }
   // Fixed-point primitives for the cumulative device curve.
-  function root20(y){
-    let a=1n<<BigInt(Math.ceil(y.toString(2).length/20));
+  function root20(y,bits=Math.ceil(y.toString(2).length/20)){
+    // Removing 20*k low bits of y drops exactly k low bits of its floor
+    // root. Start Newton above the answer with the high half already known.
+    const k=bits>128?Math.floor(bits/2)-4:0;
+    let a=k?(root20(y>>BigInt(20*k),bits-k)+1n)<<BigInt(k):1n<<BigInt(bits);
     for(;;){
       const b=(19n*a+y/a**19n)/20n;
       if(b>=a)return a;
@@ -238,7 +241,28 @@
     }
     return count;
   }
-  // Only for a balance that would exhaust the individual settlement budget.
+  // A timer pays the same decimal rate over each slice. Keep its remainder
+  // through price and goal comparisons. Layered or legacy numeric strings
+  // still use BigNum, never exponentiate an unbounded save value as a BigInt.
+  function progressWord(v){
+    const word=String(v);
+    return word.length<=4096 && /^\d+(?:\.\d+)?(?:e(?:\+?\d{1,2}|-\d{1,3}))?$/i.test(word);
+  }
+  function timedCredit(rate,seconds){
+    return progressWord(rate)&&progressWord(seconds)?mul(rate,seconds):String(W.Core.BigNum.mul(rate,seconds));
+  }
+  function addProgress(amount,delta){
+    const B=W.Core.BigNum;
+    if(progressWord(amount)&&progressWord(delta)&&!B.gt(amount,'1e60')&&!B.gt(delta,'1e60'))return add(amount,delta);
+    return String(B.add(amount,delta));
+  }
+  function progressLeft(value,goal){
+    if(progressWord(value)&&progressWord(goal))return cmp(value,goal)>=0?'0':sub(goal,value);
+    const B=W.Core.BigNum;
+    return String(B.max(0,B.sub(goal,value)));
+  }
+  const timerFee=(i,n)=>format((BigInt(n)+4n)**2n*(i===5?3750n:9375n),2);
+
   // After 100 drops both P27 and M05 remainders repeat. Sum (stock+4)^2
   // across these blocks in sixteenths, without projecting the total to Number.
   function quadraticDrops(value,i,stock,award,rate,bonus,copy,copies){
@@ -248,6 +272,7 @@
     const huge=B.gt(value,'1e60'),limit=BigInt(Number.MAX_SAFE_INTEGER);
     const [balance,scale]=huge?[0n,0]:parts(value),unit=10n**BigInt(scale);
     const base=i===5?600n:1500n,price=unit*base,budget=balance*16n;
+    if(!huge&&budget<price*(BigInt(stock)+4n)**2n)return {stock,bonus,copies,progress:String(value)};
     const issued=BigInt(award),points=BigInt(rate)*issued;
     const extra=n=>BigInt(bonus)+n*points;
     const copied=n=>BigInt(copies)+(copy?n:0n);
@@ -276,5 +301,5 @@
     return {stock:Number(total),bonus:Number(extra(low)%100n),copies:Number(copied(low)%5n),
       progress:huge?String(B.sub(value,format(cost(low)*625n,4))):format((budget-cost(low))*625n,scale+4)};
   }
-  W.Cultivation.ScienceEconomy=Object.freeze({quadraticDrops,decimal,integer,add,sub,cmp,comparePrice,dropCount,mul,price,cost,batchPrices,cap,maxCapacity,faster,proportional,selfGrowth,grade,money,exact,project,expansion,stop,retain,keepToken,repurchasePercent,kinds,effective});
+  W.Cultivation.ScienceEconomy=Object.freeze({quadraticDrops,timedCredit,addProgress,progressLeft,timerFee,decimal,integer,add,sub,cmp,comparePrice,dropCount,mul,price,cost,batchPrices,cap,maxCapacity,faster,proportional,selfGrowth,grade,money,exact,project,expansion,stop,retain,keepToken,repurchasePercent,kinds,effective});
 }(window.WIS));

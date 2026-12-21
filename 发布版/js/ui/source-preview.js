@@ -184,8 +184,7 @@
                 final: active ? B.mul(d.amount, efficiency) : B.ZERO, rawLabel: "原始探寻量", label: "有效探寻量", unit }];
             } else {
               final = id === "exploration" ? (!needsUnlock && actionFinals?.exploration != null ? actionFinals.exploration : I.explorationManaGainProgressive(d.cost, d.amount, d.exponent))
-                : I.previewManaGainProgressive(1, (fraction, mana) => {const gain=I.explorationManaGainFromSources(sources, mana, d.exponent, true);return quantityModel()?quantityModel().multiply(gain,fraction):B.mul(gain,fraction);}, { linearBudget: true, googolPenalty: true,
-                    prepareRate: () => I.prepareExplorationManaRate(d.amount, d.exponent, sources) }).mana;
+                : I.explorationManaGainProgressive(d.cost, d.amount, d.exponent, sources);
               if (id === "exploration") extra = [{ raw: d.rawAmount, final: d.amount, rawLabel: "原始探寻量", label: "有效探寻量", unit }];
             }
             break;
@@ -216,12 +215,20 @@
         }
         if (["power", "joules"].includes(resource) && state.powerSystem.active !== "scale") raw = final = B.ZERO;
         final=final??resourceFinal(resource,raw,id);
-        const boosted=unit==='秒'&&WIS.Simulation.Compensation.eligibleAtEnqueue(state);
-        if(boosted){
+        const science=WIS.Cultivation.Science;
+        const contract=science.contractMultiplier(state.cultivation.systems.science);
+        const compensation=WIS.Simulation.Compensation;
+        const boosted=unit==='秒'&&compensation.eligibleAtEnqueue(state);
+        if(unit==='秒'){
           const source=resource==='mana'?(id==='automaticExploration'?'explorationMana':'passiveMana'):resource;
-          final=WIS.Simulation.Compensation.preview(state,source,final);
+          // Scale's quantity quote and the automatic exploration quote include
+          // the contract. The other per-second source cards start before it.
+          const priced=id==='automaticExploration'||(quantityModel()&&['joules','power'].includes(resource));
+          final=priced?compensation.preview(state,source,final):compensation.previewProduction(state,source,final);
         }
         const process=includeProcess?processFor(id,resource):null;
+        if(process&&contract!==1)
+          process.push({label:'轮回之终末',op:'multiply',value:B.BN(contract)});
         if(boosted&&process)process.push({label:'在线补偿',op:'multiply',value:B.BN(2)});
         return { id, name: names[id] || externalSources().find(s => s.id === id)?.name || id,
           resource, raw: display(raw), final: display(final), unit, extra:extra.map(row=>({...row,raw:display(row.raw),final:display(row.final)})),

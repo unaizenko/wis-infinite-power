@@ -60,7 +60,9 @@
     const r=run(x),T=W.Meta.Treasures;
     const factor=(achieved(s,24)&&tier(s,x)>=80?1.2:1)*(achieved(s,27)?1.1:1)*progress(s,x)*(r.owned.includes('P25')&&x.prefs.reality.focus===i?2:1);
     const common=B.mul(T.getTreasureChanceMultiplier(s),W.Meta.Achievements.otherShoreMultiplier(s));
-    return B.mul(base,B.mul(common,factor));
+    // Receipt-based sources already include their production multipliers.
+    const empire=W.Cultivation.ScienceModel.won(s,2)?1.5:1;
+    return B.mul(base,B.mul(common,factor*empire));
   }
   function reward(s,x,i,base){
     if(!B.gt(base,0))return;
@@ -330,6 +332,14 @@
       W.Core.Effects.invalidate();
     }
   }
+  function previewHm(s,x,view=null){
+    return W.Simulation.Compensation.preview(s,'hm',R.hm(s,x,view));
+  }
+  const rateKeys=['universeCoefficient','multiverseCoefficient','highMultiverseCoefficient','infiniteBoxCoefficient'];
+  function previewRates(s,x,preview=null,view=null,outputs=null){
+    return R.rates(s,x,preview,view,outputs).map((rate,i)=>
+      W.Simulation.Compensation.previewProduction(s,rateKeys[i],rate));
+  }
   function capture(s,x,view=null,outputs=null){
     if(!x.reality)return;
     const rates=R.rates(s,x,null,view,outputs);
@@ -374,5 +384,5 @@
     if(!finish(x)&&!offline&&!unit.options?.deferAutomation)automate(s,x);
     mark(s,x);
   }
-  W.Cultivation.Reality=Object.freeze({init,mark,progress,progressRate,debit,extra,issue,need,reason,cost,purchaseFee,feeFor,perform,capture,settle,promoted,projects});
+  W.Cultivation.Reality=Object.freeze({init,mark,progress,progressRate,debit,extra,issue,need,reason,cost,purchaseFee,feeFor,perform,previewHm,previewRates,capture,settle,promoted,projects});
 })(window.WIS);

@@ -293,11 +293,17 @@
     if(has(s,10))rate=mul(rate,1.05);
     if(has(s,0)&&l===0n)rate=mul(rate,1.1);
     const bonus=baseOnly?1:Replay.boost(s,x);
-    return mul(penalize(s,'token',x.token,rate),bonus*contractMultiplier(x));
+    const collection=won(s,2)?1+.01*D.kinds(x):1;
+    return mul(penalize(s,'token',x.token,rate),bonus*contractMultiplier(x)*collection);
   }
   function penalize(s,key,stock,rate){
     if(stock.split('.')[0].length<101)return rate;
     return W.Core.Penalties.applyGoogolPenalty(key,D.exact(stock),rate,s);
+  }
+  // Only direct income is priced here. Receipts and linked rewards already
+  // inherit any multiplier through the credited resource.
+  function contractGain(s,value){
+    return scaleGain(value,contractMultiplier(get(s)));
   }
   function scaleGain(v,f){
     if(f===1)return v;
@@ -311,13 +317,13 @@
     if(training)f*=(won(s,3)?2:1)*(1+.05*x.stock[2])*(x.age-x.lastTrain<=(won(s,3)?120:60)?1+.2*x.skill:1);
     return scaleGain(v,f);
   }
-  const empireCount=x=>(x.empire||[]).filter((v,i)=>gte(v,W.Cultivation.Science.need(i,0))).length;
+  const empireCount=x=>(x.empire||[]).filter((v,i)=>D.progressLeft(v,W.Cultivation.Science.need(i,0))==='0').length;
   function goal(s,key){
     const x=get(s);
     if(!x)return false;
     const l=level(x);
     return ({sciBrain:l>=50n&&equal(x)&&BigInt(x.acc)===D.cap(x),sciRevolt:l>=1200n,sciEmpire:l>=20000n&&empireCount(x)>=3,
-      sciForest:l>=550000n&&(x.trained||x.forestTrained===true),sciHeat:l>=3000000n,sciAnswer:l>=3000000n&&!!x.tech.T2&&gte(x.signal,1500)})[key];
+      sciForest:l>=550000n&&(x.trained||x.forestTrained===true),sciHeat:l>=3000000n,sciAnswer:l>=3000000n&&!!x.tech.T2&&D.progressLeft(x.signal,1500)==='0'})[key];
   }
   function record(s,x){
     if(x.milestoneLevel<lastTier&&x.milestoneLevel<level(x))grantMilestones(s,x);
@@ -333,5 +339,5 @@
     }
   }
   W.Cultivation.ScienceModel=Object.freeze({unlockedContract,signedContract,contractMultiplier,copyContract,restoreMilestones,retained,available,blocked,expansionRetention,earned,known,remember,penalize,active,get,has,won,normal,victories,fresh,reset,select,validate,
-    empireCount,level,devices,modes,strategies,gates,early,removes,record,goal,generators,tokenRate,scaleGain,finalGain});
+    empireCount,level,devices,modes,strategies,gates,early,removes,record,goal,generators,tokenRate,scaleGain,contractGain,finalGain});
 }(window.WIS));

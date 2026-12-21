@@ -41,16 +41,16 @@
         return '改写位置已满。先停用一条改写，再预览启用后的产量。';
       const rows=['按当前库存'+(law?'启用后':facility?'升级后':'研发后')+'的预计秒产，不计本次付款和新成就'];
       const add=(name,a,b)=>{if(!B.eq(a,b))rows.push(name+' '+preview(a,b));};
-      add('现实度',R.hm(s,x,v),R.hm(s,after,nv));
+      add('现实度',A.previewHm(s,x,v),A.previewHm(s,after,nv));
       const a=S.generators(s,x,null,v),b=S.generators(s,after,null,nv);
       if(!x.trial){
         add('J 生成器',a[0],b[0]);add('战力生成器',a[1],b[1]);
-        add('Token',S.tokenRate(s,x,x.foil,false,v),S.tokenRate(s,after,x.foil,false,nv));
+        add('Token',S.previewTokenRate(s,x,v),S.previewTokenRate(s,after,nv));
       }
-      const base=R.rates(s,x,null,v,a),result=R.rates(s,after,null,nv,b);
+      const base=A.previewRates(s,x,null,v,a),result=A.previewRates(s,after,null,nv,b);
       for(const j of [0,1,2,3]){
         if(j===1&&k<2||j===2&&k<3||j===3&&phase!==3)continue;
-        add(['单体','多元','高阶','盒子'][j]+'系数（科幻基础）',base[j],result[j]);
+        add(['单体','多元','高阶','盒子'][j]+'系数（科幻产出）',base[j],result[j]);
       }
       if(rows.length===1)rows.push('当前条件下，所列资源的基础秒产没有变化。其他效果见项目说明。');
       return rows.join('\n');
@@ -243,7 +243,7 @@
       }
       if(page!=='reality')return;
       leave.hidden=!x.trial;
-      text(stats.title,(x.trial?C.trials[r.id][0].split('\n')[0]+' · ':'')+f(r.hm)+' Hm　+'+f(R.hm(s,x))+' / 秒');
+      text(stats.title,(x.trial?C.trials[r.id][0].split('\n')[0]+' · ':'')+f(r.hm)+' Hm　+'+f(A.previewHm(s,x,v))+' / 秒');
       const total=r.fac.reduce((a,b)=>a+b,0),tech=r.owned.filter(id=>id[0]!=='R').length;
       const summary=['峰值 '+f(r.peak),'已用 '+f(r.spent),'预留 '+f(r.reserve),'本轮 '+duration(r.age),
         '设施 '+total+'/48','科技 '+tech+'/48','改写 '+(r.owned.length-tech)+'/12'];
@@ -278,8 +278,8 @@
         text(promote,'升至 '+stage(k+1)+' · '+f(cost)+' 无限点');
         promote.disabled=locked()||(preview?!preview.allowed:r.points<Number(cost)||B.lt(r.h,10));
         if(preview){
-          const after=R.rates(s,x,{k:k+1,h:preview.nextAmount})[2];
-          notes.push('升阶后高阶系数 '+f(preview.nextAmount)+' · 科幻基础产量 '+f(after)+' / 秒');
+          const after=A.previewRates(s,x,{k:k+1,h:preview.nextAmount})[2];
+          notes.push('升阶后高阶系数 '+f(preview.nextAmount)+' · 科幻产量 '+f(after)+' / 秒');
         }
         if(!x.trial&&r.high)notes.push('无限点保底 '+f(p.hold)+' · C8 专款 '+(p.protect&&!I.has(s,'C8')?'10 亿':'0'));
         if(k>=p.stop)notes.push('已到自动停阶目标');
@@ -347,8 +347,8 @@
       if(!treasures){trials.forEach(fn=>fn(s,x));return;}
       let inputs;
       if(x?.reality&&S.active(s)&&!x.replay){
-        const v=R.view(s,x),rates=R.rates(s,x,null,v).map(n=>B.mul(n,S.contractMultiplier(x)));
-        inputs=[R.hm(s,x,v),...rates.slice(0,3),1,1,1,rates[3],v.k>=99?B.div(rates[2],100):null];
+        const v=R.view(s,x),rates=A.previewRates(s,x,null,v);
+        inputs=[A.previewHm(s,x,v),...rates.slice(0,3),1,1,1,rates[3],v.k>=99?B.div(rates[2],100):null];
       }
       relics.forEach(fn=>fn(x,inputs));
     };

@@ -2014,32 +2014,55 @@
     return rate;
   }
 
+  // Manual actions bypass ResourceGroups. With an active contract, integrate
+  // the ordinary action with its own inventory feedback, then credit once.
+  // The preview and the transaction use the same complete post-penalty amount.
+  function manualManaAction(calculateGain, prepareRate, commit) {
+    const science = WIS.Cultivation.Science;
+    const factor = science.contractMultiplier(state.cultivation.systems.science);
+    const options = { linearBudget: true, googolPenalty: true, prepareRate };
+    const result = commit && factor === 1
+      ? applyManaGainProgressive(1, calculateGain, undefined, options)
+      : previewManaGainProgressive(1, calculateGain, options);
+    const gain = science.scaleGain(result.quantities?.mana ?? result.mana, factor);
+    if (commit && factor !== 1) {
+      if (manualQuantityPreparation) manualQuantityPreparation.dirty = true;
+      if (quantityValue(gain)) {
+        if (WIS.Core.Amount.compare(gain, 0) > 0) WIS.Core.Resources.creditExact('cultivation.immortal.mana', gain, state);
+      } else if (gt(gain, ZERO)) WIS.Core.Resources.addSystem('immortal', 'mana', gain);
+    }
+    return !commit && quantityValue(gain) ? WIS.Core.Amount.project(gain) : gain;
+  }
+
+  function breathingManaAction(commit) {
+    return manualManaAction(
+      (fraction, currentMana) => manualFraction(breathingManaGain(currentMana), fraction),
+      prepareBreathingManaRate, commit
+    );
+  }
+
   function breathingManaGainProgressive() {
-    return previewManaGainProgressive(
-      1,
-      (actionFraction, currentMana) => manualFraction(breathingManaGain(currentMana), actionFraction),
-      { linearBudget: true, googolPenalty: true, prepareRate: prepareBreathingManaRate }
-    ).mana;
+    return breathingManaAction(false);
+  }
+
+  function explorationManaAction(powerCost, amount, exponent, commit, sources = null) {
+    return manualManaAction(
+      (fraction, currentMana) => manualFraction(sources
+        ? explorationManaGainFromSources(sources, currentMana, exponent, true)
+        : explorationPotentialManaGain(powerCost, currentMana, exponent, amount, true), fraction),
+      () => prepareExplorationManaRate(amount, exponent, sources), commit
+    );
   }
 
   function explorationManaGainProgressive(
     powerCost = explorationPowerCostValue(),
     explorationAmount = explorationAmountForCost(powerCost),
-    tribulationExponent = minorTribulationPreviewForExploration(explorationAmount).manaExponent
+    tribulationExponent = minorTribulationPreviewForExploration(explorationAmount).manaExponent,
+    sources = null
   ) {
     if (!explorationEnabled() ||
         (quantityValue(powerCost)?WIS.Core.Amount.compare(powerCost,EXPLORATION_MINIMUM_POWER_COST)<0:lt(powerCost,EXPLORATION_MINIMUM_POWER_COST))) return ZERO;
-    return previewManaGainProgressive(
-      1,
-      (actionFraction, currentMana) => manualFraction(explorationPotentialManaGain(
-        powerCost,
-        currentMana,
-        tribulationExponent,
-        explorationAmount,
-        true
-      ), actionFraction),
-      { linearBudget: true, googolPenalty: true, prepareRate: () => prepareExplorationManaRate(explorationAmount, tribulationExponent) }
-    ).mana;
+    return explorationManaAction(powerCost, explorationAmount, tribulationExponent, false, sources);
   }
 
   function integratePowerCurve(start, end, exponent, exactWidth = null) {
@@ -2677,9 +2700,20 @@
       ? WIS.Core.State.cloneForSimulation(currentState) : currentState;
     if (projected !== currentState) projected.roamSpiritWorldUnlocked = true;
     return runtime.withProjection(() => runtime.withState(projected,
-      () => WIS.Core.Effects.withIsolatedState(projected, () =>
-        fixedAutomaticSources(incomeFactor)
-      )
+      () => WIS.Core.Effects.withIsolatedState(projected, () => {
+        const rates = fixedAutomaticSources(incomeFactor);
+        // ResourceGroups applies the contract to production. This standalone
+        // preview also needs it, without changing exploration opportunities.
+        const science = WIS.Cultivation.Science;
+        const factor = science.contractMultiplier(projected.cultivation.systems.science);
+        if (factor === 1) return rates;
+        for (const key of ['passiveMana', 'explorationMana', 'mana', 'immortalPower']) {
+          const gain = science.scaleGain(rates.quantities?.[key] ?? rates[key], factor);
+          if (rates.quantities) rates.quantities[key] = gain;
+          rates[key] = quantityValue(gain) ? WIS.Core.Amount.project(gain) : gain;
+        }
+        return rates;
+      })
     ));
   }
 
@@ -3594,13 +3628,7 @@
     if (!state.qiRefiningUnlocked) return;
     if (WIS.Core.Amount?.enabled()?WIS.Core.Amount.compare(stockValue('joules'),3000)<0:lt(state.joules,3000)) return;
     if (!gt(manualPreparationTask('breathing-eligibility',function*(){return yield ()=>breathingManaGain();}), ZERO)) return;
-    const settlement = applyManaGainProgressive(
-      1,
-      (actionFraction, currentMana) => manualFraction(breathingManaGain(currentMana), actionFraction),
-      () => {},
-      { linearBudget: true, googolPenalty: true, prepareRate: prepareBreathingManaRate }
-    );
-    const gained=settlement.quantities?.mana??settlement.mana;
+    const gained = breathingManaAction(true);
     const complete = () => {
     if (quantityValue(gained)?WIS.Core.Amount.compare(gained,0)<=0:!gt(gained,ZERO)) return false;
     WIS.Core.Resources.set("joules", 0);
@@ -4232,19 +4260,7 @@
     if(quantityValue(powerCost)?!WIS.Core.Resources.debitExact('core.power',powerCost,state):!WIS.Core.Resources.spend('power',powerCost))return false;
     if(manualQuantityPreparation){manualQuantityPreparation.prefixPaid=true;manualQuantityPreparation.dirty=false;manualQuantityPreparation.effects?.cancel();manualQuantityPreparation.effects=null;}
     }
-    const settlement = applyManaGainProgressive(
-      1,
-      (actionFraction, currentMana) => manualFraction(explorationPotentialManaGain(
-        powerCost,
-        currentMana,
-        tribulationPreview.manaExponent,
-        explorationAmount,
-        true
-      ), actionFraction),
-      () => {},
-      { linearBudget: true, googolPenalty: true, prepareRate: () => prepareExplorationManaRate(explorationAmount, tribulationPreview.manaExponent) }
-    );
-    const gained=settlement.quantities?.mana??settlement.mana;
+    const gained = explorationManaAction(powerCost, explorationAmount, tribulationPreview.manaExponent, true);
     const prepareSteps=function*(){
       yield ()=>WIS.Core.State.addStatistic(state,'lifetimeTotalMana',gained);
       yield ()=>WIS.Core.State.addStatistic(state,'currentRebirthTotalMana',gained);

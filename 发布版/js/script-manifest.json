@@ -4,7 +4,7 @@
     "scripts": "index.html",
     "buildId": "js/core/build-config.js:WIS_BUILD.id"
   },
-  "buildId": "release-0.4.5.0-20261221",
+  "buildId": "release-0.4.5.1-20261221",
   "scripts": [
     "js/core/build-config.js",
     "js/vendor/break_eternity.min.js",

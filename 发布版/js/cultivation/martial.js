@@ -774,7 +774,7 @@
     for (const [key,ability] of [["qi","tianMo"],["body","ciHang"]]) if (lv(candidate,ability)) {
       const base=WIS.Core.Penalties.cultivationGain(s,B.mul(B.mul(spent,10),acquisitionMultiplier(candidate,key)));
       const gain=changShengGain({emperor:emperorActive(s),kinds:1,base,current:amount(candidate,key),thresholds:conversionThresholds(candidate,key)},1,{resource:key,state:candidate});
-      rewards[key]=grant(n,key,gain);
+      rewards[key]=grant(n,key,WIS.Cultivation.Science.contractGain(s,gain));
     }
     return rewards;
   }
@@ -892,6 +892,7 @@
     result.gain=applyDragonlessReward(s,key,humanGain(powerGain(result.gain,gainExponent(s,key)),humanGainRule(s,key)));
     result.gain=WIS.Core.Penalties.cultivationGain(s,result.gain);
     result.gain=WIS.Core.Penalties.settleGoogolGain(key,start,result.gain,s);
+    result.gain=WIS.Cultivation.Science.contractGain(s,result.gain);
     const reached=free && B.lte(result.gain,current);
     if(free)result.gain=reached?B.ZERO:B.sub(result.gain,current);
     result.gain=creditableGain(current,result.gain);

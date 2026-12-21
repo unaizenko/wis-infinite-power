@@ -47,7 +47,7 @@
       text($('infinity-balance'),'累计获得 '+f(n.totalPointsEarned)+' 无限点数');
       text($('infinity-gain'),'本次转生 +'+f(v.points)+' 无限点数');
       $('infinity-silver-sea').hidden=!WIS.Meta.Achievements.has(s,'silverSea');
-      if(!$('infinity-silver-sea').hidden)text($('infinity-silver-sea'),'银海：+'+context.format(WIS.Simulation.Compensation.preview(s,'silverSea',I.silverSeaRate(s)),2)+' 无限点数/秒');
+      if(!$('infinity-silver-sea').hidden)text($('infinity-silver-sea'),'银海：+'+context.format(WIS.Simulation.Compensation.previewProduction(s,'silverSea',I.silverSeaRate(s)),2)+' 无限点数/秒');
       text($('infinity-preview'),'重置行动、普通强化与体系进度。保留高阶多元阶位和历史最高，清空当前高阶库存。每种宝物最多保留 '+f(v.cap)+'。'+WIS.Core.Reset.challengeSummary(s,'infinity'));
       $('infinity-rebirth').disabled=!v.allowed;
       $('infinity-requirement').hidden=v.allowed;

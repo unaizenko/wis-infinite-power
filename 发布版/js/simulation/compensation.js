@@ -6,7 +6,7 @@
   const categories = {
     production: ['joules','power','passiveMana','explorationMana','immortalPower','xianForce','yuanForce','nieForce',
       'universeCoefficient','multiverseCoefficient','infiniteBoxCoefficient','highMultiverseCoefficient',
-      'qi','body','heart','soul','changSheng','silverSea','sheng','construction',
+      'qi','body','heart','soul','changSheng','silverSea','sheng','construction','token','hm',
       'fractal1','fractal2','fractal3','fractal4','fractal5'],
     progress: ['graham','treeSuper','natural','tianNiPearl','mysteriousGreenBottle','fuBao','fitnessMembershipCard',
       'superLollipop','skyCrystal','fiveSpiritStone','xuTianDing','baLingChi','wanYaoFan','phantomHeavenMirror',
@@ -36,6 +36,11 @@
   // Presentation only. Settlement always uses the eligible queued segment.
   function preview(state,key,value) {
     return eligibleAtEnqueue(state)?scale(key,value,2):value;
+  }
+  // Raw passive rates bypass the settlement groups in standalone UI queries.
+  // Rates already priced by their owner (scale, fractals, TREE) use preview.
+  function previewProduction(state,key,value) {
+    return WIS.Cultivation.Science.contractGain(state,preview(state,key,value));
   }
   let productionFactor = 1;
   const fresh = () => ({ version: 1, balance: 0, totalGranted: 0, totalConsumed: 0,
@@ -86,5 +91,5 @@
     factor: () => productionFactor,
     eligibleAtEnqueue, usableSeconds, copyForRebirth: state => normalize(get(state)),
     incomeNames: Object.freeze({immortalPower:"仙灵力"}),
-    policy, scale, preview });
+    policy, scale, preview, previewProduction });
 }(window.WIS));

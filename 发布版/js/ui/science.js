@@ -75,7 +75,7 @@
     }
     const contract=item(panels.P,'轮回之终末','');
     const terms=tier=>'全局正常收益 ×'+tier.multiplier+'，持续 '+tier.days+' 个游戏日（1 倍速约 '+tier.days*W.Core.Config.calendar.secondsPerDay/3600+' 小时）';
-    const earlyEnd='加成包括 J、战力、Token 和现实度，文明重演副本不享受契约加成。主动无限转生、进入或结束无限挑战会提前结束契约，不触发到期清算。普通挑战保留倒计时。';
+    const earlyEnd='加成包括 J、战力、法力（含吐纳、周天和探寻）、武道兑换、Token 和现实度。免消耗兑换只补足加成后的上限。文明重演副本不享受契约加成。主动无限转生、进入或结束无限挑战会提前结束契约，不触发到期清算。普通挑战保留倒计时。';
     const expiry='到期强制无限转生，沿用「一证永证」的保留规则。符合普通条件时正常发点并计次，未达条件仍重置，不发点、不计次、不提前解锁无限强化。离线到期后，剩余离线时间自动转为等时双倍在线收益。';
     const sign=button(contract.tools,'签订契约',()=>{
       const tier=S.unlockedContract(R.getState());
@@ -96,7 +96,7 @@
           (x.reality&&W.Cultivation.RealityModel.view(s,x).law('R02')?.005:0);
         notes.push('指数 '+f(exp(n))+' → '+f(exp(level)));
       }
-      const rate=S.tokenRate(s,x),future=S.tokenRate(s,after);
+      const rate=S.previewTokenRate(s,x),future=S.previewTokenRate(s,after);
       if(!B.eq(rate,future)||id[0]==='T')notes.push('Token '+preview(rate,future));
       const current=S.generators(s,x),next=S.generators(s,after);
       for(const i of [0,1])if(!B.eq(current[i],next[i]))notes.push((i?'战力':'J')+' 生成器 '+preview(current[i],next[i]));
@@ -247,7 +247,7 @@
         const next={...x,[k]:k==='drive'?(x.drive+1)%(x.tech.M13+1):!x[k]};
         btn.disabled=locked()||!!x.trial||k==='foil'&&!(x.tech.T1===3&&x.tech.T2===2);
         text(r.title,name+' · '+(k==='drive'?x.drive+' 档':k==='overclock'?S.strategies[+x[k]]:x[k]?'已开启':'已关闭'));
-        text(r.info,x.trial?frozen:btn.disabled?'需乘法器和指数器均满级':'切换后 J '+f(S.generators(s,next)[0])+'/秒，Token '+f(S.tokenRate(s,next))+'/秒');
+        text(r.info,x.trial?frozen:btn.disabled?'需乘法器和指数器均满级':'切换后 J '+f(S.generators(s,next)[0])+'/秒，Token '+f(S.previewTokenRate(s,next))+'/秒');
       };
     });
     const perfume=item(panels.P,'香料预知 · 调度','指定目标进度 ×2，其余 ×0.8。');
@@ -284,7 +284,7 @@
     const rebuild=item(panels.auto,'文明重演加成','常规主线按有效成绩持续增产 Token，突破历史最高后仍生效。离线仅增产，挑战期间暂停。');
     const enable=button(rebuild.tools,'',()=>act('replay','toggle'));
     enable.dataset.scienceAuto='rebuild';
-    const discovery=item(panels.auto,'失落帝国 · 指定宝物','选择一种尚未持有的宝物，获取进度额外 ×1.25。获得首件后自动解除。');
+    const discovery=item(panels.auto,'失落帝国 · 指定宝物','基础宝物进度 ×2，现实宝物进度 ×1.5。指定一种已解锁的基础宝物，进度再 ×2。获得后持续生效，可随时更换或取消。');
     const seek=select(discovery.tools,'指定宝物',[[-1,'不指定'],...C.relics.map((r,i)=>[i,r[0]])],v=>act('discovery',+v));
     const budget=item(panels.auto,'研发预算','');
     budget.row.id='science-budget';
@@ -490,19 +490,21 @@
           '生成器费用 ÷'+f(1+.0025*n),'点火损失 '+f(30/(1+.2*n))+'%','挑战中 Token '+multiple(1+.005*n),
           'J 生成器 '+multiple(1+(x.tech.P13?.12:.06)*m),'战力生成器 '+multiple(1+(x.tech.P13?.12:.06)*m),
           'Token '+multiple(1+.0025*m),'其他基础科幻宝物进度 '+multiple(1+.03*m),'J、战力 '+multiple(1+.02*m)][i];
-        text(r.title,name+' ×'+n+' · '+value);
+        const designated=S.won(s,2)&&x.discovery===i;
+        text(r.title,name+' ×'+n+' · '+value+(designated?' · 失落帝国指定':''));
         const formula=effect.replace('0.06m',x.tech.P13?'0.12m':'0.06m').replace('nk','n × k').replace(/([0-9])([nm])/g,'$1 × $2')
           .replace(/(?<![A-Za-z])[nmk](?![A-Za-z])/g,key=>({n:String(n),m:f(m),k:String(x.locks)})[key]);
         text(r.info,'获取 · '+source.replace('k 点',x.locks+' 点')+'　效果 · '+formula+(i>=6?' 按 '+f(m)+' 件生效。':''));
         const waiting=!x.tech[k]?'需 '+k:i===1&&!x.locks?'需要基因锁至少一阶':i===4&&x.tech.T1!==3?'需乘法器满级':i===5&&!x.foil?'请展开二向箔':i===9&&!S.available(s,x,20000n)?(S.blocked(s,20000n)?'挑战禁用':'需上限器 2 万级'):i===10&&!x.tech.T2?'请激活指数器':'';
         const unit=['级 J 生成器','次同阶锻炼','战力（锻炼获得）','级上限器','Token（升级生成器）','','','','','级累加器',''][i];
         const need=S.need(i,n),rate=rates[i];
-        const reason=B.gte(x.progress[i],need)?'进度已保留，库存可容纳时随下次获取继续结算':
+        const remaining=i===5||i===10?D.progressLeft(x.progress[i],D.timerFee(i,n)):B.sub(need,x.progress[i]);
+        const reason=B.lte(remaining,0)?'进度已保留，库存可容纳时随下次获取继续结算':
           x.trial?frozen:!S.active(s)?'科幻未启用':waiting||
           (x.replaying&&(i===1||i===2)?'重演期间暂停锻炼':!rate?'当前无对应产出':'');
         const extra=x.reality?.owned.includes('P27')?' · 额外奖励 '+x.reality.bonus[i]+'/100':'';
         const copies=x.tech.M05?' · 复制进度 '+x.copies[i]+'/5':'';
-        text(r.hint,'进度 '+f(x.progress[i])+' / '+f(need)+(reason?' · 暂停 · '+reason:estimate(B.sub(need,x.progress[i]),rate,unit))+extra+copies);
+        text(r.hint,'进度 '+f(x.progress[i])+' / '+f(need)+(reason?' · 暂停 · '+reason:estimate(remaining,rate,unit))+extra+copies);
       };
     });
     const challenges=C.challenges.map(({id,name,goal,description,rewardDescription})=>{
@@ -524,7 +526,7 @@
             const targets=C.relics.flatMap(([name,key],i)=>{
               const earned=x.empire?.[i]||0,need=S.need(i,0);
               if(!x.tech[key]&&!B.gt(earned,0)&&![6,7,8].includes(i))return [];
-              return [name+' '+(B.gte(earned,need)?'已达标':!x.tech[key]?'待研发 '+key:f(earned)+' / '+f(need))];
+              return [name+' '+(D.progressLeft(earned,need)==='0'?'已达标':!x.tech[key]?'待研发 '+key:f(earned)+' / '+f(need))];
             });
             hint+=' · 本次首件进度（独立于库存） · '+targets.join('，');
             if(missing.length)hint+=' · 建议研发 '+missing.join('、');
@@ -550,7 +552,7 @@
       returnToMain.hidden=!x.replaying;
       contract.row.hidden=!!x.replaying;
       go.disabled=!!x.replaying;
-      const l=S.level(x),rate=S.tokenRate(s,x);
+      const l=S.level(x),rate=S.previewTokenRate(s,x);
       if(!x.reality&&['laws','reality'].includes(page))page='space';
       const hiding=x.prefs.hideCompleted===true;
       filter.disabled=locked();
@@ -594,7 +596,11 @@
         discovery.row.hidden=!S.won(s,2);
         if(!discovery.row.hidden){
           seek.value=x.discovery??-1;
-          x.stock.forEach((n,i)=>seek.options[i+1].disabled=n>0);
+          seek.disabled=locked()||!!x.trial;
+          C.relics.forEach(([,tech],i)=>seek.options[i+1].disabled=!x.tech[tech]);
+          const target=C.relics[x.discovery];
+          const pending=target&&!x.tech[target[1]]?' · 指定已暂停，等待研发 '+target[1]:'';
+          text(discovery.hint,'已持有 '+D.kinds(x)+'/11 种基础宝物，最终 Token 产量 +'+D.kinds(x)+'%'+pending);
         }
         stages.row.hidden=!S.available(s,x,30000000000n);
         text(reserveNote,S.has(s,2)&&x.prefs.mode===4?'自定义顺序 · '+(x.prefs.priority.filter(k=>x.prefs.selected.includes(k)).join(' → ')||'尚未置顶项目'):'');
@@ -621,7 +627,7 @@
     return {render,renderActions(){
       const s=R.getState(),x=Replay.view(s);daily.hidden=!S.active(s);
       if(daily.hidden)return;
-      const l=S.level(x),rate=S.tokenRate(s,x);
+      const l=S.level(x),rate=S.previewTokenRate(s,x);
       const rates=S.generators(s,x);generators.forEach((fn,i)=>fn(s,x,rates[i]));
       acc(s,x,rate);
       const target=D.expansion(x);

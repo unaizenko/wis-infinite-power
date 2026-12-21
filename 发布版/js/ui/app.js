@@ -2608,7 +2608,7 @@
     if(sci){
       const tokens=BN(WIS.Cultivation.ScienceEconomy.project(sci.token));
       setTextIfChanged(byId("token"),format(tokens));
-      setTextIfChanged(byId("token-rate"),sci.trial?"现实挑战中暂停":sci.replaying?"+"+format(science.tokenRate(state,sci))+"/秒":committedRateText("token",tokens,published?.rates?.tokenPerSecond??null,rateStatus));
+      setTextIfChanged(byId("token-rate"),sci.trial?"现实挑战中暂停":sci.replaying?"+"+format(science.previewTokenRate(state,sci))+"/秒":committedRateText("token",tokens,published?.rates?.tokenPerSecond??null,rateStatus));
     }
     const manaVisible = immortalCultivationActive() && state.qiRefiningUnlocked;
     const spiritVisible = immortalPowerUnlocked();

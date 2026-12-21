@@ -105,7 +105,7 @@
   W.Cultivation.ScienceUniverse=Object.freeze({stage,breakthrough,contribute,liquidate,base,high});
   W.Cultivation.ScienceSystem=W.Core.Registries.cultivationSystems.register({
     id:'science',name:'科幻',resource:'token',realms:[],realmLevel:()=>0,realmName:()=>'科幻',
-    getState:S.get,getResources:s=>({token:B.BN(S.get(s)?.token||0),hm:B.BN(S.get(s)?.reality?.hm||0)}),getActions:()=>S.devices,
+    getState:S.get,getResources:s=>({token:B.BN(D.project(S.get(s)?.token||0)),hm:B.BN(D.project(S.get(s)?.reality?.hm||0))}),getActions:()=>S.devices,
     getAbilities:()=>W.Cultivation.ScienceConfig.research.map(a=>a[0]),getEffects:()=>[],
     highMultiverseEligible:high,highMultiverseVisible:high,
     highMultiverseInitialQuantity:s=>W.Meta.UniverseCoefficients.quantity(s,'multiverseCoefficient'),

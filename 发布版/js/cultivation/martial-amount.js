@@ -363,7 +363,7 @@
   // Every subsequent upper endpoint is a minimum or a downward step.
   // Publication rounds down and the grid search accepts only probes <= high.
   // A proof here discards no payable increment, even for concave powers.
-  if(attempt?.ceiling && (yield ()=>coveredByStock(attempt.prefix,upperA,attempt.ceiling)))return covered;
+  if(attempt?.ceiling && (yield ()=>coveredByStock(attempt.prefix,upperA,attempt.ceiling,attempt.contractFactor)))return covered;
   const redundant=yield ()=>redundantBounds(s,budget,upperA);
   let high=upperA;
   if(!s.natural&&!redundant?.second){const upperB=yield ()=>upper(s.b,s.r);high=yield ()=>min(upperA,upperB);}
@@ -647,8 +647,9 @@
      W.Core.Penalties.cultivationGainExponent(s)!==1)return null;
   return current;
  }
- function coveredByStock(prefix,upper,stock){
-  try{return A.compare(A.add(prefix,upper),stock)<=0;}
+ function coveredByStock(prefix,upper,current,factor=1){
+  // This bound is on the unboosted target. A contract can make it payable.
+  try{return A.compare(W.Cultivation.Science.scaleGain(A.add(prefix,upper),factor),current)<=0;}
   catch(error){if(optionalPrecisionCodes.has(error?.code))return false;throw error;}
  }
  function* previewSteps(s,key,automatic,privateAttempt=false){
@@ -687,7 +688,8 @@
      // iterator. A resumed slice need not rebuild or serialize them.
      const rows=yield ()=>thresholds(s,key);
      const ceiling=yield ()=>stockCeiling(s,key,free,current);
-     base=yield* balancedStages(s,key,start,investment,exponent,rows,false,null,{ceiling});
+     const contractFactor=ceiling?W.Cultivation.Science.contractMultiplier(s.cultivation.systems.science):1;
+     base=yield* balancedStages(s,key,start,investment,exponent,rows,false,null,{ceiling,contractFactor});
      if(base===covered){
       result.consumed=result.costs;
       result.heartRewards={qi:B.ZERO,body:B.ZERO};
@@ -708,8 +710,9 @@
   return yield ()=>{
    // Subtract only after all modifiers. Boosting a gap can overshoot the
    // target or leave another payable gap after every click.
-   const reached=free && A.compare(priced,current)<=0;
-   const rawGain=free?(reached?zero():A.subtract(priced,current)):priced;
+   const target=W.Cultivation.Science.contractGain(s,priced);
+   const reached=free && A.compare(target,current)<=0;
+   const rawGain=free?(reached?zero():A.subtract(target,current)):target;
    result.gainQuantity=m.creditableGain(current,rawGain);
    result.gain=A.project(result.gainQuantity);
    result.costs=Object.fromEntries(Object.entries(result.costQuantities).map(([k,v])=>[k,A.project(v)]));
@@ -899,8 +902,17 @@
   }
   return profile;
  }
- function heartRewards(s,n,spent){const rewards={qi:zero(),body:zero()},m=M();if(!m.active(s)||!positive(spent??0))return rewards;const candidate={...s,cultivation:{...s.cultivation,systems:{...s.cultivation.systems,martial:n}}};
-  for(const [key,ability]of [['qi','tianMo'],['body','ciHang']])if(m.level(candidate,ability)){const base=W.Core.Penalties.cultivationGain(s,A.multiply(A.scale(spent,10),m.acquisitionMultiplier(candidate,key)));rewards[key]=m.changShengGain({emperor:m.emperorActive(s),kinds:1,base,current:stock(candidate,key),thresholds:thresholds(candidate,key)},1,{resource:key,state:candidate});}return rewards;
+ function heartRewards(s,n,spent){
+  const rewards={qi:zero(),body:zero()},m=M();
+  if(!m.active(s)||!positive(spent??0))return rewards;
+  const candidate={...s,cultivation:{...s.cultivation,systems:{...s.cultivation.systems,martial:n}}};
+  // The debit, unlike a wind/cloud receipt, contains no production bonus.
+  for(const [key,ability] of [['qi','tianMo'],['body','ciHang']])if(m.level(candidate,ability)){
+   const base=W.Core.Penalties.cultivationGain(s,A.multiply(A.scale(spent,10),m.acquisitionMultiplier(candidate,key)));
+   const gain=m.changShengGain({emperor:m.emperorActive(s),kinds:1,base,current:stock(candidate,key),thresholds:thresholds(candidate,key)},1,{resource:key,state:candidate});
+   rewards[key]=W.Cultivation.Science.contractGain(s,gain);
+  }
+  return rewards;
  }
 
  // At a coarse tower coordinate several distinct powers of the same stock can

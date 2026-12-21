@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.4.5.0",
-  "versionCode": 40500,
+  "version": "0.4.5.1",
+  "versionCode": 40501,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.4.5.0/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.4.5.1/wis.apk",
     "mirror": null,
-    "sha256": "12124adfa5351331faa187e9321cc6faf602b996ae6c7c3db9d9ecd8b7e3d2e3",
-    "sizeBytes": 7143417
+    "sha256": "e52a58e962bd0c943430548c6635dc9627edc5ff34f7247af5ae9f80c19bb347",
+    "sizeBytes": 7149309
   },
-  "notes": "增强科幻体系，修复已知问题。取消上限器等级上限，新增两个扩容里程碑。达到 1e21 级后，上限器离线也能自动提升。更新前建议先导出存档备份。",
-  "publishedAt": "2026-12-21T04:27:21Z"
+  "notes": "增强失落帝国奖励，修复轮回之终末及在线双倍收益相关问题。更新前建议先导出存档备份。",
+  "publishedAt": "2026-12-21T10:21:36Z"
 }

@@ -22,24 +22,41 @@
     const focus=t.P05&&prior.focus===-2?(lowest.includes(prior.lastFocus)?prior.lastFocus:lowest[0]):prior.focus;
     const credits=[];
     const factor=B.mul(T.getTreasureChanceMultiplier(s),W.Meta.Achievements.otherShoreMultiplier(s));
-    const metal=D.effective(prior,9);
+    const metal=D.effective(prior,9),empire=won(s,2);
     for(const i of eligible){
       const spice=t.P05&&eligible.includes(focus)?(focus===i?2:.8):1;
       const mult=(has(s,8)?1.1:1)*(i>=6&&has(s,1)?1.05:1)*Reality.progress(s,prior)*(t.P06?1.5:1)*(i===9?1:1+.03*metal)*spice*(t.P08&&lowest.includes(i)?1.5:1)*
-        (won(s,2)?1.25:1)*(t.M20&&(i===5||i===10)?1.25:1);
-      const seek=won(s,2)&&x.discovery===i&&!x.stock[i];
-      credits.push([i,B.mul(D.project(inputs[i]),B.mul(factor,seek?mult*1.25:mult)),seek]);
+        (empire?(prior.discovery===i?4:2):1)*(t.M20&&(i===5||i===10)?1.25:1);
+      const rate=B.mul(factor,mult);
+      credits.push([i,i===5||i===10?D.timedCredit(rate,inputs[i]):B.mul(D.project(inputs[i]),rate)]);
     }
     return {credits,focus};
+  }
+  function previewTokenRate(s,x=get(s),view=null){
+    if(x.trial)return B.ZERO;
+    return W.Simulation.Compensation.preview(s,'token',M.tokenRate(s,x,x.foil,false,view));
+  }
+  // These four independent streams use compensated production time. Zro
+  // follows actual Token receipts, including rebuilding and the contract.
+  function naturalInputs(inputs,x,outputs,token,productionSeconds){
+    if(outputs){
+      inputs[6]=B.mul(outputs[0],productionSeconds);
+      inputs[7]=B.mul(outputs[1],productionSeconds);
+    }
+    inputs[8]=token;
+    inputs[5]=x.foil?productionSeconds:0;
+    inputs[10]=x.tech.T2&&B.gt(token,0)?productionSeconds:0;
+    return inputs;
   }
   // One steady second or a single isolated action, with the same eligibility,
   // target selection and progress multipliers as settlement. Never award items.
   function relicPreview(s,x){
     if(!active(s)||x.trial)return [];
-    const [j,p]=M.generators(s,x),token=M.tokenRate(s,x);
-    const rates=Object.fromEntries((relicCredits(s,x,{
-      5:x.foil?1:0,6:j,7:p,8:token,10:x.tech.T2&&B.gt(token,0)?1:0
-    },x)?.credits||[]).map(([i,v])=>[i,v]));
+    const outputs=x.tech.P01?M.generators(s,x):null;
+    const seconds=W.Simulation.Compensation.eligibleAtEnqueue(s)?2:1;
+    const inputs=naturalInputs({},x,outputs,previewTokenRate(s,x),seconds);
+    const rates=Object.fromEntries(relicCredits(s,x,inputs,x)?.credits||[]);
+    for(const i of [5,10])if(rates[i]!=null)rates[i]=B.BN(rates[i]);
     const units=[1,x.locks,1,1,x.tech.T1===3?1:0,0,0,0,0,M.available(s,x,20000n)?1:0];
     for(const i of [0,1,2,3,4,9]){
       if(!units[i]||!x.tech[C.relics[i][1]]||x.replaying&&(i===1||i===2))continue;
@@ -48,10 +65,7 @@
     return rates;
   }
   function signalRate(s,x){
-    if(!x.tech.P14||!x.tech.T2||!B.gt(M.tokenRate(s,x),0))return B.ZERO;
-    const [j,p]=M.generators(s,x);
-    const inputs={5:x.foil?1:0,6:j,7:p,8:1,10:1};
-    return relicCredits(s,x,inputs,x).credits.find(([i])=>i===10)[1];
+    return x.tech.P14&&x.tech.T2?relicPreview(s,x)[10]??B.ZERO:B.ZERO;
   }
   function drop(s,x,inputs,prior=x){
     const result=relicCredits(s,x,inputs,prior);
@@ -59,34 +73,33 @@
     x.lastFocus=result.focus;
     const award=Number(W.Meta.Treasures.getTreasureAwardMultiplier(s));
     if(!Number.isSafeInteger(award)||award<1)throw Error('科幻宝物发放数量无效');
-    for(const [i,credit,seek] of result.credits){
+    for(const [i,credit] of result.credits){
       if(s.activeChallenge==='sciEmpire'){
         if(x.empire==null)x.empire=Array(11).fill('0');
-        x.empire[i]=String(B.min(need(i,0),B.add(x.empire[i],credit)));
+        const total=i===5||i===10?D.addProgress(x.empire[i],credit):String(B.add(x.empire[i],credit));
+        const target=need(i,0);
+        x.empire[i]=D.progressLeft(total,target)==='0'?String(target):total;
       }
-      if(i===10)x.signal=String(B.add(x.signal,credit));
+      if(i===5||i===10){
+        if(i===10)x.signal=D.addProgress(x.signal,credit);
+        const p=D.addProgress(x.progress[i],credit);
+        if(B.lt(p,600)){x.progress[i]=p;continue;}
+        const r=RM.run(x),rate=r?.owned.includes('P27')?Math.min(100,RM.tier(s,x)):0;
+        const batch=D.quadraticDrops(p,i,x.stock[i],award,rate,r?.bonus[i]??0,prior.tech.M05,x.copies[i]);
+        x.stock[i]=batch.stock;x.copies[i]=batch.copies;
+        if(rate)r.bonus[i]=batch.bonus;
+        x.progress[i]=batch.progress;
+        continue;
+      }
       let p=B.add(x.progress[i],credit),count=0;
       let fee;
       while(B.gte(p,fee=need(i,x.stock[i]))){
-        // Keep normal awards on the original path. The upper bound
-        // covers every P27 bonus and at most one M05 copy per drop.
-        const quadratic=i===5||i===10;
-        if(quadratic&&(count===dropBudget||(!count&&
-            B.gte(p,B.mul(dropBudget+1,need(i,x.stock[i]+dropBudget*(2*award+1))))))){
-          const r=RM.run(x),rate=r?.owned.includes('P27')?Math.min(100,RM.tier(s,x)):0;
-          const batch=D.quadraticDrops(p,i,x.stock[i],award,rate,r?.bonus[i]??0,prior.tech.M05,x.copies[i]);
-          x.stock[i]=batch.stock;x.copies[i]=batch.copies;
-          if(rate)r.bonus[i]=batch.bonus;
-          p=batch.progress;
-          break;
-        }
         if(count>=dropBudget)break;
         const next=B.sub(p,fee),n=D.dropCount(p,next,need,i,x.stock[i],award);
         const stock=Reality.issue(s,x,i,x.stock[i],n,award,prior.tech.M05);
         if(stock===null)break;
         p=next;x.stock[i]=stock;count++;
       }
-      if(seek&&x.stock[i])x.discovery=-1;
       x.progress[i]=String(p);
     }
   }
@@ -201,7 +214,7 @@
   function canExpand(s,x){
     if(BigInt(x.acc)!==D.cap(x))return false;
     if(s.activeChallenge==='sciBrain'&&level(x)>=50n)return false;
-    return level(x)<D.retain||(x.credit??1)>=1;
+    return level(x)<D.retain||D.cmp(Replay.credit(x)??1,1)>=0;
   }
   // Called for a ready expansion, while all three levels still belong to the old cap.
   function seedPoints(x){
@@ -225,13 +238,13 @@
       x.accBatch={...x.accBatch,resetAt:String(n),cleared:keep.generators?'0':x.token};
     }
     if(!keep.generators){x.token='0';release(x);}
-    if(level(x)>=D.retain)x.credit=(x.credit??1)-1;
-    else if(n>=D.retain)x.credit=0;
+    if(level(x)>=D.retain)Replay.setCredit(x,D.sub(Replay.credit(x)??1,1));
+    else if(n>=D.retain)Replay.setCredit(x,0);
     if(x.rebuild)x.rebuild.spent=0;
     x.capacity=String(capacity);
     const delta=n-level(x);
     x.limit=String(n);
-    if(D.stop(x)&&n>=D.retain)x.credit=0;
+    if(D.stop(x)&&n>=D.retain)Replay.setCredit(x,0);
     Replay.remember(s,x);
     for(const k of M.devices){
       x.old[k]=x[k];
@@ -242,25 +255,37 @@
     return true;
   }
   function applyStages(x,from,to){
+    // A saved plan need not be sorted. Only the last crossed level survives.
+    let latest=from,stage;
     for(const v of x.prefs.stages){
       const threshold=BigInt(v.limit);
-      if(threshold>from&&threshold<=to){x.funds={};x.prefs.mode=v.mode;x.prefs.ratio=v.ratio;}
+      if(threshold>latest&&threshold<=to){latest=threshold;stage=v;}
     }
+    if(stage){x.funds={};x.prefs.mode=stage.mode;x.prefs.ratio=stage.ratio;}
   }
   // One discrete compound step per completed game second, independent of
   // segment boundaries. Only actual expansions award seeds and device space.
-  function* growLimiter(s,x,seconds,unit,options){
+  function* growLimiter(s,x,seconds,unit,options,rebuilding){
     const from=level(x);
     if(from<D.selfGrowth)return;
-    const elapsed=(x.growthRemainder||0)+seconds;
-    const ticks=Math.floor(elapsed+1e-9);
-    x.growthRemainder=Math.max(0,elapsed-ticks);
+    // Split before returning to Number. Adding a long absence to a near-full
+    // fraction as a double can turn an unearned second into an integer.
+    const carry=x.growthRemainder??0;
+    const [whole,fraction='0']=D.add(carry,seconds).split('.');
+    const ticks=Number(whole);
+    if(!Number.isSafeInteger(ticks))throw Error('上限器自增长时间无效');
+    x.growthRemainder=Math.min(Number('0.'+fraction),1-Number.EPSILON/2);
     if(!ticks)return;
-    let to=from;
+    const boundary=rebuilding?BigInt(x.rebuild.boundary):0n;
+    const block=Math.max(1,Math.min(2048,Math.floor(1000000/x.limit.length)));
+    let to=from,reachedAt=0;
     // Keep the exact per-second floor and the local cursor private until installation.
     for(let i=0;i<ticks;){
-      const end=Math.min(ticks,i+2048);
-      for(;i<end;i++)to+=to/10000n;
+      const end=Math.min(ticks,i+block);
+      for(;i<end;i++){
+        to+=to/10000n;
+        if(boundary&&!reachedAt&&to>=boundary)reachedAt=i+1;
+      }
       if(i<ticks&&options.projection){
         unit.options.onPhase?.('science-growth');
         options.onCommitProgress?.('science-growth');
@@ -271,6 +296,18 @@
     x.limit=String(to);
     applyStages(x,from,to);
     Replay.remember(s,x);
+    return {first:D.sub(1,carry),reachedAt};
+  }
+  function rebuildTime(x,seconds,growth){
+    const left=D.sub(60,x.rebuild.spent),first=growth?growth.first:seconds;
+    const used=D.cmp(left,first)<0?left:first;
+    if(!growth){
+      x.rebuild.spent=Number(D.add(x.rebuild.spent,used));
+      return used;
+    }
+    // Every level after the first lasts at most one second. The tick that
+    // reaches the old peak ends rebuilding even in the middle of a segment.
+    return D.add(used,growth.reachedAt?growth.reachedAt-1:D.sub(seconds,first));
   }
   const counters=()=>({0:0,3:0,4:'0',9:0});
   const full=(x,k)=>BigInt(x[k])>=(k==='acc'?D.cap(x):BigInt(x.acc));
@@ -298,7 +335,18 @@
       const remaining=budget-q.fee;
       let lo=0n,hi=rows,best={fee:0n,gen:0n};
       if(rows>1n)yield;
-      let upper=quote(rows);
+      // With an uncapped limiter, capacity can dwarf the available funds.
+      // Bracket with actual bills before pricing a distant full-cap endpoint.
+      let upper;
+      if(rows>65536n){
+        for(let n=1n;n<rows;n=n===1n?65536n:n*n){
+          const bill=quote(n);
+          if(bill.fee>remaining){hi=n;upper=bill;break;}
+          lo=n;best=bill;
+          yield;
+        }
+      }
+      if(!upper)upper=quote(rows);
       if(upper.fee<=remaining){lo=rows;best=upper;}
       else {
         // For huge gaps, bracket the affordable order of magnitude first.
@@ -565,7 +613,7 @@
       }
       case 'expand':ok=expand(s,x,inputs);break;
       case 'discovery':
-        if(won(s,2)&&Number.isInteger(k)&&(k===-1||C.relics[k]&&!x.stock[k])){x.discovery=k;ok=true;}
+        if(won(s,2)&&Number.isInteger(k)&&(k===-1||C.relics[k]&&x.tech[C.relics[k][1]])){x.discovery=k;ok=true;}
         break;
       case 'research':ok=research(s,x,k);break;
       case 'sign':
@@ -599,7 +647,7 @@
   function snapshot(s){
     if(!active(s))return null;
     const x=Replay.view(s);
-    if(x.replaying)return {replay:true,rate:M.tokenRate(s,x),generatorRates:null,p:B.ZERO};
+    if(x.replaying)return {replay:true,rate:M.tokenRate(s,x),generatorRates:x.tech.P01?M.generators(s,x):null,p:B.ZERO};
     // Scope these values to this read-only snapshot. Never reuse them after a purchase.
     const view=x.reality?W.Cultivation.RealityModel.view(s,x):null;
     const outputs=M.generators(s,x,null,view),p=outputs[1];
@@ -630,36 +678,29 @@
       // Replay snapshots already include their fixed bonus. Only unscored
       // rebuilding consumes an online time allowance.
       const sustained=x.rebuild&&x.rebuild.best!=='0';
-      const bonus=!x.replaying&&(online||sustained)?Replay.boost(s,x):1;
+      const rebuilding=online&&!sustained&&Replay.active(s,x);
+      const bonus=sustained?Replay.boost(s,x):1;
+      const growth=yield* growLimiter(s,x,seconds,unit,options,rebuilding);
       let duration=D.decimal(seconds);
-      if(bonus>1&&sustained)duration=D.mul(duration,bonus);
-      else if(bonus>1){
-        const dt=Math.min(60-x.rebuild.spent,seconds);
-        duration=D.add(duration,D.mul(dt,bonus-1));
-        x.rebuild.spent=Math.min(60,x.rebuild.spent+dt);
+      if(bonus>1)duration=D.mul(duration,bonus);
+      else if(rebuilding){
+        const dt=rebuildTime(x,seconds,growth);
+        duration=D.add(duration,D.mul(dt,Replay.reward('0').factor-1));
       }
+      if(growth&&x.rebuild)x.rebuild.spent=rebuilding&&!growth.reachedAt?x.growthRemainder:0;
       if(online&&level(x)>=D.retain){
-        const credit=(x.credit??0)+seconds*speed;
-        x.credit=Math.round(credit*1e9)/1e9;
+        Replay.setCredit(x,D.add(Replay.credit(x)??0,D.mul(seconds,speed)));
       }
       const gain=D.mul(D.mul(science.rate,duration),unit.productionFactor||1);
       produced=gain;
       x.age+=seconds;x.token=D.add(x.token,gain);M.earned(x,'token',gain,x.token);
-      // Relics use start-of-segment device output. Only Token uses the
-      // rebuild duration bonus. Online compensation applies once.
-      if(science.generatorRates){
-        const dt=seconds*(unit.productionFactor??1);
-        inputs[6]=B.mul(science.generatorRates[0],dt);
-        inputs[7]=B.mul(science.generatorRates[1],dt);
-      }
+      naturalInputs(inputs,prior,science.generatorRates,gain,seconds*(unit.productionFactor??1));
       // Bidirectional supply still counts the actual credited power share.
       x.fed=String(B.add(x.fed,B.mul(plan.gains.power,science.p)));
-      inputs[8]=gain;inputs[5]=x.foil?seconds:0;inputs[10]=x.tech.T2&&B.gt(gain,0)?seconds:0;
-      yield* growLimiter(s,x,seconds,unit,options);
       if(online){
         allocate(s,x,gain,unit.options?.deferAutomation);
         if(!unit.options?.deferAutomation)yield* automate(s,x,inputs,options);
-        if(x.credit!=null)x.credit=Math.min(x.credit,Replay.speed(s,x));
+        Replay.capCredit(x,Replay.speed(s,x));
       }
       drop(s,x,inputs,prior);
       if(main.replay)Replay.checkpoint(main);
@@ -682,5 +723,5 @@
     do{next=parts.next();}while(!next.done);
     return next.value;
   }
-  W.Cultivation.Science=Object.freeze({...M,pay,canExpand,seedPoints,reason,need,order,empireSlots,relicPreview,signalRate,cost,canPurchaseAt,perform,createBatchWork,train,snapshot,deviceMode,advancesMainClock,settleParts,settle});
+  W.Cultivation.Science=Object.freeze({...M,pay,canExpand,seedPoints,reason,need,order,empireSlots,previewTokenRate,relicPreview,signalRate,cost,canPurchaseAt,perform,createBatchWork,train,snapshot,deviceMode,advancesMainClock,settleParts,settle});
 }(window.WIS));

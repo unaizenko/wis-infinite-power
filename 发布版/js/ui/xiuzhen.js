@@ -163,7 +163,7 @@
         r.button.disabled = innate || locked || done || !available;
         if (innate) r.price.hidden = true;
         if (r.effectPreview) {
-          const text = d.key === "kongXuanSheng" ? `当前：每种已解锁的其他仙道宝物 +${f(WIS.Simulation.Compensation.preview(s,'sheng',X.shengIncome(s).rate))}／秒`
+          const text = d.key === "kongXuanSheng" ? `当前：每种已解锁的其他仙道宝物 +${f(WIS.Simulation.Compensation.previewProduction(s,'sheng',X.shengIncome(s).rate))}／秒`
             : d.key === "kongJieMie" ? `当前：仙道宝物进度需求 ^${X.has(s,d.key) ? "0.5" : "1"}`
             : `当前：${effectLabels[d.key]} ${["followLaw","daoWuYa","tierTranscendence","huangTian"].includes(d.key) ? "^" : "×"}${f(X.abilityMultiplier(s, d.key))}`;
           if (r.effectPreview.textContent !== text) r.effectPreview.textContent = text;

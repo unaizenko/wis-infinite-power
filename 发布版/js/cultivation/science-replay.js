@@ -51,6 +51,22 @@
   function speed(s,x){
     return active(s,x)?reward(x.rebuild.best).speed:1;
   }
+  // Keep the numeric field for old saves and UI. Retain a decimal companion
+  // only when conversion to Number would lose part of a purchase credit.
+  const credit=x=>x.creditExact??x.credit;
+  function creditView(value){
+    const n=Number(value);
+    // A fraction just below an integer must never enable a purchase early.
+    return Number.isInteger(n)&&D.cmp(value,n)<0?n-n*Number.EPSILON:n;
+  }
+  function setCredit(x,value){
+    x.credit=typeof value==='number'?value:creditView(value);
+    if(typeof value==='string'&&D.decimal(x.credit)!==value)x.creditExact=value;
+    else delete x.creditExact;
+  }
+  function capCredit(x,cap){
+    if(x.credit!=null&&D.cmp(credit(x),cap)>0)setCredit(x,cap);
+  }
   function boost(s,x){
     if(x.replaying)return 10;
     if(!active(s,x))return 1;
@@ -63,7 +79,14 @@
   }
   function validate(x,s,nested,fail){
     const grade=D.grade;
-    if(x.credit!=null&&(!Number.isFinite(x.credit)||x.credit<0||nested&&x.credit>1))fail();
+    if(x.credit!=null&&(!Number.isFinite(x.credit)||x.credit<0))fail();
+    if(x.creditExact!==undefined){
+      if(x.credit==null||!D.money(x.creditExact)||!Number.isFinite(Number(x.creditExact)))fail();
+      // An older client may have spent or capped the numeric balance alone.
+      // Never restore its stale companion over the newer transaction.
+      if(creditView(x.creditExact)!==x.credit)delete x.creditExact;
+    }
+    if(nested&&x.credit!=null&&D.cmp(credit(x),1)>0)fail();
     if(nested){
       if(x.replaying!==true||x.ceiling!==undefined||x.rebuild||x.archive||x.replay||x.trial||x.reality||x.remaining||x.universe)fail();
       return;
@@ -76,7 +99,7 @@
        !Number.isFinite(a.spent)||a.spent<0||a.spent>60)fail();
     if(x.returning!==undefined&&typeof x.returning!=='boolean')fail();
     if(x.replay&&(x.trial||s&&(locked(s)||!unlocked(s))))fail();
-    if(x.credit!=null&&x.credit>reward(a.best).speed)fail();
+    if(x.credit!=null&&D.cmp(credit(x),reward(a.best).speed)>0)fail();
     for(const y of [x.archive,x.replay]){
       if(y===undefined)continue;
       if(!y||y.replay||y.archive)fail();
@@ -95,7 +118,7 @@
   function edit(s,main,op){
     if(locked(s)||main.trial||!unlocked(s))return false;
     if(op==='toggle'&&!main.replay){main.rebuild.enabled=!main.rebuild.enabled;
-      if(main.credit!=null)main.credit=Math.min(main.credit,speed(s,main));
+      capCredit(main,speed(s,main));
       return true;}
     if(op==='finish'&&main.replay){
       const level=main.replay.limit,a=main.rebuild;
@@ -119,5 +142,5 @@
     if(!run||run.limit==='0'||main.archive&&BigInt(main.archive.limit)>=BigInt(run.limit))return;
     if(settled||checkpointLevel(run.limit))main.archive=copy(run);
   }
-  W.Cultivation.ScienceReplay=Object.freeze({reward,locked,isolated,view,initial,unlocked,remember,reset,restore,active,speed,boost,validate,validateMembership,edit,checkpoint});
+  W.Cultivation.ScienceReplay=Object.freeze({reward,locked,isolated,view,initial,unlocked,remember,reset,restore,active,speed,credit,setCredit,capCredit,boost,validate,validateMembership,edit,checkpoint});
 }(window.WIS));
