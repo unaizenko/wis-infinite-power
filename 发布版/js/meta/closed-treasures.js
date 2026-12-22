@@ -331,7 +331,7 @@
  // Preserve the historical price curve and the exact side of its next boundary.
  function* archiveSteps(state,key,stored){
   const r=C.read(stored),n=B.BN(state.meta.treasures[key]),award=B.BN(r.context.award);
-  const tail=yield ()=>readFundingTail(stored);
+  const tail=yield* loadFundingTail(stored);
   const funds=yield ()=>effective(r,tail);
   const curve=yield ()=>model(state,key,r.n0,award,r.context);
   function* checkBalance(words){

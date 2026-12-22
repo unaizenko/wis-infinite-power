@@ -498,6 +498,35 @@
         return result(good,at(bad));
        }
       }
+      // For high exponential imprints the scalar inverse of the complete
+      // purse often misses by a few binary64 coordinates. Verify consecutive
+      // batches AND consecutive published counts. Reject any anchor/award
+      // rounding, limit or plateau which breaks this one-to-one mapping.
+      if(record.context.type==='exponential'&&model.logStep?.gt(0)&&
+         seed.layer===1&&seed.mag>36&&seed.mag<1024&&seed.gt(lo)&&
+         (a.eq(1)||a.eq(2))&&(!cap||seed.lt(cap))){
+       const bits=new DataView(new ArrayBuffer(8));
+       const adjacent=(value,offset)=>{
+        bits.setFloat64(0,value.mag);
+        bits.setBigUint64(0,bits.getBigUint64(0)+offset);
+        return B.Decimal.fromComponents(1,1,bits.getFloat64(0));
+       };
+       const covered=fits(seed),direction=covered?1n:-1n;
+       let prior=seed;
+       for(let step=0;step<4;step++){
+        const probe=adjacent(prior,direction);
+        if(probe.lt(lo)||cap&&probe.gt(cap))break;
+        if(fits(probe)!==covered){
+         const lower=covered?prior:probe,upper=covered?probe:prior;
+         const left=origin.add(a.mul(lower)).floor(),right=origin.add(a.mul(upper)).floor();
+         if(left.gt(prev)&&left.layer===1&&right.layer===1&&adjacent(left,1n).eq(right)&&
+            left.sub(origin).div(a).ceil().eq(lower)&&right.sub(origin).div(a).ceil().eq(upper))
+          return result(lower,at(upper));
+         break;
+        }
+        prior=probe;
+       }
+      }
       // In region two, the ten-level anchor can be smaller than one ULP.
       // Trust neither the inverse nor its rounded cost. Only return after
       // proving consecutive published counts on opposite sides of the price.

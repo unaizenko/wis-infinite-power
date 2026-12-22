@@ -238,7 +238,21 @@
     return guess;
   }
 
-  function settleGoogol(resource,current,gain,owner,frozen,completed) {
+  // An automatic free target starts at zero. If even a lower endpoint
+  // cannot be bought with the upper budget, every higher price fails too.
+  // The projected cell only chooses a probe. Both inequalities below use
+  // complete Amounts, including B6's usual left-side price.
+  function freeTargetCovered(resource,budget,stock,owner,factor,strengthGroup=null){
+    const A=WIS.Core.Amount,B=WIS.Core.BigNum,v=A.project(stock);
+    if(v.sign!==1||v.layer!==2||v.mag<20||!(factor>=1&&Number.isFinite(factor)))return false;
+    const probe=A.from(B.Decimal.fromComponents(1,2,v.mag-.01));
+    if(A.compare(A.scale(probe,factor),stock)>=0)return false;
+    const proof={probe,strengthGroup};
+    settleGoogol(resource,A.from(0),budget,owner,false,null,proof);
+    return proof.covered===true;
+  }
+
+  function settleGoogol(resource,current,gain,owner,frozen,completed,proof=null) {
     const A=WIS.Core.Amount, B=WIS.Core.BigNum, exact=!!A?.isAmount(gain);
     const plus=exact?A.add:B.add, minus=exact?A.subtract:B.sub;
     const compare=exact?A.compare:(a,b)=>B.BN(a).cmp(b);
@@ -257,7 +271,7 @@
           start=anchor;
         }
       }
-      const group=completed?.strengthGroup;
+      const group=completed?.strengthGroup??proof?.strengthGroup;
       if(!group)return priceGain();
       // All members use one immutable step-start owner. Each price still owns
       // its resource, endpoint, boundary side and resumption history.
@@ -306,6 +320,11 @@
         const price=delayed?withGoogolPenaltyLeftLimit(resource,end,()=>multiplier(end)):multiplier(end);
         return B.gte(price,factor) || compare(value,scale(budget,price))<=0;
       };
+      if(proof){
+        const value=minus(proof.probe,free);
+        proof.covered=compare(value,0)>0 && (compare(first,value)<0 || !testPrice(value));
+        return;
+      }
       // Same exact inputs and earlier results imply the same next probe.
       // A suspended test never appends an entry. On retry only that probe
       // (and subsequent new probes) has to evaluate its price again.
@@ -436,6 +455,6 @@
     googolPenaltyDetails,
     nextGoogolPenaltyBoundary,
     googolPenaltyMultiplier,
-    applyQuantityGoogolMultiplier,applyGoogolPenalty, settleGoogolGain, prepareGoogolGain
+    applyQuantityGoogolMultiplier,applyGoogolPenalty, settleGoogolGain, prepareGoogolGain, freeTargetCovered
   });
 }(window.WIS));

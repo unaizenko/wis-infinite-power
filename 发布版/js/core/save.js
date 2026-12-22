@@ -248,13 +248,42 @@
   const historyKey=()=>storageKey()+'-verified';
   // One atomic value per slot. No separate index can get ahead of the data.
   const slotKeys=()=>[0,1,2].map(i=>historyKey()+'-'+i);
+  // Keep the primary, exports and the previous plain history reader intact.
+  // Only history records use this lossless codec. The tagged sequence is
+  // deliberately non-numeric to readers that cannot decode the record.
+  const historyLimit=16*1024*1024;
+  function historyRecord(seq,text){
+    if(text.length>=65536&&text.length<=historyLimit&&text.includes('00000000')){
+      const packed=text.replace(/~|0{8,}/g,s=>s==='~'?'~~':'~'+s.length+':');
+      if(packed.length<text.length*.92)return seq+'z1/'+text.length+'\n'+packed;
+    }
+    return seq+'\n'+text;
+  }
+  function expandHistory(packed,length){
+    if(!Number.isSafeInteger(length)||length>historyLimit||length<65536||packed.length>=length)return null;
+    const parts=[];let cursor=0,size=0;
+    for(let i=packed.indexOf('~');i!==-1;i=packed.indexOf('~',cursor)){
+      size+=i-cursor;
+      if(size>=length)return null;
+      parts.push(packed.slice(cursor,i));
+      if(packed[i+1]==='~'){parts.push('~');size++;cursor=i+2;continue;}
+      const run=/^([1-9]\d{0,7}):/.exec(packed.slice(i+1,i+10));
+      if(!run||+run[1]<8||(size+=+run[1])>length)return null;
+      parts.push('0'.repeat(+run[1]));cursor=i+run[0].length+1;
+    }
+    if(size+packed.length-cursor!==length)return null;
+    parts.push(packed.slice(cursor));return parts.join('');
+  }
   function historySlots(){
     const slots=[];
     for(const key of slotKeys()){
       const value=localStorage.getItem(key),end=value?.indexOf('\n');
       if(!(end>0))continue;
-      const seq=Number(value.slice(0,end));
-      if(Number.isSafeInteger(seq)&&seq>0)slots.push({key,seq,text:value.slice(end+1)});
+      const header=value.slice(0,end),tag=/^(\d+)z1\/(\d+)$/.exec(header);
+      const seq=Number(tag?tag[1]:header);
+      if(!Number.isSafeInteger(seq)||seq<=0)continue;
+      const payload=value.slice(end+1),text=tag?expandHistory(payload,Number(tag[2])):payload;
+      if(text!==null)slots.push({key,seq,text,raw:value});
     }
     return slots.sort((a,b)=>b.seq-a.seq);
   }
@@ -296,7 +325,7 @@
       try{
         for(const [i,value] of next.entries()){
           const key=retained.get(value)||free.shift();
-          localStorage.setItem(key,(seq-i)+'\n'+value);
+          localStorage.setItem(key,historyRecord(seq-i,value));
         }
       }catch(error){
         if(error?.name!=='QuotaExceededError'||localStorage.getItem(historyKey())!==legacy)throw error;
@@ -312,13 +341,13 @@
           const unchanged=()=>localStorage.getItem(storageKey())===text&&localStorage.getItem(historyKey())===legacy;
           for(const row of prefix){
             if(!unchanged())throw fallback;
-            if(covered.has(row.text)&&localStorage.getItem(row.key)===row.seq+'\n'+row.text)localStorage.removeItem(row.key);
+            if(covered.has(row.text)&&localStorage.getItem(row.key)===row.raw)localStorage.removeItem(row.key);
           }
           if(!unchanged()||historySlots().some(row=>!prefix.some(p=>p.key===row.key&&p.seq===row.seq&&p.text===row.text)))throw fallback;
           localStorage.setItem(historyKey(),replacement);
         }
         for(const row of prefix){
-          if(localStorage.getItem(row.key)===row.seq+'\n'+row.text)localStorage.removeItem(row.key);
+          if(localStorage.getItem(row.key)===row.raw)localStorage.removeItem(row.key);
         }
         return 'legacy';
       }
@@ -328,7 +357,7 @@
     const same=slots.find(row=>row.text===text);
     if(same&&same===slots[0])return;
     const key=same?.key||slotKeys().find(k=>!slots.some(row=>row.key===k))||slots[slots.length-1].key;
-    localStorage.setItem(key,((slots[0]?.seq||0)+1)+'\n'+text);
+    localStorage.setItem(key,historyRecord((slots[0]?.seq||0)+1,text));
   }
   function validateRecovery(recovery) {
     try{return validateRecoveryFields(recovery);}
@@ -653,18 +682,62 @@
     const check=()=>{if(cancelled)throw Object.assign(Error('load cancelled'),{code:'rank-work-cancelled'});if(error)throw error;if(!isCurrent()){error=Object.assign(Error('load owner changed'),{code:'rank-work-stale'});throw error;}};
     return {phase:()=>preparation.phase,advance({deadline=Infinity}={}){check();if(performance.now()>=deadline&&!done)return {done:false,operations:0};try{if(!done){value=evaluate();done=true;}return {done:true,operations:0};}catch(e){error=e;throw e;}},result(){check();return done?value:null;},cancel(){cancelled=true;preparation.data=null;preparation.migrationContext?.close();preparation.migrationContext=null;value=null;}};
   }
+  // Only bootstrap uses this optimization, after confirming no active slot.
+  // A dedicated worker has no storage or settlement authority. Failure to
+  // start, an incompatible reply or an invalid file takes the normal reader.
+  let mirrorSequence=0;
   function readWork() {
     const text=localStorage.getItem(storageKey());let work=null,value=null,done=false,cancelled=false,failure=null;
     // A malformed mirror still has an observed value for conflict checks.
     acknowledgedText=text;
     const current=()=>!cancelled&&localStorage.getItem(storageKey())===text;
-    return {phase:()=>work?.phase?.()??"reading",advance(options){if(cancelled)throw Object.assign(Error('load cancelled'),{code:'rank-work-cancelled'});if(failure)throw failure;
+    let prepared=null,stop=null;
+    function prepareStartup(){
+      const {WorkerClient:client,OfflineWorkerBundle:bundle,WorkerProtocol:protocol}=WIS.Simulation??{};
+      const build=WIS.Core.Build?.buildId;
+      if(!text||text.length<262144||cancelled||done||work||prepared||stop||failure||
+         typeof Worker!=='function'||!client||!protocol||!build||bundle?.build!==build)return null;
+      let worker;
+      try{worker=client.spawnBlob(client.bundleBlob(bundle),{name:'WIS mirror validation'});}
+      catch{return null;}
+      const id=++mirrorSequence;
+      return new Promise(resolve=>{
+        let closed=false,timer;
+        function finish(){
+          if(closed)return;
+          closed=true;stop=null;clearTimeout(timer);
+          worker.onmessage=worker.onerror=worker.onmessageerror=null;
+          try{worker.terminate();}catch{}
+          resolve();
+        }
+        stop=finish;
+        timer=setTimeout(finish,30000);
+        worker.onerror=event=>{event.preventDefault?.();finish();};
+        worker.onmessageerror=finish;
+        worker.onmessage=({data:r})=>{
+          if(closed)return;
+          try{
+            if(!cancelled&&!work&&!done&&!failure&&r?.id===id&&r.build===build&&
+               r.type==='mirror-ready'&&r.protocol===protocol.version&&typeof r.domain==='string'&&current()){
+              const domain=protocol.decodeMirror(r.domain);
+              if(!domain?.core||!domain.powerSystem||!domain.cultivation||!domain.meta)return;
+              prepared={...r.flags,state:WIS.Core.State.cloneForSimulation(domain)};
+            }
+          }catch{prepared=null;}
+          finally{finish();}
+        };
+        try{worker.postMessage({type:'prepare-mirror',protocol:protocol.version,id,build,text});}
+        catch{finish();}
+      });
+    }
+    return {prepareStartup,phase:()=>prepared?"organizing":work?.phase?.()??"reading",advance(options){if(cancelled)throw Object.assign(Error('load cancelled'),{code:'rank-work-cancelled'});if(failure)throw failure;
       try {if(!current())throw Object.assign(Error('storage changed during load'),{code:'rank-work-stale'});
         if(done)return {done:true,operations:0};
-        if(text){if(!work)work=prepareWork(JSON.parse(text),{isCurrent:current});const next=work.advance(options);if(!next.done)return next;value=work.result();}
+        if(prepared){value=prepared;prepared=null;}
+        else if(text){if(!work)work=prepareWork(JSON.parse(text),{isCurrent:current});const next=work.advance(options);if(!next.done)return next;value=work.result();}
         acknowledgedText=text;loadError=null;done=true;return {done:true,operations:0};
       }catch(error){if(!failure){failure=error;loadError=String(error.message||error);noteFailure(error,'原存档读取失败，已保留原文并停用自动保存。');}throw error;}
-    },result(){if(failure)throw failure;return done?value:null;},cancel(){cancelled=true;work?.cancel();value=null;}};
+    },result(){if(failure)throw failure;return done?value:null;},cancel(){cancelled=true;stop?.();work?.cancel();value=prepared=null;}};
   }
   function read() {
     try {
@@ -875,6 +948,9 @@
         const out={};for(const k of Object.keys(value).sort()){const v=value[k],next=prune(v,defaults?.[k],k);if(next!==undefined)out[k]=next;}
         return Object.keys(out).length?out:undefined;
       }
+      // A missing default or arrays of different lengths cannot encode alike.
+      // Avoid building a second multi-megabyte string just to discard it.
+      if(defaults===undefined||Array.isArray(value)&&Array.isArray(defaults)&&value.length!==defaults.length)return value;
       if(JSON.stringify(value)===JSON.stringify(defaults))return undefined;
       return value;
     }

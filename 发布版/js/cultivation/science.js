@@ -67,7 +67,7 @@
   function signalRate(s,x){
     return x.tech.P14&&x.tech.T2?relicPreview(s,x)[10]??B.ZERO:B.ZERO;
   }
-  function drop(s,x,inputs,prior=x){
+  function drop(s,x,inputs,prior=x,sessions=0){
     const result=relicCredits(s,x,inputs,prior);
     if(!result)return;
     x.lastFocus=result.focus;
@@ -76,10 +76,11 @@
     for(const [i,credit] of result.credits){
       if(s.activeChallenge==='sciEmpire'){
         if(x.empire==null)x.empire=Array(11).fill('0');
-        const total=i===5||i===10?D.addProgress(x.empire[i],credit):String(B.add(x.empire[i],credit));
+        const total=i===5||i===10?D.addProgress(x.empire[i],credit):String(B.add(x.empire[i],sessions?B.mul(credit,sessions):credit));
         const target=need(i,0);
         x.empire[i]=D.progressLeft(total,target)==='0'?String(target):total;
       }
+      if(sessions){geneDrops(s,x,i,credit,award,sessions,prior.tech.M05);continue;}
       if(i===5||i===10){
         if(i===10)x.signal=D.addProgress(x.signal,credit);
         const p=D.addProgress(x.progress[i],credit);
@@ -103,16 +104,90 @@
       x.progress[i]=String(p);
     }
   }
-  function train(s,gain){
-    if(!active(s)||Replay.isolated(s))return;
-    const x=get(s),A=W.Core.Amount,q=A?.isAmount(gain)?A.project(gain):gain;
-    drop(s,x,{1:x.locks,2:q});
-    const reached=v=>A?.isAmount(gain)?A.compare(gain,v)>=0:B.gte(q,v);
+  // Gene training credits at most one price per session. Keep ordinary
+  // progress intact, including fractions accumulated before this action.
+  function geneDrops(s,x,i,credit,award,count,copy){
+    let p=B.BN(x.progress[i]);
+    while(count>0){
+      const stock=x.stock[i],fee=need(i,stock);
+      let rounds=1,drops=1,next=p;
+      if(B.gte(credit,fee)){
+        // The worst possible inventory includes a P27 extra per unit and
+        // one M05 copy per drop. Group only fully funded sessions.
+        while(2*drops<=count){
+          const n=drops*2,upper=stock+(2*award+1)*n;
+          if(!Number.isSafeInteger(upper)||!Number.isSafeInteger(n*award*100+99)||
+             B.lt(credit,need(i,upper)))break;
+          drops=n;
+        }
+        rounds=drops;
+      }else{
+        // Jump directly to the next price boundary or the end of the batch.
+        const balance=n=>B.add(p,B.mul(credit,n));
+        const end=balance(count);
+        if(B.lt(end,fee)){p=end;break;}
+        let hi=count;
+        while(rounds<hi){
+          const mid=rounds+Math.floor((hi-rounds)/2);
+          if(B.gte(balance(mid),fee))hi=mid;else rounds=mid+1;
+        }
+        next=B.sub(balance(rounds),fee);
+      }
+      const total=Reality.issue(s,x,i,stock,drops,award,copy);
+      if(total===null){p=B.add(p,B.mul(B.min(credit,fee),count));break;}
+      x.stock[i]=total;p=next;count-=rounds;
+    }
+    x.progress[i]=String(p);
+  }
+  function trainingEffects(s,x,gain,at,count){
+    const A=W.Core.Amount;
+    const reached=v=>A?.isAmount(gain)?A.compare(gain,v)>=0:B.gte(gain,v);
     if(s.activeChallenge==='sciForest'&&reached(C.forestTarget))x.forestTrained=true;
     if(reached('1e20'))x.trained=true;
-    if(x.tech.G06)x.locks=Math.max(x.locks,['1e4','1e8','1e16','1e32'].filter(reached).length);
-    if(x.tech.P03){x.skill=x.age-x.lastTrain>(won(s,3)?120:60)?1:Math.min(5,x.skill+1);x.lastTrain=x.age;}
+    if(x.tech.G06)x.locks=Math.max(x.locks,C.geneThresholds.filter(reached).length);
+    if(x.tech.P03){
+      const first=at-(count-1)*C.geneInterval;
+      const old=first-x.lastTrain>(won(s,3)?120:60)?0:x.skill;
+      x.skill=Math.min(5,old+count);x.lastTrain=at;
+    }
+  }
+  function train(s,gain){
+    if(!active(s)||Replay.isolated(s))return;
+    const x=get(s),A=W.Core.Amount;
+    drop(s,x,{1:x.locks,2:A?.isAmount(gain)?A.project(gain):gain});
+    trainingEffects(s,x,gain,x.age,1);
     M.record(s,x);
+  }
+  function geneAvailable(s,x=get(s)){
+    return !!x?.tech.G06&&active(s)&&!Replay.isolated(s)&&!x.replaying&&
+      s.activeChallenge!=='sciAnswer'&&s.activeChallenge!=='sciBrain';
+  }
+  function geneStrength(s,x=get(s),rates=null){
+    if(!geneAvailable(s,x))return B.ZERO;
+    const j=(rates||M.generators(s,x))[0];
+    return B.gt(j,0)?B.pow(B.div(j,10),.75):B.ZERO;
+  }
+  function geneTrain(s,x,strength,count,at){
+    // Only the first session can change the lock tier for a fixed output.
+    const old=x.locks;
+    trainingEffects(s,x,strength,at,count);
+    if(count>1&&old!==x.locks){
+      drop(s,x,{1:old,2:strength},x,1);
+      drop(s,x,{1:x.locks,2:strength},x,count-1);
+    }else drop(s,x,{1:old,2:strength},x,count);
+  }
+  function advanceGenes(s,x,seconds,rates){
+    if((!x.geneCooldown&&!x.prefs.auto.gene)||!geneAvailable(s,x))return;
+    const auto=x.prefs.auto.gene,interval=C.geneInterval;
+    const left=Math.round(((x.geneCooldown||interval)-seconds)*1e9)/1e9;
+    if(left>0){x.geneCooldown=left;return;}
+    if(!auto){delete x.geneCooldown;return;}
+    const strength=geneStrength(s,x,rates);
+    if(!B.gt(strength,0))return;
+    const count=1+Math.floor(-left/interval),tail=(-left)%interval;
+    if(!Number.isSafeInteger(count))throw Error('基因训练时间超出范围');
+    geneTrain(s,x,strength,count,x.age-tail);
+    x.geneCooldown=Math.round((interval-tail)*1e9)/1e9;
   }
   function reason(s,x,id){
     if(!Object.prototype.hasOwnProperty.call(C.byId,id))return '无此项目';
@@ -599,6 +674,12 @@
       current.prefs={...current.prefs,hideCompleted:v};
       return true;
     }
+    if(op==='set'&&k==='gene'){
+      if(!main.tech.G06||Replay.isolated(s))return false;
+      main.prefs.auto.gene=!main.prefs.auto.gene;
+      if(main.prefs.auto.gene&&!main.geneCooldown)main.geneCooldown=C.geneInterval;
+      return true;
+    }
     const x=JSON.parse(JSON.stringify(Replay.view(s))),t=x.tech,inputs=counters();
     let ok=false;
     switch(op){
@@ -615,6 +696,14 @@
       case 'discovery':
         if(won(s,2)&&Number.isInteger(k)&&(k===-1||C.relics[k]&&x.tech[C.relics[k][1]])){x.discovery=k;ok=true;}
         break;
+      case 'geneTrain':{
+        if(x.geneCooldown||Replay.isolated(s))break;
+        const strength=geneStrength(s,x);
+        if(!B.gt(strength,0))break;
+        geneTrain(s,x,strength,1,x.age);
+        x.geneCooldown=C.geneInterval;
+        ok=true;break;
+      }
       case 'research':ok=research(s,x,k);break;
       case 'sign':
         if(k===true&&!x.remaining&&pay(x,'1')){
@@ -657,7 +746,7 @@
     const solo=!s.activeChallenge&&!s.cultivation.additional?.length&&!s.focusPurchased&&!s.rockLevel&&
       !s.ghostBrainPurchased&&!s.ultimateIntentPurchased&&!B.gt(S.fiveSpiritStoneCount(),0);
     return {space:Reality.capture(s,x,view,outputs),rate:M.tokenRate(s,x,x.foil,true,view),
-      generatorRates:x.tech.P01?outputs:null,
+      generatorRates:(x.tech.P01||x.tech.G06&&x.prefs.auto.gene)?outputs:null,
       p:!B.gt(p,0)?B.ZERO:solo?B.ONE:share(p,S.currentAutomaticPowerSourceGains())};
   }
   const terminalDue=(x,dt)=>x.remaining>0&&x.remaining-dt<=1e-9;
@@ -694,6 +783,7 @@
       const gain=D.mul(D.mul(science.rate,duration),unit.productionFactor||1);
       produced=gain;
       x.age+=seconds;x.token=D.add(x.token,gain);M.earned(x,'token',gain,x.token);
+      advanceGenes(s,x,seconds,science.generatorRates);
       naturalInputs(inputs,prior,science.generatorRates,gain,seconds*(unit.productionFactor??1));
       // Bidirectional supply still counts the actual credited power share.
       x.fed=String(B.add(x.fed,B.mul(plan.gains.power,science.p)));
@@ -723,5 +813,5 @@
     do{next=parts.next();}while(!next.done);
     return next.value;
   }
-  W.Cultivation.Science=Object.freeze({...M,pay,canExpand,seedPoints,reason,need,order,empireSlots,previewTokenRate,relicPreview,signalRate,cost,canPurchaseAt,perform,createBatchWork,train,snapshot,deviceMode,advancesMainClock,settleParts,settle});
+  W.Cultivation.Science=Object.freeze({...M,pay,canExpand,seedPoints,reason,need,order,empireSlots,previewTokenRate,relicPreview,signalRate,cost,canPurchaseAt,perform,createBatchWork,train,geneAvailable,geneStrength,snapshot,deviceMode,advancesMainClock,settleParts,settle});
 }(window.WIS));

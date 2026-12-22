@@ -54,12 +54,12 @@
  }
  function task(key,factory){
   if(!activeWork)return cached('task|'+key,()=>{const iterator=factory();let next=iterator.next();while(!next.done){let input;try{input=typeof next.value==='function'?next.value():undefined;}catch(error){next=iterator.throw(error);continue;}next=iterator.next(input);}return next.value;});
-  let job=activeWork.tasks.get(key);if(!job){if(activeWork.tasks.size>=131072)fail('private proof task capacity');job={iterator:factory(),next:null,done:false,value:undefined};activeWork.tasks.set(key,job);}
+  let job=activeWork.tasks.get(key);if(!job){if(activeWork.tasks.size>=131072)fail('private proof task capacity');job={iterator:factory(),next:null,done:false,value:undefined,ready:false,input:undefined,throwing:false,error:null};activeWork.tasks.set(key,job);}
   if(job.error)throw job.error;if(job.done)return job.value;
   try{for(;;){
    if(activeWork.operations>=activeWork.maximumOperations||activeWork.operations>=activeWork.minimumOperations&&performance.now()>=activeWork.deadline){if(inside)childKey=key;throw suspended;}
    if(!job.next){activeWork.operations++;job.next=resume(job,key);progressVersion++;}
-   if(job.next.done){job.done=true;job.value=job.next.value;job.iterator=null;job.next=null;return job.value;}
+   if(job.next.done){job.done=true;activeWork.completed++;job.value=job.next.value;job.iterator=null;job.next=null;return job.value;}
    let value;if(job.ready)value=job.input;else try{value=typeof job.next.value==='function'?job.next.value():undefined;}catch(error){if(error===suspended){if(inside)childKey=key;throw error;}value=error;job.throwing=true;}job.ready=false;job.input=undefined;
    if(activeWork.operations>=activeWork.maximumOperations||activeWork.operations>=activeWork.minimumOperations&&performance.now()>=activeWork.deadline){job.input=value;job.ready=true;if(inside)childKey=key;throw suspended;}
    activeWork.operations++;const throwing=job.throwing;job.throwing=false;job.next=resume(job,key,value,throwing);progressVersion++;
@@ -76,15 +76,15 @@
  }
  function createWork(evaluate,{isCurrent=()=>true,numericScope=null,isolated=false}={}){
   if(numericScope!==null&&!numericScopes.has(numericScope))fail('numeric owner invalid');
-  const owner={numericScope,tasks:new Map(),memo:new Map(),operations:0,maximumOperations:0,minimumOperations:1,deadline:0};let status='pending',value=null,error=null,totalOperations=0,finished=null,released=false;
+  const owner={numericScope,tasks:new Map(),memo:new Map(),completed:0,operations:0,maximumOperations:0,minimumOperations:1,deadline:0};let status='pending',value=null,error=null,totalOperations=0,finished=null,released=false;
   function release(){if(released)return;released=true;owner.tasks.clear();owner.memo.clear();const spaces=runtimeMemos.get(owner);if(spaces){for(const memo of spaces.values()){W.Core.AmountProducts?.releaseWorkMemo?.(memo);memo.clear();}spaces.clear();}runtimeMemos.delete(owner);evaluate=null;}
   const check=()=>{if(status==='cancelled')throw Object.assign(Error('proof work cancelled'),{code:'rank-work-cancelled'});if(error)throw error;
    let current=false;try{current=isCurrent()&&(!numericScope||numericScopeCurrent(numericScope));}catch(e){current=false;}if(!current){status='failed';value=null;error=Object.assign(Error('proof work owner changed'),{code:'rank-work-stale'});release();throw error;}};
   const work={advance({maximumOperations=256,minimumOperations=1,deadline=Infinity}={}){check();if(!Number.isSafeInteger(minimumOperations)||minimumOperations<1||minimumOperations>maximumOperations||!Number.isSafeInteger(maximumOperations)||maximumOperations<1||maximumOperations>65536||typeof deadline!=='number'||Number.isNaN(deadline))fail('proof slice budget');if(status==='done')return {done:true,operations:0};
    const previous=activeWork,previousMemo=workMemo;if(isolated)workMemo=null;owner.operations=0;owner.maximumOperations=maximumOperations;owner.minimumOperations=minimumOperations;owner.deadline=deadline;activeWork=owner;
-   try{value=withWork(evaluate,owner.memo);status='done';finished={tasks:owner.tasks.size,completed:[...owner.tasks.values()].filter(j=>j.done).length};release();return {done:true,operations:owner.operations};}
+   try{value=withWork(evaluate,owner.memo);status='done';finished={tasks:owner.tasks.size,completed:owner.completed};release();return {done:true,operations:owner.operations};}
    catch(e){if(e===suspended)return {done:false,operations:owner.operations};status='failed';value=null;error=e;release();throw e;}
-   finally{totalOperations+=owner.operations;activeWork=previous;if(isolated)workMemo=previousMemo;}},diagnostics(){return {status,totalOperations,tasks:finished?.tasks??owner.tasks.size,completed:finished?.completed??[...owner.tasks.values()].filter(j=>j.done).length,pending:[...owner.tasks.entries()].filter(([,j])=>!j.done).map(([key])=>key.slice(0,90)).slice(0,8)};},result(){check();return status==='done'?value:null;},cancel(){status='cancelled';value=null;finished=null;release();},runSync(){while(!work.advance({maximumOperations:65536}).done){}return work.result();}};return Object.freeze(work);
+   finally{totalOperations+=owner.operations;activeWork=previous;if(isolated)workMemo=previousMemo;}},diagnostics(){return {status,totalOperations,tasks:finished?.tasks??owner.tasks.size,completed:finished?.completed??(released?0:owner.completed),pending:[...owner.tasks.entries()].filter(([,j])=>!j.done).map(([key])=>key.slice(0,90)).slice(0,8)};},result(){check();return status==='done'?value:null;},cancel(){status='cancelled';value=null;finished=null;release();},runSync(){while(!work.advance({maximumOperations:65536}).done){}return work.result();}};return Object.freeze(work);
  }
  let workMemo=null;
  const runtimeMemos=new WeakMap();
@@ -116,7 +116,12 @@
  }
  const contexts=new Map();
  function context(places=80){
-  if(!Number.isSafeInteger(places)||places<32||places>512)fail('precision capacity');if(contexts.has(places))return contexts.get(places);const S=10n**BigInt(places),one={lo:S,hi:S};
+  if(!Number.isSafeInteger(places)||places<32||places>512)fail('precision capacity');
+  return contexts.get(places)??createContext(places);
+ }
+ // Keep the series closures and large constants off the cache-hit path.
+ function createContext(places){
+  const S=10n**BigInt(places),one={lo:S,hi:S};
   const capacity=10n**8192n,negativeCapacity=-capacity;const bound=v=>{if(v>=capacity||v<=negativeCapacity)fail('interval allocation capacity');return v;};
   const fraction=(n,d=1n)=>{if(typeof n!=='bigint'||typeof d!=='bigint'||d<=0n)fail('rational interval input');const value=quotientBounds(n*S,d);return {lo:bound(value.lo),hi:bound(value.hi)};};
   const add=(a,b)=>({lo:bound(a.lo+b.lo),hi:bound(a.hi+b.hi)}),sub=(a,b)=>({lo:bound(a.lo-b.hi),hi:bound(a.hi-b.lo)});
@@ -129,11 +134,18 @@
    return {lo:bound(floor(lo,S)),hi:bound(ceil(hi,S))};
   }
   function div(a,b){if(b.lo<=0n)fail('interval denominator not positive');if(a.lo===a.hi&&b.lo===b.hi){const value=quotientBounds(a.lo*S,b.lo);return {lo:bound(value.lo),hi:bound(value.hi)};}const lower=a.lo>=0n?b.hi:b.lo,upper=a.hi<=0n?b.hi:b.lo;return {lo:bound(floor(a.lo*S,lower)),hi:bound(ceil(a.hi*S,upper))};}
-  const reciprocalConstants=new Map(),integerCapacity=10n**BigInt(8192-places);
+  // All series denominators are positive integers below 4096. Cache
+  // their directed reciprocals by the exact small integer, lazily. This
+  // avoids a BigInt allocation and hash lookup for every series term.
+  const reciprocalConstants=Object.create(null),integerCapacity=10n**BigInt(8192-places),negativeIntegerCapacity=-integerCapacity,roundUp=S-1n;
+  const closeScale=10n**BigInt(Math.ceil(places/2)),shortLimit=10n**180n;
+  function reciprocalAt(index){
+   return reciprocalConstants[index]||(reciprocalConstants[index]=Object.freeze(fraction(1n,BigInt(index))));
+  }
   function scale(a,n,d=1n){
    if(typeof n!=='bigint'||typeof d!=='bigint'||d<=0n)fail('rational interval input');
-   if(d===1n){if(n>=integerCapacity||n<=-integerCapacity)fail('interval allocation capacity');if(a.lo===a.hi){const value=bound(a.lo*n);return {lo:value,hi:value};}return n>=0n?{lo:bound(a.lo*n),hi:bound(a.hi*n)}:{lo:bound(a.hi*n),hi:bound(a.lo*n)};}
-   let factor;if(n===1n&&d<=4096n){factor=reciprocalConstants.get(d);if(!factor){factor=Object.freeze(fraction(n,d));reciprocalConstants.set(d,factor);}}else factor=fraction(n,d);return mul(a,factor);
+   if(d===1n){if(n>=integerCapacity||n<=negativeIntegerCapacity)fail('interval allocation capacity');if(a.lo===a.hi){const value=bound(a.lo*n);return {lo:value,hi:value};}return n>=0n?{lo:bound(a.lo*n),hi:bound(a.hi*n)}:{lo:bound(a.hi*n),hi:bound(a.lo*n)};}
+   return mul(a,n===1n&&d<=4096n?reciprocalAt(Number(d)):fraction(n,d));
   }
   function logMantissa(n,d){
    if(!W.Core.Amount?.enabled())return task(places+'|mantissa|'+n+'/'+d,()=>logMantissaSteps(n,d));
@@ -155,9 +167,9 @@
     let termLo=y.lo,termHi=y.hi,sumLo=0n,sumHi=0n;
     for(let j=0;j<places*2+64;j++){
      if(j===0){sumLo+=termLo;sumHi+=termHi;}
-     else {const denominator=BigInt(2*j+1);let reciprocal=reciprocalConstants.get(denominator);if(!reciprocal){reciprocal=Object.freeze(fraction(1n,denominator));reciprocalConstants.set(denominator,reciprocal);}
-      sumLo+=termLo*reciprocal.lo/S;sumHi+=(termHi*reciprocal.hi+S-1n)/S;}
-     termLo=termLo*yy.lo/S;termHi=(termHi*yy.hi+S-1n)/S;
+     else {const reciprocal=reciprocalAt(2*j+1);
+      sumLo+=termLo*reciprocal.lo/S;sumHi+=(termHi*reciprocal.hi+roundUp)/S;}
+     termLo=termLo*yy.lo/S;termHi=(termHi*yy.hi+roundUp)/S;
      if(termHi<=4n){tail=div(scale({lo:termLo,hi:termHi},1n,BigInt(2*j+3)),sub(one,yy));return {lo:2n*sumLo,hi:2n*(sumHi+tail.hi)};}
      if((j+1)%batch===0)yield;
     }fail('log series operation capacity');
@@ -179,7 +191,7 @@
    // Preserve the full signed offset without reducing precision or subtracting
    // two unrelated mantissa certificates. Legacy arithmetic is unchanged.
    const delta=n-d;
-   if(W.Core.Amount?.enabled()&&abs(delta)*(10n**BigInt(Math.ceil(places/2)))<d)return {lo:bound(floor(delta*S,n)),hi:bound(ceil(delta*S,d))};
+   if(W.Core.Amount?.enabled()&&abs(delta)*closeScale<d)return {lo:bound(floor(delta*S,n)),hi:bound(ceil(delta*S,d))};
    let e=n.toString(2).length-d.toString(2).length;
    if(e>=0?n<(d<<BigInt(e)):(n<<BigInt(-e))<d)e--;
    if(e>=0)d<<=BigInt(e);else n<<=BigInt(-e);
@@ -206,14 +218,12 @@
     // not a replacement division by n. No per-term interval wrappers escape.
     let termLo=S,termHi=S,sumLo=S,sumHi=S;
     for(let n=1;n<places*3+64;n++){
-     const denominator=BigInt(n);let reciprocal=reciprocalConstants.get(denominator);
-     if(!reciprocal){reciprocal=Object.freeze(fraction(1n,denominator));reciprocalConstants.set(denominator,reciprocal);}
-     const lo=termLo*y.lo/S,hi=(termHi*y.hi+S-1n)/S;
-     termLo=lo*reciprocal.lo/S;termHi=(hi*reciprocal.hi+S-1n)/S;sumLo+=termLo;sumHi+=termHi;
+     const reciprocal=reciprocalAt(n);
+     const lo=termLo*y.lo/S,hi=(termHi*y.hi+roundUp)/S;
+     termLo=lo*reciprocal.lo/S;termHi=(hi*reciprocal.hi+roundUp)/S;sumLo+=termLo;sumHi+=termHi;
      if(termHi<=4n){
-      const nextDenominator=BigInt(n+1);let nextReciprocal=reciprocalConstants.get(nextDenominator);
-      if(!nextReciprocal){nextReciprocal=Object.freeze(fraction(1n,nextDenominator));reciprocalConstants.set(nextDenominator,nextReciprocal);}
-      const nextHi=(((termHi*y.hi+S-1n)/S)*nextReciprocal.hi+S-1n)/S;
+      const nextReciprocal=reciprocalAt(n+1);
+      const nextHi=(((termHi*y.hi+roundUp)/S)*nextReciprocal.hi+roundUp)/S;
       answer={lo:sumLo,hi:sumHi+2n*nextHi};break;
      }
      // As in logMantissaSteps, resume after at most four original terms.
@@ -230,7 +240,7 @@
     // at each original step, without allocating intermediate intervals.
     let {lo,hi}=answer;
     for(let j=1;j<=13;j++){
-     lo=bound(lo*lo/S);hi=bound((hi*hi+S-1n)/S);
+     lo=bound(lo*lo/S);hi=bound((hi*hi+roundUp)/S);
      if(j%4===0)yield;
     }
     return {lo,hi};
@@ -248,33 +258,43 @@
   // Terminal log10 rounding only. Reduce x to 2^e * (k/128) * z
   // with 1 <= z <= 129/128. The small table contains ordinary certified
   // logFraction results, never a rounded display coordinate or state.
-  const anchors=[];
+  const anchors=[],coefficientLimit=10n**128n;
   function shortLog10Round(a){
    if(places!==32||!W.Core.Amount?.enabled()||a.lo<1000000000000000n*S||
-      a.hi<a.lo||a.hi>10n**180n||a.hi-a.lo>a.lo/1000000000000000000n)return null;
+      a.hi<a.lo||a.hi>shortLimit||a.hi-a.lo>a.lo/1000000000000000000n)return null;
    let e=BigInt(a.lo.toString(2).length-S.toString(2).length);
    if(a.lo<(S<<e))e--;
    const unit=S<<e,k=(a.lo<<7n)/unit,base=unit*k;
    const l=a.lo<<7n,h=a.hi<<7n;
    if((h-base)*128n>base)return null;
-   const index=Number(k-128n);
-   const anchor=anchors[index]||(anchors[index]=Object.freeze({...logFraction(k,128n)}));
-   const offset=add(anchor,scale(logTwo(),e));
-   // log(z)=2*atanh(y), 0<=y=(z-1)/(z+1)<=1/257.
-   // Four positive terms leave < y^9. Round every endpoint outward.
-   let lo=(l-base)*S/(l+base),hi=((h-base)*S+h+base-1n)/(h+base);
-   const ll=lo*lo/S,hh=(hi*hi+S-1n)/S;
-   let lower=lo,upper=hi;
-   for(let j=3n;j<=7n;j+=2n){
-    lo=lo*ll/S;hi=(hi*hh+S-1n)/S;
-    lower+=lo/j;upper+=(hi+j-1n)/j;
-   }
-   const enclosure=add(offset,{lo:2n*lower,hi:2n*upper+(hi*hh+S-1n)/S});
+   const enclosure=reducedLog(l,h,base,k,e,7n);
    const decimal=div(enclosure,logFraction(10n,1n));
    const left=roundFraction(decimal.lo,S),right=roundFraction(decimal.hi,S);
    return left===right?left:null;
   }
-  const result=Object.freeze({scale:S,places,shortLog10Round,fraction,number,add,sub,mul,div,times:scale,ln,logFraction,exp,sqrt,round,roundOpen,roundLayerOneExponent,roundScalarComponent,log10:a=>div(ln(a),logFraction(10n,1n)),pow10:a=>exp(mul(a,logFraction(10n,1n))),power:(a,n,d=1n)=>exp(scale(ln(a),n,d))});contexts.set(places,result);return result;
+  // Only the initial 32-place formula pass uses this enclosure. Exact
+  // ledger proofs and all later refinements keep their original intervals.
+  function coefficientLog(n){
+   if(places!==32||typeof n!=='bigint'||n<1n||n>=coefficientLimit||!W.Core.Amount?.enabled())return null;
+   const e=BigInt(n.toString(2).length-1),l=n<<7n,k=l>>e;
+   return reducedLog(l,l,k<<e,k,e,13n);
+  }
+  function reducedLog(l,h,base,k,e,last){
+   const index=Number(k-128n);
+   const anchor=anchors[index]||(anchors[index]=Object.freeze({...logFraction(k,128n)}));
+   const offset=add(anchor,scale(logTwo(),e));
+   // log(z)=2*atanh(y), 0<=y=(z-1)/(z+1)<=1/257.
+   // Four terms leave < y^9, seven leave < y^15. Round both endpoints outward.
+   let lo=(l-base)*S/(l+base),hi=((h-base)*S+h+base-1n)/(h+base);
+   const ll=lo*lo/S,hh=(hi*hi+roundUp)/S;
+   let lower=lo,upper=hi;
+   for(let j=3n;j<=last;j+=2n){
+    lo=lo*ll/S;hi=(hi*hh+roundUp)/S;
+    lower+=lo/j;upper+=(hi+j-1n)/j;
+   }
+   return add(offset,{lo:2n*lower,hi:2n*upper+(hi*hh+roundUp)/S});
+  }
+  const result=Object.freeze({scale:S,places,shortLog10Round,coefficientLog,fraction,number,add,sub,mul,div,times:scale,ln,logFraction,exp,sqrt,round,roundOpen,roundLayerOneExponent,roundScalarComponent,log10:a=>div(ln(a),logFraction(10n,1n)),pow10:a=>exp(mul(a,logFraction(10n,1n))),power:(a,n,d=1n)=>exp(scale(ln(a),n,d))});contexts.set(places,result);return result;
  }
  function certify(op,x){if(typeof x!=='number'||!Number.isFinite(x)||op==='log10'&&x<=0)fail('transcendental input');if(op==='pow10'&&x>309)return Infinity;if(op==='pow10'&&x< -325)return 0;
   for(const p of [80,160,320,512]){const c=context(p);try{return c.round(c[op](c.number(x)));}catch(e){if(e.code!=='rank-cost-unresolved')throw e;}}fail('binary64 rounding not certified');

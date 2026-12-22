@@ -131,9 +131,9 @@
     }
     return record;
   }
-  function unpack(value,verify) {
+  function unpack(value,verify,mirror=false) {
     if(value?.kind==='wis-amount')return WIS.Core.Amount.read(value);
-    if(Array.isArray(value))return value.map(item=>unpack(item,verify));
+    if(Array.isArray(value))return value.map(item=>unpack(item,verify,mirror));
     if(value&&typeof value==='object') {
       if(Object.prototype.hasOwnProperty.call(value,'$wisDecimal')) {
         const c=value.$wisDecimal;
@@ -143,10 +143,18 @@
         if(!n.isFinite()||n.isNan())throw Error('Worker Decimal 无效');
         return n;
       }
-      const decoded=Object.fromEntries(Object.entries(value).map(([k,v])=>[k,unpack(v,verify)]));
+      const decoded=Object.fromEntries(Object.entries(value).map(([k,v])=>[k,unpack(v,verify,mirror)]));
       // Component transfer preserves binary values; restore the closed record's
       // local JSON boundary before its Worker result is cloned or saved.
-      return decoded.kind==='wis-closed-batch'?readClosed(decoded,verify):decoded;
+      if(decoded.kind!=='wis-closed-batch')return decoded;
+      const record=readClosed(decoded,verify);
+      if(!mirror)return record;
+      // Migrated receipts can follow fundingTail. Keep their original
+      // serialization order, copying only fields rebuilt by readClosed.
+      const keys=Object.keys(decoded);
+      if(keys.length!==Object.keys(record).length||keys.some(k=>!Object.prototype.hasOwnProperty.call(record,k)))
+        throw Error('Worker 闭式账本字段不一致');
+      return Object.fromEntries(keys.map(k=>[k,record[k]]));
     }
     return value;
   }
@@ -166,5 +174,5 @@
    }
    return value;
   }
-  WIS.Simulation.WorkerProtocol=Object.freeze({version:1,decodeFileCheckpoint:text=>JSON.parse(text,rescueDecimal),createConfirmedDecoder,encodeCheckpoint,encode:value=>JSON.stringify(pack(value)),decode:text=>unpack(JSON.parse(text)),decodeValue:value=>unpack(value)});
+  WIS.Simulation.WorkerProtocol=Object.freeze({version:1,decodeFileCheckpoint:text=>JSON.parse(text,rescueDecimal),createConfirmedDecoder,encodeCheckpoint,encode:value=>JSON.stringify(pack(value)),decode:text=>unpack(JSON.parse(text)),decodeMirror:text=>unpack(JSON.parse(text),undefined,true),decodeValue:value=>unpack(value)});
 }(window.WIS));

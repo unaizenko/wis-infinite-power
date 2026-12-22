@@ -8,17 +8,16 @@
  const isRatio=raw=>typeof raw==='string'&&/^-?@ratio:/.test(raw);
  // Strict numeric page decoding only. Values contain frozen strings and
  // denominators; rank-session trust is never inherited by another owner.
- const parsedRatios=new Map();let parsedRatioCharacters=0;
+ const parsedRatios=P.createLiteralCache();
  function rememberRatio(raw,value){
   if(!W.Core.Amount?.enabled()||raw.length>65536)return;
   if(W.Core.RankExact.is(value)||!Object.isFrozen(value)||!Object.isFrozen(value.terms))fail('rational numeric decoder result invalid');
   const characters=raw.length+value.denominator.length+value.terms.reduce((n,word)=>n+word.length,0);if(characters>65536)return;
-  while(parsedRatios.size>=4096||parsedRatioCharacters+characters>2097152){const key=parsedRatios.keys().next().value;parsedRatioCharacters-=parsedRatios.get(key).characters;parsedRatios.delete(key);}
-  parsedRatios.set(raw,{value,characters});parsedRatioCharacters+=characters;
+  parsedRatios.set(raw,value,characters);
  }
  function readRatio(raw){
   if(typeof raw!=='string'||raw.length>1048576)fail('rational quantity page capacity','amount-unresolved');
-  if(W.Core.Amount?.enabled()&&parsedRatios.has(raw)){const entry=parsedRatios.get(raw);parsedRatios.delete(raw);parsedRatios.set(raw,entry);return entry.value;}
+  if(W.Core.Amount?.enabled()){const hit=parsedRatios.get(raw);if(hit)return hit;}
   const cache=raw.length<=1048576?P.workMemo('amount-ratio-reads'):null;if(cache?.has(raw))return cache.get(raw);
   const m=/^(-?)(@ratio:.*?)(?:\*([1-9]\d*))?$/.exec(raw);if(!m||!m[2].startsWith(PREFIX)||m[3]?.length>2048)fail('rational quantity page version/format');
   let data;try{data=JSON.parse(m[2].slice(PREFIX.length));}catch(e){fail('rational quantity page JSON');}

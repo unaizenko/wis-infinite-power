@@ -18,18 +18,17 @@
  }
  function validate(state,writer=null){
   const S=W.Core.State,meta=state.meta;
-  for(const key of S.statisticKeys)S.readStatistic(state,key);
-  A.field(meta.statistics,'explorationTotal');
-  W.Cultivation.ExplorationProgress.validate(state);
-  // Normalizers validate every domain-owned pair, including spent/peak and
-  // actually-paid refund ledgers. No neutral fallback may replace a failed pair.
-  W.Cultivation.Martial.normalize(state.cultivation.systems.martial);
-  W.Meta.Infinity.normalize(meta.infinity,meta.achievements.tree3===true);
-  W.Meta.HighMultiverse.normalize(meta.highMultiverse);
-  W.Meta.BigNumbers.normalize(meta.bigNumbers);
-  W.Cultivation.Xiuzhen.validate(state);
-  // Resume at the current treasure when a ledger proof yields during import.
-  S.normalizationTask('validate-treasure-ledgers',[state],function*(){
+  // The private load owns the entire validation cursor. A suspended proof
+  // retries just its own read, including inside a sealed challenge return.
+  S.normalizationTask('validate-amount-ledgers',[state,writer],function*(){
+    for(const key of S.statisticKeys)yield ()=>S.readStatistic(state,key);
+    yield ()=>A.field(meta.statistics,'explorationTotal');
+    yield ()=>W.Cultivation.ExplorationProgress.validate(state);
+    yield ()=>W.Cultivation.Martial.normalize(state.cultivation.systems.martial);
+    yield ()=>W.Meta.Infinity.normalize(meta.infinity,meta.achievements.tree3===true);
+    yield ()=>W.Meta.HighMultiverse.normalize(meta.highMultiverse);
+    yield ()=>W.Meta.BigNumbers.normalize(meta.bigNumbers);
+    yield ()=>W.Cultivation.Xiuzhen.validate(state);
     for(const key of W.Meta.Treasures.keys){
       yield ()=>{
         W.Meta.Treasures.quantity(state,key);

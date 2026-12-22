@@ -16,7 +16,7 @@
  function rational(text,a=decimal(String(text))){if(!a||abs(a.e)>2048n)fail('formula coordinate capacity');return a.e<0n?{n:a.n,d:10n**(-a.e)}:{n:a.n*10n**a.e,d:1n};}
  function wordLog(raw,c){return W.Core.AmountProducts.numericLog(c,'word|'+raw,()=>wordLogSteps(raw,c));}
  function* wordLogSteps(raw,c){const m=/^(.*?)(?:\*([1-9]\d*))?$/.exec(raw),d=decimal(m[1]),count=BigInt(m[2]||1);let log,negative;
-  if(d){if(!d.n)return null;negative=d.n<0n;const coefficient=String(abs(d.n)*count);if(/^10*$/.test(coefficient))return {log:c.fraction(d.e+BigInt(coefficient.length-1)),negative};const ln=yield ()=>c.logFraction(abs(d.n)*count,1n),ln10=yield ()=>c.logFraction(10n,1n);log=c.add(c.fraction(d.e),c.div(ln,ln10));}
+  if(d){if(!d.n)return null;negative=d.n<0n;const coefficient=String(abs(d.n)*count);if(/^10*$/.test(coefficient))return {log:c.fraction(d.e+BigInt(coefficient.length-1)),negative};const n=abs(d.n)*count,ln=yield ()=>c.coefficientLog(n)??c.logFraction(n,1n),ln10=yield ()=>c.logFraction(10n,1n);log=c.add(c.fraction(d.e),c.div(ln,ln10));}
   else {const value=B.BN(m[1]);if(value.layer!==2||Math.abs(value.mag)>2048)throw Object.assign(Error('tower logarithm outside certified coordinate capacity'),{code:'amount-formula-unresolved',capacity:true});const coordinate=rational(Math.abs(value.mag));log=yield ()=>W.Core.AmountProducts.coordinatePower10(c,c.fraction(coordinate.n,coordinate.d));if(value.mag<0)log=neg(log);negative=value.sign<0;
    if(count!==1n){const ln=yield ()=>c.logFraction(count,1n),ln10=yield ()=>c.logFraction(10n,1n);log=c.add(log,c.div(ln,ln10));}}
   return {log,negative};
@@ -186,9 +186,10 @@
  let activeProofs=null,nextScope=0n;
  const projectedFallbacks=new WeakSet();
  function createOnlineProofScope(){
-  const results=new Map(),identities=new Map(),gates=new Map();
+  const identities=new Map(),gates=new Map();
   const prefix='online|'+(++nextScope)+'|';
-  let characters=0,hits=0,misses=0,evicted=0,paused=0;
+  let hits=0,misses=0,evicted=0,paused=0;
+  const results=W.Core.AmountProducts.createLiteralCache(512,()=>{evicted++;},1048576,4096);
   function select(operation){
    let gate=gates.get(operation);
    if(!gate){gate={lookups:0,hits:0,skip:0};gates.set(operation,gate);}
@@ -208,16 +209,11 @@
    gate.lookups++;
    const result=results.get(key);
    if(!result){misses++;return null;}
-   hits++;gate.hits++;results.delete(key);results.set(key,result);
+   hits++;gate.hits++;
    return result;
   }
   function store(key,value){
-   if(key.length>4096||results.has(key))return;
-   while(results.size>=512||characters+key.length>1048576){
-    const oldest=results.keys().next().value;
-    results.delete(oldest);characters-=oldest.length;evicted++;
-   }
-   results.set(key,value);characters+=key.length;
+   results.set(key,value,key.length);
   }
   const scope={prefix,identities,select,lookup,store};
   return Object.freeze({
@@ -228,7 +224,7 @@
    },
    stats(){
     const ids=identities.get('ids');
-    return {entries:results.size,characters,hits,misses,evicted,paused,
+    return {entries:results.size,characters:results.characters,hits,misses,evicted,paused,
      identities:ids?.keys.size||0,identityCharacters:ids?.characters||0};
    }
   });
@@ -312,10 +308,14 @@
    if(input.operation==='logOnePlusRatio'||input.operation==='logRatio'){
     return input.operation+'|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner)+'/'+formulaIdentity(input.divisor,owner);
    }
-   if((input.operation==='power'||input.operation==='powerRatio'||input.operation==='powerOnePlusRatio')&&
+   if((input.operation==='power'||input.operation==='powerRatio'||input.operation==='powerOnePlusRatio'||input.operation==='powerOnePlusMinusOne')&&
       typeof input.exponent==='number'&&Number.isFinite(input.exponent)&&!input.boundedRounding&&!input.capacityExponent){
     return input.operation+'|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner)+'/'+formulaIdentity(input.divisor,owner)+'^'+input.exponent;
    }
+   if(input.operation==='powerOnePlusMinusOne'&&input.exactFraction&&!input.boundedRounding)
+    return 'shifted-fraction|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner)+'^'+input.q.n+'/'+input.q.d;
+   if(input.operation==='log10'&&!input.boundedRounding)
+    return 'log10|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner);
    if(input.operation==='productQuotient'){
     // The ordered factor lists, rounding branch and owner are all significant.
     // Encode just their complete quantity identities, without serializing
@@ -616,18 +616,60 @@
  }
  // Only return a final rounded coordinate. Never drop a term from the
  // ledger or use a projected quantity to authorize a payment.
+ // Only for terminal rounding. Each decimal digit contributes a factor
+ // 10^(d/10^i). Build its lower integer bound on a 40-place grid once.
+ // Taking a tenth root on [1,10] contracts the previous error by <=1/10.
+ // The floor therefore leaves <2 units of slack, even recursively.
+ const digitScale=10n**40n,digitScale9=digitScale**9n,digitPowers=[];
+ function towerDigit(index,digit){
+  while(digitPowers.length<=index){
+   const previous=digitPowers.length?digitPowers[digitPowers.length-1][1].lo:10n*digitScale;
+   const target=previous*digitScale9;
+   let x=2n*digitScale;
+   for(;;){
+    const next=(9n*x+target/(x**9n))/10n;
+    if(next>=x)break;
+    x=next;
+   }
+   const powers=[null,{lo:x,hi:x+2n}];
+   for(let j=2;j<=9;j++){
+    const p=powers[j-1];
+    powers.push({lo:p.lo*x/digitScale,hi:(p.hi*(x+2n)+digitScale-1n)/digitScale});
+   }
+   digitPowers.push(powers);
+  }
+  return digitPowers[index][digit];
+ }
+ // remoteTower supplies canonical decimal magnitudes in [36,100).
+ // The original logarithm proof uses String(mag) as an exact rational.
+ // Return an enclosure in c's 32-place units, never a ledger coefficient.
+ const terminalLogs=W.Core.AmountProducts.createLiteralCache(512);
+ function terminalTowerLog(mag){
+  const hit=terminalLogs.get(mag);if(hit)return hit;
+  const text=String(Math.abs(mag));
+  let lo=digitScale,hi=digitScale;
+  for(let i=3;i<text.length;i++){
+   const d=text.charCodeAt(i)-48;if(!d)continue;
+   const factor=towerDigit(i-3,d);
+   lo=lo*factor.lo/digitScale;hi=(hi*factor.hi+digitScale-1n)/digitScale;
+  }
+  const scale=10n**BigInt(Math.trunc(Math.abs(mag))-8);
+  const result=Object.freeze(mag<0?{lo:-hi*scale,hi:-lo*scale}:{lo:lo*scale,hi:hi*scale});
+  terminalLogs.set(mag,result,256);return result;
+ }
  function* shortTowerResult(input){
-  if(input.operation==='powerIncrement'||input.operation==='power'){
+  const shifted=input.operation==='powerOnePlusMinusOne';
+  if(input.operation==='powerIncrement'||input.operation==='power'||shifted){
    const increment=input.operation==='powerIncrement',{n,d}=input.q;
    if(n*100n<d||n>10n*d||d>10n**64n)return null;
    const remote=W.Core.AmountProducts.remoteTower;
    const x=remote(A.wordView(input.value));
-   if(x===null||!increment&&!x)return null;
+   if(x===null||!increment&&!x||shifted&&x<=0)return null;
    const y=increment?remote(A.wordView(input.delta)):0;
    if(y===null||!x&&!y)return null;
    const c=C.context(32),zero={lo:0n,hi:0n};
-   const left=x?(yield ()=>wordLog('ee'+x,c)).log:zero;
-   const right=y?(yield ()=>wordLog('ee'+y,c)).log:zero;
+   const left=x?terminalTowerLog(x):zero;
+   const right=y?terminalTowerLog(y):zero;
    let log;
    if(increment){
     // With u = start/(start+delta), the exact increment is
@@ -637,6 +679,8 @@
     const peak={lo:left.lo>right.lo?left.lo:right.lo,hi:left.hi>right.hi?left.hi:right.hi};
     log=c.add(right,c.times(peak,n-d,d));
    }else log=c.times(left,n,d);
+   // For the shifted power of a positive tower both adding 1 and
+   // subtracting 1 change the respective log by less than one decade.
    // For 0.01 <= p <= 10, both input log errors (<11000 each),
    // the factor above and the sum correction fit inside this bound.
    const margin=120000n*c.scale;
@@ -644,19 +688,25 @@
    const mag=yield ()=>c.shortLog10Round(log.hi<0n?neg(log):log);
    return mag===null?null:B.Decimal.fromComponents(1,2,log.hi<0n?-mag:mag);
   }
-  const ratio=input.operation==='logRatio',pair=input.numerators;
-  if(!ratio&&(input.operation!=='productQuotient'||pair.length!==2||input.denominators.length))return null;
+  const ratio=input.operation==='logRatio'||input.operation==='logOnePlusRatio'||input.operation==='log10';
+  const quotient=!ratio&&input.operation==='productQuotient'&&input.numerators.length===1&&input.denominators.length===1;
+  if(!ratio&&!quotient&&(input.operation!=='productQuotient'||input.numerators.length!==2||input.denominators.length))return null;
   const remote=W.Core.AmountProducts.remoteTower;
-  const x=remote(A.wordView(ratio?input.value:pair[1]));
+  const x=remote(A.wordView(ratio?input.value:input.numerators[quotient?0:1]));
   if(x===null||ratio&&x<=0)return null;
-  const y=remote(A.wordView(ratio?input.divisor:pair[0]));
+  // Only terminal rounding can use this bound. For a positive remote
+  // ratio log10(1+x) differs from log10(x) by less than one decade.
+  // Logarithms of divisors enter the sum with their original sign reversed.
+  let y=ratio?(input.divisor?remote(A.wordView(input.divisor)):0)
+   :remote(A.wordView(quotient?input.denominators[0]:input.numerators[0]));
   if(y===null||ratio&&y!==0||!x&&!y)return null;
+  if(quotient)y=-y;
   if(x&&y){
    // Each signed logarithm differs from its anchor by <11000. A close
    // cancellation, ambiguous sign or midpoint uses the general proof.
    const c=C.context(32);
-   const first=yield ()=>wordLog('ee'+x,c),second=yield ()=>wordLog('ee'+y,c);
-   const sum=c.add(first.log,second.log),margin=22000n*c.scale;
+   const first=terminalTowerLog(x),second=terminalTowerLog(y);
+   const sum=c.add(first,second),margin=22000n*c.scale;
    const log={lo:sum.lo-margin,hi:sum.hi+margin};
    const mag=yield ()=>c.shortLog10Round(log.hi<0n?neg(log):log);
    return mag===null?null:B.Decimal.fromComponents(1,2,log.hi<0n?-mag:mag);

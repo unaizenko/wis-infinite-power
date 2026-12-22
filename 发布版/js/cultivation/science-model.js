@@ -147,6 +147,8 @@
          D.integer(b.to)<=D.integer(b.from)||D.cmp(b.paid,0)<=0||
          (b.resetAt!==undefined&&(!D.grade(b.resetAt)||D.integer(b.resetAt)<1n||D.integer(b.resetAt)>D.integer(x.limit)||!money(b.cleared))))fail();
     }
+    if(x.geneCooldown!==undefined&&(!x.tech.G06||!Number.isFinite(x.geneCooldown)||x.geneCooldown<=0||x.geneCooldown>C.geneInterval))fail();
+    if(x.prefs.auto.gene!==undefined&&typeof x.prefs.auto.gene!=='boolean')fail();
     if(x.forestTrained!==undefined&&typeof x.forestTrained!=='boolean')fail();
     if(Object.entries(x.history).some(([key,v])=>!['first','best','expand','signed','boxFirst','boxBest'].includes(key)||!Number.isFinite(v)||v<0))fail();
     if(x.elapsed<0||x.age>x.elapsed+Math.max(1,x.elapsed*1e-6)||x.lastTrain>x.age||x.focus>=0&&!x.tech[C.relics[x.focus][1]])fail();

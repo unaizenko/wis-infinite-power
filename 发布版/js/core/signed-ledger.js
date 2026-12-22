@@ -14,17 +14,21 @@
   // projection is used only for display; signed comparisons refine its words.
   // Each page has <= 64 entries and immutable length-prefixed text, so caches
   // reuse old pages without re-expanding every historic source on every tick.
-  const pageCache = new Map(), pageCharacterLimit = 256 * 1024;
-  let pageCharacters = 0;
+  // Preserve the small-page limits. Large pages must not evict every
+  // short word. Charge both the owned text and the child slices.
+  const pagePool=limit=>({entries:new Map(),characters:0,limit});
+  const smallPages=pagePool(256*1024),largePages=pagePool(3*1024*1024);
+  const poolFor=text=>text.length<=16384?smallPages:largePages;
   function page(raw) {
     const text = String(raw), negative = text.startsWith('-');
     if(!text.startsWith('@sum:',negative ? 1 : 0))return null;
+    const pool=poolFor(text),pageCache=pool.entries;
     const saved = pageCache.get(text);
     if(saved)return saved.children;
     // A short page may be a substring of a much larger archive. On admission
     // own its UTF-16 units before retaining either the key or its child slices.
-    const cacheable = text.length <= 16384;
-    const owned = cacheable ? text.split('').join('') : text;
+    const cacheable = text.length <= 131072;
+    const owned = !cacheable ? text : text.length<1024 ? text.split('').join('') : JSON.parse(JSON.stringify(text));
     const body = negative ? owned.slice(1) : owned;
     const words=[];let cursor=5;
     while(cursor<body.length){
@@ -39,12 +43,13 @@
     if(cacheable){
       // Full key, child text (including inverted signs), and any later unit word share one budget.
       const characters = text.length * 2 + children.length;
-      if(pageCache.size >= 256 || pageCharacters + characters > pageCharacterLimit){
-        pageCache.clear();
-        pageCharacters = 0;
+      while(pageCache.size >= 256 || pool.characters + characters > pool.limit){
+        const first=pageCache.keys().next().value;
+        pool.characters-=pageCache.get(first).characters;
+        pageCache.delete(first);
       }
-      pageCache.set(owned,{children:Object.freeze(children),unit:null});
-      pageCharacters += characters;
+      pageCache.set(owned,{children:Object.freeze(children),unit:null,owned,characters});
+      pool.characters += characters;
     }
     return children;
   }
@@ -67,31 +72,80 @@
   // A 309+ digit coefficient can therefore become Infinity and be misparsed.
   // Move the decimal point BEFORE entering that parser. Only the bounded
   // significand is rounded by Decimal; the exact word remains in the ledger.
-  const literalProjections=new Map();let literalProjectionCharacters=0;
+  // Preserve LRU order and both capacity limits without deleting and
+  // reinserting hot entries thousands of times per settlement step.
+  const literalProjections=new Map();
+  let literalProjectionCharacters=0,oldest=null,newest=null;
+  function unlinkProjection(entry){
+    if(entry.older)entry.older.newer=entry.newer;
+    else oldest=entry.newer;
+    if(entry.newer)entry.newer.older=entry.older;
+    else newest=entry.older;
+  }
+  function touchProjection(entry){
+    if(entry===newest)return;
+    if(entry.older||entry.newer)unlinkProjection(entry);
+    entry.older=newest;entry.newer=null;
+    if(newest)newest.newer=entry;
+    else oldest=entry;
+    newest=entry;
+  }
+  function rememberProjection(text,result){
+    if(literalProjections.has(text))return;
+    const characters=text.length+48;
+    while(literalProjections.size>=4096||literalProjectionCharacters+characters>2097152){
+      const victim=oldest;
+      unlinkProjection(victim);
+      literalProjectionCharacters-=victim.characters;
+      literalProjections.delete(victim.text);
+    }
+    const entry={text,characters,sign:result.sign,layer:result.layer,mag:result.mag,older:null,newer:null};
+    literalProjections.set(text,entry);literalProjectionCharacters+=characters;
+    touchProjection(entry);
+  }
   function project(raw) {
     const text=typeof raw==='string'?raw:typeof raw==='number'?String(raw):null,eligible=WIS.Core.Amount?.enabled()&&text!==null&&text.length<=8192;
-    if(eligible&&literalProjections.has(text)){const entry=literalProjections.get(text);literalProjections.delete(text);literalProjections.set(text,entry);return Decimal.fromComponents_noNormalize(entry.sign,entry.layer,entry.mag);}
+    const hit=eligible&&literalProjections.get(text);
+    if(hit){
+      touchProjection(hit);
+      return Decimal.fromComponents_noNormalize(hit.sign,hit.layer,hit.mag);
+    }
     const literal=eligible&&WIS.Core.BigNum.isNumericText(text);
     const cache = injectedCache,result=cache ? cache.get('project', raw, prepared => uncached_project(prepared)) : uncached_project(raw);
-    if(literal){const characters=text.length+48;while(literalProjections.size>=4096||literalProjectionCharacters+characters>2097152){const key=literalProjections.keys().next().value;literalProjectionCharacters-=literalProjections.get(key).characters;literalProjections.delete(key);}literalProjections.set(text,Object.freeze({sign:result.sign,layer:result.layer,mag:result.mag,characters}));literalProjectionCharacters+=characters;}return result;
+    if(literal)rememberProjection(text,result);
+    return result;
   }
   function counted(raw) {
+    if(typeof raw==='string'&&!raw.includes('*'))return {term:raw,count:1n};
     if(/^-?@sum:/.test(String(raw)))return {term:String(raw),count:1n};
-    if(!String(raw).includes('*'))return {term:String(raw),count:1n};
+    if(typeof raw!=='string'&&!String(raw).includes('*'))return {term:String(raw),count:1n};
+    // Automatic quotes repeatedly decompose the same signed tower with
+    // hundred-digit counts. Reuse only complete parses in the rank work.
+    const memo=typeof raw==='string'&&raw.length<=512&&raw.startsWith('ee',raw[0]==='-'?1:0)&&
+      WIS.Core.RankBudget?.Budget.activeSession()?WIS.Core.RankExact.memo('ledger-tower-counts'):null;
+    const hit=memo?.get(raw);
+    if(hit)return hit;
     const match = /^(.*?)\*([1-9]\d*)$/.exec(String(raw));
     if (!match) return { term: String(raw), count: 1n };
     if (match[2].length > MAX_DIGITS) throw new LedgerError("账本重复次数超过安全容量，输入保留");
-    return { term: match[1], count: BigInt(match[2]) };
+    const result={term:match[1],count:BigInt(match[2])};
+    if(memo&&memo.size<512)memo.set(raw,Object.freeze(result));
+    return result;
   }
   function repeatWord(raw,n){
     const item=counted(raw),children=page(item.term);
     if(children){
+      const pool=poolFor(item.term),pageCache=pool.entries;
       const count = n * item.count, entry = count === 1n ? pageCache.get(item.term) : null;
       if(entry && entry.unit !== null)return entry.unit;
       const result = packPage(children.map(w=>repeatWord(w,count)));
-      if(entry && pageCache.get(item.term) === entry && pageCharacters + result.length <= pageCharacterLimit){
-        entry.unit = result;
-        pageCharacters += result.length;
+      if(entry && pageCache.get(item.term) === entry && pool.characters + result.length <= pool.limit){
+        if(result===entry.owned)entry.unit=entry.owned;
+        else{
+          entry.unit=result;
+          entry.characters+=result.length;
+          pool.characters+=result.length;
+        }
       }
       return result;
     }
@@ -259,7 +313,7 @@
   // can cross this gap. Combine identical atoms exactly, order by m.
   function shortTowerSum(values){
     if(!values.length||values.length>12)return null;
-    let decimal=null,groups=null;
+    let decimal=null,first,firstCount,groups=null;
     for(const raw of values){
       if(typeof raw!=='string'||raw.length>160)return null;
       const start=raw[0]==='-'?1:0;
@@ -272,18 +326,26 @@
       const mag=Number(m[1]);
       if(Math.abs(mag)<20||String(mag)!==m[1])return null;
       const n=m[2]?BigInt(m[2]):1n;
-      if(!groups)groups=new Map();
-      groups.set(mag,(groups.get(mag)||0n)+(start?-n:n));
+      const signed=start?-n:n;
+      // A single magnitude (often two cancelling heads) needs no Map,
+      // key array or sort. Promote only on a genuinely different tower.
+      if(first===undefined){first=mag;firstCount=signed;continue;}
+      if(!groups){
+        if(first===mag){firstCount+=signed;continue;}
+        groups=new Map();groups.set(first,firstCount);
+      }
+      groups.set(mag,(groups.get(mag)||0n)+signed);
     }
-    if(!groups)return null;
+    if(first===undefined)return null;
     const result=[];
-    for(const mag of [...groups.keys()].sort((a,b)=>b-a)){
-      const n=groups.get(mag);
-      if(!n)continue;
+    function append(mag,n){
+      if(!n)return;
       if(mag<0&&decimal){result.push(decimal);decimal=null;}
       const count=n<0n?-n:n;
       result.push((n<0n?'-ee':'ee')+mag+(count===1n?'':'*'+count));
     }
+    if(groups)for(const mag of [...groups.keys()].sort((a,b)=>b-a))append(mag,groups.get(mag));
+    else append(first,firstCount);
     if(decimal)result.push(decimal);
     return result;
   }
@@ -311,13 +373,17 @@
     }
     const words = [], opaque = new Map();
     for (const raw of values) {
-      const item = counted(raw), text = item.term, parsedWord = exactWord(text), word = parsedWord ? { ...parsedWord } : null;
+      const item = counted(raw), text = item.term;
       if(page(text)){
         const negative=text.startsWith('-'),key=negative?text.slice(1):text;
         opaque.set(key,(opaque.get(key)||0n)+(negative?-1n:1n)*item.count);continue;
       }
-      if (word) word.c *= item.count;
-      if (word) { if (word.c !== 0n) words.push(word); }
+      const word=exactWord(text);
+      // mergeDecimalWords copies the accumulator before changing it.
+      // Until then a unit multiplicity can borrow the immutable parse.
+      if (word) {
+        if(word.c!==0n)words.push(item.count===1n?word:{c:word.c*item.count,e:word.e});
+      }
       else {
         // Do not round away exact decimal words that exceed our local capacity.
         if (/^-?\d+(?:\.\d*)?(?:e[+-]?\d+)?$/i.test(text))
@@ -326,8 +392,8 @@
         if (!value.isFinite() || value.isNan()) throw new LedgerError("宝物账本包含非法数值");
         if (!value.eq(0)) {
           const key = String(value.abs());
-          const finiteParsed=exactWord(String(value)),finiteWord=finiteParsed?{...finiteParsed}:null;
-          if(finiteWord){finiteWord.c*=item.count;words.push(finiteWord);continue;}
+          const finiteWord=exactWord(String(value));
+          if(finiteWord){words.push(item.count===1n?finiteWord:{c:finiteWord.c*item.count,e:finiteWord.e});continue;}
           // Exact integer logarithms fit a sparse exponent (ee1000 requires
           // 1001 exponent digits, not 10^1000 digits of the value). Larger
           // towers stay as layer atoms and use dominance bounds below.
@@ -375,14 +441,20 @@
   // This also handles overlapping words which cannot fit one local coefficient.
   function exactSign(values) {
     const proof=decimalDominance(values);if(proof!==null)return proof;
-    const width=256n,base=10n**width,blocks=new Map();
+    const blocks=new Map(),base=blockBase;
     const put=(e,c)=>blocks.set(e,(blocks.get(e)||0n)+c);
-    for(const raw of expand(values)){
-      const item=counted(raw),w=exactWord(item.term);
-      if(!w)return null;
-      let q=w.e/width,r=w.e%width;if(r<0n){q--;r+=width;}
-      let c=w.c*item.count*10n**r;
-      while(c){put(q,c%base);c/=base;q++;}
+    if(!values.some(largePage)){
+      if(!addBlocks(values,put))return null;
+    }else for(const raw of values){
+      const archive=largePage(raw)?summaries.get(raw):null;
+      if(archive?.blocks){
+        for(const [q,c] of archive.blocks)put(q,c);
+      }else if(archive){
+        const parts=new Map();
+        if(!addBlocks([raw],(q,c)=>parts.set(q,(parts.get(q)||0n)+c)))return null;
+        for(const [q,c] of parts)put(q,c);
+        if(parts.size<=512)remember(raw,archive.bound,parts);
+      }else if(!addBlocks([raw],put))return null;
     }
     const keys=[...blocks.keys()].sort((a,b)=>a<b?-1:a>b?1:0);
     let leading=0n;
@@ -393,17 +465,53 @@
     }
     return leading<0n?-1:leading>0n?1:0;
   }
-  const wordCache=new Map(),boundsCache=new Map(),wordOrder=[];
-  let wordCursor=0;
+  const blockWidth=256n,blockBase=10n**blockWidth;
+  function addBlocks(values,put){
+    for(const raw of expand(values)){
+      const item=counted(raw),w=exactWord(item.term);
+      if(!w)return false;
+      let q=w.e/blockWidth,r=w.e%blockWidth;if(r<0n){q--;r+=blockWidth;}
+      let c=w.c*item.count*10n**r;
+      while(c){put(q,c%blockBase);c/=blockBase;q++;}
+    }
+    return true;
+  }
+  // Cache only complete top-level decimal pages. No carry, comparison result,
+  // owner or credit is retained. A nested use still goes through expand's
+  // depth checks. Signed keys distinguish a page from its additive inverse.
+  const summaries=new Map(),summaryLimit=4*1024*1024;
+  let summarySize=0;
+  const largePage=key=>typeof key==='string'&&key.length>=1024&&key.length<=131072&&/^-?@sum:/.test(key);
+  function remember(key,bound,blocks=null){
+    const previous=summaries.get(key);
+    if(previous){summarySize-=previous.size;summaries.delete(key);}
+    const size=key.length+256+(blocks?.size??0)*384;
+    while(summarySize+size>summaryLimit||summaries.size>=512){
+      const oldest=summaries.keys().next().value;
+      summarySize-=summaries.get(oldest).size;summaries.delete(oldest);
+    }
+    // Do not pin the parent of a nested page sliced from a large file.
+    const owned=poolFor(key).entries.get(key)?.owned??JSON.parse(JSON.stringify(key));
+    summaries.set(owned,{bound,blocks,size});summarySize+=size;
+  }
+  const wordCache=new Map(),boundsCache=new Map(),wordOrder=[],boundsOrder=[];
+  let wordCursor=0,boundsCursor=0;
   function decimalBounds(raw){
-    const key=String(raw);if(boundsCache.has(key))return boundsCache.get(key);
+    const key=String(raw);
+    if(largePage(key)){const saved=summaries.get(key);if(saved)return saved.bound;}
+    else if(boundsCache.has(key))return boundsCache.get(key);
     const item=counted(key),children=page(item.term);
     let bound;
     if(children)bound=combineBounds(children.map(decimalBounds));
     else {const w=exactWord(item.term);if(!w)return null;
       const c=w.c*item.count,order=w.e+BigInt((c<0n?-c:c).toString().length);
       bound={p:c>0n?order:null,n:c<0n?order:null,pc:c>0n?1n:0n,nc:c<0n?1n:0n};}
-    if(boundsCache.size>=8192)boundsCache.delete(boundsCache.keys().next().value);
+    if(largePage(key)){if(bound)remember(key,bound);return bound;}
+    if(key.length>8192)return bound;
+    if(boundsCache.size>=8192){
+      boundsCache.delete(boundsOrder[boundsCursor]);boundsOrder[boundsCursor]=key;
+      boundsCursor=(boundsCursor+1)%8192;
+    }else boundsOrder.push(key);
     boundsCache.set(key,bound);return bound;
   }
   function combineBounds(rows){
@@ -421,19 +529,19 @@
     return null;
   }
   function exactWord(text) {
+    // A layer-two spelling cannot match the finite decimal grammar below.
+    if(typeof text==='string'&&text.startsWith('ee',text[0]==='-'?1:0))return null;
     const cached=wordCache.get(text);if(cached)return cached;
     const spelling=decimalSpelling(String(text));
     const m=/^(-?)(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(spelling);
     if(!m)return null;
     if(m[2].length+(m[3]||'').length>8192||(m[4]||'').length>4096)
       throw new LedgerError('账本词项文本超过局部安全容量，输入保留');
-    const result={c:BigInt(m[1]+m[2]+(m[3]||'')),e:BigInt(m[4]||0)-BigInt((m[3]||'').length)};
-    // The common normalizer repeatedly carries unchanged exact words through
-    // signed tails. Retain their canonical text, including arbitrary BigInt
-    // exponents; stringifying a thousand-digit exponent on every pass dominates
-    // browser settlement cost. Arithmetic still uses the original exact integers.
-    Object.assign(result,{_originalC:result.c,_originalE:result.e,
-      _coefficientLength:String(result.c).length,_canonical:`${result.c}e${result.e}`});
+    const c=BigInt(m[1]+m[2]+(m[3]||'')),e=BigInt(m[4]||0)-BigInt((m[3]||'').length);
+    // Decimal coefficients and exponents can each be thousands of digits.
+    // Reuse the single canonical conversion when computing carry widths.
+    const coefficient=String(c);
+    const result={c,e,_originalC:c,_originalE:e,_coefficientLength:coefficient.length,_canonical:coefficient+'e'+e};
     // Preserve FIFO eviction without repeatedly scanning Map tombstones.
     if(wordCache.size>=8192){wordCache.delete(wordOrder[wordCursor]);wordOrder[wordCursor]=text;wordCursor=(wordCursor+1)%8192;}
     else wordOrder.push(text);

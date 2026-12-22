@@ -10,12 +10,15 @@
     const distant = B.gt(stock, 0) && B.gt(B.sub(B.log10(amount), B.log10(stock)), 6);
     return { status: distant ? "distant" : "ready", amount };
   }
-  function training({ enough, busy, waitingForHistory, previewGain }) {
+  function training({ enough, busy, waitingForHistory, previewGain, geneAvailable }) {
     if (busy && waitingForHistory) return { enabled: false, reasonCode: "busy", label: "等待在线结算…", reason: "已收到锻炼操作，点击前的在线时间结清后会自动执行。" };
     if (busy) return { enabled: false, reasonCode: "busy", label: "正在处理…", reason: "当前操作完成后即可继续。" };
     if (!enough) return { enabled: false, reasonCode: "need-j", label: "锻炼", reason: "至少需要 10 J。" };
     const low = previewGain != null && B.isFiniteBN(previewGain) && !B.isNaNBN(previewGain) && B.gte(previewGain, 0) && B.lt(previewGain, 1);
-    return { enabled: true, reasonCode: null, label: "锻炼", reason: low ? "上次计算的收益不足 1 战力；继续积累 J 后可再试。" : "" };
+    const reason = geneAvailable
+      ? "上次计算的收益不足 1 战力。可前往「科幻 → 基因」进行基因训练，不消耗 J。"
+      : "上次计算的收益不足 1 战力；继续积累 J 后可再试。";
+    return { enabled: true, reasonCode: null, label: "锻炼", reason: low ? reason : "" };
   }
   function previewFailure(error) {
     const code = typeof error?.code === "string" ? error.code : "preview-unavailable";

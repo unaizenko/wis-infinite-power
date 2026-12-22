@@ -3140,7 +3140,7 @@
       setTextIfChanged(byId("next-power-j"), cachedTraining?.error ? "暂时无法计算下一档需求。" :
         nextPowerJ === undefined ? "正在计算下一档需求…" : `下一点基础战力所需：${format(nextPowerJ, 0)} J`);
       const busy = context.isDeferredActionPending?.() === true;
-      const view = WIS.UI.ActionView.training({ enough: trainingBaseReady || enoughByWindow("joules",10), busy, waitingForHistory: busy && offlineCatchUpStatus.historicalOnlinePending, previewGain: cachedTraining?.records?.[0]?.final });
+      const view = WIS.UI.ActionView.training({ enough: trainingBaseReady || enoughByWindow("joules",10), busy, waitingForHistory: busy && offlineCatchUpStatus.historicalOnlinePending, previewGain: cachedTraining?.records?.[0]?.final, geneAvailable: WIS.Cultivation?.Science?.geneAvailable?.(state) });
       renderTrainingControl(view);
   }
   // The latest installed balance can change before the next page render.

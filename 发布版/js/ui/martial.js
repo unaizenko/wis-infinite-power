@@ -676,8 +676,10 @@
         row.nextEffect.hidden = row.definition.branch === "shengong" || v.level >= v.maxLevel || Boolean(s.meta?.martialQualifications?.[v.key]);
         setText(row.nextEffect, row.nextEffect.hidden ? "" : `${v.level ? v.key === "longXiang" ? "下级修炼效果" : "升级后" : "解锁后"}：${abilityEffect(s, v.key, v.level + 1)}`);
         const requirements = positiveEntries(v.requirements).map(([key, value]) => `${labels[key] || key}≥${f(value)}`);
-        setText(row.requirements, requirements.length ? "资源要求：" + requirements.join("、") : "");
-        row.requirements.hidden = requirements.length === 0;
+        const resourceNote = requirements.length ? "资源要求：" + requirements.join("、") : "";
+        const unlockNote = v.unlockNote && v.unlockNote !== v.reason ? v.unlockNote : "";
+        setText(row.requirements, resourceNote || unlockNote);
+        row.requirements.hidden = !resourceNote && !unlockNote;
         const bulk = row.multi && purchaseCount !== 1 && v.maxLevel-v.level > 1;
         const caption = purchaseCount === "max" ? "买到最大" : "最多买" + purchaseCount + "级";
         setText(row.price, `${bulk ? "下一级" : ""}${labels[v.costResource] || "神魂"}价格：${f(v.cost)}`);

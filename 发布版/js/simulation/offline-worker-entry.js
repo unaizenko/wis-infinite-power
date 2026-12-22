@@ -24,6 +24,26 @@
   setInterval(()=>{if(running)post('heartbeat',{calculation:engine?.offline.getCalculationProgress?.()||null});},250);
   self.onmessage=event=>{
     const message=event.data;
+    // A large cold mirror goes through the same private migration, ledger
+    // proofs and archive organization as a sliced read on the host.
+    if(message?.type==='prepare-mirror'&&!running&&!engine){
+      const {build,id,protocol}=message;
+      try{
+        if(build!==WIS.Core.Build.buildId||protocol!==P.version||typeof message.text!=='string')throw Error('Invalid mirror request');
+        const input=JSON.parse(message.text);
+        // Legacy backlog disposal owns a host load timestamp. Keep that path local.
+        if(!Number.isInteger(input.schemaVersion)||input.schemaVersion<76)throw Error('Legacy mirror');
+        const task=WIS.Core.Save.prepareWork(input);
+        task.runSync();
+        const {state,data,...flags}=task.result();
+        const plain=WIS.Core.State.toSerializable(state),domain=P.encode(plain);
+        // Decline any wire shape that cannot be restored losslessly. The
+        // expanded input data is not needed by bootstrap and stays here.
+        if(JSON.stringify(P.decodeMirror(domain))!==JSON.stringify(plain))throw Error('Unsupported mirror shape');
+        self.postMessage({type:'mirror-ready',protocol,build,id,domain,flags});
+      }catch{self.postMessage({type:'mirror-fallback',protocol,build,id});}
+      return;
+    }
     // Dedicated read-only instance. No simulation, slot access or ACK authority.
     if(message?.type==='confirmed-mirror'&&!running&&!engine){
       let phase='decode';

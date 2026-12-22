@@ -208,10 +208,11 @@
   function requirements(state) {
     const A = WIS.Core.Amount;
     const power = A?.enabled() ? A.compare(WIS.Core.Resources.readExact("core.power",state),"1e100") >= 0 : B.gte(state.power,"1e100");
-    return { power };
+    const trueScale14 = WIS.Meta.Achievements.has(state, "trueScale14");
+    return { power, trueScale14, met: trueScale14 && power };
   }
   function isUnlocked(state) {
-    return get(state).unlocked || requirements(state).power;
+    return get(state).unlocked || requirements(state).met;
   }
   function syncMilestones(state) {
     if (rankCompare(get(state).tree?.rank??0,3)>=0) {
@@ -228,7 +229,7 @@
     continueUnlockedTree(state);
     syncMilestones(state);
     const n = get(state);
-    if (!n.unlocked && requirements(state).power) n.unlocked = true;
+    if (!n.unlocked && requirements(state).met) n.unlocked = true;
     if (n.beyondFractal && !state.unlockedAchievements.beyondFractal) {
       WIS.Meta.Achievements.record(state, "beyondFractal");
     }

@@ -155,6 +155,28 @@
       if(x.seeds===20)return count+'（已集满）';
       return count+(x.tech.G02?' · 培育进度 '+(x.seedProgress??0)+'/2':' · 研发 G02 开始培育');
     }
+    const gene=item(panels.G,'基因训练','不消耗 J，不增加战力。手动和自动共用 '+C.geneInterval+' 个游戏秒冷却。');
+    const train=button(gene.tools,'训练一次',()=>act('geneTrain'),'primary-button');
+    const autoGene=button(gene.tools,'',()=>act('set','gene'));
+    train.id='science-gene-train';autoGene.id='science-gene-auto';
+    const geneGuide=explain(gene.info.parentNode,'训练规则',true);
+    text(geneGuide.body,'训练强度 = (J 生成器独立秒产 ÷ 10) ^ 0.75，不受战力库存惩罚影响。训练可解开基因锁、叠加技能上传，并计入「保持沉默」和「黑暗森林」。始祖病毒按训练前锁阶累计，星兽晶核按强度累计。每种宝物每次最多计入一次基础掉落所需进度，复制和额外奖励照常生效。自动训练离线有效，双倍收益不缩短冷却。');
+    function renderGene(s,x){
+      gene.row.hidden=!x.tech.G06;
+      if(gene.row.hidden)return;
+      const isolated=x.replaying||x.trial,auto=!!x.prefs.auto.gene;
+      const strength=S.geneStrength(s,x),cooldown=x.geneCooldown||0;
+      const reason=x.trial?frozen:x.replaying?'文明重演期间暂停训练':s.activeChallenge==='sciAnswer'?'挑战禁用基因科技':
+        !B.gt(strength,0)?'J 生成器停产，训练暂停':'';
+      const next=C.geneThresholds[x.locks];
+      text(gene.title,'基因训练 · '+(reason?'暂停':'强度 '+f(strength)));
+      const tier='基因锁 '+x.locks+'/4 阶'+(next?' · 下一阶需 '+next:'');
+      const skill=x.tech.P03?' · 技巧 '+(x.age-x.lastTrain<=(S.won(s,3)?120:60)?x.skill:0)+'/5 层':'';
+      text(gene.hint,tier+skill+' · '+(reason||(cooldown?(auto?'下次自动训练 ':'冷却 ')+Math.ceil(cooldown*10)/10+' 秒':'可训练')));
+      train.disabled=locked()||!!reason||cooldown>0;
+      autoGene.disabled=locked()||!!isolated;
+      showAuto(autoGene,auto,'自动');
+    }
     const empty={};
     for(const k of ['G','M','P','space']){
       empty[k]=el(panels[k],'p','sci-milestone-summary','此页科技均已满级。');
@@ -202,7 +224,7 @@
             return (i?'战力':'J')+' 表达 '+times+'/'+maxExp+' 次，×'+f(base**times);
           }).join(' · ');
         }
-        if(id==='G06')detail='已解开 '+x.locks+'/4 阶 · '+(!n?'先研发，再锻炼':x.locks<4?'下阶需一次锻炼获得 '+['1e4','1e8','1e16','1e32'][x.locks]+' 战力':'全部解开');
+        if(id==='G06')detail='已解开 '+x.locks+'/4 阶 · '+(!n?'研发后可进行基因训练':x.locks<4?'下阶需训练强度或锻炼战力达到 '+C.geneThresholds[x.locks]:'全部解开');
         if(id==='P03'&&n)detail='当前技巧 '+(x.age-x.lastTrain<=(S.won(s,3)?120:60)?x.skill:0)+'/5 层';
         if(id==='P16'){
           const min=Math.min(...x.stock.slice(6));
@@ -531,7 +553,8 @@
             hint+=' · 本次首件进度（独立于库存） · '+targets.join('，');
             if(missing.length)hint+=' · 建议研发 '+missing.join('、');
           }
-          if(id==='sciForest')hint+=' · '+(x.trained||x.forestTrained?'单次锻炼已达标':'当前锻炼可得 '+f(W.Power.ScaleLogic.conversionGain())+' / '+C.forestTarget+' 战力');
+          if(id==='sciForest')hint+=' · '+(x.trained||x.forestTrained?'锻炼或基因训练已达标':
+            x.tech.G06?'基因训练强度 '+f(S.geneStrength(s,x))+' / '+C.forestTarget:'可锻炼或研发 G06 后进行基因训练');
           if(id==='sciAnswer')hint+=' · T2 '+(x.tech.T2?'已激活':'未激活')+' · P14 '+(x.tech.P14?'已研发':'未研发')+' · 信标 '+f(x.signal)+'/1,500（预计 +'+f(S.signalRate(s,x))+'/游戏秒）';
         }
         text(r.hint,hint);
@@ -566,6 +589,7 @@
         tabs[k].setAttribute('aria-pressed',String(k===page));
       }
 
+      if(page==='G')renderGene(s,x);
       reality(x)?.(s,x,page);
       if(page==='P'){
         const seconds=Math.ceil(x.remaining),best=S.unlockedContract(s),tier=seconds?S.signedContract(x):best;

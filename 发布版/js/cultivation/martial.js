@@ -471,7 +471,22 @@
   function prepareCoreGainRewards(s,key,gain,privatePosting=false){
     return hasCoreGainRewards(s)?prepareTreasureCredits(s,{[key==='power'?'emperorImprint':'sourceStoneImprint']:gain},privatePosting):null;
   }
-  function imprintMultiplier(s,key,power){return WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.power(WIS.Meta.Treasures.affineQuantity(s,key,1,1),power):B.pow(B.add(1,WIS.Meta.Treasures?.count(s,key)??s.meta?.treasures?.[key]??s.treasureImprints?.[key]??0),power);}
+  function imprintMultiplier(s,key,power){
+    const {Amount:A,Runtime:R,AmountFormulas:F}=WIS.Core,T=WIS.Meta.Treasures;
+    if(!A?.enabled())return B.pow(B.add(1,T?.count(s,key)??s.meta?.treasures?.[key]??s.treasureImprints?.[key]??0),power);
+    // Paid and free attempts can see different inventories. Re-read the
+    // complete quantity each time, including after an imprint was posted.
+    if(R.isProjection()&&R.getMathPolicy()===R.MathPolicy.ONLINE_EXACT&&
+       !B.coordinateArithmetic.active()&&WIS.Core.RankBudget?.Budget.activeSession()){
+      const stock=T.quantity(s,key),memo=WIS.Core.RankExact.memo('martial-imprint-powers');
+      const hit=memo.get(key);
+      if(hit?.stock===stock&&hit.power===power)return B.Decimal.fromComponents_noNormalize(hit.sign,hit.layer,hit.mag);
+      const value=F.power(A.add(1,A.scale(stock,1)),power);
+      if(B.isFiniteBN(value))memo.set(key,{stock,power,sign:value.sign,layer:value.layer,mag:value.mag});
+      return value;
+    }
+    return F.power(T.affineQuantity(s,key,1,1),power);
+  }
   const emperorActive = s => active(s) && challenge(s)==='martialEmperor';
   function emperorGain(value) {
     const A=WIS.Core.Amount;
@@ -838,7 +853,7 @@
     const amounts=WIS.Cultivation.MartialAmount,A=WIS.Core.Amount;
     if(options&&key==='soul'&&soulBlocked(s))return amounts.emptyPreview(key,'挑战中无法获得神魂');
     try {
-      const quote=options?yield* prove(amounts.createAutomaticQuoteWork(s,key,options.numericScope),options):amounts.preview(s,key,purpose);
+      const quote=options?yield* prove(amounts.createAutomaticQuoteWork(s,key,options.numericScope,options.priceGroup),options):amounts.preview(s,key,purpose);
       const p={...quote};
       if(p.allowed&&A.compare(p.costQuantities.heart??0,0)>0&&(lv(s,'tianMo')||lv(s,'ciHang'))){
         const n=normalize(get(s));
@@ -1009,6 +1024,27 @@
   const abilityLevel = (s,key) => essenceKeys.includes(key) && essenceUnlocked(s,key) ? 1 : ownedLevel(s,key);
   const acupointPrice = level => 100+20*level;
   const lateUpgrades=Object.freeze({daoAncestor:'C5',roadEnd:'C6',beyondDao:'C8'});
+  const firstUnlockGates = Object.freeze({
+    daoAncestor: { stock: 'universeCoefficient', symbol: 'N', minimum: 1000 },
+    roadEnd: { stock: 'multiverseCoefficient', symbol: 'N²', minimum: 10 },
+    selfTransformation: { order: 3 },
+    sacrificeDao: { order: 10 },
+    beyondDao: { order: 99 }
+  });
+  function firstUnlockGate(s,key) {
+    const gate = firstUnlockGates[key];
+    if (!gate) return null;
+    if (get(s).history?.unlockedAbilities[key]) return { met:true, note:'已解锁过，重修免量级要求' };
+    const { stock, symbol, minimum, order } = gate;
+    if (stock) {
+      const U = WIS.Meta.UniverseCoefficients, A = WIS.Core.Amount;
+      const met = A?.enabled() ? A.compare(U.quantity(s,stock),minimum) >= 0 : B.gte(U.amount(s,stock),minimum);
+      return { met, note:'首次需当前 ' + symbol + ' ≥ ' + minimum + '（不消耗）' };
+    }
+    const met = BigInt(WIS.Meta.HighMultiverse.get(s).order) >= BigInt(order);
+    const power = String(order).replace(/[0-9]/g, digit => '⁰¹²³⁴⁵⁶⁷⁸⁹'[digit]);
+    return { met, note:'首次需高阶多元达到 N' + power + (met ? '（已满足）' : '（行动·无限升阶）') };
+  }
   function abilityView(s,key) {
     const a = byKey.get(key), level = a ? abilityLevel(s,key) : 0;
     if (!a) return {key,level:0,maxLevel:0,cost:B.ZERO,requirements:{qi:B.ZERO,body:B.ZERO,heart:B.ZERO},allowed:false,reason:"未知能力",effectText:""};
@@ -1047,11 +1083,13 @@
     if(!reason&&key==='lifeCore'&&lv(s,'geneEnergy')<3)reason='需基因源能3级';
     if(!reason&&key==='innerWorld'&&lv(s,'mindPlanet')<3)reason='需识海星球3级';
     if (!reason && a.prerequisites.some(k => !lv(s,k))) reason = "前置能力未解锁";
+    const gate = level ? null : firstUnlockGate(s,key);
+    if (!reason && gate && !gate.met) reason = gate.note;
     if (!reason && a.slot && !level && slotUsed(s) >= slots(s)) reason = "内功槽位已满";
     if (!reason && Object.entries(requirements).some(([k,v]) => WIS.Core.Amount?.enabled()?WIS.Core.Amount.compare(quantity(s,k),v)<0:B.lt(amount(s,k),v))) reason = "当前资源未达到要求";
     const costResource = level > 0 ? a.upgradeResource : "soul";
     if (!reason && (WIS.Core.Amount?.enabled()?WIS.Core.Amount.compare(quantity(s,costResource),cost)<0:B.lt(amount(s,costResource),cost))) reason = ({soul:"神魂",body:"体",qi:"气"}[costResource]) + "不足";
-    return {...a,level,maxLevel:a.maxLevel,cost,costResource,requirements,allowed:!reason,reason,effectText:a.description};
+    return {...a,level,maxLevel:a.maxLevel,cost,costResource,requirements,allowed:!reason,reason,unlockNote:gate?.note,effectText:a.description};
   }
   const canBuy = (s,key) => abilityView(s,key).allowed;
   function canPurchaseAt(s,method,[key,count]=[]) {
@@ -1359,9 +1397,12 @@
     const converted = yield* automateConversion(s,options,independent);
     if(independent){
       const offers=[];
+      // Only the quote pass shares a strength. Each price keeps its own
+      // boundary probes. Payment and the following tick own new scopes.
+      const quoteOptions=options&&s.cultivation.additional?.length?{...options,priceGroup:{}}:options;
       for(const key of resourceKeys){
        if(!freeConversion(s,key)||get(s).automation?.[key]===false||!automaticUnlocked(s,key)||!automaticInputAvailable(s,key))continue;
-       const p=options?yield* quoteParts(s,key,'automatic',options):conversionQuote(s,key,'automatic');
+       const p=options?yield* quoteParts(s,key,'automatic',quoteOptions):conversionQuote(s,key,'automatic');
        if(options){options.onCommitProgress?.('martial:quote:'+key);yield;}
        if(!p.allowed)continue;
        if(Object.keys(p.costQuantities).length||p.rewardedSoul)throw Error('免费修炼含有扣款');

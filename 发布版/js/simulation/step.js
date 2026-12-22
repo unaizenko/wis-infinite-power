@@ -543,8 +543,16 @@
           if(WIS.Core.Amount?.isCanonicalTail?.(value)||WIS.Core.FiniteProgress?.isCanonical(value)){rows.push({owner,key,value,prototype,immutable:true});return;}
           if(active.has(value))throw unsupported;if(visited.has(value))return;visited.add(value);active.add(value);
           const array=Array.isArray(value);if(!array&&prototype!==Object.prototype&&prototype!==null||typeof value.toJSON==='function')throw unsupported;
-          const keys=Object.keys(value).filter(key=>!skip(key)),values=[];
-          for(const child of keys){const descriptor=Object.getOwnPropertyDescriptor(value,child);if(!descriptor||!('value' in descriptor))throw unsupported;values.push(descriptor.value);}
+          // Compact the private key list in place. Time registration is
+          // independent of this candidate; every other stored field counts.
+          const keys=Object.keys(value),values=[];
+          for(const child of keys){
+            if(skip(child))continue;
+            const descriptor=Object.getOwnPropertyDescriptor(value,child);
+            if(!descriptor||!('value' in descriptor))throw unsupported;
+            keys[values.length]=child;values.push(descriptor.value);
+          }
+          keys.length=values.length;
           rows.push({owner,key,value,prototype,decimal:false,array,length:array?value.length:null,keys,values});
           // Scalar leaves are already captured from their data descriptors.
           // Keep ownership and shape checks for every container at each resume.
@@ -556,13 +564,27 @@
           active.delete(value);
         }
         try{for(const key of ['core','powerSystem','cultivation','meta'])capture(state,key);}catch(error){if(error!==unsupported)throw error;const key=onlineStateKey(state);return ()=>onlineStateKey(state)===key;}
+        // For the standard, empty enumerable prototype chains, every
+        // enumerated key is own. Recheck on each resume, including after
+        // an inherited key was added or an Array prototype changed.
+        function noEnumerableKeys(proto){for(const key in proto)return false;return true;}
         return ()=>{
+          const plain=noEnumerableKeys(Object.prototype),arrays=plain&&noEnumerableKeys(Array.prototype);
           for(const row of rows){const value=row.owner[row.key];if(value!==row.value||prototypeOf(value)!==row.prototype)return false;
             if(row.immutable)continue;
             if(row.decimal){if(!sameValue(value.sign,row.sign)||!sameValue(value.layer,row.layer)||!sameValue(value.mag,row.mag))return false;continue;}
             if(row.array&&value.length!==row.length||typeof value.toJSON==='function')return false;
-            let index=0;for(const key in value){if(!owns(value,key)||skip(key))continue;
-              if(key!==row.keys[index]||!sameValue(value[key],row.values[index]))return false;index++;}
+            const direct=row.prototype===null||row.prototype===Object.prototype&&plain||row.prototype===Array.prototype&&arrays;
+            let index=0;
+            for(const key in value){
+              if(!direct&&!owns(value,key))continue;
+              if(key!==row.keys[index]){
+                if(skip(key))continue;
+                return false;
+              }
+              if(!sameValue(value[key],row.values[index]))return false;
+              index++;
+            }
             if(index!==row.keys.length)return false;
           }return true;
         };

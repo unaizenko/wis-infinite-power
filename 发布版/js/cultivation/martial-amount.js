@@ -364,6 +364,7 @@
   // Publication rounds down and the grid search accepts only probes <= high.
   // A proof here discards no payable increment, even for concave powers.
   if(attempt?.ceiling && (yield ()=>coveredByStock(attempt.prefix,upperA,attempt.ceiling,attempt.contractFactor)))return covered;
+  if(attempt?.dualProof && (yield ()=>attempt.dualProof(attempt.prefix,upperA)))return covered;
   const redundant=yield ()=>redundantBounds(s,budget,upperA);
   let high=upperA;
   if(!s.natural&&!redundant?.second){const upperB=yield ()=>upper(s.b,s.r);high=yield ()=>min(upperA,upperB);}
@@ -598,8 +599,8 @@
  }
  // The private owner contains exactly one quote and dies with the attempt.
  // No state serialization or snapshot key is needed on each resumed slice.
- function createAutomaticQuoteWork(s,key,numericScope){
-  return C.createWork(()=>C.task('martial-auto-quote|'+key,()=>previewSteps(s,key,true,true)),
+ function createAutomaticQuoteWork(s,key,numericScope,priceGroup=null){
+  return C.createWork(()=>C.task('martial-auto-quote|'+key,()=>previewSteps(s,key,true,true,priceGroup)),
    {numericScope,isCurrent:()=>W.Core.Runtime.isProjection()&&W.Core.Runtime.getState()===s});
  }
  function preview(s,key,purpose='preview'){
@@ -652,7 +653,32 @@
   try{return A.compare(W.Cultivation.Science.scaleGain(A.add(prefix,upper),factor),current)<=0;}
   catch(error){if(optionalPrecisionCodes.has(error?.code))return false;throw error;}
  }
- function* previewSteps(s,key,automatic,privateAttempt=false){
+ function adjustedGain(s,key,base){
+  const m=M();
+  const boosted=m.applyDragonlessReward(s,key,m.humanGain(m.powerGain(base,m.gainExponent(s,key)),m.humanGainRule(s,key)));
+  return W.Core.Penalties.cultivationGain(s,boosted);
+ }
+ // For an unpaid automatic target the solver's prefix + first upper
+ // endpoint bounds the base. Apply all monotone modifiers in game order.
+ // The end-stock price can only reduce the award. Require a factor of
+ // two of spare inventory, so a close boundary always gets a full quote.
+ function dualStockProof(s,key,free,current,priceGroup){
+  const R=W.Core.Runtime;
+  if(!free||!s.cultivation.additional?.length||s.activeChallenge||!A.enabled()||
+     B.coordinateArithmetic.active()||!R.isProjection()||
+     R.getMathPolicy()!==R.MathPolicy.ONLINE_EXACT)return null;
+  return (prefix,upper)=>{
+   try{
+    const gain=adjustedGain(s,key,A.add(prefix,upper));
+    const target=W.Cultivation.Science.contractGain(s,gain);
+    if(A.compare(target,0)<=0)return false;
+    if(A.compare(A.scale(target,2),current)<=0)return true;
+    return W.Core.Penalties.freeTargetCovered(key,gain,current,s,
+      W.Cultivation.Science.contractMultiplier(s.cultivation.systems.science),priceGroup);
+   }catch(error){if(optionalPrecisionCodes.has(error?.code))return false;throw error;}
+  };
+ }
+ function* previewSteps(s,key,automatic,privateAttempt=false,priceGroup=null){
   const m=M(),initial=()=>{const result=emptyPreview(key);
    if(!m.active(s)||!m.resourceKeys.includes(key))return {result};
    const free=m.freeConversion(s,key), inputs=free ? {} : result.costQuantities;
@@ -689,7 +715,8 @@
      const rows=yield ()=>thresholds(s,key);
      const ceiling=yield ()=>stockCeiling(s,key,free,current);
      const contractFactor=ceiling?W.Cultivation.Science.contractMultiplier(s.cultivation.systems.science):1;
-     base=yield* balancedStages(s,key,start,investment,exponent,rows,false,null,{ceiling,contractFactor});
+     const dualProof=ceiling?null:dualStockProof(s,key,free,current,priceGroup);
+     base=yield* balancedStages(s,key,start,investment,exponent,rows,false,null,{ceiling,contractFactor,dualProof});
      if(base===covered){
       result.consumed=result.costs;
       result.heartRewards={qi:B.ZERO,body:B.ZERO};
@@ -699,13 +726,10 @@
     }else base=yield ()=>balanced(s,key,start,investment,exponent);
    }
   }
-  const adjusted=yield ()=>{
-   const boosted=m.applyDragonlessReward(s,key,m.humanGain(m.powerGain(base,m.gainExponent(s,key)),m.humanGainRule(s,key)));
-   return W.Core.Penalties.cultivationGain(s,boosted);
-  };
+  const adjusted=yield ()=>adjustedGain(s,key,base);
   // The private quote owns an unchanged pre-conversion state across slices.
   // Keep its completed price probes until this quote is closed or committed.
-  const priced=yield (privateAttempt?W.Core.Penalties.prepareGoogolGain(key,start,adjusted,s):
+  const priced=yield (privateAttempt?W.Core.Penalties.prepareGoogolGain(key,start,adjusted,s,free?priceGroup:null):
    ()=>W.Core.Penalties.settleGoogolGain(key,start,adjusted,s));
   return yield ()=>{
    // Subtract only after all modifiers. Boosting a gap can overshoot the

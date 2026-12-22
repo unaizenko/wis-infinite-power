@@ -238,7 +238,7 @@
               : scaleIndex === 13
                 ? "永久解锁挑战·黑洞"
                 : scaleIndex === 14
-                  ? "抵达宇宙结构后解锁行动·大数"
+                  ? "获得本成就且当前战力达到 1e100 时，解锁「行动·大数」。"
                   : "奖励：后续加入",
           completed: completedAchievement(`trueScale${scaleIndex}`, reached(singleGain, full ? scale.powerLiteral : scale.power))
         }

@@ -1137,16 +1137,14 @@
     );
   }
 
-  // This prefix has a constant one-time cost; every larger count uses the O(1)
-  // Euler-Maclaurin tail below instead of extending a cache one crystal at a time.
+  // Extend the prefix in the original addition order. Small counts do not
+  // need all 2048 powers on first activation. Larger counts still use the same tail.
   const IMMORTAL_CRYSTAL_EXACT_SUM_LIMIT = 2048;
-  let immortalCrystalExactPrefix = null;
+  const immortalCrystalExactPrefix = [0];
   let cachedImmortalCrystalMultiplierCount = null;
   let cachedImmortalCrystalMultiplierValue = ONE;
-  function immortalCrystalExactIncrementPrefix() {
-    if (immortalCrystalExactPrefix) return immortalCrystalExactPrefix;
-    immortalCrystalExactPrefix = [0];
-    for (let index = 0; index < IMMORTAL_CRYSTAL_EXACT_SUM_LIMIT; index += 1) {
+  function immortalCrystalExactIncrementPrefix(count) {
+    for (let index = immortalCrystalExactPrefix.length - 1; index < count; index += 1) {
       immortalCrystalExactPrefix.push(
         immortalCrystalExactPrefix[index] +
         toNumber(div(
@@ -1204,7 +1202,7 @@
       const key=JSON.stringify([A.serialize(target),WIS.Core.BigNum.coordinateArithmetic.active(),runtime.getMathPolicy()]);
       if(key===cachedImmortalCrystalQuantityKey)return cachedImmortalCrystalQuantityValue;
       const exact=A.compare(target,IMMORTAL_CRYSTAL_EXACT_SUM_LIMIT)>=0?IMMORTAL_CRYSTAL_EXACT_SUM_LIMIT:Math.max(0,Math.floor(A.project(target).toNumber()));
-      let sum=BN(immortalCrystalExactIncrementPrefix()[exact]);if(A.compare(target,exact)>0)sum=add(sum,immortalCrystalIncrementSum(A.from(exact),target));
+      let sum=BN(immortalCrystalExactIncrementPrefix(exact)[exact]);if(A.compare(target,exact)>0)sum=add(sum,immortalCrystalIncrementSum(A.from(exact),target));
       const value=add(1,mul(IMMORTAL_CRYSTAL_CONFIG.perItemAdditive,sum));cachedImmortalCrystalQuantityKey=key;cachedImmortalCrystalQuantityValue=value;return value;
     }
     const targetCount = maxBN(ZERO, BN(count)).floor();
@@ -1213,7 +1211,7 @@
     const exactCount = gte(targetCount, IMMORTAL_CRYSTAL_EXACT_SUM_LIMIT)
       ? IMMORTAL_CRYSTAL_EXACT_SUM_LIMIT
       : Math.max(0, Math.floor(toNumber(targetCount, 0)));
-    let incrementSum = BN(immortalCrystalExactIncrementPrefix()[exactCount]);
+    let incrementSum = BN(immortalCrystalExactIncrementPrefix(exactCount)[exactCount]);
     if (gt(targetCount, exactCount)) {
       incrementSum = add(incrementSum, immortalCrystalIncrementSum(exactCount, targetCount));
     }

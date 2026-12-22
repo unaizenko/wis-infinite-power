@@ -226,6 +226,7 @@ function create(){
   const orders={project:[],normalize:[],decimalWord:[]},cursors={project:0,normalize:0,decimalWord:0};
   const texts=new WeakMap();
   function word(value){
+    if(typeof value==='string')return value;
     if(!WIS.Core.BigNum.isDecimal(value))return String(value);
     const old=texts.get(value);
     if(old&&old.sign===value.sign&&old.layer===value.layer&&Object.is(old.mag,value.mag))return old.text;
@@ -236,10 +237,18 @@ function create(){
     wordText(w){return w._originalC===w.c&&w._originalE===w.e?w._canonical:`${w.c}e${w.e}`;},
     coefficientLength(w){return w._originalC===w.c?w._coefficientLength:w.c.toString().length;},
     get(kind,input,calculate){
-    const prepared=kind==='normalize'?input.map(word):word(input);
-    const key=kind==='normalize'?JSON.stringify(prepared):prepared,map=maps[kind];
+    // A single string has a lossless key disjoint from JSON arrays.
+    // Defer building the input array until a miss. Never retain the caller's array.
+    const map=maps[kind];
+    let key,prepared;
+    if(kind!=='normalize')key=prepared=word(input);
+    else if(input.length===1&&0 in input){
+      prepared=word(input[0]);key=':'+prepared;
+    }else{
+      prepared=input.map(word);key=JSON.stringify(prepared);
+    }
     if(map.has(key)){global.__jointRevision?.count('ledgerCache.'+kind+'Hit');const v=map.get(key);return kind==='normalize'?v.slice():v;}
-    global.__jointRevision?.count('ledgerCache.'+kind+'Miss');const value=calculate(prepared);
+    global.__jointRevision?.count('ledgerCache.'+kind+'Miss');const value=calculate(kind==='normalize'&&typeof prepared==='string'?[prepared]:prepared);
     if(kind==='decimalWord'&&value){const coefficient=String(value.c);Object.assign(value,{_originalC:value.c,_originalE:value.e,
       _coefficientLength:coefficient.length,_canonical:coefficient+'e'+value.e});}
     // Same bounded FIFO policy; avoid scanning deleted Map entries per miss.

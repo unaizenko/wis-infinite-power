@@ -24,7 +24,28 @@
   // Layer >= 2 coordinates are already in Decimal's native representation.
   // Decode canonical towers directly. A mutable vendor cache entry must not
   // silently move the head while its exact correction retains the wire text.
+  // Mirror the bundled Decimal's finite fromNumber normalization. Always
+  // return a fresh object, including for zero and arguments from cached text.
+  function finiteNumber(value) {
+    if (value === 0) return Decimal.fromComponents_noNormalize(0,0,0);
+    const m = Math.abs(value);
+    return m >= 1/9e15 && m < 9e15
+      ? Decimal.fromComponents_noNormalize(Math.sign(value),0,m)
+      : Decimal.fromComponents_noNormalize(Math.sign(value),1,Math.log10(m));
+  }
   function decodeDecimal(value) {
+    if (typeof value === 'number' && Number.isFinite(value)) return finiteNumber(value);
+    // Restrict the shortcut to complete decimal literals. The library uses
+    // parseFloat before splitting the exponent, except at <=1e-307.
+    if (typeof value === 'string' && value.length <= 96 &&
+        /^-?\d+(?:\.\d+)?(?:e[+-]?\d{1,15})?$/.test(value)) {
+      const n = parseFloat(value);
+      if (Number.isFinite(n) && (Math.abs(n)>1e-307 || !value.includes('e'))) return finiteNumber(n);
+      const pos=value.indexOf('e'),coefficient=parseFloat(value.slice(0,pos));
+      if (!coefficient) return finiteNumber(0);
+      return Decimal.fromComponents(Math.sign(coefficient),1,
+        Number(value.slice(pos+1))+Math.log10(Math.abs(coefficient)));
+    }
     if(typeof value==='string' && (value.startsWith('ee') || value.startsWith('-ee') ||
         value.startsWith('(e^') || value.startsWith('-(e^'))){
       const match=/^(-?)(?:(e{2,5})|\(e\^(\d+)\))(-?\d+(?:\.\d+)?)$/.exec(value);
@@ -147,15 +168,44 @@
   function isDecimal(value) { return value instanceof Decimal; }
   function add(a, b) { requireProjection(b); return coordinateDepth?cAdd(BN(a),BN(b)):BN(a).add(b); }
   function sub(a, b) { requireProjection(b); return coordinateDepth?cAdd(BN(a),BN(b).neg()):BN(a).sub(b); }
-  function mul(a, b) { requireProjection(b); return coordinateDepth?cMul(BN(a),BN(b)):BN(a).mul(b); }
-  function div(a, b) { requireProjection(b); return coordinateDepth?cDiv(BN(a),BN(b)):BN(a).div(b); }
+  // A normal scalar times a normal scalar or a layer-one component.
+  // Keep Decimal's reciprocal-first division and original normalization.
+  // Higher layers, cancellation, zero and non-native factors go to Decimal.
+  function withScalar(x,b,inverse) {
+    const y=typeof b==='number'?b:b instanceof Decimal&&b.layer===0&&b.mag>0&&Math.abs(b.sign)===1?b.sign*b.mag:NaN;
+    const m=Math.abs(y);
+    if(m>=1/componentLimit&&m<componentLimit&&Math.abs(x.sign)===1){
+      const factor=inverse?1/m:m;
+      if(factor>=1/componentLimit&&factor<componentLimit){
+        const sign=x.sign*Math.sign(y);
+        if(x.layer===0&&x.mag>=1/componentLimit&&x.mag<componentLimit)
+          return finiteNumber(sign*x.mag*factor);
+        if(x.layer===1&&Math.abs(x.mag)>=componentLogLimit&&Math.abs(x.mag)<componentLimit)
+          return component(sign,1,x.mag+Math.log10(factor));
+      }
+    }
+    return inverse?x.div(b):x.mul(b);
+  }
+  function mul(a, b) { requireProjection(b); return coordinateDepth?cMul(BN(a),BN(b)):withScalar(BN(a),b,false); }
+  function div(a, b) { requireProjection(b); return coordinateDepth?cDiv(BN(a),BN(b)):withScalar(BN(a),b,true); }
   let countOperations=false;const operationCounts={pow:0,log:0};
   const operationMetrics=Object.freeze({enable(v=true){countOperations=v;},reset(){operationCounts.pow=operationCounts.log=0;},snapshot:()=>({...operationCounts})});
   function pow(a, b) {
     requireProjection(a);requireProjection(b);
     if(countOperations)operationCounts.pow++;
     if(coordinateDepth)return cPow(BN(a),BN(b));
-    if(!microMemo)return BN(a).pow(b);
+    if(!microMemo){
+      const base=BN(a);
+      // Decimal.pow computes absLog10().mul(exponent).pow10(). Only
+      // elide temporaries if both intermediate values stay on layer 0.
+      if(base.sign===1&&base.layer===0&&base.mag>1&&base.mag<componentLimit&&
+         typeof b==='number'&&b>0&&b!==1&&b>=1/componentLimit&&b<componentLimit){
+        const log=Math.log10(base.mag),p=log*b;
+        if(log>=1/componentLimit&&p>=1/componentLimit&&p<=308)
+          return finiteNumber(Math.pow(10,p));
+      }
+      return base.pow(b);
+    }
     if(memoMode==='identity'){
       microMemo.powCalls++;let bucket=microMemo.pow.get(a);
       if(bucket?.has(b)){microMemo.hits++;return bucket.get(b);}

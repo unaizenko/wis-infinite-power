@@ -153,7 +153,12 @@
   // a resource name. Mutable divisors are recaptured before every lookup.
   function productionMagnitude(value,scale=1){
     const {Runtime:R,Amount:A,AmountFormulas:F,BigNum:B}=WIS.Core;
-    const memo=fixedOnlineQuantityMemo(R.getState());
+    // The preparation snapshot and the later private quotes can share a
+    // completed logarithm. Re-read the inputs, not the frozen game state.
+    // The rank session drops its WeakMap on commit or cancellation.
+    const candidate=R.isProjection()&&R.getMathPolicy()===R.MathPolicy.ONLINE_EXACT&&
+      !B.coordinateArithmetic.active()&&WIS.Core.RankBudget?.Budget.activeSession();
+    const memo=candidate?WIS.Core.RankExact.memo('production-magnitudes'):fixedOnlineQuantityMemo(R.getState());
     if(!memo||!A.enabled())return F.logOnePlusRatio(value,scale);
     const quantity=A.from(value),divisor=typeof scale==='number'?scale:A.from(scale);
     let rows=memo.get(magnitudeKey);

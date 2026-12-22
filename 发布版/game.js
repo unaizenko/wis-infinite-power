@@ -199,6 +199,12 @@
       });
     }
     try {
+      const preparing=work.prepareStartup?.();
+      if(preparing){
+        window.WIS_BOOT?.trace?.("validating");
+        await preparing;
+        assertBootHealthy();
+      }
       let previousPhase;
       for (;;) {
         const phase=work.phase?.();

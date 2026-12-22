@@ -8,11 +8,11 @@
     ["第二步·净涅", "yuanForce", "1e8"], ["第二步·碎涅", "yuanForce", "1e12"],
     ["第三步·空涅", "yuanForce", "1e24", "C1"], ["第三步·空灵", "nieForce", "1e6"],
     ["第三步·空玄", "nieForce", "1e7"], ["第三步·空劫", "nieForce", "1e11"],
-    ["第四步·踏天", "nieForce", "1e9", "C5"],
-    ["第五步", "nieForce", "1e14", "C6"], ["第六步", "nieForce", "1e16"],
-    ["第七步", "nieForce", "1e18"], ["第八步", "nieForce", "1e21"], ["第九步", "nieForce", "1e24"],
-    ["第十步", "nieForce", "1e270", "C8"]
-  ].map(([name, resource, cost, upgrade], i) => Object.freeze({ name, resource, cost, level: i + 1, upgrade })));
+    ["第四步·踏天", "nieForce", "1e12", "C5"],
+    ["第五步", "nieForce", "1e14", "C6"], ["第六步", "nieForce", "1e16", null, 3],
+    ["第七步", "nieForce", "1e18", null, 4], ["第八步", "nieForce", "1e21", null, 6], ["第九步", "nieForce", "1e24", null, 10],
+    ["第十步", "nieForce", "1e270", "C8", 99]
+  ].map(([name, resource, cost, upgrade, firstOrder = 0], i) => Object.freeze({ name, resource, cost, level: i + 1, upgrade, firstOrder })));
   const abilities = Object.freeze([...[
     ["intent", "意境", 1, "mana", "2e50", "战力获取 ^1.05"],
     ["spirit", "元神", 1, "mana", "5e50", "法力获取 ^1.05"],
@@ -245,10 +245,26 @@
       U().bindLegacyView(state);WIS.Core.Effects?.invalidate(); return result; }
     catch (error) { state.meta.universeCoefficients=oldLedger;state.cultivation.systems.immortal.xiuzhen = old; state.mana = mana; state.manaGainResidual = residual; state.cultivation.systems.immortal.resources.manaGainResidualTail = tail; throw error; }
   }
+  // A previous fifth step survives resets. N² is a prerequisite, never a debit.
+  function fifthStepMinimum(state) {
+    return lifetimeRealmLevel(get(state)) >= 12 ? 0 : WIS.Meta.InfinityConfig.highMultiverse.minimumCoefficient;
+  }
+  function meetsFifthStepMinimum(state) {
+    const minimum = fifthStepMinimum(state);
+    return minimum === 0 || canSpend(state, "multiverseCoefficient", minimum);
+  }
+  // Paid orders are shared and survive resets. Current coefficient stock is irrelevant.
+  function firstOrderGate(state, realm) {
+    if (!realm.firstOrder || lifetimeRealmLevel(get(state)) >= realm.level) return null;
+    const order = WIS.Meta.HighMultiverse.get(state).order;
+    return { minimum: realm.firstOrder, met: BigInt(order) >= BigInt(realm.firstOrder) };
+  }
   function breakthroughPrerequisites(state, realm) {
     return (realm.level < 4 || (state.challengeCompletions?.yinVoidYangReal || 0) > 0) &&
       (realm.level < 7 || (state.challengeCompletions?.heavenlyFiveDeclines || 0) > 0) &&
-      (!realm.upgrade || WIS.Meta.Infinity.has(state, realm.upgrade));
+      (!realm.upgrade || WIS.Meta.Infinity.has(state, realm.upgrade)) &&
+      (realm.level !== 12 || meetsFifthStepMinimum(state)) &&
+      firstOrderGate(state, realm)?.met !== false;
   }
   function canBreakthrough(state) {
     const next = realms[get(state).realm];
@@ -302,7 +318,7 @@
       ? B.mul(x,B.add(B.sub(1,B.div(x,2)),B.sub(B.div(B.mul(x,x),3),B.div(B.pow(x,3),4))))
       : B.BN(B.add(1,x)).ln();
   }
-  const log1p10 = value => isQuantity(value)?WIS.Core.AmountFormulas.logOnePlusRatio(value):B.div(ln1p(value),Math.LN10);
+  const log1p10 = value => isQuantity(value)?WIS.Core.Effects.productionMagnitude(value):B.div(ln1p(value),Math.LN10);
   function abilityMultiplier(state, key) {
     if (!has(state, key)) return 1;
     const pLog = () => B.add(1,logOnePlusRatio(fullAmount(state,"nieForce"),"1e4"));
@@ -682,7 +698,7 @@
     return changes;
   }
   WIS.Cultivation.Xiuzhen = Object.freeze({ retainRecords, resourceRecord, normalizeStatistics, incompleteStatistics, lifetimeRealmLevel, resourceEntry,installPrepared,validate, realms, abilities, resourceKeys, labels, fresh, normalize, restoreCheckpointResources, get, statisticsRealmName, statisticsScaleName, reachedInfiniteBox, unlocked, available, active,
-    sealed, qiPathSealed, yinYang, has, amount, quantity,words, availableWords, canSpend, canBreakthrough, breakthrough,
+    sealed, qiPathSealed, yinYang, has, amount, quantity,words, availableWords, canSpend, fifthStepMinimum, meetsFifthStepMinimum, firstOrderGate, canBreakthrough, breakthrough,
     canBuy, buy, tenthStepActive, fifthStepActive, highMultiverseRawRate, fourthStepActive, daoWuYaExponent, applyDaoWuYa, multiverseRate, abilityMultiplier, yuanCrystalMultiplier, thirdStepActive, thirdStepRates, originProgressGain, awardOrigin, shengIncome, captureSheng, awardSheng, rawRates, rates, intervalSupport, discreteYuanModel, plan, prepare, prepareOperation, commit, effects, abilityView, softcapRemoved, reset, automation,
     universeGainMultiplier,stockAdjustedRate,compressUniverseRate,
     universeStockMultiplier(state,key) { return B.div(1,universeStockDecay(fullAmount(state,key))); },

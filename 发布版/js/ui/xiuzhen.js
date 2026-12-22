@@ -5,6 +5,7 @@
     const $ = id => document.getElementById(id), rows = [], groups = [];
     let mounted = false, lastRealm = -1;
     const f = value => context.format(value, 4);
+    const upgradeNames = { C1:"体系无限", C5:"体系多元", C6:"体系高阶多元", C8:"无限盒子" };
     const effectLabels = Object.freeze({ body: "J获取", materialSpirit: "仙力获取",
       crystal: "元力获取", worldAura: "元力获取", rules: "仙灵力、仙力获取", divineArt: "战力获取", innerWorld:"N获取", virtualOrigin:"N获取", spiritualGod:"涅力获取", spokenLaw:"J与战力获取", mergeHeaven:"涅力获取", followLaw:"J与战力获取指数", zunYang:"N获取", originBody:"本源进度", kongNieZhang:"仙道宝物进度", kongLingYuan:"自动探寻量与法力", kongXuanSheng:"每种已解锁仙道宝物", kongJieMie:"仙道宝物进度需求", daoWuYa:"五种仙道资源获取指数", daoYuan:"本源每次自然奖励数量", originMultiverse:"高阶多元获取", eternalMultiverse:"涅力获取", tierNie:"涅力获取", tierTranscendence:"J与战力获取指数", huangTian:"涅力获取" });
     function el(tag, text, className) {
@@ -52,7 +53,7 @@
       const note = el("p", "", "big-number-note"); note.id = "xiuzhen-unlock-note"; realms.append(note);
       X.realms.forEach(r => rows.push({ type: "realm", definition: r, ...row(realms, r.name,
         r.level < 4 ? r.level === 2 ? "开放仙力。" : r.level === 3 ? "开放元力体系。" : "完成挑战·化凡后解锁；开放意境、元神。"
-          : r.level < 7 ? `取消${["星系", "超星系团", "宇宙结构"][r.level - 4]}软上限。` : r.level === 7 ? "购买无限强化·体系无限后可在碎涅开启天人五衰，完成挑战后可突破。自动获得能力·涅力，按当前元力生成涅力，不持续扣除元力。" : r.level === 11 ? "需要无限强化·体系多元；突破后自动获得踏天，按当前单体宇宙系数N持续产生多元宇宙系数N²，不消耗N。" : r.level === 12 ? "需要无限强化·体系高阶多元；突破后免费获得高阶多元产出能力，在行动·无限支付无限点数首次进入N³后开始产出。" : r.upgrade === "C8" ? "需要无限强化·无限盒子。突破后自动获得「十」，开始产出 N^N，并解锁「煌天」。" : "解锁本境界的付费能力。", r.cost, r.resource,
+          : r.level < 7 ? `取消${["星系", "超星系团", "宇宙结构"][r.level - 4]}软上限。` : r.level === 7 ? "购买无限强化·体系无限后可在碎涅开启天人五衰，完成挑战后可突破。自动获得能力·涅力，按当前元力生成涅力，不持续扣除元力。" : r.level === 11 ? "需要无限强化·体系多元；突破后自动获得踏天，按当前单体宇宙系数N持续产生多元宇宙系数N²，不消耗N。" : r.level === 12 ? "需要无限强化·体系高阶多元。突破后获得高阶多元产出能力，在行动·无限支付无限点数进入 N³ 后开始产出。" : r.upgrade === "C8" ? "需要无限强化·无限盒子。突破后自动获得「十」，开始产出 N^N，并解锁「煌天」。" : "解锁本境界的付费能力。", r.cost, r.resource,
         state => X.get(state).realm === r.level - 1 && X.breakthrough(state), "realm-" + r.level) }));
       const abilitiesPanel = $("immortal-abilities-panel"), oldContent = abilitiesPanel.querySelector(".upgrade-groups");
       const filter = el("button", "隐藏已解锁能力", "secondary-button");
@@ -158,8 +159,28 @@
         r.item.hidden = r.type === "realm" ? d.level > n.realm + 1 || (s.hideUnlockedImmortalRealms && done) : d.realm > n.realm;
         r.item.classList.toggle("purchased", done); r.price.hidden = done;
         r.item.classList.toggle("xiuzhen-locked", !unlocked || (r.type === "ability" && n.realm < d.realm));
+        let label = "突破";
+        if (r.type === "realm" && !r.item.hidden && !done) {
+          if (d.level === 4 && !s.challengeCompletions.yinVoidYangReal) label = "需要完成阴虚阳实";
+          else if (d.upgrade && !WIS.Meta.Infinity.has(s, d.upgrade)) label = "需要" + upgradeNames[d.upgrade];
+          else if (d.level === 7 && !s.challengeCompletions.heavenlyFiveDeclines) label = "需要完成天人五衰";
+          let note;
+          if (d.level === 12) {
+            const minimum = X.fifthStepMinimum(s);
+            note = minimum ? "首次需多元宇宙系数 N² ≥ " + minimum + "（不消耗）" : "已达过第五步，重修免 N² 要求";
+            if (label === "突破" && !X.meetsFifthStepMinimum(s)) label = "需要 N² ≥ " + minimum;
+          } else if (d.firstOrder) {
+            const gate = X.firstOrderGate(s, d);
+            if (gate) {
+              const symbol = "N" + String(gate.minimum).replace(/[0-9]/g, digit => "⁰¹²³⁴⁵⁶⁷⁸⁹"[digit]);
+              note = "首次需高阶多元达到 " + symbol + (gate.met ? "（已满足）" : "（行动·无限升阶）");
+              if (!gate.met && label === "突破") label = "需要 " + symbol;
+            } else note = "重修免高阶多元阶位要求";
+          }
+          if (note) r.price.textContent = "消耗 " + f(d.cost) + " " + X.labels[d.resource] + "。" + note;
+        }
         r.button.textContent = innate ? "自动解锁" : done ? r.type === "ability" ? "已强化" : "已突破"
-          : r.type === "realm" ? (d.level === 4 && !s.challengeCompletions.yinVoidYangReal ? "需要完成阴虚阳实" : d.level === 7 && !WIS.Meta.Infinity.has(s, "C1") ? "需要体系无限" : d.level === 7 && !s.challengeCompletions.heavenlyFiveDeclines ? "需要完成天人五衰" : d.level === 11 && !WIS.Meta.Infinity.has(s,"C5") ? "需要体系多元" : d.level === 12 && !WIS.Meta.Infinity.has(s,"C6") ? "需要体系高阶多元" : d.upgrade === "C8" && !WIS.Meta.Infinity.has(s,d.upgrade) ? "需要无限盒子" : "突破") : "强化";
+          : r.type === "realm" ? label : "强化";
         r.button.disabled = innate || locked || done || !available;
         if (innate) r.price.hidden = true;
         if (r.effectPreview) {
