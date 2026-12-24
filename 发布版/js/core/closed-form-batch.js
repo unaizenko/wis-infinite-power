@@ -40,13 +40,17 @@
   return create(record);
  }
  function published(r,m){return r.n0.add(B.BN(r.context.award??1).mul(m)).floor();}
+ function paidProjection(r){
+  const batches=decodePaid(r.paidBatches);
+  return {batches,count:published(r,batches)};
+ }
  function paidCount(r,count){
   const n=B.BN(count),a=B.BN(r.context.award??1);
   if(!a.gt(0)||n.lt(r.n0))error('External count change requires reanchor');
   if(r.version===2){
-   const m=decodePaid(r.paidBatches);
-   if(!n.gt(r.n0)||!published(r,m).eq(n))error('Paid batch inventory mismatch');
-   return m;
+   const projection=paidProjection(r);
+   if(!n.gt(r.n0)||!projection.count.eq(n))error('Paid batch inventory mismatch');
+   return projection.batches;
   }
   if(n.eq(r.n0))return B.ZERO;
   const raw=n.sub(r.n0).div(a),upper=raw.ceil();
@@ -166,9 +170,40 @@
  }
  function log1p(x){x=decimal(x);if(x.lte(-1))error('log1p domain');if(x.abs().lt('1e-5'))return x.mul(B.ONE.sub(x.div(2)).add(x.pow(2).div(3)).sub(x.pow(3).div(4)).add(x.pow(4).div(5)));return x.add(1).ln();}
  function expm1(x){x=decimal(x);if(x.abs().lt('1e-5'))return x.mul(B.ONE.add(x.div(2)).add(x.pow(2).div(6)).add(x.pow(3).div(24)).add(x.pow(4).div(120)));return x.exp().sub(1);}
- function geometric(first,logStep){first=positive(first,'first cost');logStep=positive(logStep,'log ratio');const ratio=logStep.exp(),den=logStep.lt('1e-5')?expm1(logStep):ratio.sub(1);
-  return {key:JSON.stringify(['geometric',String(first),String(logStep)]),scale:first,logStep,cost(m){m=positive(m,'batches');if(m.eq(0))return B.ZERO;if(m.eq(1))return first;if(logStep.eq(0))return first.mul(m);const nativePower=ratio.layer===0&&m.layer===0&&m.lte(32)?Math.pow(ratio.toNumber(),m.toNumber()):NaN;const power=Number.isFinite(nativePower)?B.BN(nativePower):ratio.pow(m);return first.mul(logStep.lt('1e-5')?expm1(logStep.mul(m)):power.sub(1)).div(den);},
-   seed(f){if(first.eq(0)||f.lt(first))return B.ZERO;if(logStep.eq(0))return f.div(first).floor();const x=f.ln().sub(first.ln()).add(den.ln());const l=x.gt(40)?x.add(log1p(x.neg().exp())):log1p(x.exp());return l.div(logStep).floor();},
+ function geometric(first,logStep){
+  first=positive(first,'first cost');logStep=positive(logStep,'log ratio');
+  const ratio=logStep.exp(),den=logStep.lt('1e-5')?expm1(logStep):ratio.sub(1);
+  return {key:JSON.stringify(['geometric',String(first),String(logStep)]),scale:first,logStep,
+   cost(m){m=positive(m,'batches');
+    if(m.eq(0))return B.ZERO;
+    if(m.eq(1))return first;
+    if(logStep.eq(0))return first.mul(m);
+    // Same ordered Decimal operations as ratio.pow(m) for these layers:
+    // absLog10(ratio) is a normal scalar; multiplying m adds its log to
+    // the coordinate. pow10 then raises the layer. Subtracting one from
+    // a positive layer-two value and dividing a layer-two product by a
+    // normal scalar both preserve that coordinate in the bundled Decimal.
+    if(m.layer===1&&m.mag>=24&&m.mag<1e6&&logStep.sign===1&&logStep.layer===0&&logStep.mag>=1e-5&&
+       ratio.layer===0&&ratio.mag>1.000001&&ratio.mag<1e10&&
+       den.layer===0&&den.mag>1e-6&&den.mag<1e10&&first.sign>0&&first.mag>0){
+     const exponent=m.mag+Math.log10(Math.log10(ratio.mag));
+     const value=first.mul(B.Decimal.fromComponents(1,2,exponent));
+     if(value.layer===2&&value.mag>=16&&Number.isFinite(value.mag))return value;
+    }
+    const nativePower=ratio.layer===0&&m.layer===0&&m.lte(32)?Math.pow(ratio.toNumber(),m.toNumber()):NaN;
+    const power=Number.isFinite(nativePower)?B.BN(nativePower):ratio.pow(m);
+    return first.mul(logStep.lt('1e-5')?expm1(logStep.mul(m)):power.sub(1)).div(den);
+   },
+   seed(f){
+    if(first.eq(0)||f.lt(first))return B.ZERO;
+    if(logStep.eq(0))return f.div(first).floor();
+    const x=f.ln().sub(first.ln()).add(den.ln());
+    // At x >= 1e20 on layer one exp(-x) has reciprocal layer two.
+    // Every correction in log1p remains reciprocal and Decimal.add
+    // returns x. The scalar seed never authorizes a payment.
+    const l=x.sign>0&&x.layer===1&&x.mag>=20&&x.mag<1e6?x:x.gt(40)?x.add(log1p(x.neg().exp())):log1p(x.exp());
+    return l.div(logStep).floor();
+   },
    fee(m){return first.mul(logStep.mul(m).exp());}};
  }
  // The projected solve is a search hint. Its cache is deliberately blind to
@@ -776,5 +811,5 @@
   return packFunding(create({n0:result.count,context,funding:result.balance}),result.change);
  }
  function reanchor(record,result,context=record.context){const r=read(record);if(result.batches.eq(0))return r;if(!result.gained.gte(0)||(result.gained.eq(0)?!coversPublished(r,result.spent):compareFunds(r,result.spent)<0))error('Invalid reanchor');return create({n0:result.count,context,funding:B.max(0,r.funding.sub(result.spent)),acc:r.acc});}
- W.Core.ClosedFormBatch=Object.freeze({diagnostics:()=>({...creditDiagnostics,discardedCoordinate:String(creditDiagnostics.discardedCoordinate),solve:{...solveDiagnostics}}),create,read,paidCount,restorePayment,recordPayment,credit,solve,prepareSolve,reanchor,readFunding,withTail,fundingWords,packFunding,creditFunding,archiveFunding,settleLedger,rebase,geometricBounds,prepareGeometricBounds,quoteWords,coversLedger,ledgerOrder,samePriceInterval,coversPublished,compareFunds,belowThreshold,coordinateSignificance,twoSum,log1p,expm1,geometric});
+ W.Core.ClosedFormBatch=Object.freeze({diagnostics:()=>({...creditDiagnostics,discardedCoordinate:String(creditDiagnostics.discardedCoordinate),solve:{...solveDiagnostics}}),create,read,paidCount,paidProjection,restorePayment,recordPayment,credit,solve,prepareSolve,reanchor,readFunding,withTail,fundingWords,packFunding,creditFunding,archiveFunding,settleLedger,rebase,geometricBounds,prepareGeometricBounds,quoteWords,coversLedger,ledgerOrder,samePriceInterval,coversPublished,compareFunds,belowThreshold,coordinateSignificance,twoSum,log1p,expm1,geometric});
 }(window.WIS));

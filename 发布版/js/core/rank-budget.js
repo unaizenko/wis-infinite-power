@@ -39,8 +39,8 @@
   const n=BigInt(m[1]+digits.slice(0,digits.length-zeros));
   return String(n)+'e'+String(BigInt(m[4]||0)-BigInt(fraction.length)+BigInt(zeros));
  }
- function normalizeWords(inputs){
-  let words=inputs.map(validWord);for(let pass=0;pass<=L.MAX_TERMS+1;pass++){
+ function normalizeWords(inputs,validated=false){
+  let words=validated?inputs:inputs.map(validWord);for(let pass=0;pass<=L.MAX_TERMS+1;pass++){
    const next=L.strict.normalize(words).map(canonicalWord);if(JSON.stringify(next)===JSON.stringify(words))return next;words=next;
   }fail('sparse canonicalization capacity');
  }
@@ -84,8 +84,28 @@
   }
   return canonicalQ({terms:n===0n?[]:[canonicalWord(String(n))],denominator:String(d)});
  }
+ // A one-term amount page is either an exact decimal fraction or a
+ // counted opaque tower. Reduce that coefficient once. The general sparse
+ // normalizer is still authoritative for carries, wide rows and old saves.
+ function literalFraction(words,d){
+  if(words.length!==1||!W.Core.Amount?.enabled())return null;
+  const raw=words[0];
+  if(raw==='0')return makePair(0n,1n);
+  const decimal=/^(-?[1-9]\d{0,255})e(-?\d{1,3})$/.exec(raw);
+  if(decimal){
+   const n=BigInt(decimal[1]),e=BigInt(decimal[2]);
+   return e>=0n?makePair(n*10n**e,d,true):makePair(n,d*10n**(-e),true);
+  }
+  const atom=/^(-?ee-?[2-9]\d\.\d{1,17})(?:\*([1-9]\d{0,255}))?$/.exec(raw);
+  if(!atom||!L.settlementTowerSum(words))return null;
+  const count=BigInt(atom[2]||1),g=gcd(count,d),reduced=count/g;
+  return canonicalQ({terms:[atom[1]+(reduced===1n?'':'*'+reduced)],denominator:String(d/g)});
+ }
  function make(terms,denominator=1n){
-  let d=integer(denominator,true),words=normalizeWords(terms);
+  let d=integer(denominator,true);
+  const checked=terms.map(validWord),fast=literalFraction(checked,d);
+  if(fast)return fast;
+  let words=normalizeWords(checked,true);
   const dense=denseWords(words);
   // A stored exponent and denominator can each fit while their expanded
   // denominator does not. Only commit to the dense form after reduction.

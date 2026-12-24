@@ -620,8 +620,10 @@
  // 10^(d/10^i). Build its lower integer bound on a 40-place grid once.
  // Taking a tenth root on [1,10] contracts the previous error by <=1/10.
  // The floor therefore leaves <2 units of slack, even recursively.
- const digitScale=10n**40n,digitScale9=digitScale**9n,digitPowers=[];
- function towerDigit(index,digit){
+ const digitScale=10n**40n,towerDigit=createTowerDigits(digitScale);
+ function createTowerDigits(digitScale){
+  const digitScale9=digitScale**9n,digitPowers=[];
+  return function towerDigit(index,digit){
   while(digitPowers.length<=index){
    const previous=digitPowers.length?digitPowers[digitPowers.length-1][1].lo:10n*digitScale;
    const target=previous*digitScale9;
@@ -639,8 +641,30 @@
    digitPowers.push(powers);
   }
   return digitPowers[index][digit];
+  };
  }
- // remoteTower supplies canonical decimal magnitudes in [36,100).
+ // A much narrower enclosure is needed to select an exact B6 decade.
+ // Keep directed integer bounds for literal 2-layer factors. No rounding
+ // to a Decimal takes place until a caller has proved both endpoints.
+ const curveDigits=createTowerDigits(10n**80n);
+ function curveTowerLog(v){
+  if(v.sign!==1||v.layer!==2||!(Math.abs(v.mag)>=16&&Math.abs(v.mag)<80))return null;
+  const text=String(Math.abs(v.mag)),unit=10n**80n;
+  let lo=unit,hi=unit;
+  for(let i=3;i<text.length;i++){
+   const d=text.charCodeAt(i)-48;if(!d)continue;
+   const factor=curveDigits(i-3,d);
+   lo=lo*factor.lo/unit;hi=(hi*factor.hi+unit-1n)/unit;
+  }
+  const scale=10n**BigInt(Math.trunc(Math.abs(v.mag)));
+  return v.mag<0?{lo:-hi*scale,hi:-lo*scale}:{lo:lo*scale,hi:hi*scale};
+ }
+ function stockLogBounds(value){
+  const {lo,hi}=logarithm(A.from(value),C.context(80));
+  return {lo,hi};
+ }
+
+ // remoteTower supplies canonical decimal magnitudes in [30,100).
  // The original logarithm proof uses String(mag) as an exact rational.
  // Return an enclosure in c's 32-place units, never a ledger coefficient.
  const terminalLogs=W.Core.AmountProducts.createLiteralCache(512);
@@ -659,12 +683,14 @@
  }
  function* shortTowerResult(input){
   const shifted=input.operation==='powerOnePlusMinusOne';
-  if(input.operation==='powerIncrement'||input.operation==='power'||shifted){
+  const divided=input.operation==='powerRatio'||input.operation==='powerOnePlusRatio';
+  if(input.operation==='powerIncrement'||input.operation==='power'||shifted||divided){
    const increment=input.operation==='powerIncrement',{n,d}=input.q;
    if(n*100n<d||n>10n*d||d>10n**64n)return null;
    const remote=W.Core.AmountProducts.remoteTower;
    const x=remote(A.wordView(input.value));
-   if(x===null||!increment&&!x||shifted&&x<=0)return null;
+   if(x===null||!increment&&!x||(shifted||input.operation==='powerOnePlusRatio')&&x<=0)return null;
+   if(divided&&remote(A.wordView(input.divisor))!==0)return null;
    const y=increment?remote(A.wordView(input.delta)):0;
    if(y===null||!x&&!y)return null;
    const c=C.context(32),zero={lo:0n,hi:0n};
@@ -683,7 +709,10 @@
    // subtracting 1 change the respective log by less than one decade.
    // For 0.01 <= p <= 10, both input log errors (<11000 each),
    // the factor above and the sum correction fit inside this bound.
-   const margin=120000n*c.scale;
+   // A scalar divisor contributes at most 11000 more decades before
+   // multiplication by p. For (1+x/d)^p require a positive high tower,
+   // so adding 1 contributes less than one more decade before scaling.
+   const margin=(divided?230000n:120000n)*c.scale;
    log={lo:log.lo-margin,hi:log.hi+margin};
    const mag=yield ()=>c.shortLog10Round(log.hi<0n?neg(log):log);
    return mag===null?null:B.Decimal.fromComponents(1,2,log.hi<0n?-mag:mag);
@@ -692,7 +721,9 @@
   const quotient=!ratio&&input.operation==='productQuotient'&&input.numerators.length===1&&input.denominators.length===1;
   if(!ratio&&!quotient&&(input.operation!=='productQuotient'||input.numerators.length!==2||input.denominators.length))return null;
   const remote=W.Core.AmountProducts.remoteTower;
-  const x=remote(A.wordView(ratio?input.value:input.numerators[quotient?0:1]));
+  // Logarithms keep the signed gap test even for an already sorted
+  // ledger. Use the grouped anchor for the product rounding proof only.
+  const x=remote(A.wordView(ratio?input.value:input.numerators[quotient?0:1]),!ratio);
   if(x===null||ratio&&x<=0)return null;
   // Only terminal rounding can use this bound. For a positive remote
   // ratio log10(1+x) differs from log10(x) by less than one decade.
@@ -711,10 +742,10 @@
    const mag=yield ()=>c.shortLog10Round(log.hi<0n?neg(log):log);
    return mag===null?null:B.Decimal.fromComponents(1,2,log.hi<0n?-mag:mag);
   }
-  // |delta log10| < 22000 at |log10| >= 1e36, so the change in
-  // log10(abs(log10)) is <1e-30. Bound both sides on the binary64 grid.
+  // |delta log10| < 22000 at |log10| >= 1e30 implies a change in
+  // log10(abs(log10)) below 1e-25. Check both binary64 endpoints.
   const m=x||y,parts=String(Math.abs(m)).split('.');
-  const scale=10n**30n,coord=BigInt(parts[0]+parts[1].padEnd(30,'0'));
+  const scale=10n**25n,coord=BigInt(parts[0]+parts[1].padEnd(25,'0'));
   const mag=C.roundFraction(coord-1n,scale);
   if(mag!==C.roundFraction(coord+1n,scale)||mag!==Math.abs(m))return null;
   return B.Decimal.fromComponents(1,ratio?1:2,m);
@@ -723,6 +754,20 @@
   // Projection and comparison can themselves suspend. Keep them in an ordinary
   // thunk so a child proof never throws through (and closes) this iterator.
   if(input.capacityExponent)return yield ()=>capacityFormula(input);
+  // A nonzero monomial divides each distinct factor by the same
+  // monomial. It cannot turn two different grouped factors into one.
+  // Hence this numerator retains a tail after division, and the result
+  // requires the log proof. A successful enclosure also proves a positive
+  // divisor and excludes equality. All other cases still check the full
+  // domain, cancellations and the exact quotient in prepareSteps.
+  if(input.operation==='productQuotient'&&!input.boundedRounding&&
+     input.numerators.length===1&&input.denominators.length===1&&
+     A.enabled()&&!B.coordinateArithmetic.active()&&
+     A.wordView(input.denominators[0]).length===1&&
+     A.orderedTowerAnchor(A.wordView(input.numerators[0]))!==null){
+   const quotient=yield* shortTowerResult(input);
+   if(quotient)return quotient;
+  }
   const prepared=yield ()=>prepareSteps(input);if(prepared.done)return prepared.value;
   if(!input.boundedRounding&&A.enabled()&&!B.coordinateArithmetic.active()){
    const short=yield* shortTowerResult(input);
@@ -1012,5 +1057,5 @@
    const log=c.log10(m);anchor={m,log};return candidates(order,log);
   };
  }
- W.Core.AmountFormulas=Object.freeze({createOnlineProofScope,incrementEndpoint,powerOnePlusMinusOneFraction:(v,n,d)=>evaluate(capture('powerOnePlusMinusOneFraction',[v,n,d])),createPowerOnePlusMinusOneCandidates,createPowerOnePlusMinusOneLogCandidates,capacityVersion:()=>capacityCounts.calls,capacityDiagnostics:()=>({calls:capacityCounts.calls,operations:{...capacityCounts.operations}}),powerOnePlusRatio:(v,d,e)=>evaluate(capture('powerOnePlusRatio',[v,e,d])),productPower:(factors,e)=>evaluate(capture('productPower',[factors,e])),logarithmBucket,powerWithExponent:(v,e)=>evaluate(capture('powerWithExponent',[v,e])),powerIncrement:(s,d,p)=>evaluate(capture('powerIncrement',[s,d,p])),floorPowerRatio,logRatio:(v,d=1)=>evaluate(capture("logRatio",[v,d])),powerOnePlusMinusOne:(v,e)=>evaluate(capture("powerOnePlusMinusOne",[v,e])),logOnePlusRatio:(v,d=1)=>evaluate(capture("logOnePlusRatio",[v,d])),powerRatio:(v,d,e)=>evaluate(capture('powerRatio',[v,e,d])),boundedPowerRatio:(v,d,e)=>evaluate({...capture('powerRatio',[v,e,d]),boundedRounding:true}),power:(v,e)=>evaluate(capture('power',[v,e])),log10:v=>evaluate(capture('log10',[v])),productQuotient,boundedProductQuotient:(n,d=[])=>evaluate({...capture('productQuotient',[n,d]),boundedRounding:true}),prepareWork:(operation,args,options)=>{const input=capture(operation,args);return C.createWork(()=>evaluate(input),options);}});
+ W.Core.AmountFormulas=Object.freeze({curveTowerLog,stockLogBounds,createOnlineProofScope,incrementEndpoint,powerOnePlusMinusOneFraction:(v,n,d)=>evaluate(capture('powerOnePlusMinusOneFraction',[v,n,d])),createPowerOnePlusMinusOneCandidates,createPowerOnePlusMinusOneLogCandidates,capacityVersion:()=>capacityCounts.calls,capacityDiagnostics:()=>({calls:capacityCounts.calls,operations:{...capacityCounts.operations}}),powerOnePlusRatio:(v,d,e)=>evaluate(capture('powerOnePlusRatio',[v,e,d])),productPower:(factors,e)=>evaluate(capture('productPower',[factors,e])),logarithmBucket,powerWithExponent:(v,e)=>evaluate(capture('powerWithExponent',[v,e])),powerIncrement:(s,d,p)=>evaluate(capture('powerIncrement',[s,d,p])),floorPowerRatio,logRatio:(v,d=1)=>evaluate(capture("logRatio",[v,d])),powerOnePlusMinusOne:(v,e)=>evaluate(capture("powerOnePlusMinusOne",[v,e])),logOnePlusRatio:(v,d=1)=>evaluate(capture("logOnePlusRatio",[v,d])),powerRatio:(v,d,e)=>evaluate(capture('powerRatio',[v,e,d])),boundedPowerRatio:(v,d,e)=>evaluate({...capture('powerRatio',[v,e,d]),boundedRounding:true}),power:(v,e)=>evaluate(capture('power',[v,e])),log10:v=>evaluate(capture('log10',[v])),productQuotient,boundedProductQuotient:(n,d=[])=>evaluate({...capture('productQuotient',[n,d]),boundedRounding:true}),prepareWork:(operation,args,options)=>{const input=capture(operation,args);return C.createWork(()=>evaluate(input),options);}});
 }(window.WIS));

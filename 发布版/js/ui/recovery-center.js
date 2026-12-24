@@ -1,6 +1,9 @@
 (function(W){
  'use strict';
  // Boot failures can happen before App.create or SessionClient.start.
+ // The shared Android program can fail before the namespace exists.
+ // Only file staging and the independent boot export are safe in this mode.
+ if(!W?.Core||!W.UI)W={Core:{},UI:{}};
  const box=document.getElementById('recovery-center');
  if(!box)return;
  const node=id=>document.getElementById('rc-'+id),save=()=>W.Core.Save;
@@ -9,8 +12,10 @@
  const status=message=>{node('status').textContent=message;};
  const storage=()=>window.SessionStore.open({name:W.Core.Config.saveKey+'-session-v2',existingOnly:true,recoverExport:true});
  let trialTimer=null,accessTimer=null,original='',exportText='';
- let generation=0,worker=null,waiting=null,choice=null,owner=null,installing=false,live=null;
+ let generation=0,worker=null,decoding=null,waiting=null,choice=null,owner=null,installing=false,live=null;
  function cancel(){
+  decoding?.cancel();decoding=null;
+  clearInterval(accessTimer);accessTimer=null;
   clearTimeout(trialTimer);original=exportText='';
   node('editor').hidden=true;node('input').value='';
   node('probe').hidden=node('recheck').hidden=node('original').hidden=true;
@@ -40,8 +45,8 @@
   const originalAt=input?.data?.core?.runtime?.lastUpdateAt??input?.data?.lastUpdateAt??input?.lastUpdateAt;
   function overview(result){
    const s=result.state,r=result.offlineRecovery,lost=result.legacyBacklogDiscarded;
-   const systems=['martial','immortal','xiuzhen','science'].filter(k=>W.Core.Registries.isCultivationActive(s,k))
-    .map(k=>({martial:'武道',immortal:'仙道',xiuzhen:'修真',science:'科幻'})[k]);
+   const systems=['martial','immortal','xiuzhen','science','adventurer'].filter(k=>W.Core.Registries.isCultivationActive(s,k))
+    .map(k=>({martial:'武道',immortal:'仙道',xiuzhen:'修真',science:'科幻',adventurer:'职业者'})[k]);
    const warning=lost?'旧版迁移将舍弃待结游戏时间约 '+Number(lost.pendingGameSeconds.toFixed(3))+' 秒'+
     (lost.unquantified?'，另有无法量化的部分':'')+'。':'';
    const date=Number.isFinite(originalAt)&&originalAt>0?new Date(originalAt).toLocaleString():'未知';
@@ -70,7 +75,9 @@
        copy.keys.length?'按库存和资金推算了 '+copy.keys.length+' 项付款批次，历史余款可能存在差异。':''].filter(Boolean).join('')};
     }catch{}
    }
-   const problem=error.code==='recovery-invalid'?'待结算记录无法核实，不能删除时间记录后直接覆盖。':
+   const problem=error.code==='amount-negative'?
+    (error.resourceKey?error.message:'存档中的一项余额合计为负，请改用校验备份。'):
+    error.code==='recovery-invalid'?'待结算记录无法核实，不能删除时间记录后直接覆盖。':
     error.reason==='payment-proof'||error.code==='legacy-payment-deficit'||/paid batches|付款|Published count exceeds funding|unpaid inventory/.test(error.message)?'历史付款记录无法核实，请改用校验备份。':
     '文件未通过完整校验，请检查游戏版本或尝试其他备份。';
    if(error.code==='recovery-invalid'){
@@ -92,6 +99,7 @@
   node('copy').textContent=result.repaired?'导出修复副本':'导出原文';
   if(result.problem){status(result.problem);return;}
   choice={text:exportText,job,note:[result.note,result.warning].filter(Boolean).join('\n')};
+  accessTimer=setInterval(refreshAccess,500);
   node('probe').hidden=false;
   refreshAccess();
   node('install').textContent=result.repaired?'导入修复副本':'确认导入';
@@ -107,9 +115,10 @@
   const busy=live?.busy?.();
   node('install').hidden=!!(!ready||busy||stale||choice.failed);
   node('recheck').hidden=!(ready&&stale&&!busy);
-  node('access').textContent=busy?'存档操作待确认，目前仅可检查和导出。':
+  const message=busy?'存档操作待确认，目前仅可检查和导出。':
    !ready?'启动尚未完成或存储不可用，仅可查看和导出。':
    stale?'当前进度已切换，请重新检查。':choice.failed?'试算发现异常，请保留原档并尝试其他备份。':'';
+  if(node('access').textContent!==message)node('access').textContent=message;
  }
  async function listArchives(){
   if(installing)return;
@@ -288,7 +297,15 @@
     }catch{status('无法临时保存文件。请保留副本，重新加载游戏后再次导入。');}
     return;
    }
-   check(job,text);
+   let raw;
+   try{
+    decoding=save().backupWork('expand',text);
+    raw=await decoding.result;
+   }catch(error){
+    if(job===generation)display(job,text,{problem:error.message||'压缩备份无法读取。'});
+    return;
+   }finally{if(job===generation)decoding=null;}
+   if(job===generation)check(job,raw);
   }
   catch(error){if(job===generation){finish();status('读取失败。'+String(error.message||error).slice(0,100));}}
  }
@@ -307,18 +324,22 @@
  function open(){
   if(installing)return;
   cancel();owner=live?.session?.displayOwner?.();
-  clearInterval(accessTimer);accessTimer=setInterval(refreshAccess,500);
   node('archives').replaceChildren();
   const list=node('history');list.replaceChildren();
-  node('checkpoint').disabled=!window.SessionStore||!W.Simulation?.WorkerProtocol;
-  const backups=save()?.verifiedBackups?.()||[];
+  node('checkpoint').disabled=!window.SessionStore||!W.Simulation?.WorkerProtocol||scriptsFailed();
+  node('mirror').disabled=node('slots').disabled=scriptsFailed();
+  const backups=scriptsFailed()?[]:save()?.verifiedBackups?.()||[];
   for(const [i,text] of backups.entries()){
    const b=document.createElement('button');b.type='button';b.textContent=i?'校验备份 '+(i+1):'最新校验备份';
    b.onclick=()=>select(()=>text);list.append(b);
   }
   status(scriptsFailed()?'游戏脚本加载异常。选择存档后可重新加载并继续导入，原进度会保留。':
    '先检查存档，再确认导入。检查不会覆盖原档。本机检查点不含未确认的指令。');
-  if(!box.open){if(typeof box.showModal==='function')box.showModal();else box.setAttribute('open','');}
+  if(!box.open){
+   if(W.UI?.Dialog?.open)W.UI.Dialog.open(box);
+   else if(typeof box.showModal==='function')box.showModal();
+   else box.setAttribute('open','');
+  }
  }
  async function emergency({text,job,note}){
   const input=save().prepare(JSON.parse(text));
@@ -360,7 +381,7 @@
     await emergency(selected);
    }else if(boot.ready&&live){
     if(!confirm((selected.note||'文件已通过检查。')+'\n将备份当前进度并切换到所选副本，可能回退。确认导入？'))return;
-    box.close();live.install(selected.text);
+    closeBox();live.install(selected.text);
    }else status('游戏组件尚未就绪，请导出原文并重新加载。');
   }catch(error){status('未确认切换，重新加载可核实当前进度。'+String(error.message||error).slice(0,100));}
   finally{installing=false;node('controls').disabled=false;}
@@ -409,9 +430,19 @@
   }catch{if(job===generation)status('文件保存未确认，可复制下方原文。');}
   if(job===generation){node('text').value=text;node('text').hidden=false;}
  }
- node('close').onclick=()=>{if(installing)return;if(box.close)box.close();else{box.removeAttribute('open');cancel();}};
- box.oncancel=e=>{if(installing)e.preventDefault();};
- box.onclose=()=>{clearInterval(accessTimer);node('archives').replaceChildren();cancel();node('history').replaceChildren();};
+ function releaseClosedView(){
+  if(box.hasAttribute('open'))return;
+  cancel();owner=null;
+  node('archives').replaceChildren();node('history').replaceChildren();
+ }
+ function closeBox(){
+  if(W.UI?.Dialog?.close)W.UI.Dialog.close(box);
+  else if(typeof box.close==='function')box.close();
+  else{box.removeAttribute('open');releaseClosedView();}
+ }
+ node('close').onclick=()=>{if(!installing)closeBox();};
+ box.addEventListener('cancel',e=>{if(installing)e.preventDefault();});
+ box.addEventListener('close',releaseClosedView);
  for(const button of document.querySelectorAll('[data-open-recovery]')){button.hidden=false;button.onclick=open;}
  // Resume only the inspection, never the write. Consume before checking
  // the new boot so a second failure cannot cause a reload loop.

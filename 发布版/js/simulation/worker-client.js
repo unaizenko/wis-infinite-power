@@ -102,5 +102,29 @@
     return Object.freeze({start(value){stop();request=value;jobId=Date.now().toString(36)+'-'+(++nextJob);sequence=0;version=0;retries=value.retries||0;launch();},
       cancel(){generation++;stop();},checkHealth,status:()=>({running,jobId,generation,sequence,baseStateVersion:version,retries,calculation:calculation?{...calculation}:null})});
   }
-  WIS.Simulation.WorkerClient=Object.freeze({create,spawnBlob,bundleBlob});
+  // Single-use, short-lived WebView startup optimization. No storage,
+  // engine input, lock or clock is issued while waiting for a controller.
+  function preloadSession(bundle){
+    if(!bundle||bundle.build!==WIS.Core.Build.buildId)return null;
+    let idle=spawnBlob(bundleBlob(bundle),{name:'wis-session'}),expiry;
+    function release(){
+      const worker=idle;
+      if(!worker)return null;
+      idle=null;clearTimeout(expiry);
+      window.removeEventListener?.('pagehide',close);
+      worker.onmessage=worker.onerror=worker.onmessageerror=null;
+      return worker;
+    }
+    function close(){try{release()?.terminate();}catch{}}
+    function take(actual){
+      if(actual===bundle)return release();
+      close();return null;
+    }
+    idle.onerror=e=>{e.preventDefault?.();close();};
+    idle.onmessage=idle.onmessageerror=close;
+    expiry=setTimeout(close,5000);
+    window.addEventListener?.('pagehide',close,{once:true});
+    return {take,close};
+  }
+  WIS.Simulation.WorkerClient=Object.freeze({create,spawnBlob,bundleBlob,preloadSession});
 }(window.WIS));

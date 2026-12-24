@@ -37,7 +37,7 @@
     if(raw?.version===1){
       if(raw.ringChallengeActive!=null&&typeof raw.ringChallengeActive!=='boolean')throw Error('圆环之理挑战状态无效');
       n.ringChallengeActive=raw.ringChallengeActive===true;
-      const paths=['immortal','martial','science'];
+      const paths=['immortal','martial','science','adventurer'];
       n.daluoPath=raw.daluoPath??null;
       if(n.daluoPath!==null && (n.ringChallengeActive || !['pending',...paths].includes(n.daluoPath)))throw Error('大罗兼修锁定状态无效');
       const victories=raw.daluoVictories??[];
@@ -82,11 +82,11 @@
     WIS.Core.Effects?.invalidate();return true;}
   function cultivationActionStatus(s,target=null,resetSystem=null){
     const current=s.cultivation?.active;
-    if(!['immortal','martial','science'].includes(current))return 'unselected';
+    if(!['immortal','martial','science','adventurer'].includes(current))return 'unselected';
     const infinity=get(s);
     if(WIS.Cultivation.ScienceReplay?.isolated(s)||s.activeChallenge||infinity?.ringChallengeActive||(infinity?.daluoPath && target!==infinity.daluoPath))return 'challenge';
     if(resetSystem!==null && (target!==null || !WIS.Core.Registries.isCultivationActive(s,resetSystem)))return 'invalid-target';
-    if(target!==null&&!['immortal','martial','science'].includes(target))return 'invalid-target';
+    if(target!==null&&!['immortal','martial','science','adventurer'].includes(target))return 'invalid-target';
     if(target!==null && WIS.Core.Registries.isCultivationActive(s,target))return 'same-system';
     return has(s,target===null?'C7-1':'C7-2')?'ready':'locked';
   }
@@ -101,6 +101,10 @@
     const retainResourceHistory=(next,old)=>{for(const [key,entry] of Object.entries(next||{}))for(const [field,value] of Object.entries(old?.[key]||{}))if(/^(total|spent|peak)(Residual|$)/.test(field))entry[field]=value;};
     for(const id of new Set([current,...(target===null?[]:[target])])){
       const old=copy.cultivation.systems[id],next=fresh.cultivation.systems[id];
+      if(id==='adventurer'){
+        copy.cultivation.systems.adventurer=WIS.Cultivation.Adventurer.reset(old,'cultivation',false,disableAuto);
+        continue;
+      }
       if(id==='science'){
         copy.cultivation.systems.science=WIS.Cultivation.Science.reset(old,'cultivation',disableAuto===true);
         continue;
@@ -183,7 +187,7 @@
   function fractalGainMultiplier(s,order){const N=WIS.Meta.BigNumbers;
     const A=WIS.Core.Amount,F=WIS.Core.AmountFormulas,whole=A?.enabled();
     const factor=i=>B.add(1,B.pow(whole?F.logOnePlusRatio(N.quantity(s,i)):B.log10(B.add(N.amount(s,i),C.fractalLogOffset)),C.fractalPower));
-    let m=B.BN(lateTempoMultiplier(s,4));
+    let m=B.mul(lateTempoMultiplier(s,4),WIS.Cultivation.AdventurerModel?.big(s,false)??1);
     const x=s.cultivation.systems.science;
     if(x&&WIS.Cultivation.Science.active(s)){
       if(x.reality&&!x.trial){
@@ -194,6 +198,8 @@
       if(x.tech.E1)m=B.mul(m,1+.2*WIS.Cultivation.ScienceEconomy.kinds(x));
     }
     if(rewardUnlocked(s,'trueG1'))m=B.mul(m,C.fractalReward);
+    const paths=WIS.Meta.Achievements.singleUniverseCount(s);
+    if(paths)m=B.mul(m,4**paths);
     if(order===0&&has(s,'C3'))m=B.mul(m,whole?F.power(A.add(1,WIS.Meta.UniverseCoefficients.quantity(s,'universeCoefficient')),4):B.pow(B.add(1,WIS.Meta.UniverseCoefficients.amount(s,'universeCoefficient')),4));
     if(order>0&&has(s,'D2-1'))m=B.mul(m,factor(order-1));
     if(s.activeChallenge==='trueG1')for(let i=0;i<order;i++)m=B.div(m,factor(i));return m;}
@@ -238,7 +244,7 @@
     return gRequirementAfterRank(s,afterRank);
   }
   function gSpeedMultiplier(s){
-    const tempo=B.BN(lateTempoMultiplier(s,5));
+    const tempo=B.BN(lateTempoMultiplier(s,5)*2**WIS.Meta.Achievements.singleUniverseCount(s));
     if(!has(s,'D12'))return tempo;
     const N=WIS.Meta.BigNumbers,A=WIS.Core.Amount,F=WIS.Core.AmountFormulas,whole=A?.enabled();
     // All five fractal stocks are sampled at the online step's start. Offline
@@ -249,7 +255,7 @@
       return B.mul(total,B.add(1,B.mul(weight,log)));
     },tempo);
   }
-  const treeGainMultiplier=s=>B.mul((s.cultivation.systems.science?.tech.E2&&WIS.Cultivation.Science.active(s)?1+.05*WIS.Cultivation.Science.victories(s):1),B.mul(has(s,'D2-2')?WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.power(WIS.Core.Amount.add(1,WIS.Core.Amount.divide(ranks().rankQuantity(ranks().get(s).gIndex),C.gTreeDivisor)),C.gTreePower):B.pow(B.add(1,B.div(exact()?projected(ranks().get(s).gIndex):ranks().get(s).gIndex,C.gTreeDivisor)),C.gTreePower):1,lateTempoMultiplier(s,6)*(rewardUnlocked(s,'trueTree3')?C.treeReward:1)));
+  const treeGainMultiplier=s=>B.mul(WIS.Cultivation.AdventurerModel?.big(s,true)??1,B.mul((s.cultivation.systems.science?.tech.E2&&WIS.Cultivation.Science.active(s)?1+.05*WIS.Cultivation.Science.victories(s):1),B.mul(has(s,'D2-2')?WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.power(WIS.Core.Amount.add(1,WIS.Core.Amount.divide(ranks().rankQuantity(ranks().get(s).gIndex),C.gTreeDivisor)),C.gTreePower):B.pow(B.add(1,B.div(exact()?projected(ranks().get(s).gIndex):ranks().get(s).gIndex,C.gTreeDivisor)),C.gTreePower):1,lateTempoMultiplier(s,6)*(rewardUnlocked(s,'trueTree3')?C.treeReward:1)*3**WIS.Meta.Achievements.singleUniverseCount(s))));
   function effects(s){return [
     {id:'infinityJ',name:'无限节奏',group:'无限',target:'joules',layer:'regionMultiplier',value:tempoMultiplier(s)},
     {id:'infinityPower',name:'无限节奏',group:'无限',target:'power',layer:'regionMultiplier',value:tempoMultiplier(s)},
@@ -353,6 +359,7 @@
       // An outer challenge must allow the inner system challenges needed for realm 7.
       const next=WIS.Core.State.fresh();
       next.core.runtime.compensation=WIS.Simulation.Compensation.copyForRebirth(s);
+      if(s.cultivation.systems.adventurer)next.cultivation.systems.adventurer=WIS.Cultivation.Adventurer.reset(s.cultivation.systems.adventurer,'outer');
       if(s.cultivation.systems.science)next.cultivation.systems.science=WIS.Cultivation.Science.reset(s.cultivation.systems.science,'outer');
       next.unlockedAchievements={...s.unlockedAchievements};
       WIS.Core.Reset.applyChallengePlan(next,s,'outer');
@@ -395,13 +402,15 @@
       next.meta.infinity.daluoPath=null;next.meta.infinity.ringChallengeActive=false;
       next.activeChallenge=null;delete next.meta.challenges.returnPoint;
     }
+    const adventurer=next.cultivation.systems.adventurer;
+    if(adventurer&&!retained)adventurer.items=adventurer.items.map(n=>B.gt(n,v.cap)?Number(v.cap):n);
     const science=next.cultivation.systems.science;
     if(science?.spaceStock&&!retained)science.spaceStock=science.spaceStock.map(n=>B.gt(n,v.cap)?Number(v.cap):n);
     if(science&&!retained)science.stock=science.stock.map(n=>B.gt(n,v.cap)?Number(v.cap):n);
     if(challengeEntry){next.activeChallenge=options.challengeKey;next.activeChallengeElapsedSeconds=0;next.meta.challenges.discardedElapsedSeconds=0;}
     if(options.respec){if(amountModel())Object.assign(next.meta.infinity,amount().fieldParts(amount().add(amount().field(next.meta.infinity,'points'),v.quantities.refund),'points'));else next.meta.infinity.points=B.add(next.meta.infinity.points,v.refund);next.meta.infinity.upgrades={};next.meta.infinity.purchaseLedger=[];}
     if(has(next,'C2') && next.cultivationAutomationTarget)
-      WIS.Cultivation.ImmortalLogic.applyCultivationSelection(next,next.cultivationAutomationTarget==='immortal'?'仙道':next.cultivationAutomationTarget==='science'?'科幻':'武道');
+      WIS.Cultivation.ImmortalLogic.applyCultivationSelection(next,next.cultivationAutomationTarget==='immortal'?'仙道':next.cultivationAutomationTarget==='adventurer'?'职业者':next.cultivationAutomationTarget==='science'?'科幻':'武道');
     // Old time and pending work belong to the old run. Runtime cancels their generations on install.
     if(!retained){const ledger=s.core.runtime.timeLedger;next.core.runtime.timeLedger={...WIS.Core.State.fresh().core.runtime.timeLedger,discardedClock:ledger.discardedClock,discardedGame:ledger.discardedGame,lastDiscard:ledger.lastDiscard};}
     next.core.runtime.compensation=WIS.Simulation.Compensation.copyForRebirth(s);

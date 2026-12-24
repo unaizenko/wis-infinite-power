@@ -65,10 +65,32 @@
     if(!exactEnabled()||!WIS.Core.Runtime.isProjection()||!owner||WIS.Core.Runtime.getState()!==owner||typeof work!=='function'||work.constructor?.name==='AsyncFunction')throw Object.assign(Error('私有资源候选作用域无效'),{code:'amount-private-scope'});
     const previous=privateCandidate;privateCandidate=owner;try{const result=WIS.Core.CertifiedRankMath.withWork(work);if(result&&typeof result.then==='function')throw Object.assign(Error('私有资源候选不能跨await'),{code:'amount-private-scope'});return result;}finally{privateCandidate=previous;}
   }
-  function mutateExact(s,definition,work){return WIS.Core.CertifiedRankMath.withWork(()=>mutateExactInWork(s,definition,work));}
-  function mutateExactInWork(s,definition,work){WIS.Core.Runtime.assertMutable();if(privateCandidate&&s===WIS.Core.Runtime.state&&WIS.Core.Runtime.getState()===privateCandidate)s=privateCandidate;if(s===privateCandidate){const result=work(s);exactDefinitionValue(definition,s,definition.id);WIS.Core.Effects?.invalidate?.();return result;}const draft=WIS.Core.State.createDraft(s),result=work(draft.state);exactDefinitionValue(definition,draft.state,definition.id);const next=draft.finish();for(const key of ['core','powerSystem','cultivation','meta'])if(next[key]!==s[key])s[key]=next[key];WIS.Core.Effects?.invalidate?.();return result;}
-  function creditExact(id,value,explicit){requireExactModel();const s=state(explicit),d=requireResource(resolve(id),id),A=WIS.Core.Amount,a=requiredAmount(value);if(A.compare(a,0)===0)return exactDefinitionValue(d,s,id);return mutateExact(s,d,candidate=>{d.add(candidate,A.project(a),A.words(a));return exactDefinitionValue(d,candidate,id);});}
-  function replaceExact(id,value,explicit){requireExactModel();const s=state(explicit),d=requireResource(resolve(id),id);if(typeof d.setExact!=='function')throw Object.assign(Error('资源缺少精确写入适配：'+id),{code:'amount-adapter-required'});const a=requiredAmount(value);return mutateExact(s,d,candidate=>{d.setExact(candidate,a);return exactDefinitionValue(d,candidate,id);});}
+  function mutateExact(s,definition,work,returnBalance=false){
+    return WIS.Core.CertifiedRankMath.withWork(()=>mutateExactInWork(s,definition,work,returnBalance));
+  }
+  function mutateExactInWork(s,definition,work,returnBalance){
+    const R=WIS.Core.Runtime;
+    R.assertMutable();
+    if(privateCandidate&&s===R.state&&R.getState()===privateCandidate)s=privateCandidate;
+    const draft=s===privateCandidate?null:WIS.Core.State.createDraft(s);
+    const candidate=draft?draft.state:s;
+    const result=work(candidate);
+    // The post-write validation already reads the entire exact purse.
+    const balance=exactDefinitionValue(definition,candidate,definition.id);
+    if(draft){
+      const next=draft.finish();
+      for(const key of ['core','powerSystem','cultivation','meta'])if(next[key]!==s[key])s[key]=next[key];
+    }
+    WIS.Core.Effects?.invalidate?.();
+    return returnBalance?balance:result;
+  }
+  function creditExact(id,value,explicit){
+    requireExactModel();
+    const s=state(explicit),d=requireResource(resolve(id),id),A=WIS.Core.Amount,a=requiredAmount(value);
+    if(A.compare(a,0)===0)return exactDefinitionValue(d,s,id);
+    return mutateExact(s,d,candidate=>d.add(candidate,A.project(a),A.words(a)),true);
+  }
+  function replaceExact(id,value,explicit){requireExactModel();const s=state(explicit),d=requireResource(resolve(id),id);if(typeof d.setExact!=='function')throw Object.assign(Error('资源缺少精确写入适配：'+id),{code:'amount-adapter-required'});const a=requiredAmount(value);return mutateExact(s,d,candidate=>d.setExact(candidate,a),true);}
   function debitExact(id,value,explicit){requireExactModel();const A=WIS.Core.Amount,a=requiredAmount(value);return pay(resolve(id),A.project(a),state(explicit),A.words(a)) === true;}
   // Legacy migration validation must retain the historical merged reader.
   function legacyBalance(container,key){return ledger().normalize([container[key]??ZERO,container[`${key}GainResidual`]??ZERO,...(container[`${key}GainResidualTail`]||[])]);}
@@ -129,9 +151,15 @@
         const M=WIS.Cultivation.Martial,A=WIS.Core.Amount;let meta=null;
         if(kind==='core'&&['joules','power'].includes(shortName)&&M?.hasCoreGainRewards(s)){
           const positive=terms&&A?.enabled()?WIS.Core.AmountLedger.sign(terms)>0:gt(delta,0);
-          if(positive)meta=M.prepareCoreGainRewards(s,shortName,terms&&A?.enabled()?A.fromParts(0,terms):delta);
+          if(positive){
+            const R=WIS.Core.Runtime,C=WIS.Meta.ClosedTreasures;
+            const owned=s===privateCandidate&&R.isProjection()&&R.getState()===s&&
+              WIS.Core.State.isDraftContainer(s.meta)&&C?.enabled(s)&&
+              !C.longPosting(s,shortName==='power'?'emperorImprint':'sourceStoneImprint');
+            meta=M.prepareCoreGainRewards(s,shortName,terms&&A?.enabled()?A.fromParts(0,terms):delta,false,owned);
+          }
         }
-        Object.assign(box(s),parts);if(meta)s.meta=meta;return parts[shortName];
+        Object.assign(box(s),parts);if(meta&&meta!==s.meta)s.meta=meta;return parts[shortName];
       }
     };
     storageAdapters.set(definition.getExact,{box,key:shortName});return definition;
@@ -284,8 +312,11 @@
       return true;
     }
     // Keep signed-term debit normalization intact (including negative compensation).
-    if(exactEnabled()){mutateExact(s,definition,candidate=>definition.add(candidate,cost.neg(),terms?ledger().subtract([],terms):undefined));return true;}
+    if(exactEnabled()){mutateExact(s,definition,candidate=>definition.add(candidate,cost.neg(),terms?ledger().subtract([],terms):undefined));
+      WIS.Simulation?.RateReceipts?.payment(definition.id,cost);
+      return true;}
     definition.add(s, cost.neg(), terms ? ledger().subtract([], terms) : undefined);
+    WIS.Simulation?.RateReceipts?.payment(definition.id,cost);
     WIS.Core.Effects?.invalidate?.();
     return true;
   }

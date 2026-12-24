@@ -22,7 +22,24 @@
       if(!decimal)for(const [key,child]of Object.entries(value))Object.defineProperty(copy,key,{value:seal(child,copies),enumerable:true,writable:true,configurable:true});
       Object.freeze(copy);scope.sealed.add(copy);return copy;
     }
-    return Object.freeze({seal,run(fn){
+    // The private JSON parser creates a detached, acyclic tree. Seal its
+    // own nodes in place. Expanded defaults and shared Decimal objects
+    // still go through seal(), including their exact JSON descriptors.
+    function parse(text){
+      if(scope.closed||typeof text!=='string')stale();
+      const root=JSON.parse(text);
+      function freeze(value){
+        if(!value||typeof value!=='object')return;
+        if(Array.isArray(value)){
+          for(let i=0;i<value.length;i++)freeze(value[i]);
+        }else for(const key of Object.keys(value))freeze(value[key]);
+        Object.freeze(value);
+        scope.sealed.add(value);
+      }
+      freeze(root);
+      return root;
+    }
+    return Object.freeze({seal,parse,run(fn){
       if(scope.closed||scope.model!==(WIS.Core.Amount?.enabled()===true)||scope.schema!==WIS.Core.Config.saveVersion||scope.policy!==policy())stale();
       const previous=loadNormalizationScope;loadNormalizationScope=scope;try{return fn();}finally{loadNormalizationScope=previous;}
     },close(){scope.closed=true;scope.ids=null;scope.sealed=null;}});
@@ -49,7 +66,7 @@
 
   function cultivationAutomationTarget(value) {
     const target=value??"";
-    if(!["","immortal","martial","science"].includes(target))throw Error("自动选择体系设置无效");
+    if(!["","immortal","martial","science","adventurer"].includes(target))throw Error("自动选择体系设置无效");
     return target;
   }
 
@@ -224,12 +241,12 @@
     fiveElementsTreasureRollProgress: 0, immortalCrystalRollProgress: 0, minorTribulationExplorationLoad: ZERO,
     activeChallenge: null, activeChallengeElapsedSeconds: 0, discardedElapsedSeconds: 0, threeCorpseChallengesUnlocked: false,
     currentQiLayer: 1, bestQiLayer: 0,
-    hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, hideUnlockedImmortalRealms: false, hideMaxedMartialAbilities: false, offlineFastForwardEnabled: true, ...fixedOfflinePreferences, askOfflineReward: false, buttonConfirmationEnabled: false, disableAutoOnCultivationReset: true,
+    hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, hideUnlockedImmortalRealms: false, hideMaxedMartialAbilities: false, offlineFastForwardEnabled: true, ...fixedOfflinePreferences, askOfflineReward: false, buttonConfirmationEnabled: false, challengeConfirmationEnabled: true, disableAutoOnCultivationReset: true,
     martialAbilityAutomationEnabled: true,
     immortalAbilityAutomationEnabled: true, immortalRealmAutomationEnabled: true,
     scaleUpgradeAutomationEnabled: true, scaleActionAutomationEnabled: true,
     scaleFitnessAutomationEnabled: true, scaleRockAutomationEnabled: true,
-    fractalAutomationEnabled: true, treeUpgradeAutomationEnabled: true,
+    highMultiverseAutomationEnabled: true, fractalAutomationEnabled: true, treeUpgradeAutomationEnabled: true,
     treeSuperAutomationEnabled: false, treeSuperAutomationMultiplier: BN(2), cultivationAutomationTarget: "",
     theme: "light"
   });
@@ -312,7 +329,7 @@
       ? A.fromParts(source[key] ?? 0,source.statisticAmountTails?.[key] ?? []) : legacy;
     const reached = (value, threshold) => full ? A.compare(value,threshold) >= 0 : gte(value,threshold);
     const highestScaleIndex = restoredScaleIndex(source,powerBalance);
-    const cultivationSystem = ["仙道", "immortal"].includes(source.cultivationSystem) ? "仙道" : ["武道", "martial"].includes(source.cultivationSystem) ? "武道" : ["科幻","science"].includes(source.cultivationSystem) ? "科幻" : null;
+    const cultivationSystem = ["仙道", "immortal"].includes(source.cultivationSystem) ? "仙道" : ["武道", "martial"].includes(source.cultivationSystem) ? "武道" : ["科幻","science"].includes(source.cultivationSystem) ? "科幻" : ["职业者","adventurer"].includes(source.cultivationSystem)?"职业者":null;
     const qiRefiningUnlocked = cultivationSystem === "仙道" && source.qiRefiningUnlocked === true;
     const foundationUnlocked = qiRefiningUnlocked && source.foundationUnlocked === true;
     const goldenCoreUnlocked = foundationUnlocked && source.goldenCoreUnlocked === true;
@@ -777,6 +794,7 @@
       ...fixedOfflinePreferences,
       askOfflineReward: source.askOfflineReward === true,
       buttonConfirmationEnabled: source.buttonConfirmationEnabled === true,
+      challengeConfirmationEnabled: source.challengeConfirmationEnabled !== false,
       disableAutoOnCultivationReset: source.disableAutoOnCultivationReset !== false,
       martialAbilityAutomationEnabled: source.martialAbilityAutomationEnabled !== false,
       immortalAbilityAutomationEnabled: source.immortalAbilityAutomationEnabled !== false,
@@ -785,6 +803,7 @@
       scaleActionAutomationEnabled: source.scaleActionAutomationEnabled !== false,
       scaleFitnessAutomationEnabled: (source.scaleFitnessAutomationEnabled ?? source.scaleActionAutomationEnabled) !== false,
       scaleRockAutomationEnabled: (source.scaleRockAutomationEnabled ?? source.scaleActionAutomationEnabled) !== false,
+      highMultiverseAutomationEnabled: source.highMultiverseAutomationEnabled !== false,
       fractalAutomationEnabled: source.fractalAutomationEnabled !== false,
       treeUpgradeAutomationEnabled: source.treeUpgradeAutomationEnabled !== false,
       treeSuperAutomationEnabled: source.treeSuperAutomationEnabled === true,
@@ -805,7 +824,7 @@
     "core.runtime": ["totalElapsedSeconds", "reincarnationElapsedSeconds", "currentScaleElapsedSeconds", "lastUpdateAt", "randomState", "timeLedger", "compensation"],
     "core.preferences": [
       "hideUnlockedAchievements", "hideCompletedChallenges", "hideUnlockedUpgrades", "hideUnlockedInfinityUpgrades", "hideUnlockedImmortalAbilities", "hideUnlockedImmortalRealms", "hideMaxedMartialAbilities", "martialAbilityAutomationEnabled", "immortalAbilityAutomationEnabled", "immortalRealmAutomationEnabled",
-      "scaleUpgradeAutomationEnabled", "scaleActionAutomationEnabled", "scaleFitnessAutomationEnabled", "scaleRockAutomationEnabled", "fractalAutomationEnabled", "treeUpgradeAutomationEnabled", "treeSuperAutomationEnabled", "treeSuperAutomationMultiplier", "cultivationAutomationTarget", "theme", "offlineFastForwardEnabled", "autoCloseOfflineDialogEnabled", ...(config.saveVersion>=75?["offlineRewardMode","convertFailedOffline"]:[]), "buttonConfirmationEnabled", "disableAutoOnCultivationReset", "askOfflineReward"
+      "scaleUpgradeAutomationEnabled", "scaleActionAutomationEnabled", "scaleFitnessAutomationEnabled", "scaleRockAutomationEnabled", "highMultiverseAutomationEnabled", "fractalAutomationEnabled", "treeUpgradeAutomationEnabled", "treeSuperAutomationEnabled", "treeSuperAutomationMultiplier", "cultivationAutomationTarget", "theme", "offlineFastForwardEnabled", "autoCloseOfflineDialogEnabled", ...(config.saveVersion>=75?["offlineRewardMode","convertFailedOffline"]:[]), "buttonConfirmationEnabled", "challengeConfirmationEnabled", "disableAutoOnCultivationReset", "askOfflineReward"
     ],
     "powerSystem.systems.scale.progress": ["highestPower", "totalPower", "maxSinglePowerGain", "brickUnlocked", "wallUnlocked", "highestScaleIndex", "superLollipopRollProgress", "fiveSpiritStoneRollProgress"],
     "powerSystem.systems.scale.actions": ["runningLevel", "rockLevel", "rockLevelAtReset", "ghostBackActive"],
@@ -1142,45 +1161,50 @@
     configurable:true,enumerable:false,get(){return WIS.Cultivation.Xiuzhen?.amount(this,key) ?? ZERO;}
   };
 
+  // Alias accessors belong to the shared shape, never a specific save.
+  // Only an actual treasure read allocates a view for this receiver.
+  const treasureViews = new WeakMap();
+  legacyDescriptors.treasureImprints = {
+    configurable: true, enumerable: false,
+    get() {
+      const domain=this, target=domain.meta.treasures, cached=treasureViews.get(domain);
+      if(cached && cached.target===target)return cached.view;
+      const view = new Proxy(target, {
+        get: (treasures, key, receiver) => typeof key === "string" &&
+          Object.prototype.hasOwnProperty.call(treasures, key)
+          ? WIS.Meta.Treasures?.count?.(domain,key) ?? compatibleTreasureCount(Reflect.get(treasures, key, receiver))
+          : Reflect.get(treasures, key, receiver),
+        set: (treasures, key, value, receiver) => {
+          if(domain.meta.treasureStockResidual) delete domain.meta.treasureStockResidual[key];
+          return Reflect.set(treasures,key,normalizeTreasureCount(value),receiver);
+        }
+      });
+      treasureViews.set(domain,{target,view});
+      return view;
+    },
+    set(value) {
+      const source = value && typeof value === "object" ? value : {};
+      this.meta.treasures = Object.fromEntries(
+        Object.entries(source).map(([key, count]) => [key, normalizeTreasureCount(count)])
+      );
+      this.meta.treasureStockResidual = {};
+      treasureViews.delete(this);
+    }
+  };
+  legacyDescriptors.cultivationSystem = {
+    configurable: true, enumerable: false,
+    get() {
+      const system=this.cultivation.active;
+      return system==="immortal"?"仙道":system==="martial"?"武道":system==="science"?"科幻":system==="adventurer"?"职业者":null;
+    },
+    set(value) {
+      this.cultivation.active = ["仙道", "immortal"].includes(value) ? "immortal" : ["武道", "martial"].includes(value) ? "martial" : ["科幻","science"].includes(value)?"science":["职业者","adventurer"].includes(value)?"adventurer":null;
+    }
+  };
+
   function attachLegacyAliases(domain) {
-    Object.defineProperties(domain, legacyDescriptors);
-    let treasureView = null;
-    let treasureViewTarget = null;
-    Object.defineProperty(domain, "treasureImprints", {
-      configurable: true,
-      enumerable: false,
-      get: () => {
-        const target = domain.meta.treasures;
-        if (treasureView && treasureViewTarget === target) return treasureView;
-        treasureViewTarget = target;
-        treasureView = new Proxy(target, {
-          get: (treasures, key, receiver) => typeof key === "string" &&
-            Object.prototype.hasOwnProperty.call(treasures, key)
-            ? WIS.Meta.Treasures?.count?.(domain,key) ?? compatibleTreasureCount(Reflect.get(treasures, key, receiver))
-            : Reflect.get(treasures, key, receiver),
-          set: (treasures, key, value, receiver) => {
-            if(domain.meta.treasureStockResidual) delete domain.meta.treasureStockResidual[key];
-            return Reflect.set(treasures,key,normalizeTreasureCount(value),receiver);
-          }
-        });
-        return treasureView;
-      },
-      set: (value) => {
-        const source = value && typeof value === "object" ? value : {};
-        domain.meta.treasures = Object.fromEntries(
-          Object.entries(source).map(([key, count]) => [key, normalizeTreasureCount(count)])
-        );
-        domain.meta.treasureStockResidual = {};
-        treasureView = null;
-        treasureViewTarget = null;
-      }
-    });
-    Object.defineProperty(domain, "cultivationSystem", {
-      configurable: true, enumerable: false,
-      get: () => domain.cultivation.active === "immortal" ? "仙道" : domain.cultivation.active === "martial" ? "武道" : domain.cultivation.active==="science"?"科幻":null,
-      set: (value) => { domain.cultivation.active = ["仙道", "immortal"].includes(value) ? "immortal" : ["武道", "martial"].includes(value) ? "martial" : ["科幻","science"].includes(value)?"science":null; }
-    });
-    return domain;
+    treasureViews.delete(domain);
+    return Object.defineProperties(domain, legacyDescriptors);
   }
 
   function fromFlat(flatInput) {return normalizationTask('fromFlat',[flatInput],()=>fromFlatSteps(flatInput));}
@@ -1202,7 +1226,8 @@
     domain.meta.bigNumbers = (yield ()=>(WIS.Meta.BigNumbers?.normalize(flatInput?.bigNumbers) ?? {}));
     domain.cultivation.systems.immortal.xiuzhen = (yield ()=>(WIS.Cultivation.Xiuzhen?.normalize(flatInput?.xiuzhen) ?? {}));
     legacyPaths.forEach(({ write }, key) => write(domain, clone(flat[key])));
-    domain.cultivation.active = ["仙道", "immortal"].includes(flat.cultivationSystem) ? "immortal" : ["武道", "martial"].includes(flat.cultivationSystem) ? "martial" : flat.cultivationSystem==="科幻"?"science":null;
+    domain.cultivation.active = ["仙道", "immortal"].includes(flat.cultivationSystem) ? "immortal" : ["武道", "martial"].includes(flat.cultivationSystem) ? "martial" : flat.cultivationSystem==="科幻"?"science":flat.cultivationSystem==="职业者"?"adventurer":null;
+    if(domain.cultivation.active==="adventurer")domain.cultivation.systems.adventurer=WIS.Cultivation.Adventurer.fresh();
     if(domain.cultivation.active==="science")domain.cultivation.systems.science=WIS.Cultivation.Science.fresh();
     domain.meta.achievements = clone(flat.unlockedAchievements || {});
     domain.meta.highMultiverse = (yield ()=>(WIS.Meta.HighMultiverse.normalize(flatInput?.highMultiverse)));
@@ -1378,6 +1403,25 @@
     return toFlat(attachLegacyAliases(clone(domain)));
   }
 
+  // Bootstrap may need a full fresh world (or a temporary presentation for
+  // an existing slot). Use the same default generator and normalization task
+  // as fresh(), keeping its private owner off the stack between turns.
+  function freshWork(){
+    const scope=createLoadNormalizationScope();
+    const work=WIS.Core.RankExact.createWork(()=>scope.run(fresh));
+    return Object.freeze({
+      advance(options){
+        try{
+          const progress=work.advance(options);
+          if(progress.done)scope.close();
+          return progress;
+        }catch(error){scope.close();throw error;}
+      },
+      result:()=>work.result(),
+      cancel(){scope.close();work.cancel();}
+    });
+  }
+
   function fresh() {return normalizationTask('fresh',[],function*(){const flat=yield ()=>freshFlat();let result=yield ()=>fromFlat(flat);if(WIS.Core.Config.saveVersion>=75&&WIS.Core.Config.closedBatchVersion===2){result.meta.closedBatchModel=2;if(WIS.Core.Amount?.enabled()){
       // New worlds must already have the same representation as a loaded world.
       // Legacy readers keep their source-schema defaults during migration.
@@ -1397,7 +1441,18 @@
       const tail=raw[`${key}GainResidualTail`]??[];
       if(!Array.isArray(tail))throw Error("资源残差账本格式无效");
       const A=WIS.Core.Resources;
-      const parts=yield ()=>A.prepareTerms({},key,[principal,compensation,...tail],{exactBalance:true});Object.assign(container,parts);
+      const parts=yield ()=>{
+        try{return A.prepareTerms({},key,[principal,compensation,...tail],{exactBalance:true});}
+        catch(error){
+          if(error.code!=='amount-negative')throw error;
+          // A negative term is legal. Only the verified sign of the complete
+          // balance can fail here, and neither half identifies which was lost.
+          const name={joules:'J',power:'战力',mana:'法力',immortalPower:'仙灵力'}[key];
+          throw Object.assign(Error(name+' 的主值与尾账合计为负，请改用校验备份。'),
+            {code:error.code,resourceKey:key,cause:error});
+        }
+      };
+      Object.assign(container,parts);
     }
   }
   function normalizeExplorationRewards(source) {
@@ -1501,6 +1556,9 @@
     WIS.Meta.UniverseCoefficients.install(domain,normalizedXiuzhen);
     WIS.Meta.UniverseCoefficients.bindLegacyView(domain);
     domain.cultivation.systems.martial = (yield ()=>(WIS.Cultivation.Martial.normalize(source.cultivation?.systems?.martial)));
+    const adventurer=source.cultivation?.systems?.adventurer;
+    if(adventurer!==undefined)domain.cultivation.systems.adventurer=WIS.Cultivation.Adventurer.validate(clone(adventurer));
+    else if(domain.cultivation.active==='adventurer'||source.cultivation?.additional?.includes('adventurer')||source.cultivation?.paused?.includes('adventurer'))throw Error('缺少职业者体系数据');
     const science=source.cultivation?.systems?.science;
     if(science!==undefined){
       const current=domain.cultivation.systems.science=WIS.Cultivation.Science.validate(clone(science),domain);
@@ -1516,6 +1574,8 @@
       }
     }
     else if(domain.cultivation.active==='science'||source.cultivation?.additional?.includes('science'))throw Error('缺少科幻体系数据');
+    // Backfill the ordinary achievement before the first settlement of a legacy save.
+    WIS.Meta.Achievements.restoreSystemProficiency(domain);
     const records=source.meta?.challenges;
     if(records?.dragonlessHistory!==undefined){
       const A=WIS.Core.Amount, historical=yield ()=>A.field(records.dragonlessHistory);
@@ -1541,6 +1601,7 @@
     delete domain.cultivation.paused;
     yield* reconcileLoadedDomain(domain,source,source.meta?.statistics?.martialConversionAchievementsVersion || 0);
     if(science)WIS.Cultivation.ScienceReplay.validateMembership(domain);
+    if(adventurer?.heartRun&&(!WIS.Core.Registries.isCultivationActive(domain,'adventurer')||domain.activeChallenge||WIS.Cultivation.ScienceReplay.isolated(domain)))throw Error('高贵的心灵挑战状态无效');
     return domain;
   }
 
@@ -1694,6 +1755,7 @@
     yield ()=>WIS.Cultivation.Xiuzhen?.validate?.(result);
     yield ()=>WIS.Cultivation.ExplorationProgress?.validate?.(result);
     yield ()=>WIS.Meta.BigNumbers?.syncMilestones?.(result);
+    if(!writer&&version===76)yield ()=>WIS.Meta.ClosedTreasures?.reconcilePaidStock(result);
     if(WIS.Core.Amount?.enabled())yield ()=>WIS.Core.AmountMigration.validate(result,writer);
     return result;
   }
@@ -1720,8 +1782,62 @@
   // outer draft proxy as an unchanged base/sibling. This registry is private,
   // weak, and used only to materialize state, never as a numerical result cache.
   const draftOwners = new WeakMap(), replayableDrafts = new WeakSet();
+  // The node itself is the proxy handler. All siblings share the traps,
+  // and a leaf that only exposes scalars never needs a table of children.
+  class Branch {
+    constructor(owner,base,parent){
+      this.owner=owner;
+      this.base=base;this.parent=parent;this.copy=null;this.children=null;
+      this.proxy=new Proxy(Array.isArray(base)?[]:{},this);
+      draftOwners.set(this.proxy,this);owner.nodes.add(this.proxy);
+    }
+    changed(){
+      if(this.copy)return;
+      this.copy=Array.isArray(this.base)?this.base.slice():{...this.base};
+      this.owner.changedNodes?.add(this);this.parent?.changed();
+    }
+    reset(){this.copy=null;this.children=null;}
+    get(_,key){
+      const value=(this.copy||this.base)[key];
+      if(!this.owner.mutable(value)||this.owner.nodes.has(value))return value;
+      const cached=this.children?.get(key);
+      if(cached?.base===value)return cached.proxy;
+      const child=new Branch(this.owner,value,this);
+      if(!this.children)this.children=new Map();
+      this.children.set(key,child);return child.proxy;
+    }
+    set(_,key,value){
+      if((this.copy||this.base)[key]!==value){
+        this.changed();this.copy[key]=value;this.children?.delete(key);
+      }
+      return true;
+    }
+    deleteProperty(_,key){
+      if(key in (this.copy||this.base)){
+        this.changed();delete this.copy[key];this.children?.delete(key);
+      }
+      return true;
+    }
+    has(_,key){return key in (this.copy||this.base);}
+    ownKeys(){return Reflect.ownKeys(this.copy||this.base);}
+    getOwnPropertyDescriptor(_,key){
+      const d=Object.getOwnPropertyDescriptor(this.copy||this.base,key);
+      if(!d)return d;
+      if(key==='length'&&Array.isArray(this.base)){d.writable=true;d.configurable=false;}
+      else d.configurable=true;
+      return d;
+    }
+    finish(seen=new WeakMap()){
+      if(!this.copy)return this.owner.finishAssigned(this.base,seen);
+      for(const k of Object.keys(this.copy)){
+        const child=this.children?.get(k);
+        this.copy[k]=child&&this.copy[k]===child.base?child.finish(seen):this.owner.finishAssigned(this.copy[k],seen);
+      }
+      return this.copy;
+    }
+  }
   function createDraft(source, { replayable = false } = {}) {
-    const nodes=new WeakMap(),changedNodes=replayable?new Set():null;
+    const nodes=new WeakSet(),changedNodes=replayable?new Set():null;
     const mutable=v=>v && typeof v==='object' && !WIS.Core.BigNum.isDecimal(v)&&!WIS.Core.FiniteProgress?.isCanonical(v)&&!WIS.Core.Amount?.isCanonicalTail?.(v);
     // Spread-built replacement objects can contain proxies several levels
     // below the assigned value. Resolve those on commit; otherwise each tick
@@ -1742,42 +1858,20 @@
       seen.set(value, result);
       return result;
     }
-    function wrap(base,parent,key,assigned=false) {
-      let copy=null;const children=new Map();
-      const current=()=>copy||base;
-      function resetNode(){copy=null;children.clear();}
-      function changed(){if(!copy){copy=Array.isArray(base)?base.slice():{...base};changedNodes?.add(resetNode);if(parent)parent();}}
-      const proxy=new Proxy(Array.isArray(base)?[]:{},{
-        get(_,k){const value=current()[k];if(!mutable(value))return value;
-          if(nodes.has(value))return value;
-          const cached=children.get(k);if(cached?.base===value)return cached.proxy;
-          const child=wrap(value,changed,k,assigned||current()[k]!==base[k]);children.set(k,child);return child.proxy;},
-        set(_,k,v){if(current()[k]===v)return true;changed();copy[k]=v;children.delete(k);return true;},
-        deleteProperty(_,k){if(k in current()){changed();delete copy[k];children.delete(k);}return true;},
-        has:(_,k)=>k in current(),ownKeys:()=>Reflect.ownKeys(current()),
-        getOwnPropertyDescriptor(_,k){const d=Object.getOwnPropertyDescriptor(current(),k);return d&&{...d,...(k==='length'&&Array.isArray(base)?{writable:true,configurable:false}:{configurable:true})};}
-      });
-      // Even unchanged spread-built containers may hold another owner's proxy.
-      // Materialize read and unread branches with one traversal-local memo.
-      const node={base,proxy,finish(seen=new WeakMap()){if(!copy)return finishAssigned(base,seen);
-        for(const k of Object.keys(copy)){const child=children.get(k);if(child&&copy[k]===child.base)copy[k]=child.finish(seen);
-          else copy[k]=finishAssigned(copy[k],seen);}
-        return copy;}};
-      draftOwners.set(proxy,node);nodes.set(proxy,node);return node;
-    }
-    const roots=Object.fromEntries(['core','powerSystem','cultivation','meta'].map(k=>[k,wrap(source[k])]));
+    const owner={nodes,mutable,changedNodes,finishAssigned};
+    const roots=Object.fromEntries(['core','powerSystem','cultivation','meta'].map(k=>[k,new Branch(owner,source[k])]));
     const state=attachLegacyAliases(Object.fromEntries(Object.entries(roots).map(([k,n])=>[k,n.proxy])));
     // Nested commits install plain roots. Keep subsequent writes inside this
     // draft: a materialized unchanged root may still share the live source.
     for(const key of Object.keys(roots)){
       let value=roots[key].proxy;
       Object.defineProperty(state,key,{enumerable:true,configurable:true,
-        get:()=>value,set:next=>{value=mutable(next)&&!nodes.has(next)?wrap(next,null,key,true).proxy:next;}});
+        get:()=>value,set:next=>{value=mutable(next)&&!nodes.has(next)?new Branch(owner,next).proxy:next;}});
     }
     // Replayed attempts discard every private write, including root replacements.
     // Source containers and already materialized results are never modified.
     if(replayable)replayableDrafts.add(state);
-    const reset=replayable?()=>{for(const restore of changedNodes)restore();changedNodes.clear();for(const [key,node]of Object.entries(roots))state[key]=node.proxy;}:undefined;
+    const reset=replayable?()=>{for(const node of changedNodes)node.reset();changedNodes.clear();for(const [key,node]of Object.entries(roots))state[key]=node.proxy;}:undefined;
     return {state,...(reset?{reset}:{}),finishValue:finishAssigned,finish:()=>{const seen=new WeakMap();return attachLegacyAliases(Object.fromEntries(Object.keys(roots).map(k=>[k,finishAssigned(state[k],seen)])));}};
   }
 
@@ -1869,6 +1963,6 @@
   }
 
   const shallowBranch = state => attachLegacyAliases({...state});
-  const presentationPreferenceKeys = Object.freeze(['theme', 'buttonConfirmationEnabled','disableAutoOnCultivationReset','askOfflineReward']);
-  WIS.Core.State = Object.freeze({ rockLevelForReset:domain=>validateLoadedRockLevel(domain,true),fixedOfflinePreferences,presentationPreferenceKeys,restoreCheckpointAchievements,recoverResetLedger,normalizeTimeLedger,createLoadNormalizationScope,loadNormalizationId:()=>loadNormalizationScope?.id,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isDraftContainer:value=>draftOwners.has(value), isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
+  const presentationPreferenceKeys = Object.freeze(['theme', 'buttonConfirmationEnabled','challengeConfirmationEnabled','disableAutoOnCultivationReset','askOfflineReward']);
+  WIS.Core.State = Object.freeze({ rockLevelForReset:domain=>validateLoadedRockLevel(domain,true),fixedOfflinePreferences,presentationPreferenceKeys,restoreCheckpointAchievements,recoverResetLedger,normalizeTimeLedger,createLoadNormalizationScope,loadNormalizationId:()=>loadNormalizationScope?.id,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isDraftContainer:value=>draftOwners.has(value), isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, freshWork, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
 }(window.WIS));

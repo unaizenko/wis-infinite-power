@@ -24,15 +24,18 @@
   }
   function close(dialog) {
     if (!dialog) return;
+    const notify = typeof dialog.close !== "function" && dialog.hasAttribute("open");
     if (typeof dialog.close === "function" && dialog.open) dialog.close();
     else dialog.removeAttribute("open");
     finishClose(dialog);
+    // Fallback dialogs also release captured files, timers and callbacks.
+    if (notify) dialog.dispatchEvent(new Event("close"));
   }
   function open(dialog, focus = document.activeElement) {
     if (!dialog) throw new Error("窗口不存在");
     if (dialog.open) return;
     dialog.ownerDocument?.dispatchEvent(new Event("wis-dialog-opening"));
-    if (typeof dialog.showModal === "function") {
+    if (typeof dialog.showModal === "function" && typeof dialog.close === "function") {
       if (!watched.has(dialog)) {
         dialog.addEventListener("close", () => finishClose(dialog));
         watched.add(dialog);

@@ -10,6 +10,8 @@
 
 ## 从症状定位
 
+[职业者体系](../docs/adventurer.md) 使用 `cultivation/adventurer*.js` 处理配置、只读模型、动作与注册适配，界面见 [ui/adventurer.js](ui/adventurer.js)。
+
 [科幻体系](../docs/science.md) 的数值配置、报价、状态、动作与注册适配集中在 `cultivation/science*.js`。页面控件见 [ui/science.js](ui/science.js)。
 
 | 问题 | 先读 | 继续追踪 |
@@ -17,6 +19,8 @@
 | 页面启动、版本或缓存错误 | [构建标识](core/build-config.js)、[配置](core/config.js) | [装配与发布](../docs/release.md) |
 | 保存失败、进度抢救、诊断复制 | [应急导出](ui/save-rescue.js)、[文件](core/save.js) | [活动槽](simulation/session-store.js)、[会话](simulation/session-client.js) |
 | 点击无反馈、展示滞后 | [app](ui/app.js)、[action-view](ui/action-view.js)、[dialog](ui/dialog.js) | [session-client](simulation/session-client.js)、[session-actions](simulation/session-actions.js) |
+| 卡片链接、资源收支、跨页返回 | [reading](ui/reading.js)、[dialog](ui/dialog.js)、[source-preview](ui/source-preview.js) | [玩家详情回归](../tests/player-details-browser.test.cjs) |
+| 操作列、标题链接、分组计数与主题 | [app](ui/app.js)、[cards](ui/cards.js)、[样式](../styles.css) | [阅读与布局回归](../tests/reading-layout-browser.test.cjs)、[主题与触控](../tests/plain-touch-browser.test.cjs) |
 | 预览、显示精度、长按 | [source-preview](ui/source-preview.js)、[format](ui/format.js)、[training-combo](ui/training-combo.js) | [架构与展示](../docs/architecture.md) |
 | 资源串用、重复支付 | [registry](core/registry.js)、[resources](core/resources.js)、[领域资源](cultivation/resources.js) | [runtime](core/runtime.js)、[state](core/state.js) |
 | 来源、增益、惩罚 | [sources](core/sources.js)、[effects](core/effects.js)、[penalties](core/penalties.js) | [formulas](core/formulas.js)、[integration](core/integration.js) |

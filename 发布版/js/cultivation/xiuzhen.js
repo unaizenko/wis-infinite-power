@@ -69,7 +69,7 @@
   const rank = value => Math.min(realms.length, Math.max(0, Math.floor(Number(value) || 0)));
   // Statistics are independent of current-run unlock/achievement qualification.
   const lifetimeRealmLevel = n => Math.max(rank(n.lifetimeHighestRealm), rank(n.highestRealm), rank(n.realm), rank(n.history?.realm));
-  const reachedInfiniteBox = state => WIS.Cultivation.ScienceUniverse?.stage(state)===3 || lifetimeRealmLevel(get(state)) >= tenthRealm || !!WIS.Cultivation.Martial?.level(state,'beyondDao');
+  const reachedInfiniteBox = state => WIS.Cultivation.ScienceUniverse?.stage(state)===3 || WIS.Cultivation.Adventurer?.stage(state)===4 || lifetimeRealmLevel(get(state)) >= tenthRealm || !!WIS.Cultivation.Martial?.level(state,'beyondDao');
   // Lifetime scale is a display classification, independent of current-run activity.
   function statisticsScaleName(state, lifetime = true) {
     const n = get(state), level = lifetime ? lifetimeRealmLevel(n) : rank(n.realm);
@@ -148,12 +148,22 @@
   function restoreCheckpointResources(state) {
     if(state.meta.universeCoefficients)return;
     const resources = state.cultivation.systems.immortal.xiuzhen?.resources;
-    if (resources && resources.infiniteBoxCoefficient === undefined) {
-      const empty = entry();
-      if (WIS.Core.Amount?.enabled()) empty.peakResidual = [];
-      resources.infiniteBoxCoefficient = empty;
+    if(!resources)return;
+    // The event version and shared ledger shipped together. Only an
+    // unmarked checkpoint with no coefficient rows can use all defaults.
+    // A legacy producer's existing N and N² must migrate exactly as saved.
+    const keys=WIS.Meta.UniverseCoefficients.keys;
+    const absent=keys.every(key=>!Object.prototype.hasOwnProperty.call(resources,key));
+    if(state.meta.universeCoefficients!==undefined||
+       absent&&state.meta.statistics?.martialConversionAchievementsVersion!==undefined)
+      throw Error('活动存档缺少资源记录 · 宇宙系数');
+    for(const key of absent?keys:['infiniteBoxCoefficient']){
+      if(resources[key]!==undefined)continue;
+      const empty=entry();
+      if(WIS.Core.Amount?.enabled())empty.peakResidual=[];
+      resources[key]=empty;
     }
-    if(resources)installPrepared(state,get(state));
+    installPrepared(state,get(state));
   }
   // A missing legacy branch is a detached default view, never a query write.
   const get = state => state.cultivation.systems.immortal.xiuzhen || fresh();
@@ -229,6 +239,7 @@
     } else {
       const e = resourceEntry(state,key); write(e, remaining,"amount",L(),true); write(e, L().add(words(e, "spent"), WIS.Core.Amount?.enabled()?WIS.Core.Amount.words(cost):[cost]), "spent");
     }
+    WIS.Simulation?.RateReceipts?.payment("cultivation.immortal."+key,cost);
     return true;
   }
   function transaction(state, work) {
@@ -382,6 +393,12 @@
   const infiniteBoxRate = state => tenthStepActive(state)
     ? B.mul(powerRatio(fullAmount(state, "nieForce"), "1e270", .25), logOnePlusRatio(fullAmount(state, "universeCoefficient"), 1000))
     : B.ZERO;
+  // Only applied to active third-step income, before 道无涯 and the global gain exponent.
+  function nieTrainingMultiplier(state) {
+    const n = get(state);
+    if (n.realm >= 12) return 1;
+    return lifetimeRealmLevel(n) >= 12 ? 1000 : 10;
+  }
   function thirdStepRates(state,quote=(_key,fn)=>fn()) {
     let nieForce = B.ZERO, universeCoefficient = B.ZERO;
     const multi=()=>quote('multiverseCoefficientBase',()=>multiverseRate(state));
@@ -397,7 +414,8 @@
       return B.mul(.001922018,WIS.Core.Formulas.smoothPowerSoftcap(logStock,47.061424,3.926173,.932658619,8));
     });
     nieForce = quote('nieForce',()=>{
-      const rate=applyDaoWuYa(state, B.mul(nieForce, immortalAchievementMultiplier(state)));
+      const multiplier = B.mul(immortalAchievementMultiplier(state), nieTrainingMultiplier(state));
+      const rate=applyDaoWuYa(state, B.mul(nieForce, multiplier));
       return has(state,"huangTian") && B.gt(rate,1)?B.pow(rate,abilityMultiplier(state,"huangTian")):rate;
     });
     return { nieForce, universeCoefficient, multiverseCoefficient:multi() };

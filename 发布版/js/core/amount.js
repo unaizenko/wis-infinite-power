@@ -25,16 +25,31 @@
   // of short-lived balances. A module-wide map for each derived field would
   // make the collector revisit those associations long after the step ends.
   // The base returns our own plain record, preserving its prototype and wire keys.
+  // Keep plain enumerable wire fields while sharing both lazy accessors.
+  // Only the node retains its projection. Large memo keys are not needed
+  // for projectionTable (which accepts at most 1024 characters).
+  const mainField={enumerable:true,get(){return AmountNode.parts(this).main;}};
+  const tailFieldDescriptor={enumerable:true,get(){return AmountNode.parts(this).tail;}};
   class AmountNode extends class {constructor(record){return record;}} {
     static identity=ownerIdentity(()=>eval("value => #words in value"));
-    #words;#scalar;#key;#head;
-    constructor(record,words,key,scalar){
-      super(record);
+    #words;#scalar;#key;#head;#mode;#parts;#boundTail;
+    constructor(words,key,mode,scalar){
+      super({kind:'wis-amount',version:1});
+      Object.defineProperty(this,'main',mainField);
+      Object.defineProperty(this,'tail',tailFieldDescriptor);
+      this.#mode=mode;
       this.#words=words;
       this.#scalar=scalar;
       if(key!=null&&key.length<=4096)this.#key=key;
       AmountNode.identity.owners?.add(this);
       Object.freeze(this);
+    }
+    static parts(value){
+      if(!value.#parts){
+        const words=AmountNode.words(value);
+        value.#parts=value.#mode==='product'?make(words):projectNode(value,words,value.#key,value.#mode);
+      }
+      return value.#parts;
     }
     static words(value){
       if(!value.#words){
@@ -50,10 +65,18 @@
     static key(value){return value.#key;}
     static head(value){return value.#head;}
     static setHead(value,head){value.#head=head;}
+    static boundTail(value,head){
+      if(!value.#boundTail){
+        const words=WIS.Core.AmountProducts.copyPrepared(value.tail);
+        value.#boundTail=new FieldTail(words,{main:value.main,value,
+          head:{sign:head.sign,layer:head.layer,mag:head.mag}});
+      }
+      return value.#boundTail;
+    }
   }
   const known=AmountNode.identity;
-  // Every bound field gets a fresh tail. Mutating the Decimal head still
-  // requires the original input and conversion checks before reuse.
+  // Stock, total and peak may point to the same immutable quantity. Share
+  // only that exact tail. No caller-owned Decimal is retained on the node.
   class FieldTail extends class {constructor(array){return array;}} {
     static identity=ownerIdentity(()=>eval("value => #pair in value"));
     #pair;
@@ -81,11 +104,7 @@
     if(c>=limit)return null;
     // A chain of exact products stays numeric until a ledger, projection
     // or serialization needs words. No intermediate rounding is permitted.
-    let expanded;
-    const expand=()=>expanded||(expanded=make(AmountNode.words(value)));
-    const value=new AmountNode({kind:'wis-amount',version:1,
-      get main(){return expand().main;},get tail(){return expand().tail;}},null,null,{c,e,width:44});
-    return value;
+    return new AmountNode(null,null,'product',{c,e,width:44});
   }
   let zeroAmount=null,oneAmount=null;
   const fail=(message,code='amount-invalid')=>{throw Object.assign(Error(message),{code});};
@@ -93,7 +112,7 @@
   // candidate results never enter this cache; the native parser is unchanged.
   // A bounded FIFO for immutable scalar parses. Hits must not churn the
   // insertion order (or make the next eviction scan deleted Map slots).
-  const scalarTokens=new Map(),scalarOrder=new Array(4096);
+  const scalarTokens=new Map(),scalarOrder=new Array(WIS.Core.smallNumericCaches?1024:4096);
   let scalarTokenCharacters=0,scalarFirst=0;
   function numericScalar(text){
     const hit=scalarTokens.get(text);if(hit)return hit.value;
@@ -169,9 +188,21 @@
       if(archive&&ordinary&&memo)memo.set(word,count-start);
     }
   }
-  // shortTowerSum returns a fully ordered signed sum. Remember its
+  // settlementTowerSum returns a fully ordered signed sum. Remember its
   // provenance only for our own frozen output, never caller-owned words.
   const orderedTowers=new WeakSet();
+  // A settlementTowerSum has already grouped equal atoms. With a
+  // positive leader m >= 30, even the closest distinct exponent (gap
+  // >= 1e-17) is separated by >1e13 in log10. The one possible decimal
+  // has order below 1e12+512. Neither it nor 32 signed counts of up to
+  // 256 digits can cancel the leading group. Its log10 is therefore
+  // within 260 of 10^m. The words themselves remain the exact balance.
+  function orderedTowerAnchor(words){
+    if(!orderedTowers.has(words)||!words[0].startsWith('ee'))return null;
+    const end=words[0].indexOf('*');
+    const m=Number(words[0].slice(2,end<0?undefined:end));
+    return m>=30?m:null;
+  }
   function normalized(values,knownKey){
     if(!Array.isArray(values)||values.length>4096)fail('quantity words exceed capacity','amount-unresolved');
     const prepared=WIS.Core.AmountProducts.preparedView(values);if(prepared)return prepared;
@@ -181,8 +212,8 @@
       const short=L.shortDecimalSum(values);
       if(short)return Object.freeze(short);
     }
-    if(values.length<=12&&enabled()&&values.some(v=>typeof v==='string'&&(v.startsWith('ee')||v.startsWith('-ee')))){
-      const short=L.shortTowerSum(values);
+    if(values.length<=32&&enabled()&&values.some(v=>typeof v==='string'&&(v.startsWith('ee')||v.startsWith('-ee')))){
+      const short=L.settlementTowerSum(values);
       if(short){
         if(short.length>1)orderedTowers.add(short);
         return Object.freeze(short);
@@ -318,21 +349,22 @@
     const tower=!plain&&words.length===1&&towerAtom(words[0])&&enabled()&&!WIS.Core.AmountProducts.isPrepared(words);
     const sign=words.length===0?0:ordered?(words[0][0]==='-'?-1:1):plain||tower||words.every(w=>/^[1-9]\d*e-?\d+$/.test(w))?1:L.strict.sign(words);if(sign<0)fail('quantity balance is negative','amount-negative');
     if(sign===0&&words.length){const value=zeroAmount||make([]);if(memo)memo.set(key,value);return value;}
-    const result=createNode(words,sign,key,tower,ordered);
+    const result=new AmountNode(words,key,tower?'tower':ordered?'ordered':'ordinary');
     if(memo)memo.set(key,result);
     return result;
   }
-  function createNode(words,sign,key,tower,ordered){
-    let parts=null;
-    const projection=()=>parts||WIS.Core.CertifiedRankMath.withWork(()=>{
+  function projectNode(value,words,key,mode){
+    return WIS.Core.CertifiedRankMath.withWork(()=>{
+      const tower=mode==='tower',ordered=mode==='ordered',positive=words.length>0;
+      let parts;
       const table=projectionTable(words,key,tower||ordered);
       if(table&&(parts=table.read(key))){
         if(parts.head)AmountNode.setHead(value,parts.head);
         return parts;
       }
       let main=L.value(words);
-      if(sign>0&&B.lte(main,0))main=WIS.Core.AmountProducts.value(words);
-      if(!B.isFiniteBN(main)||B.lt(main,0)||sign>0&&!B.gt(main,0))fail('quantity projection unresolved','amount-unresolved');
+      if(positive&&B.lte(main,0))main=WIS.Core.AmountProducts.value(words);
+      if(!B.isFiniteBN(main)||B.lt(main,0)||positive&&!B.gt(main,0))fail('quantity projection unresolved','amount-unresolved');
       const text=String(main);
       let tail=tower&&main.layer===2&&!Number.isInteger(main.mag)&&repeatedTowerTail(words[0],text);
       if(!tail){
@@ -357,9 +389,6 @@
          !WIS.Core.AmountProducts.isPrepared(tail)&&tail.every(w=>w.length<=1024))table.write(key,parts);
       return parts;
     });
-    const value=new AmountNode({kind:'wis-amount',version:1,
-      get main(){return projection().main;},get tail(){return projection().tail;}},words,key);
-    return value;
   }
   function read(value){
     if(!value||typeof value!=='object'||Array.isArray(value)||B.isDecimal(value)||value.kind!=='wis-amount'||value.version!==1||
@@ -444,9 +473,9 @@
       // The ledger already certifies the sign of this small signed
       // difference by ordering tower atoms and adding their exact counts.
       // Products, ties with multiple scalar tails and wider counts fall back.
-      if(x.length+y.length<=12&&(x[0].startsWith('ee')||y[0].startsWith('ee'))&&
+      if(x.length+y.length<=32&&(x[0].startsWith('ee')||y[0].startsWith('ee'))&&
          !P.isPrepared(x)&&!P.isPrepared(y)){
-        const diff=L.shortTowerSum([...x,...L.negate(y)]);
+        const diff=L.settlementTowerSum([...x,...L.negate(y)]);
         if(diff)return !diff.length?0:diff[0][0]==='-'?-1:1;
       }
       const order=sparseDecimalOrder(x,y);
@@ -601,14 +630,19 @@
     return R.read({kind:'wis-rank',version:1,terms:normalized([...integers,String(lo)])});
   }
   const fieldTail=key=>key==='amount'?'residual':key+'Residual';
-  const inputStamp=value=>({value,...(B.isDecimal(value)?{decimal:true,sign:value.sign,layer:value.layer,mag:value.mag}:{decimal:false})});
+  const inputStamp=value=>B.isDecimal(value)?{value,decimal:true,sign:value.sign,layer:value.layer,mag:value.mag}:{value,decimal:false};
   const matchesInput=(stamp,value)=>stamp?.value===value&&(!stamp.decimal||B.isDecimal(value)&&stamp.sign===value.sign&&stamp.layer===value.layer&&Object.is(stamp.mag,value.mag));
+  function boundHeadMatches(stamp,head){
+    return B.isDecimal(head)&&Object.getPrototypeOf(head)===decimalPrototype&&
+      head.toString===decimalToString&&head[Symbol.toPrimitive]===undefined&&
+      head.sign===stamp.sign&&head.layer===stamp.layer&&Object.is(head.mag,stamp.mag);
+  }
   function field(record,key='amount',tailKey=fieldTail(key),scalarTailKey=null){
     if(!record||typeof record!=='object'||Array.isArray(record))fail('quantity owner record invalid');
     const head=record[key]??0,tail=record[tailKey]??[],leading=scalarTailKey?record[scalarTailKey]??0:null;
     if(!Array.isArray(tail))fail('quantity owner tail invalid');
     const pair=FieldTail.get(tail);
-    if(pair&&(leading===null||atom(leading)==='0')&&(matchesInput(pair.head,head)&&head.toString===pair.conversion&&head[Symbol.toPrimitive]===pair.primitive||pair.main===atom(head)))return pair.value;
+    if(pair&&(leading===null||atom(leading)==='0')&&(boundHeadMatches(pair.head,head)||pair.main===atom(head)))return pair.value;
     if(pair&&tail.length&&pair.head.layer>=2)checkBinding(head,tail,key);
     const memo=WIS.Core.RankExact?.memo('amount-owner-fields'),id=key+'\0'+tailKey+'\0'+scalarTailKey;
     let owners=memo?.get('records');if(memo&&!owners){owners=new WeakMap();memo.set('records',owners);}
@@ -620,7 +654,7 @@
   function checkBinding(head,tail,key){
     const pair=FieldTail.get(tail);
     if(!pair||!tail.length||pair.head.layer<2)return;
-    if(matchesInput(pair.head,head)&&head.toString===pair.conversion&&head[Symbol.toPrimitive]===pair.primitive)return;
+    if(boundHeadMatches(pair.head,head))return;
     if(atom(head)!==pair.main)fail(key+' 主值与尾账不匹配 '+String(head)+' / '+pair.main,'amount-binding');
   }
   // Only the official owners bind a tail to its head. Arithmetic can still
@@ -660,11 +694,8 @@
   }
   function fieldParts(value,key='amount',tailKey=fieldTail(key)){
     value=from(value);
-    const main=value.main,words=WIS.Core.AmountProducts.copyPrepared(value.tail);
-    const head=AmountNode.head(value)?project(value):B.BN(main);
-    const tail=new FieldTail(words,{main,value,head:inputStamp(head),
-      conversion:head.toString,primitive:head[Symbol.toPrimitive]});
-    return {[key]:head,[tailKey]:tail};
+    const head=project(value);
+    return {[key]:head,[tailKey]:AmountNode.boundTail(value,head)};
   }
 
   const shortUnpagedTail=tail=>tail.length<=WIS.Core.AmountProducts.tailPolicy.capacity&&!tail.some(w=>/^-?@(?:sum|ratio|product):/.test(w));
@@ -807,5 +838,5 @@
   let legacyDepth=0;
   const enabled=()=>WIS.Core.Config?.saveVersion>=75&&legacyDepth===0;
   function withLegacy(work){legacyDepth++;try{return work();}finally{legacyDepth--;}}
-  WIS.Core.Amount=Object.freeze({createProjectionScope,checkBinding,checkDomain,visitTails,recordCredit,creditFieldParts,price,sampledCredit,boundContinuousGain,compact,boundedFieldParts,isCanonicalTail:tail=>FieldTail.identity.has(tail)||WIS.Cultivation?.ClosedNatural?.isPageTail?.(tail)||WIS.Core.AmountProducts.isOwnedFundingWords(tail)||WIS.Core.AmountProducts.isIndexedTail(tail),isCanonicalAmount:value=>known.has(value),enabled,withLegacy,field,fieldParts,from:(value=0)=>from(value),fromParts,read,serialize,wordView,wordKey,words,add,addWords,subtract,compare,compareProof,project,normalize,splitInteger,integerPart,floor,scale,multiply,divide,isAmount:v=>known.has(v)||!!v&&typeof v==='object'&&v.kind==='wis-amount'});
+  WIS.Core.Amount=Object.freeze({createProjectionScope,checkBinding,checkDomain,visitTails,recordCredit,creditFieldParts,price,sampledCredit,boundContinuousGain,compact,boundedFieldParts,isCanonicalTail:tail=>FieldTail.identity.has(tail)||WIS.Cultivation?.ClosedNatural?.isPageTail?.(tail)||WIS.Core.AmountProducts.isOwnedFundingWords(tail)||WIS.Core.AmountProducts.isIndexedTail(tail),isCanonicalAmount:value=>known.has(value),enabled,withLegacy,field,fieldParts,from:(value=0)=>from(value),fromParts,read,serialize,wordView,wordKey,words,orderedTowerAnchor,add,addWords,subtract,compare,compareProof,project,normalize,splitInteger,integerPart,floor,scale,multiply,divide,isAmount:v=>known.has(v)||!!v&&typeof v==='object'&&v.kind==='wis-amount'});
 }(window.WIS));

@@ -11,6 +11,12 @@
   const P=W.Simulation.WorkerProtocol,S=W.Core.State,R=W.Core.Runtime,A=W.Simulation.SessionActions,copy=x=>P.decode(P.encode(x));
   let loop,reservation=null,activeAction=null,frozen=initial.frozen===true,saveText=initial.saveText||null;
   let importHold=null,onlineSettled=false,incomeAlert=null;
+  // Presentation only. Keep the last confirmed batch across clock-only frames.
+  let challengeNotice=initial.challengeNotice||null;
+  function collectWins(){
+   const wins=W.Meta.Challenges.takeWins(h.getState());
+   if(wins)challengeNotice={serial:(challengeNotice?.serial||0)+1,wins};
+  }
   let pendingTrainingCombo=initial.pendingTrainingCombo===true,trainingPredecessor=null;
   let devSpeed=W.Core.Build.enableSpeedControls && [5,20,100].includes(initial.devSpeed) ? initial.devSpeed : 1;
   // Clock-only clones and ordinary action drafts stay in the same run.
@@ -40,9 +46,20 @@
    checkpoint(){host.changed();return true;},
    onlineWatchdogNow:host.onlineWatchdogNow,
    getRateIdentity:()=>loop.rateIdentity(),
-   onCommittedRecovery:(result,identity,source)=>loop.publishCommittedRates(result,identity,source),
+   onCommittedRecovery:(result,identity,source)=>{
+    collectWins();
+    return loop.publishCommittedRates(result,identity,source);
+   },
    yield(privateCandidate){if(!privateCandidate)publish();return host.yield();}
   });
+  // A restored slot can return before its first page paint. Verify the
+  // migrated producer and shared rows before any proposal, replay or export.
+  // Xiuzhen supplies a detached default for a completely absent legacy branch.
+  const X=W.Cultivation.Xiuzhen,restored=h.getState();
+  for(const key of X.resourceKeys){
+   const entry=X.resourceEntry(restored,key);
+   if(entry?.amount==null)throw Error('活动存档缺少资源记录 · '+X.labels[key]);
+  }
   // Install only on the private restored domain after the FIFO and total
   // have matched. Leave the original checkpoint intact on any failure.
   if(savedLedger!==rawLedger)h.getState().core.runtime.timeLedger.version=savedLedger.version;
@@ -65,6 +82,15 @@
    if(!returnPayload||point.id!==returnPayload.id)throw Error('挑战恢复记录已失效');
    point.text=returnPayload.text;
   }
+  // Only the watermark, pending clock and detached challenge archive need
+  // editing before the synchronous encoder takes ownership of the whole tree.
+  function transportDomain(source){
+   let meta=source.meta;
+   const c=meta.challenges;
+   if(c.returnPoint)meta={...meta,challenges:{...c,returnPoint:{...c.returnPoint}}};
+   const core={...source.core,runtime:{...source.core.runtime}};
+   return {core,powerSystem:source.powerSystem,cultivation:source.cultivation,meta};
+  }
   if(initial.loop && h.getState().meta.challenges.returnPoint)W.Meta.Challenges.prepareReturnPoint(h.getState());
   detachReturnPoint();
   // A durable session slot bypasses file migration. Reconcile only on cold restore.
@@ -82,7 +108,7 @@
    catch(e){if(e.reason!=='legacy-batch-tie'&&e.message!=='Ambiguous legacy paid batches')throw e;}
   }
   if(initial.recovery&&!h.offline.restorePersistenceSnapshot(initial.recovery,0,{checkpoint:false,fromStorage:true,historicalOnline,discardPausedOnLoad:historicalOnline,allowBatchRetry:!initial.reservation&&initial.pendingAction==null&&!pendingTrainingCombo&&!initial.importHeld}))throw Error('unsupported recovery snapshot');
-  function publish(){committed={tick:W.tmp.tick,rates:copy(W.tmp.rates)};host.changed();}
+  function publish(){collectWins();committed={tick:W.tmp.tick,rates:copy(W.tmp.rates)};host.changed();}
   function restore(snapshot){
    R.setState(W.Simulation.OfflineHeadless.restoreCheckpointDomain(snapshot.domain));
    W.Power.Scale.restoreTreasureTransient(snapshot.powerTransient);
@@ -190,17 +216,19 @@
    const code=reason&&reason!=='save-unknown'?reason:'save-validation';
    return Object.assign(Error(String(error?.message||error)),{savePhase:phase,code});
   }
-  function exportSave(preserveSourceModels=false){
+  function exportSave({periodic=false,rebuild=false}={}){
+   const preserveSourceModels=periodic||rebuild;
    const start=clock();
    if(!preserveSourceModels)h.offline.invalidateSourceModels();
-   const state=S.cloneForSimulation(h.getState());state.lastUpdateAt=host.now();
+   // Save.envelope validates bindings and makes the single private copy.
+   const state=transportDomain(h.getState());state.core.runtime.lastUpdateAt=host.now();
    attachReturnPoint(state);
    let envelope;
    try{envelope=W.Core.Save.envelope(state,false,{offlineRecoveryOverride:h.offline.getPersistenceSnapshot(),pendingTrainingCombo,trainingComboPrefix:loop.trainingPrefix()},saveOwner);}catch(e){throw saveError(e,"envelope");}
    const built=clock();
    const failure=loop.lastOnlineFailure();
    if(failure)envelope.lastOnlineFailure=failure;
-   try{saveText=W.Core.Save.checkedText(envelope,undefined,saveOwner);}catch(e){throw saveError(e,"readback");}
+   try{saveText=W.Core.Save.checkedText(envelope,undefined,saveOwner,{periodic,storage:true});}catch(e){throw saveError(e,"readback");}
    saveTiming={sequence:(saveTiming?.sequence||0)+1,buildMs:built-start,readbackMs:clock()-built,periodic:preserveSourceModels};
    return saveText;
   }
@@ -226,21 +254,23 @@
     activeAction=null;
     if(immediate)result={status:'cancelled',value:false};else finish(id,'cancelled',false);
    }
-   // Resolve simple upgrades immediately after the older earned prefix commits.
+   // Ordinary purchases and hunt target changes can follow the earned time in the same checkpoint.
    // No training, exploration, reset or challenge can take this shortcut.
    const simplePurchase=m.type==='action' && m.group==='scale' &&
     (['buyRunning','buyRock','buyGym','buyExercise'].includes(m.method) ||
      (m.manual?.kind==='scale' && m.method.startsWith('buy') && m.method!=='buyUpgrade'));
+   const huntTarget=m.type==='action'&&m.group==='adventurer'&&m.method==='perform'&&
+    m.args?.[0]==='target'&&!h.getState().activeChallenge;
    // TREE continuous advancement also reads this flag during a super run.
    const science=m.type==='action'&&m.group==='science'&&m.method==='perform'&&Array.isArray(m.args);
    const cadencePreference=science&&m.args[0]==='set'&&['hideCompleted','deviceMode'].includes(m.args[1])||
     m.type==='preference'&&
     (['scaleUpgradeAutomationEnabled','scaleFitnessAutomationEnabled','scaleRockAutomationEnabled',
-      'immortalAbilityAutomationEnabled','immortalRealmAutomationEnabled','fractalAutomationEnabled',
+      'immortalAbilityAutomationEnabled','immortalRealmAutomationEnabled','highMultiverseAutomationEnabled','fractalAutomationEnabled',
       'treeSuperAutomationMultiplier','treeUpgradeAutomationEnabled','cultivationAutomationTarget'].includes(m.key)||
       m.key==='martialAbilityAutomationEnabled'&&!W.Core.Registries.isCultivationActive(h.getState(),'martial')||
       m.key==='treeSuperAutomationEnabled'&&h.getState().meta.bigNumbers?.tree?.phase!=='super');
-   try{accepted=loop.requestActionBoundary(applyAtBoundary,cancelled,{afterPrefixCommit:simplePurchase,cadencePreference,
+   try{accepted=loop.requestActionBoundary(applyAtBoundary,cancelled,{afterPrefixCommit:simplePurchase||huntTarget,cadencePreference,
      order:science&&['buy','research','expand','sign','reality'].includes(m.args[0])||
        m.type==='action'&&['scale','martial','immortal'].includes(m.group)&&
        /^(buy|unlock|convert$|setAutomation$)/.test(m.method)?m:null});}
@@ -268,7 +298,7 @@
       attachReturnPoint(h.getState());
      }
      const result=A.invoke(m);
-     if(m.group==='xiuzhen'||m.group==='science')W.Meta.Challenges.checkActiveChallengeCompletion();
+     if(m.group==='xiuzhen'||m.group==='science'||m.group==='adventurer')W.Meta.Challenges.checkActiveChallengeCompletion();
      completeAction();
      detachReturnPoint();
      return {status:'done',value:result===false?false:true};
@@ -365,7 +395,7 @@
    if(m.type==='save'){at(m.at);loop.prepareSave({captureOnly:true,periodic:m.periodic===true});
     // A mirror request consumes only the acknowledged checkpoint. The
     // last complete export remains available until a full save succeeds.
-    if(!(m.periodic===true&&m.checkpointOnly===true))exportSave(m.periodic===true);
+    if(!(m.periodic===true&&m.checkpointOnly===true))exportSave({periodic:m.periodic===true});
     host.changed();return {status:'done'};}
    if(m.type==='freeze'){at(m.at);loop.prepareSave({closing:true,captureOnly:true});frozen=true;exportSave();host.changed();return {status:'done'};}
    if(m.type==='return'){at(m.at);if(m.newPage===true)devSpeed=1;frozen=false;const seconds=loop.restoreClosedTime(h.offline.getPersistenceSnapshot());if(m.newPage===true&&historicalOnline)h.offline.markLoadedRecovery();host.changed();return {status:'done',seconds};}
@@ -422,26 +452,33 @@
   }
   return Object.freeze({
    onlineTiming:loop.onlineTiming,lastSaveTiming:()=>saveTiming&&{...saveTiming},
+   createBalancePreview(request,current){
+    if(frozen||importHold||activeAction||pendingTrainingCombo||reservation||loop.isDeferredActionPending()||
+       loop.settlementStatus().stopped||h.offline.getCatchUpStatus().locked)return null;
+    return h.step.createBalancePreview(request,current);
+   },
    hasOnlineReservation:()=>reservation!==null,
    canGroupOnlineCheckpoint:()=>!frozen&&!importHold&&activeAction===null&&!pendingTrainingCombo&&
     !loop.isDeferredActionPending()&&loop.getUnprocessedOnlineClockSeconds()>1e-10&&
     !loop.settlementStatus().stopped&&!h.offline.getCatchUpStatus().locked&&
     h.offline.getPendingCatchUpSeconds()<=1e-10,
    command,flushTrainingCombo,pending:()=>loop.isDeferredActionPending(),
-   checkpoint:()=>{
+   checkpoint:({borrow=false}={})=>{
     // The Loop owns registered pending time while an online candidate is in flight.
     // Align detached display/recovery data without changing that candidate's inputs.
-    const timing=loop.snapshot(),snapshot=h.snapshot();
+    const timing=loop.snapshot(),snapshot=h.snapshot({borrow});
+    if(borrow)snapshot.domain=transportDomain(snapshot.domain);
     if(!snapshot.domain.meta.challenges.returnPoint)returnPayload=null;
     attachReturnPoint(snapshot.domain);
     const bindings=W.Core.Save.towerBindings(snapshot.domain);
     if(Object.keys(bindings).length)snapshot.towerBindings=bindings;
-    snapshot.domain.core.runtime.timeLedger.pendingContinuousTime=copy(timing.onlineIntervals);
+    const runtime=snapshot.domain.core.runtime;
+    runtime.timeLedger={...runtime.timeLedger,pendingContinuousTime:copy(timing.onlineIntervals)};
     return {settlementRule:W.Core.Config.fixedSettlement.version,presentationVersion:rateOwner(h.getState()).id+':'+previewActionRevision,snapshot,tick:committed.tick,rates:copy(committed.rates),publishedRates:copy(loop.getCommittedRates()),loop:timing,reservation:copy(reservation),
      recovery:h.offline.getPersistenceSnapshot(),status:recoveryStatus(),settlement:loop.settlementStatus(),precision:W.Meta.ClosedTreasures?.precisionDiagnostics?.(),
-     now:host.now(),onlineSettled,...(incomeAlert?{incomeAlert}:{}),devSpeed,saveText,frozen,importHeld:!!importHold,pendingAction:activeAction,...(pendingTrainingCombo?{pendingTrainingCombo:true,trainingComboPrefix:loop.trainingPrefix()}:{})};
+     now:host.now(),onlineSettled,...(incomeAlert?{incomeAlert}:{}),...(challengeNotice?{challengeNotice}:{}),devSpeed,saveText,frozen,importHeld:!!importHold,pendingAction:activeAction,...(pendingTrainingCombo?{pendingTrainingCombo:true,trainingComboPrefix:loop.trainingPrefix()}:{})};
    },
-   getState:h.getState,loop,rebuildExport:()=>exportSave(true)
+   getState:h.getState,loop,rebuildExport:()=>exportSave({rebuild:true})
   });
  }
  W.Simulation.SessionEngine=Object.freeze({create});

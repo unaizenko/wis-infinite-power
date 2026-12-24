@@ -185,6 +185,7 @@
     next.meta=meta;
     WIS.Cultivation.Xiuzhen.retainRecords(WIS.Cultivation.Xiuzhen.get(next),current);
     next.permanentRootLevel=current.permanentRootLevel;
+    WIS.Cultivation.Adventurer.restore(next,live);
     const science=live.cultivation.systems.science;
     if(science){
       const restored=next.cultivation.systems.science||WIS.Cultivation.Science.fresh();
@@ -287,6 +288,9 @@
       if (history) result.meta.statistics.martialHistory = history;
       result.cultivation.systems.martial = martial.fresh();
     }
+    const adv=currentDomain.cultivation.systems.adventurer;
+    if(adv)result.cultivation.systems.adventurer=['challenge','infinity'].includes(id)
+      ? WIS.Cultivation.Adventurer.reset(adv,id,keepSystemChallenges,false,currentDomain,overrides.activeChallenge) : clone(adv);
     const science=currentDomain.cultivation.systems.science;
     if(science)result.cultivation.systems.science=['challenge','infinity'].includes(id)?
       WIS.Cultivation.Science.reset(science,id):clone(science);

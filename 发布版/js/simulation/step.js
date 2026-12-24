@@ -101,9 +101,10 @@
         flushDeferredSave();
       }
 
-      function advancesMainClock(state,seconds){
+      function advancesMainClock(state,seconds,clockRatio=1){
         const science=state.cultivation.systems.science;
-        return !science||WIS.Cultivation.Science.advancesMainClock(science,seconds);
+        if(state.cultivation.systems.adventurer?.heartRun)return false;
+        return !science||WIS.Cultivation.Science.advancesMainClock(science,clock.multiply(seconds,clockRatio));
       }
       function projectStepTimes(projection, elapsedSeconds) {
         projection.meta.infinity = {...projection.meta.infinity,runElapsed:projection.meta.infinity.runElapsed + elapsedSeconds};
@@ -332,9 +333,8 @@
         return finish(work.upper);
       }
 
-      function nextChallengeTimeBoundarySeconds(maxSeconds, state = getState()) {
-        const deadline=state.cultivation.systems.science?.remaining;
-        if(deadline)maxSeconds=Math.min(maxSeconds,deadline);
+      function nextChallengeTimeBoundarySeconds(maxSeconds, state = getState(), clockRatio=1) {
+        maxSeconds=Math.min(maxSeconds,WIS.Cultivation.Science.contractBoundary(state.cultivation.systems.science,clockRatio));
         const challenge = state.activeChallenge ? CHALLENGE_DEFINITIONS[state.activeChallenge] : null;
         const limit = Number(challenge?.deadlineSeconds || challenge?.timeToLimitSeconds) || 0;
         const current = Math.max(0, Number(clock.add(state.activeChallengeElapsedSeconds,state.meta.challenges.discardedElapsedSeconds||0)) || 0);
@@ -441,7 +441,7 @@
             kind: "known-boundary-v2", sourceKey, maximum: maxSeconds,
             offline: options.offline === true,
             integrationMethod: integrationMethod(options),
-            boundarySeconds: nextChallengeTimeBoundarySeconds(maxSeconds),
+            boundarySeconds: nextChallengeTimeBoundarySeconds(maxSeconds,state,options.clockRatio),
             stepPlan: null, scaleContinuation: null, scaleChecked: false, automationContinuation: null
           };
         const pause = () => finish(Math.min(work.boundarySeconds, simulationStepSeconds), true, work);
@@ -517,7 +517,7 @@
         let reason=continuous?'none':'discrete-cadence';
         const limit=CHALLENGE_DEFINITIONS[state.activeChallenge]?.deadlineSeconds || CHALLENGE_DEFINITIONS[state.activeChallenge]?.timeToLimitSeconds;
         if(options.source==='online') {
-          const challengeSeconds=nextChallengeTimeBoundarySeconds(seconds,state);
+          const challengeSeconds=nextChallengeTimeBoundarySeconds(seconds,state,options.clockRatio);
           if(challengeSeconds<seconds){seconds=challengeSeconds;reason='challenge';}
         } else {const ruleElapsed=clock.add(state.activeChallengeElapsedSeconds,state.meta.challenges.discardedElapsedSeconds||0);if(limit>ruleElapsed&&limit-ruleElapsed<seconds){seconds=limit-ruleElapsed;reason='challenge';}}
         const clockRatio=options.clockRatio||0;
@@ -531,6 +531,8 @@
       // These checks run for every stored field on every resume of the same step.
       const prototypeOf=Object.getPrototypeOf, sameValue=Object.is;
       const owns=Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+      const getterOf=typeof Object.prototype.__lookupGetter__==='function'
+        ? Function.prototype.call.bind(Object.prototype.__lookupGetter__) : null;
       function quantityInputCheck(state) {
         // A private work owns these exact containers. Compare all stored data
         // directly; unfamiliar JS objects keep the defensive serializer.
@@ -548,13 +550,25 @@
           const keys=Object.keys(value),values=[];
           for(const child of keys){
             if(skip(child))continue;
-            const descriptor=Object.getOwnPropertyDescriptor(value,child);
-            if(!descriptor||!('value' in descriptor))throw unsupported;
-            keys[values.length]=child;values.push(descriptor.value);
+            // Object.keys just supplied own enumerable names. On ordinary
+            // data, avoid allocating a descriptor for every leaf. Never invoke
+            // a getter here. Setter-only slots read undefined and take the
+            // same defensive serializer as every other unsupported value.
+            let item;
+            if(getterOf){
+              if(getterOf(value,child))throw unsupported;
+              item=value[child];
+              if(item===undefined)throw unsupported;
+            }else{
+              const descriptor=Object.getOwnPropertyDescriptor(value,child);
+              if(!descriptor||!('value' in descriptor))throw unsupported;
+              item=descriptor.value;
+            }
+            keys[values.length]=child;values.push(item);
           }
           keys.length=values.length;
           rows.push({owner,key,value,prototype,decimal:false,array,length:array?value.length:null,keys,values});
-          // Scalar leaves are already captured from their data descriptors.
+          // Scalar leaves are already captured above.
           // Keep ownership and shape checks for every container at each resume.
           for(let i=0;i<values.length;i++){
             const item=values[i];
@@ -642,6 +656,9 @@
         if(!r||typeof r!=='object'||!Number.isFinite(r.processedSeconds)||r.processedSeconds<=0||r.processedSeconds>seconds+epsilon||!Number.isFinite(r.remainingSeconds)||r.remainingSeconds<0||Math.abs(r.remainingSeconds-Math.max(0,seconds-r.processedSeconds))>epsilon||r.clockCommitted!==true||!Number.isSafeInteger(r.operations)||r.operations<0||!Number.isSafeInteger(r.compatibilitySubsteps)||r.compatibilitySubsteps<0||!Number.isFinite(r.logicalTickRemaining)||r.logicalTickRemaining<0||r.logicalTickRemaining>simulationStepSeconds+epsilon)throw transferError('candidate processed range');
         if(r.continuousSegments!==undefined&&(!Number.isSafeInteger(r.continuousSegments)||r.continuousSegments<0)||r.queueRemainingClockSeconds!==undefined&&(!Number.isFinite(r.queueRemainingClockSeconds)||r.queueRemainingClockSeconds<0))throw transferError('candidate result counters');
         if(!B.parseFinite(r.gainedPearls)||B.lt(r.gainedPearls,0)||!r.resourceGains||fixedKeys().some(key=>!Object.prototype.hasOwnProperty.call(r.resourceGains,key)||!B.parseFinite(r.resourceGains[key])))throw transferError('candidate gains');
+        if(r.challengeWins!==undefined&&(!Array.isArray(r.challengeWins)||r.challengeWins.length>4||
+          r.challengeWins.some(win=>typeof win?.key!=='string'||typeof win.repeat!=='boolean')))
+          throw transferError('candidate challenge notices');
         if(!packet.rates||typeof packet.rates!=='object'||Array.isArray(packet.rates)||!Array.isArray(packet.transient)||packet.transient.length!==2)throw transferError('candidate presentation');
         for(const value of Object.values(packet.rates))if(!B.parseFinite(value))throw transferError('candidate rate');
         const expectedTransient=[WIS.Core.Registries.getActivePower(candidate)?.snapshotTreasureTransient?.(),WIS.Core.Registries.getSettlementCultivation(candidate)?.snapshotTreasureTransient?.()];
@@ -736,6 +753,27 @@
         }
         return scope;
       }
+      // Preview and settlement share only bounded proofs keyed by complete
+      // immutable operands. Each task owns its state, budget and continuations.
+      // No rates, eligibility, payments or history flow from the UI to a commit.
+      function createBalancePreview({times,boosted},isCurrent=()=>true){
+        const R=WIS.Core.Runtime,Budget=WIS.Core.RankBudget.Budget;
+        const original=getState(),scope=onlineProofScope(original);
+        const input=WIS.Core.State.cloneForSimulation(original);
+        const current=()=>isCurrent()&&getState()===original;
+        const work=WIS.Simulation.FixedSources.createBalanceWork(input,
+          {times,boosted,displayWindow:true},{isCurrent:current,isolated:true});
+        const session=Budget.createSession({isCurrent:current});
+        return Object.freeze({
+          advance(options){
+            const run=()=>work.advance(options);
+            return R.withMathPolicy(R.MathPolicy.ONLINE_EXACT,()=>R.withProjection(()=>
+              Budget.withSession(session,()=>scope?scope.projections.run(()=>scope.formulas.run(run)):run())));
+          },
+          result:work.result,
+          cancel(){try{work.cancel();}finally{session.close();}}
+        });
+      }
       function createOnlineWork(seconds, timeSegment={}) {
         const R=WIS.Core.Runtime,S=WIS.Core.State,E=WIS.Core.Effects,F=WIS.Simulation.FixedSegment,C=WIS.Simulation.Compensation;
         // The five-second infinite challenge shares discrete ordering across sources;
@@ -804,7 +842,7 @@
             onPhase,onPreparedProgress:completed,borrowSources:true,production,numericScope,incomeScope:proofs?.income,onlineIncome:timeSegment.source==="online",
             deferAutomation:defer,runAchievementAutomations:defer?undefined:runAchievementAutomations,
             automationOpportunities:boundary.continuous?Math.max(1,Math.ceil(dt/simulationStepSeconds-1e-9)):1,
-            offline:false
+            offline:false,clockRatio:timeSegment.clockRatio
           }));
         }
         function* run(){
@@ -849,7 +887,7 @@
             if(draft)candidate=draft.state;R.setState(candidate);
             // The start snapshot stays immutable while commits copy only changed containers.
             const powerPeak={};
-            const advanceMain=advancesMainClock(candidate,dt);
+            const advanceMain=advancesMainClock(candidate,dt,timeSegment.clockRatio);
             const iterator=F.commitParts(candidate,unit,{projection:true,numericScope,powerPeak,onNaturalCredit,onCostStage,onCommitProgress:completed,rewardDeadline:()=>sliceDeadline,...(WIS.Core.Amount?.enabled()?{privateResources:callback=>WIS.Core.Resources.withPrivateCandidate(candidate,callback)}:{})});activeCommit=iterator;let part;
             do {part=C.withFactor(covered?2:1,()=>iterator.next());if(!part.done)yield;}while(!part.done);
             activeCommit=null;completed('committed');const value=part.value;
@@ -863,6 +901,13 @@
               WIS.Core.Registries.getActivePower(candidate)?.afterStep?.(candidate,dt,powerPeak);
             }
             updateLifetimeStatistics();recordCurrentAchievements();WIS.Meta.BigNumbers?.syncUnlock(candidate);checkActiveChallengeCompletion();
+            // Carry wins on the private result across draft and Worker boundaries.
+            // Only installing this result can make a notification visible.
+            const wins=WIS.Meta.Challenges.takeWins(candidate);
+            if(wins){
+              if(result.challengeWins==null)result.challengeWins=[];
+              result.challengeWins.push(...wins);
+            }
             if(covered)C.consume(candidate,clock.multiply(dt,timeSegment.clockRatio));
             // Match the old ordering: the play-time achievement is checked after
             // the end-unit effects, before preparing the next source snapshot.
@@ -900,6 +945,7 @@
             result.processedSeconds=clock.add(result.processedSeconds,dt);result.operations+=value.operations;
             result.gainedPearls=add(result.gainedPearls,value.gainedPearls);
             for(const k of fixedKeys())result.resourceGains[k]=add(result.resourceGains[k],value.resourceGains[k]);
+            if(value.flow)result.flow=WIS.Simulation.RateReceipts.merge(result.flow,value.flow);
             if(value.resourceGains.token!=null)result.resourceGains.token=add(result.resourceGains.token??ZERO,value.resourceGains.token);
             if(boundary.continuous)result.continuousSegments=(result.continuousSegments||0)+1;else result.compatibilitySubsteps++;
             yield;
@@ -1021,6 +1067,8 @@
         // exact path already does. An unfinished work keeps the old display.
         if(WIS.Core.Amount?.enabled()&&value.result.processedSeconds>0)
           publishInstalledRates(value.result);
+        if(value.result.challengeWins)for(const {key,repeat} of value.result.challengeWins)
+          WIS.Meta.Challenges.noteWin(state.meta.challenges,key,repeat);
         return value.result;
       }
 
@@ -1105,8 +1153,10 @@
             if (draft && (result.processedSeconds > 0 || result.eventCommitted)) {
               // A hook can replace a root (for example a challenge reset).
               Object.assign(draft.state, Object.fromEntries(roots.map(key => [key, original[key]])));
+              const wins=WIS.Meta.Challenges.takeWins(original);
               const finished=draft.finish();
               WIS.Core.Amount?.checkDomain(finished);
+              if(wins)for(const {key,repeat} of wins)WIS.Meta.Challenges.noteWin(finished.meta.challenges,key,repeat);
               Object.assign(original,finished);
             }
             return result;
@@ -1145,7 +1195,7 @@
         // Rule 2 freezes income for the whole absence. Clocks and challenge
         // outcomes are observed after that private income has been prepared.
         const seconds = frozenOffline ? options.fixedCandidate.unit.seconds : nextChallengeTimeBoundarySeconds(Math.min(requested,
-          isOffline ? (options.fixedCandidate?.unit.seconds ?? options.macroSeconds ?? CONFIG.fixedSettlement.offlineSeconds) : simulationStepSeconds));
+          isOffline ? (options.fixedCandidate?.unit.seconds ?? options.macroSeconds ?? CONFIG.fixedSettlement.offlineSeconds) : simulationStepSeconds),state,options.timeSegment?.clockRatio);
         if (!(seconds > 0)) return { processedSeconds: 0, remainingSeconds: requested };
         const unit = options.fixedCandidate ? null : WIS.Simulation.FixedSegment.prepare(state, seconds, {
           deferAutomation:options.deferAutomation,
@@ -1155,7 +1205,7 @@
           dynamicResources: false,
           compiledResources: options.compiledResources,
           foregroundSource: options.foregroundSource,
-          offline: isOffline
+          offline: isOffline,clockRatio:options.timeSegment?.clockRatio
         });
         if(options.fixedCandidate && options.fixedCandidate.unit.seconds!==seconds) throw Error("固定段时间边界已改变");
         if (unit) options.beginForegroundCommit?.(unit);
@@ -1163,7 +1213,7 @@
         // Online keeps the observation private until its existing afterStep.
         const initialCadence=state.core.runtime.onlineCadenceRemaining||simulationStepSeconds;
         const powerPeak=isOffline ? undefined : {};
-        const advanceMain=!options.fixedCandidate?.unit.options.beforeEndEvents&&advancesMainClock(state,seconds);
+        const advanceMain=!options.fixedCandidate?.unit.options.beforeEndEvents&&advancesMainClock(state,seconds,options.timeSegment?.clockRatio);
         const result = options.fixedCandidate
           ? WIS.Simulation.FixedSegment.installPrepared(state,options.fixedCandidate)
           : WIS.Simulation.FixedSegment.commit(state, unit, {...options,powerPeak});
@@ -1200,7 +1250,7 @@
         const maxSteps = offline ? CONFIG.offlineMaxSteps : 5000;
         for (let step = 0; step < maxSteps && remaining > epsilon; step += 1) {
           const stepSeconds = Math.min(simulationStepSeconds, remaining);
-          const result = advanceGameStep(stepSeconds, offline, { offline });
+          const result = advanceGameStep(stepSeconds, offline, { offline, timeSegment:{clockRatio:safeClockSeconds/safeElapsed} });
           gainedPearls = compatibleRewardCount(add(gainedPearls, result.gainedPearls));
           processedSeconds += result.processedSeconds;
           remaining = Math.max(0, remaining - result.processedSeconds);
@@ -1225,7 +1275,7 @@
 
       return Object.freeze({
         invalidateDeferredQi, hasDeferredQi:()=>false,
-        prepareOnlineWork:createOnlineWork, onlineProofStats:()=>proofOwners.get(proofOwner(getState()))?.formulas.stats()??null,
+        createBalancePreview, prepareOnlineWork:createOnlineWork, onlineProofStats:()=>proofOwners.get(proofOwner(getState()))?.formulas.stats()??null,
         onlineIncomeStats:()=>proofOwners.get(proofOwner(getState()))?.income.stats()??null, createOnlineCandidateReceiver, exportOnlineCandidate, rejectUnpayablePrefix, onlineStateKey, findNextSimulationBoundary, onlineMetrics:()=>({...onlineMetrics}),
         restoreOnlineMetrics(point){if(point)for(const k of ['segments','gameSeconds','compatibilitySubsteps','continuousSegments'])onlineMetrics[k]=point[k];},
         planOfflineMacro(){return WIS.Simulation.LegacySettlementCheckpoints.retired();},

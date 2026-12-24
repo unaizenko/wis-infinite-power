@@ -10,6 +10,32 @@
     const quantity = (value, order) => `${f(value, 2)} ${M.SYMBOLS[order]}`;
     const rows = [], milestones = [], treeRows = [];
     const preview=(key,value)=>WIS.Simulation.Compensation.preview(state,key,value);
+    function grahamReading() {
+      const v=M.view(state),target=M.rankAdd(v.gIndex,1),limit=M.maximumG(state);
+      const complete=limit!==null&&M.rankCompare(v.gIndex,limit)>=0;
+      const rate=preview("graham",v.speed),extra=WIS.Meta.Infinity.gSpeedMultiplier(state);
+      const missing=B.sub(v.requirement,v.progress), {amount:n,factor}=WIS.UI.Reading;
+      const time=B.gt(rate,0)&&B.gt(missing,0)?B.div(missing,rate):null;
+      const seconds=time&&B.toNumber(time,Infinity);
+      return {title:"超分形",lead:"G"+rankText(v.gIndex)+(complete?" · 本阶段完成":" → G"+rankText(target)),
+        rows:[["当前进度",n(v.progress)],!complete&&["本阶需求",n(v.requirement)],
+          !complete&&B.gt(missing,0)&&["还差",n(missing)],
+          !complete&&time&&["按当前速度",seconds>=1e8?n(time)+" 游戏秒":seconds<1?"不足 1 游戏秒":WIS.UI.Format.elapsedTime(Math.ceil(seconds))],
+          !complete&&B.lt(missing,0)&&"累计进度已超过本阶需求，后续阶位按各自需求结算。"],
+        detail:[["基础速度",M.BASE_SUPER_SPEED+"%/秒"],["G 里程碑","×"+factor(v.milestoneMultiplier)],
+          ["超越分形","×"+factor(v.fractalMultiplier)],["其他进度加成","×"+factor(extra)],
+          !B.eq(rate,v.speed)&&["双倍前",n(v.speed)+"%/秒"],["最终速度",n(rate)+"%/秒"],
+          "G1 是 3↑↑↑↑3。再升一阶，两个 3 之间的箭头数等于上一阶的值。"],refresh:true};
+    }
+    function treeReading() {
+      const v=M.treeView(state);
+      return {title:"树构造点",lead:context.format(v.construction,4)+" 构造点",
+        rows:[["当前目标","TREE("+rankText(v.target)+")"],["实际衰减阈值","T"+context.format(v.decayIndex,0)],
+          ["预计获得","+"+WIS.UI.Reading.amount(preview("construction",v.constructionRate))+" /秒"]],
+        detailTitle:"构造说明",detail:[$("tree-construction-source").textContent,
+          "第 i 棵树最多拥有 i 个节点，且任何更早的树不得嵌入后续树。",
+          ...treeRows.filter(row=>!row.el.hidden).map(row=>[row.title.textContent,row.explanation])],refresh:true};
+    }
     function renderTree() {
       const v = M.treeView(state), locked = context.getCatchUpStatus().locked === true;
       text("tree-target", v.phase === "complete" ? `TREE(${rankText(v.rank)})` : M.rankCompare(v.rank,3)<0
@@ -22,15 +48,18 @@
       if (!$("tree-construction-panel").hidden) {
         const decayText = `T${context.format(v.decayIndex, 0)}`;
         text("tree-construction", context.format(v.construction, 4));
-        text("tree-rate", `+${context.format(preview('construction',v.constructionRate), 4)} /秒`);
-        context.summary("树构造点", $("tree-construction").textContent, $("tree-rate").textContent);
-        treeRows.forEach(({ key, el, level, effect, cost, button }) => {
+        text("tree-rate", `预计 +${context.format(preview('construction',v.constructionRate), 4)} /秒`);
+        context.summary("树构造点", $("tree-construction").textContent, null);
+        treeRows.forEach(row => {
+          const {key,el,level,effect,cost,button}=row;
           const u = v.upgrades[key]; el.hidden = !u.unlocked; if (!u.unlocked) return; level.textContent = `Lv.${u.level}`; cost.textContent = `费用：${f(u.cost)}`;
           const multiplier = context.format(u.multiplier, 2);
-          effect.textContent = key === "label"
+          row.explanation = key === "label"
             ? `实际衰减阈值 ×${u.effect}/级\n当前：${decayText}\n下一等级：T${context.format(v.nextDecayIndex, 0)}${v.phase === "super" && v.superUpgrades ? "\n超构造中可直接升级，进入倍率保持不变" : u.active ? "" : `\n达到当前阈值后可升级`}`
             : key === "amplify" ? `超构造倍率 ×${u.effect}/级 · 当前 ×${multiplier}\n本次升级后，下一费用 ×${f(B.mul(u.growth,B.pow(u.growthStep,u.level)))}`
             : `${key === "node" ? "树构造点获取" : "坏序列推进"} ×${u.effect}/级 · 当前 ×${multiplier}`;
+          const summary=v.phase==="super"||key==="amplify"?row.explanation.split("\n")[0]:row.explanation;
+          if(effect.textContent!==summary)effect.textContent=summary;
           button.textContent = key === "label" && !u.active ? "升级：锁定" : "升级";
           button.disabled = locked || !u.canPurchase;
         });
@@ -86,7 +115,7 @@
         const done = i < v.fractalLevel, next = i === v.fractalLevel;
         const holdings = `当前资源：${quantity(v.amounts[i], i)}`;
         if (stock.textContent !== holdings) stock.textContent = holdings;
-        const rateText = `当前获取：+${quantity(preview('fractal'+(i+1),v.rates[i]), i)}/秒` + (done ? ""
+        const rateText = `预计获取：+${quantity(preview('fractal'+(i+1),v.rates[i]), i)}/秒` + (done ? ""
           : `\n强化后新增来源：+${quantity(WIS.Meta.Infinity.finalBigGain(state,WIS.Meta.Infinity.fractalGainMultiplier(state, i)), i)}/秒${i === 4 ? "；解锁 G1" : ""}`);
         if (effect.textContent !== rateText) effect.textContent = rateText;
         el.hidden = !done && !next;
@@ -104,7 +133,7 @@
         text("super-fractal-progress", complete ? "本阶段已完成" : over ? "累计进度点 " + f(v.progress) + " · 每阶需求 " + f(v.requirement) : `${f(v.progress)} / ${f(v.requirement)}`);
         $("super-fractal-bar").hidden = over;
         $("super-fractal-bar").value = complete ? 100 : Math.min(100, B.toNumber(B.mul(B.div(v.progress,v.requirement),100), 0));
-        text("super-fractal-sources", `当前进度速度：${f(preview("graham",v.speed))}%/秒 · 基础：${M.BASE_SUPER_SPEED}%/秒 · Graham里程碑：×${v.milestoneMultiplier} · 超越分形：×${f(v.fractalMultiplier)}`);
+        text("super-fractal-sources", complete ? "" : "预计进度速度："+f(preview("graham",v.speed))+"%/秒");
         const nextTarget = M.MILESTONES.find(g => M.rankCompare(g,v.gIndex)>0);
         milestones.forEach(({ el, rank }) => {
           el.classList.toggle("complete", M.rankCompare(v.gIndex,rank)>=0); el.classList.toggle("next", nextTarget === rank);
@@ -113,6 +142,18 @@
       }
     }
     function bind() {
+      const reading=WIS.UI.Reading;
+      reading.link($("super-fractal-progress"),grahamReading,"查看下一阶进度与计算");
+      reading.link($("super-fractal-sources"),grahamReading);
+      reading.link($("tree-construction"),treeReading);
+      reading.link($("tree-rate"),treeReading);
+      reading.link($("tree-rules"),treeReading,"查看构造规则、产量和升级效果");
+      reading.link($("tree-super-base"),()=>{
+        const v=M.treeView(state);
+        return {title:"超构造",lead:$("tree-super-progress").textContent,
+          rows:[$("tree-super-eta").textContent,!$("tree-super-time").hidden&&$("tree-super-time").textContent],detailTitle:"倍率来源",detail:[...v.superSources.map(o=>[o.name,"×"+f(o.multiplier)]),
+            WIS.Simulation.Compensation.eligibleAtEnqueue(state)&&["在线补偿","×2"],$("tree-super-base").textContent],refresh:true};
+      });
       const treeAction = action => {
         if (context.getCatchUpStatus().locked) return;
         const previous = context.achievementStates();
@@ -128,7 +169,9 @@
         const button = document.createElement("button"); button.type = "button"; button.className = "primary-button";
         button.id = `tree-upgrade-${key}`; button.textContent = "升级";
         button.title = rule.description;
-        el.append(title, level, effect, cost, button); $("tree-upgrades").append(el); treeRows.push({ key, el, level, effect, cost, button });
+        const row={key,el,title,level,effect,cost,button,explanation:""};
+        reading.link(effect,()=>({title:rule.name,lead:rule.description,rows:[level.textContent,...row.explanation.split("\n"),cost.textContent],refresh:true}));
+        el.append(title,level,effect,cost,button); $("tree-upgrades").append(el); treeRows.push(row);
         context.bindHoldButton(button.id, () => treeAction(() => M.purchaseTreeUpgrade(state, key)), {
           managedCommit: true, purchase: !!context.session, canRepeat: () => context.actionTab() === "tree" && context.isControlVisible(button) && M.canPurchaseTreeUpgrade(state,key)
         });
@@ -139,6 +182,14 @@
         title.textContent = `分形-${i + 1}`;
         stock.className = "fractal-stock";
         effect.className = "fractal-rate source-gain-preview";
+        reading.link(effect,()=>{
+          const v=M.view(state),after=M.rankCompare(v.fractalLevel,i)>0;
+          return {title:title.textContent,lead:quantity(v.amounts[i],i),
+            rows:[effect.title, !after&&status.textContent],detail:[
+              ["现有产出",quantity(v.rates[i],i)+"/秒"],["分形来源倍率","×"+f(WIS.Meta.Infinity.fractalGainMultiplier(state,i))],
+              ["最终获取",quantity(preview("fractal"+(i+1),v.rates[i]),i)+"/秒"],
+              !after&&effect.textContent.split("\n")[1]],refresh:true};
+        });
         if (i === 0) effect.title = "当前获取包含战力来源与已解锁分形来源及其倍率。战力来源每秒开始时取值，该秒内保持固定。";
         status.id = `fractal-status-${i}`; label.append(title, stock, effect, status);
         const button = document.createElement("button"); button.type = "button"; button.className = "primary-button";

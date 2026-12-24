@@ -1,28 +1,39 @@
 :root {
-  --background: #f2f3f1;
-  --surface: #ffffff;
-  --sidebar: #202522;
-  --text: #202421;
-  --muted: #6f7772;
-  --border: #dfe3df;
-  --accent: #426b4d;
-  --accent-hover: #34583e;
-  --accent-soft: #edf4ef;
+  color-scheme: light;
+  --background: #f7f7f5;
+  --surface: #fff;
+  --sidebar: var(--surface);
+  --text: #242624;
+  --muted: #595d59;
+  --border: #d6d8d4;
+  --control-border: #81867f;
+  --accent: #315b44;
+  --accent-hover: #23432f;
+  --accent-soft: #edf3ed;
   --upgrade-ready: #d1eed8;
   --upgrade-text: #204b2c;
-  --disabled: #aeb5b0;
-  --subtle: #fafbfa;
-  --quiet: #f1f3f1;
-  --radius: 8px;
+  --disabled: #f7f7f6;
+  --subtle: #f8f8f6;
+  --quiet: #f1f2ef;
+  --reading-ink: #30503f;
+  --loss-ink: #9a3926;
+  --group-ink: var(--accent);
+  --rule: #778a7a;
+  --ring: #315b44;
+  --press: brightness(.88);
+  --radius: 3px;
   --fs-xs: 12px;
   --fs-sm: 14px;
   --fs-md: 15px;
-  --fs-lg: 18px;
-  --fs-xl: 22px;
-  --card-padding: 16px;
-  --section-gap: 12px;
+  --fs-lg: 17px;
+  --fs-xl: 21px;
+  --card-padding: 14px;
+  --section-gap: 10px;
   --copy-leading: 1.5;
   --primary-text: #fff;
+  --action-width: 104px;
+  --action-height: 44px;
+  --action-inset: 18px;
   --layer-sticky: 30;
   --layer-modal-backdrop: 40;
   --layer-modal: 50;
@@ -31,21 +42,26 @@
 
 html[data-theme="dark"] {
   color-scheme: dark;
-  --background: #111412;
-  --surface: #1a1e1b;
-  --sidebar: #161916;
-  --text: #edf1ee;
-  --muted: #9aa39d;
-  --border: #343a36;
-  --accent: #6e9b78;
-  --accent-hover: #7fab89;
-  --primary-text: #111412;
-  --accent-soft: #202c23;
+  --background: #161716;
+  --surface: #1e201f;
+  --text: #f1f1ed;
+  --muted: #b9bdb7;
+  --border: #424542;
+  --control-border: #8b908a;
+  --accent: #acd3b8;
+  --accent-hover: #cde4d3;
+  --primary-text: #193226;
+  --accent-soft: #29372e;
   --upgrade-ready: #365e41;
   --upgrade-text: #e3ffea;
-  --disabled: #505852;
-  --subtle: #1d211e;
-  --quiet: #272c28;
+  --disabled: #252724;
+  --subtle: #242624;
+  --quiet: #2d2f2c;
+  --reading-ink: #b6d5c0;
+  --loss-ink: #ffb098;
+  --rule: #8da494;
+  --ring: #c5dfcf;
+  --press: brightness(1.28);
 }
 
 * { box-sizing: border-box; }
@@ -69,9 +85,12 @@ html[data-theme="dark"] {
 .big-number-panel summary { cursor: pointer; font-weight: 600; }
 .big-number-current h2 { font-size: clamp(26px, 4vw, 40px); margin: 8px 0; color: var(--accent); }
 .big-number-panel small { color: var(--muted); line-height: 1.7; }
-.fractal-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 16px 0; border-bottom: 1px solid var(--border); }
+.fractal-row { display:grid; grid-template-columns:minmax(0,1fr) var(--action-width); align-items:center; gap:10px; padding:10px 0; border-bottom:1px solid var(--border); }
 .fractal-row p { margin: 6px 0; font-size: 13px; }
-.fractal-row button { flex-shrink: 0; }
+.fractal-row button, .tree-panel .primary-button, #infinity-panel .primary-button {
+  width:var(--action-width); min-width:0; min-height:var(--action-height); padding:4px;
+  font-size:14px; line-height:1.22; overflow-wrap:anywhere;
+}
 .fractal-complete .primary-button { background: transparent; color: var(--accent); border-color: var(--border); }
 .fractal-future { opacity: .5; }
 .xiuzhen-fold { margin-top: 18px; }
@@ -88,17 +107,17 @@ html[data-theme="dark"] {
 .graham-milestones .next { border: 2px solid var(--accent); font-weight: 700; }
 @media (max-width: 520px) {
   .big-number-panel section, .big-number-panel details { padding: 14px; }
-  .fractal-row { align-items: flex-start; flex-direction: column; gap: 10px; }
-  .fractal-row button { width: 100%; }
 }
 
 body {
+  display:flow-root;
   margin: 0;
   min-width: 320px;
   min-height: 100vh;
   color: var(--text);
   background: var(--background);
-  font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
 }
 
 button, input, select { font: inherit; }
@@ -158,17 +177,12 @@ button, input, select { font: inherit; }
   line-height: 1;
   cursor: pointer;
 }
-.settings-button:hover { color: var(--text); background: var(--subtle); }
 
 .app-body {
-  min-height: calc(100vh - 98px);
-  display: grid;
-  grid-template-columns: 164px minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
-  grid-template-areas:
-    "sidebar resources"
-    "sidebar main";
-  align-items: start;
+  display:flex;
+  flex:1 0 auto;
+  flex-direction:column;
+  min-height:0;
 }
 
 .sidebar {
@@ -225,15 +239,14 @@ button, input, select { font: inherit; }
   align-items: center;
   justify-content: space-between;
   padding: 0 12px;
-  color: #bbc2bd;
+  color: var(--muted);
   background: transparent;
   border: 0;
   border-radius: 5px;
   cursor: pointer;
   text-align: left;
 }
-.nav-item:hover:not(.locked) { background: #2b312d; color: #fff; }
-.nav-item.active { color: #fff; background: #363d38; }
+.nav-item.active { color: var(--text); font-weight: 700; }
 .nav-item small { color: #7e8881; font-size: 10px; }
 .nav-item.locked { opacity: .55; cursor: not-allowed; }
 
@@ -252,11 +265,11 @@ button, input, select { font: inherit; }
 .page-header h1 { margin: 0; font-size: var(--fs-xl); font-weight: 650; }
 .page-header > p { max-width: 360px; margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; text-align: right; }
 
-.item-list { display: grid; margin-top: var(--section-gap); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.item-list { display: grid; margin-top: var(--section-gap); border: 1px solid var(--border); overflow: hidden; }
 .upgrade-groups { display: grid; gap: 12px; margin-top: 20px; }
 .realm-ability-groups { display: grid; gap: 12px; }
 .catalog-groups { margin-top: 12px; }
-.upgrade-group { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
+.upgrade-group { border: 1px solid var(--border); background: var(--surface); overflow: hidden; }
 .upgrade-group > summary {
   min-height: 58px;
   display: flex;
@@ -305,18 +318,22 @@ button, input, select { font: inherit; }
   min-width: 116px;
   min-height: 40px;
   padding: 9px 16px;
-  color: var(--primary-text);
-  background: var(--accent);
-  border: 1px solid var(--accent);
-  border-radius: 5px;
-  font-weight: 700;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius);
+  font-weight: 600;
   font-size: 13px;
   cursor: pointer;
   user-select: none;
   touch-action: manipulation;
 }
-.primary-button:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
-.primary-button:active:not(:disabled) { transform: translateY(1px); }
+/* Touch feedback changes paint only. Never move a target under the finger. */
+[data-touch-pressed], :focus-visible:active { filter:var(--press); }
+[data-reading][data-touch-pressed] { text-decoration-style:solid; }
+:is(button,summary,[role="button"],select,input,.theme-options label):focus-visible {
+  outline:2px solid var(--ring); outline-offset:-2px;
+}
 .primary-button[data-purchase-pending] {
   cursor: progress;
   box-shadow: inset 0 -3px 0 currentColor;
@@ -326,7 +343,7 @@ button, input, select { font: inherit; }
   font-variant-numeric: tabular-nums;
 }
 .primary-button:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
-.primary-button:disabled { color: #fff; background: var(--disabled); border-color: var(--disabled); cursor: not-allowed; }
+.primary-button:disabled { color: var(--muted); background: var(--disabled); border-color: var(--border); cursor: not-allowed; }
 
 .action-control, .purchase-control {
   flex: 0 0 170px;
@@ -369,7 +386,6 @@ button, input, select { font: inherit; }
   #challenge-list .item-row, #ordinary-upgrades-panel .item-row { gap:10px; padding-block:16px; }
   #challenge-list .purchase-control, #ordinary-upgrades-panel .purchase-control { gap:5px; }
   #challenge-list .primary-button, #ordinary-upgrades-panel .primary-button { min-height:44px; font-size:15px; }
-  #challenge-list .purchase-control:has(> span:first-child + button:last-child) { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; }
   #ordinary-upgrades-panel .purchase-control > small { font-size:15px; }
   #treasure-list .treasure-effect { font-size:16px; }
   .card-details > summary { min-height:32px; }
@@ -387,9 +403,6 @@ button, input, select { font: inherit; }
 .item-row.purchased { background: var(--subtle); }
 .item-row.purchased [id^="martial-buy-"].primary-button:enabled {
   color:var(--upgrade-text); background:var(--upgrade-ready); border-color:var(--accent);
-}
-.item-row.purchased [id^="martial-buy-"].primary-button:enabled:hover {
-  border-color:var(--accent-hover); box-shadow:inset 0 0 0 1px var(--accent-hover);
 }
 .item-row.purchased .primary-button { background: transparent; color: var(--accent); border-color: var(--border); }
 
@@ -410,7 +423,7 @@ button, input, select { font: inherit; }
 .achievement-reward { flex: 0 0 190px; color: var(--muted); font-size: 12px; text-align: right; }
 .achievement-reward > strong { display: block; }
 .achievement.completed { background: var(--accent-soft); }
-.achievement.completed .achievement-state { color: #fff; background: var(--accent); }
+.achievement.completed .achievement-state { color: var(--primary-text); background: var(--accent); }
 .achievement.completed .achievement-reward > strong { color: var(--accent); }
 
 .statistics-tabs { display:flex; gap:4px; width:fit-content; margin:18px 0; padding:3px; border:1px solid var(--border); border-radius:var(--radius); }
@@ -485,19 +498,32 @@ button, input, select { font: inherit; }
   font-weight: 700;
   cursor: pointer;
 }
-.cultivation-tab:hover { color: var(--text); background: var(--subtle); }
-.cultivation-tab.active { color: #fff; background: var(--accent); border-color: var(--accent); }
+.cultivation-tab.active { color: var(--primary-text); background: var(--accent); border-color: var(--accent); }
 .cultivation-subpage { display: none; }
 .cultivation-subpage.active { display: block; }
 .sci-milestone-summary { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:10px 16px; background:var(--accent-soft); font-weight:600; }
 .sci-milestone-summary button { padding:6px 10px; font-size:13px; }
 #science-progress .sci-milestone { min-height:0; padding:14px 16px; }
+/* These cards already stack on phones. Size each line once at the
+   available width and retain the full height for scrolling and jumps. */
+@media screen and (max-width: 730px) {
+  #science-progress .sci-row.sci-warming:not(.sci-milestone) {
+    content-visibility:auto;
+    contain-intrinsic-block-size:auto 144px;
+  }
+  #science-progress .sci-milestone.sci-warming[data-status="locked"] {
+    content-visibility:auto;
+    contain-intrinsic-block-size:auto 120px;
+  }
+  #science-progress > .item-list:not([hidden]),
+  #science-progress > .item-list > .sci-row:not([hidden]) { display:block; }
+  #science-progress > .item-list > .sci-row > .sci-tools { margin-top:6px; }
+}
 .sci-milestone .item-content h2 { font-size:var(--fs-md); margin-bottom:4px; }
 .sci-milestone .sci-note { display:block; margin-top:4px; }
 .sci-milestone .sci-badge { padding:5px 10px; font-size:13px; border:1px solid var(--border); border-radius:var(--radius); font-weight:600; }
 .sci-milestone[data-status="active"] .sci-badge { color:var(--text); background:var(--accent-soft); border-color:var(--accent); }
-.sci-milestone[data-status="next"] { background:var(--accent-soft); box-shadow:inset 4px 0 var(--accent); }
-.sci-milestone[data-status="next"] .sci-badge { background:#426b4d; border-color:#426b4d; color:white; }
+.sci-milestone[data-status="next"] { background:var(--quiet); box-shadow:inset 3px 0 var(--group-ink); }
 .sci-milestone[data-status="locked"] .sci-badge { color:var(--muted); }
 .sci-milestone[data-status="pending"] .sci-badge { border-color:var(--accent); }
 .sci-stats,.sci-tools,.sci-tabs { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
@@ -509,23 +535,65 @@ button, input, select { font: inherit; }
 #science-hide-completed[aria-pressed="true"] { background:var(--accent); color:var(--surface); }
 .sci-tools { justify-content:flex-end; max-width:100%; }
 .sci-select { font-size:13px; min-width:72px; min-height:42px; padding:6px 10px; }
-.sci-row .sci-tools button { box-sizing:border-box; width:104px; min-width:104px; height:44px; min-height:44px; padding:4px 6px; font-size:14px; line-height:1.2; white-space:normal; overflow-wrap:anywhere; }
-.sci-row .sci-tools button[data-wide] { width:216px; max-width:100%; }
+.sci-row .sci-tools button {
+  box-sizing:border-box; width:var(--action-width); min-width:var(--action-width);
+  height:var(--action-height); min-height:var(--action-height); padding:4px 6px;
+  font-size:14px; line-height:1.2; white-space:normal; overflow-wrap:anywhere;
+}
 #science-progress .sci-tools { flex-shrink:1; }
-#treasure-list .sci-row .item-content p { display:block; line-height:1.6; }
+/* Adventurer bloodlines share a growth threshold, but only the equipped line applies. */
+.adv-growth { display:block; width:100%; height:6px; margin-top:12px; accent-color:var(--accent); }
+.adv-race { padding:10px var(--action-inset); background:var(--surface); border-top:1px solid var(--border); }
+.adv-race.is-equipped { box-shadow:inset 3px 0 var(--accent); }
+.adv-race-head,.adv-race-head h2,.adv-form { display:flex; align-items:center; gap:10px; }
+.adv-race-head { justify-content:space-between; }
+.adv-race-head h2 { flex-wrap:wrap; margin:0; font-size:var(--fs-lg); min-width:0; }
+.adv-race-stage { font-weight:500; font-size:var(--fs-sm); color:var(--muted); }
+.is-equipped .adv-race-stage { color:var(--accent); font-weight:600; }
+.adv-race-head .sci-tools { margin:0; flex:0 0 var(--action-width); flex-direction:column; gap:4px; }
+.adv-race-head .sci-tools button, #martial-ability-automation {
+  padding:2px 4px; font-size:14px; width:var(--action-width); min-width:0;
+  min-height:var(--action-height); height:var(--action-height); white-space:pre-line; line-height:1.22;
+}
+#martial-progress .item-row .purchase-control .martial-purchase-actions {
+  display:flex; flex-direction:column; grid-area:1 / 2 / span 4; gap:4px;
+}
+#martial-ability-automation[aria-pressed="true"] { background:var(--accent-soft); color:var(--accent); border-color:var(--accent); }
+#adventurer-progress .adv-blood { padding:10px var(--action-inset); min-height:0; }
+#adventurer-progress .adv-blood .adv-growth { height:4px; margin:6px 0 0; }
+.adv-race-fold > summary { cursor:pointer; font-size:var(--fs-sm); line-height:1.6; padding:6px 0; color:var(--accent); }
+.adv-race-fold[open] > summary { margin-bottom:6px; }
+.adv-tier {
+  display:grid; grid-template-columns:minmax(150px,1.25fr) minmax(92px,.75fr) minmax(0,3fr) 5em;
+  gap:10px; align-items:center; padding:11px 12px; border-top:1px solid var(--border);
+  font-size:var(--fs-sm); line-height:1.55; overflow-wrap:anywhere;
+}
+.adv-tier-heading { background:var(--subtle); color:var(--muted); font-size:13px; }
+.adv-tier-heading span:last-child,.adv-tier-state { text-align:right; }
+.adv-grade { text-align:center; width:3em; flex:none; border-radius:5px; padding:2px; font-size:13px; background:var(--quiet); }
+.adv-threshold { font-variant-numeric:tabular-nums; }
+.adv-tier-state,.adv-threshold { color:var(--muted); }
+.adv-tier.is-active .adv-grade { background:var(--accent); color:var(--primary-text); }
+.adv-tier.is-active .adv-tier-state { color:var(--accent); font-weight:600; }
+.adv-tier.is-present { background:var(--accent-soft); }
+.adv-mobile-only { display:none; }
+@media(max-width:920px) {
+  .adv-tier { grid-template-columns:minmax(0,1fr) auto; padding:12px 8px; gap:5px; }
+  .adv-tier-heading { display:none; }
+  .adv-mobile-only { display:inline; }
+  .adv-tier-state { grid-area:1/2; font-size:13px; }
+  .adv-threshold,.adv-race-bonus { grid-column:1/-1; }
+  .adv-threshold { font-size:13px; }
+  .adv-race-head h2 { flex-direction:column; align-items:flex-start; gap:3px; }
+}
 .sci-tools button.active { background:var(--accent-soft); }
 .sci-tools button[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:var(--primary-text); }
-.sci-tools button[aria-pressed="true"]:hover { background:var(--accent-hover); }
 #science-budget .sci-note { display:block; margin-top:5px; line-height:1.5; }
 #science-budget .sci-tools { max-width:min(100%, 300px); }
 .sci-percent { display:inline-flex; gap:6px; align-items:center; white-space:nowrap; font-size:14px; }
 .sci-percent .sci-select { width:78px; }
 .sci-select { width:126px; color:var(--text); background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); }
 .sci-row .item-content { min-width:0; overflow-wrap:anywhere; }
-.sci-explain { color:var(--muted); font-size:13px; line-height:1.6; overflow-wrap:anywhere; }
-.sci-explain summary { color:var(--accent,inherit); cursor:pointer; padding:6px 0; font-weight:600; }
-.sci-explain[open] { padding-bottom:6px; }
-.sci-explain .sci-note { display:block; white-space:pre-line; }
 .sci-guide { padding:6px 14px; }
 .sci-row .sci-lines { white-space:pre-line; }
 #science-progress .sci-tabs { margin:8px 0; }
@@ -558,14 +626,23 @@ button, input, select { font: inherit; }
 .cultivation-card .secondary-button { width: 100%; }
 .cultivation-card.selected { background: var(--accent-soft); border-color: var(--accent); }
 .cultivation-card.unavailable { background: var(--subtle); }
-.secondary-button:disabled { opacity: .55; cursor: not-allowed; }
+.secondary-button:disabled { color:var(--muted); background:var(--disabled); opacity:1; cursor:not-allowed; }
 
-#achievement-notice,
-#scale-notice {
+#progress-notices {
   position: fixed;
+  top: max(22px, env(safe-area-inset-top, 0px));
   left: 50%;
+  transform: translateX(-50%);
   z-index: var(--layer-notification);
   width: min(440px, calc(100% - 28px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+#progress-notices > div {
+  position: absolute;
+  width: 100%;
   padding: 17px 20px;
   color: var(--text);
   background: var(--surface);
@@ -574,18 +651,20 @@ button, input, select { font: inherit; }
   box-shadow: 0 18px 55px rgba(0, 0, 0, .32);
   text-align: center;
   opacity: 0;
-  pointer-events: none;
-  transform: translate(-50%, -18px) scale(.97);
+  overflow-wrap: anywhere;
+  transform: translateY(-12px) scale(.97);
+}
+#progress-notices > .show {
+  position: relative;
+  opacity: 1;
+  transform: none;
   transition: opacity .22s ease, transform .22s ease;
 }
-#scale-notice { top: 22px; }
-#achievement-notice { top: 108px; }
-#achievement-notice.show,
-#scale-notice.show { opacity: 1; transform: translate(-50%, 0) scale(1); }
-#achievement-notice span,
-#scale-notice span { display: block; margin-bottom: 6px; color: var(--accent); font-size: 11px; font-weight: 800; letter-spacing: .16em; }
-#achievement-notice strong,
-#scale-notice strong { display: block; font-size: 19px; line-height: 1.45; }
+@media (prefers-reduced-motion: reduce) {
+  #progress-notices > .show { transition: none; }
+}
+#progress-notices span { display: block; margin-bottom: 6px; color: var(--accent); font-size: 11px; font-weight: 800; letter-spacing: .16em; }
+#progress-notices strong { display: block; font-size: 19px; line-height: 1.45; }
 
 .settings-dialog {
   z-index: var(--layer-modal);
@@ -628,6 +707,15 @@ button, input, select { font: inherit; }
   font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
+#science-contract-warning { width: min(480px, calc(100% - 24px)); }
+#science-contract-title { margin: 0; padding: 16px 18px 12px; font-size: var(--fs-lg); }
+.contract-warning-body { padding: 0 18px; overflow-y: auto; overscroll-behavior: contain; }
+#science-contract-warning p { font-size: var(--fs-sm); line-height: 1.5; margin: 0 0 12px; }
+#science-contract-loss { background: #fff0ed; color: #862d24; border-left: 4px solid #ba493e; padding: 10px 12px; }
+#science-contract-loss strong { font-size: var(--fs-lg); }
+.contract-warning-footer { padding: 12px 18px; border-top: 1px solid var(--border); }
+#science-contract-warning .button-confirmation-actions button { flex: 1; min-height: 44px; }
+#science-contract-accept { color: white; background: #a53d36; border-color: #a53d36; }
 #button-confirmation-dialog { width: min(360px, calc(100% - 32px)); padding: 20px; gap: 14px; }
 #button-confirmation-dialog h2, #button-confirmation-dialog p { margin: 0; }
 .button-confirmation-actions { display: flex; justify-content: flex-end; gap: 10px; }
@@ -648,18 +736,15 @@ button, input, select { font: inherit; }
 .settings-row p { overflow-wrap: anywhere; }
 .settings-row > button { flex: 0 0 auto; min-height: 44px; white-space: nowrap; }
 .secondary-button.settings-toggle[aria-checked="true"] { color: var(--primary-text); background: var(--accent); border-color: var(--accent); }
-.secondary-button.settings-toggle[aria-checked="true"]:hover { background: var(--accent-hover); }
 .settings-header > button { flex: 0 0 auto; min-width: 44px; min-height: 44px; }
 .theme-options { display: flex; flex: 0 0 auto; padding: 3px; background: var(--quiet); border: 1px solid var(--border); border-radius: 6px; }
 .theme-options label { position: relative; min-width: 58px; padding: 7px 10px; border-radius: 4px; color: var(--muted); font-size: 12px; text-align: center; cursor: pointer; }
-.theme-options label:has(input:checked) { color: #fff; background: var(--accent); }
+.theme-options label:has(input:checked) { color: var(--primary-text); background: var(--accent); }
 .theme-options input { position: absolute; opacity: 0; pointer-events: none; }
-.secondary-button, .danger-button { min-width: 86px; padding: 8px 13px; border-radius: 5px; font-size: 12px; font-weight: 700; cursor: pointer; }
-.secondary-button { color: var(--text); background: transparent; border: 1px solid var(--border); }
-.secondary-button:hover { background: var(--subtle); }
+.secondary-button, .danger-button { min-width: 86px; padding: 8px 13px; border-radius: var(--radius); font-size: 12px; font-weight: 500; cursor: pointer; }
+.secondary-button { color: var(--text); background: var(--surface); border: 1px solid var(--control-border); }
 .danger-row h3 { color: #b64740; }
 .danger-button { color: #b64740; background: transparent; border: 1px solid #d9aaa6; }
-.danger-button:hover { color: #fff; background: #a53d36; border-color: #a53d36; }
 
 .automation-dialog {
   width: min(760px, calc(100% - 32px));
@@ -723,7 +808,6 @@ button, input, select { font: inherit; }
   border-radius: 50%;
   transition: transform .16s ease, background .16s ease;
 }
-.automation-toggle:hover { color: var(--text); background: var(--subtle); }
 .automation-toggle[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
 .automation-toggle[aria-pressed="true"]::before { background: var(--accent); border-color: var(--accent); }
 .automation-toggle[aria-pressed="true"]::after { transform: translate(11px, -50%); background: #fff; }
@@ -865,7 +949,6 @@ button, input, select { font: inherit; }
   }
   .app-header p { display: block; font-size: 11px; }
   .scale-progress small { font-size: 9px; }  .settings-button { width: 44px; height: 44px; font-size: 19px; }
-  .app-body { min-height: calc(100vh - 111px); display: flex; flex-direction: column; }
   .sidebar { width: 100%; min-width: 0; padding: 8px 12px; }
   .resource-panel { width: 100%; min-height: 0; display: block; padding: 12px 16px; }
   .resource-panel .section-label { display: none; }
@@ -944,7 +1027,6 @@ button, input, select { font: inherit; }
 /* Recovery tools stay out of the everyday save controls until expanded. */
 .settings-recovery { flex: 0 0 auto; min-width: 0; border-bottom: 1px solid var(--border); }
 .settings-recovery > summary { min-height: 60px; padding: 18px 24px; font-size: 14px; font-weight: 700; line-height: 1.6; cursor: pointer; overflow-wrap: anywhere; }
-.settings-recovery > summary:hover { background: var(--subtle); }
 .settings-recovery > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -4px; }
 .settings-recovery[open] > summary { border-bottom: 1px solid var(--border); }
 @media (max-width: 520px) {
@@ -1023,7 +1105,7 @@ button, input, select { font: inherit; }
   color: var(--muted); background: transparent; border: 0; cursor: pointer; font-size: 12px;
 }
 .resource-panel-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-/* Keep global effects in the sticky bar when the resource list moves to the sidebar. */
+/* Global effects stay directly below the game header. */
 .global-effects { grid-column:1/-1; grid-row:2; min-width:0; }
 #contract-report {
   display:flex; justify-content:center; align-items:center; gap:12px; padding:8px 12px;
@@ -1101,19 +1183,55 @@ html[data-theme="dark"] #contract-effect.expiring { background:#402321; color:#f
 .tree-panel, .tree-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
 .tree-target { margin: 0; font-weight: 600; line-height: 1.8; }
 .tree-amount { display: block; font-size: clamp(24px, 5vw, 36px); color: var(--accent); overflow-wrap: anywhere; }
-.tree-upgrades { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
-.tree-upgrade { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius); min-width: 0; }
-.tree-upgrade > * { min-width: 0; overflow-wrap: anywhere; }
-.tree-upgrade strong, .tree-upgrade small { grid-column: 1 / 3; }
-.tree-upgrade > span, .tree-upgrade button { grid-column: 3; }
-.tree-upgrade-effect { grid-column: 1 / -1; margin: 4px 0; font-size: 13px; line-height: 1.7; white-space: pre-line; }
-.tree-upgrade button { min-height: 44px; padding: 8px 12px; }
-.tree-entry > small { display: block; margin-top: 10px; }
-.tree-panel .tree-help { padding: 0; border: 0; background: transparent; font-size: 12px; color: var(--muted); }
+.tree-upgrades { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; }
+.tree-upgrade {
+  display:grid; grid-template-columns:auto minmax(0,1fr) var(--action-width);
+  align-items:center; gap:3px 8px; padding:10px var(--action-inset);
+  border:1px solid var(--border); border-radius:var(--radius); min-width:0;
+}
+.tree-upgrade > * { min-width:0; overflow-wrap:anywhere; }
+.tree-upgrade > span { font-size:13px; color:var(--muted); }
+.tree-upgrade small, .tree-upgrade-effect { grid-column:1/3; margin:0; line-height:1.45; font-size:13px; white-space:pre-line; }
+.tree-upgrade .primary-button { grid-area:1 / 3 / 4; }
+.tree-entry { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; column-gap:8px; }
+.tree-entry > small { grid-column:1; font-size:13px; }
+#tree-enter { grid-area:1 / 2 / 3; }
+#tree-rules { padding-block:4px; font-size:14px; }
+#big-number-panel, #tree-panel, .tree-stack { gap:10px; }
+#tree-panel section, #big-number-panel section:not(.big-number-current), #fractal-panel {
+  padding:10px var(--action-inset); margin:0; min-width:0;
+}
+#fractal-panel summary { min-height:24px; line-height:24px; }
+#tree-panel section h2, #super-fractal-panel h2 { margin:0; font-size:17px; }
+#tree-panel section p, #super-fractal-panel p, #big-number-secondary { margin:4px 0; font-size:14px; line-height:1.5; }
+.big-number-panel progress { height:8px; margin-block:8px; }
+#tree-super-progress { line-height:1.45; font-size:15px; }
+#tree-super-time { color:var(--muted); }
+#tree-panel #tree-construction-panel > .tree-current { padding-block:5px; }
+#tree-panel #tree-super { margin:0; }
 @media (min-width: 1100px) { .tree-upgrades { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 
 /* Infinity: one branch at a time, shared with the existing theme. */
-.infinity-panel { padding: 16px 0; }
+.infinity-panel { padding:10px 0; }
+#infinity-panel:not([hidden]),#high-multiverse-upgrade:not([hidden]) {
+  display:grid; grid-template-columns:minmax(0,1fr) var(--action-width); align-items:center; gap:4px 10px;
+}
+#infinity-panel > *,#high-multiverse-upgrade > * { grid-column:1/-1; min-width:0; overflow-wrap:anywhere; }
+#infinity-panel p, #infinity-panel h3 { font-size:14px; margin:0; line-height:1.5; }
+#infinity-panel h3 { font-size:16px; }
+#infinity-panel #infinity-gain, #infinity-panel > #infinity-balance, #high-multiverse-upgrade h3,
+#high-multiverse-upgrade #high-multiverse-preview { grid-column:1; margin:0; }
+#infinity-panel #infinity-gain { font-size:17px; }
+#infinity-panel > #infinity-rebirth, #high-multiverse-upgrade #high-multiverse-promote { grid-area:1 / 2 / 3; }
+#high-multiverse-upgrade #high-multiverse-preview { grid-row:2; }
+#infinity-panel .infinity-details { border-color:var(--border); margin:8px 0 0; padding:10px var(--action-inset); }
+#infinity-panel > details.infinity-details { padding:0; }
+#infinity-panel details.infinity-details > summary { background:var(--subtle); border-radius:var(--radius); }
+#infinity-panel #infinity-preview { margin-top:4px; }
+#infinity-panel #infinity-requirement, #high-multiverse-condition { color:var(--loss-ink); }
+#infinity-panel > #go-infinity-upgrades { justify-self:end; margin-top:6px; }
+#infinity-panel:not([hidden]) { padding-inline:calc(var(--action-inset) + 1px); }
+#infinity-panel > .infinity-details { margin-inline:calc(-1 * (var(--action-inset) + 1px)); }
 .infinity-branches { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin:16px 0; }
 .infinity-tree { display:grid; grid-template-columns:repeat(var(--infinity-columns,2),minmax(0,1fr)); gap:18px 8px; max-width:720px; margin:24px auto; }
 .infinity-node { min-width:0; min-height:46px; display:flex; align-items:center; justify-content:center; padding:12px 6px; overflow-wrap:anywhere; }
@@ -1158,8 +1276,6 @@ html[data-theme="dark"] #contract-effect.expiring { background:#402321; color:#f
 /* Martial ability descriptions stay together; prices and actions form a compact column. */
 #martial-progress .item-content > small { display:block; margin-top:6px; line-height:1.6; overflow-wrap:anywhere; }
 #martial-progress .item-content { min-width:0; flex:1 1 auto; }
-#martial-progress .purchase-control { flex:0 0 170px; min-width:0; }
-@media(max-width:900px) { #martial-progress .purchase-control { flex-basis:auto; } }
 
 /* Independent recovery controls remain usable before the runtime is ready. */
 .boot-status-panel { position:relative; z-index:2147483647; box-sizing:border-box; max-width:100%; padding:14px 18px; border-bottom:2px solid #80733b; background:#fff8dc; color:#24281f; overflow-wrap:anywhere; }
@@ -1205,7 +1321,6 @@ dialog.wis-dialog-fallback[open] { display:block; position:fixed; top:50%; left:
 /* Keep the download entry beside its version even when the brand wraps. */
 .version-actions { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
 .app-download-link { padding: 5px 0; border: 0; background: transparent; color: var(--accent); font-size: 11px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
-.app-download-link:hover { color: var(--text); }
 .app-download-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 2px; }
 
 #app-download-environment:empty, #app-download-status:empty { display: none; }
@@ -1235,14 +1350,12 @@ dialog.wis-dialog-fallback[open] { display:block; position:fixed; top:50%; left:
 
 /* Adapt action headings and compact resource controls for each layout. */
 :root {
-  --wis-ink: #153c32;
-  --wis-line: #abc9b7;
+  --wis-ink: var(--text);
+  --wis-line: var(--rule);
 }
-html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
-.brand-title > strong { color:var(--accent); font-weight:850; letter-spacing:-.045em; }
+.brand-title > strong { color:var(--text); font-weight:700; letter-spacing:.04em; }
 .resource-value strong, .resource-value small, .action-control, .purchase-control, #training-goal-value { font-variant-numeric:tabular-nums; }
 .resource-value strong { line-height:1.15; }
-.nav-item.active { box-shadow:inset 3px 0 #9fc8a9; }
 .action-heading { display:flex; align-items:center; flex-wrap:wrap; gap:6px 16px; padding-bottom:8px; border-bottom:1px solid var(--border); }
 .action-heading .page-header { padding:0; border:0; }
 .action-heading .big-number-tabs { margin:0; gap:4px; }
@@ -1258,20 +1371,17 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
 .catalog-group[data-catalog-system-group="仙道"] > summary,
 .catalog-group[data-catalog-system-group="武道"] > summary { border-inline-start:3px solid var(--accent); }
 .catalog-group[data-catalog-system-group="武道"] > summary { border-inline-start-color:#a76d42; }
+#treasure-list [data-catalog-system-group="科幻"] > summary { border-inline-start:3px solid #457797; }
+#treasure-list [data-catalog-system-group="职业者"] > summary { border-inline-start:3px solid #816499; }
 #martial-actions > .upgrade-group > summary { border-inline-start:3px solid #a76d42; }
 .infinity-node.available { border:2px solid var(--accent); background:var(--accent-soft); }
 .infinity-node.purchased { background:var(--accent); border-color:var(--accent); color:var(--primary-text); }
 .infinity-node.prerequisite, .infinity-node.exclusive, .infinity-node.unimplemented { border-style:dashed; color:var(--muted); }
 .infinity-node.unaffordable { background:var(--quiet); }
 @media (min-width:901px) {
-  :root { --fs-md:16px; --fs-lg:20px; --fs-xl:28px; --card-padding:20px; }
+  :root { --fs-md:16px; --fs-lg:18px; --fs-xl:22px; --card-padding:16px; }
   #ordinary-actions-panel :is(.action-control,.purchase-control) { flex-basis:clamp(200px,21vw,270px); min-width:0; overflow-wrap:anywhere; }
-  .resource-panel { padding-block:7px 12px; }
-  .resource-panel-toggle { min-height:32px; }
-  .resource-panel.resources-collapsed { padding-block:4px; }
-  .nav-item { padding-inline-start:18px; }
-  .nav-item.active { background:#38483f; }
-  .training-row { min-height:158px; background:linear-gradient(100deg,var(--accent-soft),var(--surface) 68%); }
+  .training-row { min-height:158px; }
   .training-row .action-control { padding-inline-start:20px; border-inline-start:1px solid var(--border); }
 }
 @media (max-width:900px) {
@@ -1289,7 +1399,7 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
     justify-content:center; border-radius:0; font-size:var(--fs-sm); white-space:nowrap;
     color:var(--muted); background:var(--surface);
   }
-  .sidebar .nav-item.active { color:var(--text); background:var(--accent-soft); box-shadow:inset 0 3px var(--accent); font-weight:700; }
+  .sidebar .nav-item.active { color:var(--text); font-weight:700; }
   .sidebar .nav-item:focus-visible { outline:2px solid var(--accent); outline-offset:-3px; }
   #notice, #catch-up-notice, .save-failure-panel { bottom:calc(var(--page-nav-height) + 8px); }
   .resource-panel:not(.resources-focused) .resource-panel-toggle { grid-column:1 / -1; grid-row:1; }
@@ -1299,9 +1409,9 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
     align-items:stretch; padding:6px 10px; gap:6px; overflow:visible; max-height:none;
   }
   .resources-focused .resource-row:not(.focus-resource) { display:none; }
-  .resource-panel.resources-focused.focus-with-token { grid-template-columns:repeat(3,minmax(0,1fr)) auto; gap:3px; }
-  .resource-panel.resources-focused.focus-with-token .resource-panel-toggle { grid-column:4; }
-  .resources-focused.focus-with-token .resource-value { max-width:100%; overflow-wrap:anywhere; }
+  .resource-panel.resources-focused.focus-three { grid-template-columns:repeat(3,minmax(0,1fr)) auto; gap:3px; }
+  .resource-panel.resources-focused.focus-three .resource-panel-toggle { grid-column:4; }
+  .resources-focused.focus-three .resource-value { max-width:100%; overflow-wrap:anywhere; }
   .resource-panel.resources-focused .focus-resource {
     grid-column:auto; border:0; border-inline-start:2px solid var(--wis-line); border-radius:0;
     display:flex; flex-direction:column; align-items:flex-start; gap:2px; min-width:0; padding:2px 5px;
@@ -1330,64 +1440,58 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
   .primary-button { font-size:var(--fs-md); }
   .action-control > small, .purchase-control > small { font-size:var(--fs-xs); }
   .upgrade-group > summary small { font-size:var(--fs-xs); }
-  .training-row { background:linear-gradient(135deg,var(--accent-soft),var(--surface) 65%); }
   #training-goal { margin-top:12px; }
   #ordinary-actions-panel .training-row .item-content { align-self:stretch; }
   #training-goal { max-width:none; }
 }
 
-/* Desktop rail groups balances vertically. */
+/* Desktop: the sticky game bar contains page navigation, then balances. */
 @media (min-width:901px) {
-  .resource-panel:not(.resources-focused) .resource-list {
-    display:block; width:100%; min-width:0; text-align:start;
-  }
-  .resource-panel:not(.resources-focused) .resource-items,
-  .resource-panel:not(.resources-focused) .martial-summary {
-    display:block; margin:0; padding:0; border:0;
-  }
-  .resource-panel:not(.resources-focused) .resource-items .resource-row {
-    display:grid; grid-template-columns:minmax(4em,.62fr) minmax(0,1.35fr) minmax(0,1.25fr);
-    align-items:baseline; gap:2px 8px; margin:0; padding:6px 0;
-    border:0; border-bottom:1px solid var(--border); border-radius:0; background:transparent;
-  }
-  .resource-panel:not(.resources-focused) .resource-row > span {
-    font-size:var(--fs-xs); white-space:normal; overflow-wrap:anywhere;
-  }
-  .resource-panel:not(.resources-focused) .resource-value { display:contents; }
-  .resource-panel:not(.resources-focused) .resource-value > * {
-    min-width:0; text-align:end; white-space:normal; overflow-wrap:anywhere; line-height:1.35;
-  }
-  .resource-panel:not(.resources-focused) .resource-value strong { font-size:var(--fs-md); }
-  .resource-panel:not(.resources-focused) .resource-value small { font-size:var(--fs-xs); }
-  .resource-panel:not(.resources-focused) .resource-items::before,
-  .resource-panel:not(.resources-focused) .martial-summary::before {
-    display:block; margin:9px 0 2px; color:var(--muted); font-size:var(--fs-xs); font-weight:650;
-  }
-  .resource-panel:not(.resources-focused) .resource-base::before { content:"基础"; }
-  .resource-panel:not(.resources-focused) .resource-special:has(> .resource-row:not([hidden]))::before { content:"仙道／修真"; }
-  .resource-panel:not(.resources-focused) .martial-summary::before { content:"武道"; }
-}
-@media (min-width:901px) {
-  .app { width:min(1280px,calc(100% - 32px)); }
-  .app-body { grid-template-columns:clamp(210px,19vw,248px) minmax(0,1fr); }
-  .sidebar {
-    position:sticky; top:0; align-self:start; max-height:100vh; max-height:100dvh;
-    display:flex; flex-direction:column; overflow-y:auto; padding:12px 10px; gap:12px;
-  }
-  .sidebar .navigation { position:static; flex:none; }
+  .app { width:min(1120px,calc(100% - 32px)); }
+  .sidebar { padding:0; color:var(--text); background:var(--surface); }
   .sidebar .resource-panel {
-    position:static; color:var(--text); min-height:0; min-width:0; padding:4px 12px 10px;
-    border:0; border-radius:var(--radius); align-items:stretch;
+    position:static; display:flex; flex-direction:row-reverse; align-items:center;
+    gap:12px; min-height:0; padding:8px 20px;
   }
-  .sidebar .resource-panel.resources-collapsed { padding-bottom:4px; }
-  .sidebar .resource-list { overflow-y:auto; min-height:0; }
-  .sidebar .resource-panel .resource-items .resource-row { grid-template-columns:minmax(3.6em,.65fr) minmax(0,1.6fr); }
-  .sidebar .resource-value small { grid-column:1 / -1; }
+  .sidebar .resource-panel-toggle {
+    width:auto; min-height:36px; gap:8px; color:var(--accent); white-space:nowrap;
+  }
+  .sidebar .resource-panel.resources-collapsed { padding-block:0; }
+  .sidebar .resources-collapsed .resource-list { display:none; }
+  .sidebar .resource-list {
+    flex:1; min-width:0; display:grid;
+    grid-template-columns:repeat(auto-fit,minmax(124px,1fr));
+    row-gap:8px; max-height:min(28vh,200px); overflow-y:auto;
+  }
+  .sidebar .resource-items { display:contents; }
+  .sidebar .resource-items .resource-row {
+    padding:2px 8px; gap:2px; min-width:0;
+    border:0; border-inline-start:2px solid var(--wis-line);
+  }
+  .sidebar .resource-row > span { font-size:var(--fs-xs); overflow-wrap:anywhere; }
+  .sidebar .resource-value { gap:2px; }
+  .sidebar .resource-value strong { font-size:clamp(14px,12cqi,18px); overflow-wrap:anywhere; }
+  .sidebar .resource-value small { line-height:1.3; }
+  .sidebar .navigation {
+    position:static; display:flex; gap:0; padding-inline:20px;
+    border-bottom:1px solid var(--border);
+  }
+  .sidebar .nav-item {
+    width:auto; padding:0 clamp(22px,2.5vw,38px); justify-content:center;
+    color:var(--muted); border-radius:0; white-space:nowrap;
+  }
+  .sidebar .nav-item.active { color:var(--text); box-shadow:inset 0 -2px var(--accent); font-weight:700; }
+  .sidebar .nav-item:focus-visible { outline:2px solid var(--accent); outline-offset:-3px; }
 }
-[data-fold-source] { color:var(--text); font-size:var(--fs-sm); line-height:1.45; }
-[data-fold-source] summary { cursor:pointer; font-weight:600; }
-[data-fold-source] details small { display:block; white-space:pre-line; color:var(--muted); font-size:var(--fs-sm); line-height:1.55; }
-[data-fold-source] details[open] small { padding:8px 10px; text-align:start; background:var(--subtle); border-left:2px solid var(--accent); }
+[data-source-link] { font-size:var(--fs-sm); line-height:1.45; }
+[data-source-link] .source-value { font-weight:600; font-variant-numeric:tabular-nums; }
+/* Read the result label aloud. On narrow cards the signed amount carries it visually. */
+@media(max-width:740px) {
+  [data-source-link] .source-caption {
+    position:absolute; width:1px; height:1px; padding:0; margin:-1px;
+    overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0;
+  }
+}
 .statistics-resource-note { display:block; color:var(--muted); margin:6px 0; }
 #portrait-settings-info:empty { display:none; }
 #portrait-settings-info { display:grid; gap:4px; color:var(--muted); font-size:var(--fs-xs); }
@@ -1397,31 +1501,9 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
   }
   .resources-focused .focus-resource .resource-value { display:contents; }
   .resources-focused .focus-resource small { flex-basis:100%; }
-  .resource-panel.resources-focused.focus-with-token .focus-resource { flex-flow:column nowrap; align-items:flex-start; justify-content:flex-start; }
-  .resources-focused.focus-with-token .focus-resource small { flex-basis:auto; font-size:11px; }
+  .resource-panel.resources-focused.focus-three .focus-resource { flex-flow:column nowrap; align-items:flex-start; justify-content:flex-start; }
+  .resources-focused.focus-three .focus-resource small { flex-basis:auto; font-size:11px; }
 
-  #martial-ability-acupoints {
-    display:grid; grid-template-columns:minmax(0,1fr) 5.4rem; align-items:start; gap:3px 10px; padding:12px;
-  }
-  #martial-ability-acupoints .purchase-control { display:contents; }
-  #martial-ability-acupoints .item-content { min-width:0; grid-column:1; grid-row:1; }
-  #martial-ability-acupoints .purchase-control > :not(button) { grid-column:1; min-width:0; text-align:start; }
-  #martial-ability-acupoints .primary-button {
-    grid-row:1; grid-column:2; align-self:start; min-width:0; width:100%; min-height:44px;
-  }
-  #martial-ability-acupoints .purchase-control .martial-ability-price {
-    grid-column:2; grid-row:2 / span 2; text-align:end; overflow-wrap:anywhere;
-  }
-  #martial-ability-acupoints.at-cap .martial-ability-price { display:none; }
-  #ordinary-upgrades-panel .item-row:has(.purchase-control > .primary-button:only-of-type) {
-    display:grid; grid-template-columns:minmax(0,1fr) minmax(6rem,32%); gap:10px; align-items:start;
-  }
-  #ordinary-upgrades-panel .purchase-control { min-width:0; overflow-wrap:anywhere; }
-  #ordinary-upgrades-panel .purchase-control .primary-button { min-width:0; min-height:44px; padding-inline:6px; }
-
-  #martial-ability-acupoints.at-cap .primary-button {
-    min-height:0; padding:4px 0; white-space:nowrap; background:transparent; border:0; color:var(--muted); font-size:var(--fs-sm);
-  }
 }
 
 /* Action cards keep their controls in place as quotes change. The details
@@ -1430,83 +1512,103 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
 #action-info-title { margin:0; font-size:var(--fs-lg); }
 #action-info-text { overflow:auto; overflow-wrap:anywhere; white-space:pre-line; line-height:1.8; font-variant-numeric:tabular-nums; }
 #action-info-close { align-self:end; min-height:44px; padding-inline:18px; }
+/* The label and its current level share a line. Keep live text in stable
+   tracks so a quote, a cooldown or a purchase never moves the touch target. */
+#ordinary-actions-panel > .item-list {
+  margin-top:0; border-top:none; border-inline-color:transparent;
+}
 #ordinary-actions-panel .action-card {
-  --line:1.375rem;
-  --tracks:repeat(3,var(--line));
-  display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) 8rem;
-  grid-template-rows:var(--tracks); gap:2px 16px; align-content:center; align-items:center;
-  border-top:1px solid var(--border);
+  display:grid; min-height:0; align-items:center; align-content:center;
+  grid-template-columns:minmax(60px,14%) minmax(0,1.2fr) minmax(0,1fr) var(--action-width);
+  grid-template-rows:max(46px,3rem); gap:0 14px; padding:12px var(--action-inset);
 }
-#ordinary-actions-panel .action-card:first-child { border-top-color:transparent; }
-#ordinary-actions-panel .action-card > .item-content { grid-column:1; grid-row:1 / -1; min-width:0; }
-#ordinary-actions-panel .action-card h2 { min-height:32px; display:flex; align-items:center; gap:6px; margin:0; }
-#ordinary-actions-panel .action-info {
-  min-width:44px; min-height:32px; border:0; background:none; color:var(--accent-hover);
-  padding:0 6px; font-size:var(--fs-xs); font-weight:500; cursor:pointer;
-  text-decoration:underline; text-underline-offset:3px;
+#ordinary-actions-panel .action-card > .item-content,
+#ordinary-actions-panel .action-card > .action-control,
+#ordinary-actions-panel .action-card > .purchase-control { display:contents; }
+#ordinary-actions-panel .action-card h2 {
+  grid-area:1/1; margin:0; line-height:1.35; font-size:16px; font-weight:600; white-space:nowrap;
 }
-#ordinary-actions-panel .action-card > :is(.action-control,.purchase-control) { display:contents; }
-#ordinary-actions-panel .action-card :is(.action-control,.purchase-control) > :not(button,:where(#training-tap-surface)) {
-  grid-column:2; min-width:0; margin:0; max-height:100%; text-align:end;
-  overflow:hidden; white-space:nowrap; text-overflow:ellipsis; line-height:var(--line);
+#ordinary-actions-panel .action-card .flavor-text,
+#ordinary-actions-panel :is(#running-action,#rock-action) .item-content p,
+#ordinary-actions-panel #martial-actions .action-card .item-content p { display:none; }
+#ordinary-actions-panel .action-card .item-content > p,
+#ordinary-actions-panel .action-card :is(#running-level,#rock-level,#ghost-back-state,#training-availability),
+#ordinary-actions-panel #martial-actions .action-control > small {
+  grid-area:1/2; min-width:0; margin:0; line-height:1.45; color:var(--muted);
+  font-size:14px; text-align:start;
 }
+#ordinary-actions-panel .action-card :is(.action-control,.purchase-control) > :not(button,#training-tap-surface) {
+  min-width:0; max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+#ordinary-actions-panel .action-card :is(#running-level,#rock-level) {
+  width:fit-content; padding:5px 0; font-size:14px; color:var(--muted);
+}
+#ordinary-actions-panel .action-card :is([data-source-link],#ghost-back-effect,#exploration-cost,.martial-action-preview) {
+  grid-area:1/3; margin:0; justify-self:end; width:fit-content; max-width:100%; padding:4px 0;
+  line-height:1.4; font-size:15px; font-variant-numeric:tabular-nums;
+}
+#ordinary-actions-panel .source-caption { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; }
+#ordinary-actions-panel .action-card :is([data-source-link],#ghost-back-effect,#exploration-cost,.martial-action-preview)[data-reading] { color:var(--reading-ink); }
 #ordinary-actions-panel .action-card :is(.primary-button,#training-tap-surface) {
-  grid-column:3; grid-row:1 / -1; min-width:0; width:100%; height:44px;
-  padding-inline:4px; align-self:center;
+  grid-area:1/4; width:var(--action-width); min-width:0; height:var(--action-height);
+  padding:2px 4px; align-self:center; line-height:1.2; font-size:14px;
 }
-#ordinary-actions-panel #training-tap-surface { padding:0; }
-#ordinary-actions-panel .action-card #train-button { grid-area:auto; }
-#ordinary-actions-panel .action-card [aria-busy="true"] { font-size:var(--fs-sm); }
-#ordinary-actions-panel #martial-actions .action-card { --tracks:repeat(2,var(--line)); min-height:0; }
-#ordinary-actions-panel .action-card .action-control > .martial-action-preview {
-  display:flex; justify-content:space-between; gap:8px; font-variant-numeric:tabular-nums;
+#ordinary-actions-panel .action-card #training-tap-surface { padding:0; grid-template-columns:minmax(0,1fr); }
+#ordinary-actions-panel #training-tap-surface > #train-button {
+  grid-area:1 / 1; width:100%; justify-self:stretch;
 }
-#martial-actions .martial-action-preview { font-size:var(--fs-sm); color:var(--text); }
-#martial-actions .action-control em { flex:none; font-style:normal; color:var(--muted); }
-#martial-actions .action-control b { overflow:hidden; text-overflow:ellipsis; }
+#ordinary-actions-panel .action-card:first-child { border-top:1px solid transparent; }
+#ordinary-actions-panel .action-card .action-price {
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px;
+}
+.action-price > * { pointer-events:none; }
+.action-price small { font-size:12px; font-weight:500; overflow-wrap:anywhere; line-height:1.15; }
+#ordinary-actions-panel .at-cap .primary-button { background:transparent; color:var(--muted); }
+#ordinary-actions-panel .action-card .action-control > #training-availability {
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2;
+  white-space:normal; line-height:1.35; overflow-wrap:anywhere; font-size:13px;
+}
+#ordinary-actions-panel .action-card .action-control > #training-availability:empty { display:none; }
+#ordinary-actions-panel #training-goal { grid-column:1 / -1; width:100%; max-width:none; margin:9px 0; }
+#ordinary-actions-panel #training-combo-practice {
+  grid-column:1 / -1; min-height:44px; margin-top:6px; padding:7px 2px 3px;
+  justify-self:stretch; background:none; border:0; border-top:1px solid var(--border);
+  color:var(--reading-ink); cursor:pointer; font-size:14px; text-align:start;
+  line-height:1.45; text-decoration:underline dotted; text-underline-offset:4px;
+}
+#ordinary-actions-panel #training-combo-practice::after { content:" · 解锁长按"; }
+#ordinary-actions-panel .action-card .martial-action-preview { display:flex; align-items:baseline; gap:8px; }
+#martial-actions .martial-action-preview em { flex:none; font-size:13px; font-style:normal; color:var(--muted); }
+#martial-actions .martial-action-preview b { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #martial-actions .free-conversion { color:var(--accent-hover); font-weight:600; }
-#ordinary-actions-panel :is(#running-action,#rock-action) { --tracks:var(--line) auto var(--line); }
-#ordinary-actions-panel #breathing-action { --tracks:auto var(--line); }
-#ordinary-actions-panel .training-row { --tracks:auto var(--line) calc(2 * var(--line)); }
-
-#ordinary-actions-panel .action-card :is([data-fold-source],#running-rate,#rock-rate,#training-availability) { align-self:start; }
-#ordinary-actions-panel .action-card [data-fold-source] summary {
-  display:block; line-height:var(--line); overflow:hidden; text-overflow:ellipsis;
-}
-#ordinary-actions-panel .action-card [data-fold-source] details[open] summary { white-space:normal; }
-#ordinary-actions-panel .action-card [data-fold-source] details[open] { overflow-wrap:anywhere; }
-/* Keep controls stationary while an expanded quote refreshes asynchronously. */
-#ordinary-actions-panel .action-card [data-fold-source] details[open] small {
-  height:12rem; overflow-y:auto; overscroll-behavior:auto;
-}
-#ordinary-actions-panel .action-card [data-fold-source] summary::before { content:"▸ "; }
-#ordinary-actions-panel .action-card [data-fold-source] [open] summary::before { content:"▾ "; }
-#ordinary-actions-panel .action-card #training-availability { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; white-space:normal; }
+#martial-actions .primary-button.auto-free { color:var(--text); background:var(--accent-soft); border-color:var(--accent); }
 #martial-action-rules { margin-inline-start:8px; }
-#martial-actions .primary-button.auto-free {
-  color:var(--text); background:var(--accent-soft); border-color:var(--accent);
-}
-#martial-actions .primary-button.auto-free:focus-visible { outline-offset:2px; }
-#ordinary-actions-panel .at-cap :is(#running-cost,#rock-cost) { visibility:hidden; }
-#ordinary-actions-panel #training-combo-practice { grid-column:1 / -1; min-height:44px; }
-#ordinary-actions-panel :is(#exploration-action,#ghost-back-action) { --tracks:repeat(2,var(--line)); }
-#ordinary-actions-panel #exploration-action { min-height:11rem; }
-#ordinary-actions-panel #exploration-cost { grid-row:1 / -1; }
+#ordinary-actions-panel .action-info { min-width:44px; min-height:36px; border:0; background:none; color:var(--reading-ink); padding:0 6px; font-size:14px; cursor:pointer; text-decoration:underline dotted; text-underline-offset:4px; }
 @media (max-width:740px) {
+  :root { --action-inset:12px; }
   #ordinary-actions-panel .action-card {
-    display:grid; grid-template-columns:minmax(0,1fr) 5.4rem;
-    grid-template-rows:auto var(--tracks); padding:10px 12px; gap:2px 10px;
+    grid-template-columns:2.35em minmax(0,1fr) var(--action-width);
+    grid-template-rows:max(26px,1.6rem) max(26px,1.6rem); gap:0 8px; padding:9px var(--action-inset);
   }
-  #ordinary-actions-panel .action-card > .item-content { grid-row:1; }
-  #ordinary-actions-panel .action-card :is(.primary-button,#training-tap-surface) { grid-column:2; grid-row:1; align-self:start; }
-  #ordinary-actions-panel .action-card :is(.action-control,.purchase-control) > :not(button,:where(#training-tap-surface)) {
-    grid-column:1 / -1; text-align:start;
+  #ordinary-actions-panel .action-card :is(.primary-button,#training-tap-surface) { grid-area:1/3/3; }
+  #ordinary-actions-panel .action-card :is([data-source-link],#ghost-back-effect,#exploration-cost,.martial-action-preview) {
+    grid-area:2/1/3/3; justify-self:start; font-size:14px; text-align:start;
   }
-  #ordinary-actions-panel #exploration-action { --tracks:var(--line); min-height:0; }
-  #ordinary-actions-panel #exploration-cost { grid-row:2; }
-  #ordinary-actions-panel #training-goal { margin-top:4px; }
-  #ordinary-actions-panel .action-card .flavor-text { display:none; }
-  #ordinary-actions-panel .at-cap .primary-button { background:transparent; border:0; color:var(--muted); }
+  #ordinary-actions-panel .action-card .item-content > p,
+  #ordinary-actions-panel .action-card :is(#running-level,#rock-level,#ghost-back-state),
+  #ordinary-actions-panel #martial-actions .action-control > small { font-size:13px; }
+  #ordinary-actions-panel .training-row { grid-template-rows:max(34px,2rem) max(26px,1.6rem); }
+  #ordinary-actions-panel .action-card .action-control > #training-availability { font-size:12px; }
+  #ordinary-actions-panel #exploration-action { grid-template-rows:max(38px,2.4rem) max(26px,1.6rem); }
+  #ordinary-actions-panel #martial-actions .martial-action-preview em { display:none; }
+  #ordinary-actions-panel .training-row .item-content > p { white-space:normal; }
+  #ordinary-actions-panel #training-meter { height:5px; }
+}
+@media(max-width:359px) {
+  :root { --action-inset:9px; }
+  #ordinary-actions-panel .action-card { gap:0 5px; }
+  #ordinary-actions-panel .action-card .item-content > p { font-size:12px; }
+  #ordinary-actions-panel .action-card #ghost-back-effect { font-size:13px; }
 }
 
 /* Shared sticky bar. The browser still scrolls the document, including on old WebViews. */
@@ -1517,21 +1619,24 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
 .brand-release { display:inline-flex; gap:7px; align-items:center; white-space:nowrap; }
 .game-bar .mobile-version { color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
 #open-announcements {
-  padding:4px 9px; font-size:12px; font-weight:700; line-height:1.25;
-  color:var(--accent); background:var(--subtle); border:1px solid var(--border); border-radius:6px; cursor:pointer;
+  padding:4px 6px; font-size:12px; font-weight:500; line-height:1.25; cursor:pointer;
+  color:var(--muted); background:none; border:0; text-decoration:underline dotted var(--rule); text-underline-offset:3px;
 }
-#open-announcements:hover, #open-announcements:focus-visible { border-color:var(--accent); }
+#open-announcements:focus-visible { outline:2px solid var(--ring); }
 .announcement-list { overflow-y:auto; overscroll-behavior:contain; }
 .announcement-list details + details { border-top:1px solid var(--border); }
 .announcement-list summary { padding:16px 20px; font-weight:700; font-size:15px; cursor:pointer; }
 .announcement-list summary::marker, .announcement-list details[open] summary { color:var(--accent); }
 .announcement-body { padding:0 20px 20px; line-height:1.7; font-size:14px; }
 .announcement-body h3 { margin:0; font-size:16px; }
+.announcement-body ul { margin:8px 0 0; padding-inline-start:1.35em; color:var(--muted); }
+.announcement-body li + li { margin-top:8px; }
+.announcement-body li::marker { color:var(--accent); }
 .announcement-body h4 { margin:14px 0 2px; }
 .announcement-body p { margin:0; color:var(--muted); }
 .announcement-body h3:last-child { border-top:1px solid var(--border); padding-top:12px; margin-top:16px; }
 .feedback-group { user-select:all; -webkit-user-select:all; font-size:21px; font-weight:700; letter-spacing:.04em; }
-.game-bar #current-scale { color:var(--accent); }
+.game-bar #current-scale { color:var(--text); }
 .game-bar #next-scale-progress { font-size:13px; line-height:1.4; white-space:normal; overflow-wrap:anywhere; }
 #portrait-settings-info { display:flex; flex-wrap:wrap; align-items:center; gap:5px 12px; }
 #portrait-settings-info .game-version { font-size:12px; }
@@ -1551,16 +1656,8 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
 .martial-toolbar .martial-note { margin:0; }
 .martial-quantity { display:inline-flex; align-items:center; gap:6px; font-size:13px; color:var(--muted); }
 .martial-quantity select { min-height:40px; padding:5px 8px; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text); font:inherit; font-weight:700; }
-@media (max-width: 600px) {
-  .martial-toolbar { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .martial-toolbar .martial-note { grid-column:1/-1; }
-  .martial-toolbar .martial-quantity { justify-content:space-between; }
-  .martial-toolbar #toggle-martial-filter { grid-column:1/-1; }
-  .martial-toolbar button { min-height:40px; }
-}
 #toggle-martial-filter { margin-inline-start:auto; }
 #toggle-martial-filter[aria-pressed=true] { color:var(--text); background:var(--accent-soft); border-color:var(--accent); }
-#martial-progress .martial-overview { margin-top:12px; }
 #infinity-panel > h2, #infinity-gain { margin:8px 0; color:var(--accent); }
 #infinity-panel > details { padding:0; }
 #infinity-panel > details .infinity-details { margin:0; border:none; }
@@ -1571,8 +1668,10 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
 #infinity-preview { line-height:1.6; }
 #upgrades-page > .page-header > p { display:none; }
 @media (min-width:901px) {
-  .sidebar { top:var(--bar-height,64px); max-height:calc(100vh - var(--bar-height,64px)); }
   .app-header .scale-progress small { font-size:14px; }
+}
+@media (min-width:901px) and (max-height:500px) {
+  .game-bar { position:static; }
 }
 @media (max-width:900px) {
   .game-bar { padding-top:env(safe-area-inset-top,0px); }
@@ -1611,7 +1710,6 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
   .action-heading button[aria-selected=true], #infinity-upgrade-tabs button[aria-selected=true], #cultivation-panel-switch .active, #martial-progress > .cultivation-tabs .active {
     box-shadow:inset 0 -3px var(--accent); background:var(--accent-soft); color:var(--text); font-weight:700;
   }
-  #upgrades-page > .page-header { display:none; }
   .infinity-branches { grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; margin:10px 0; }
   .infinity-branches button { padding-inline:1px; font-size:14px; }
   #infinity-panel > h2 { font-size:20px; }
@@ -1624,7 +1722,6 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
   #tree-construction-panel .tree-current > .section-label, #tree-construction, #tree-rate, #infinity-points { display:none; }
   #big-number-panel .big-number-current { margin:0; padding:6px 0; border:none; background:transparent; }
   .app #martial-progress .cultivation-tabs button { font-size:13px; }
-  .app #martial-progress .martial-toolbar button { font-size:13px; padding-inline:8px; }
 }
 @media (max-width:900px) and (min-height:540px) {
   .action-heading, #infinity-upgrade-tabs, #cultivation-panel-switch { position:sticky; top:var(--bar-height,126px); z-index:var(--layer-sticky); }
@@ -1640,4 +1737,665 @@ html[data-theme="dark"] { --wis-ink:#142c26; --wis-line:#789b89; }
   .tap-overlay .game-bar .app-header { grid-template-columns:minmax(0,1fr) auto 44px; }
   .tap-overlay .game-bar .resource-panel { padding-right:calc(100px + env(safe-area-inset-right,0px)); }
   .game-bar .resource-panel:not(.resources-focused) { max-height:50vh; }
+}
+
+/* Numeric links share the same affordance on the resource bar and cards.
+   Buttons that spend resources always remain separate hit targets. */
+.reading-link, [data-reading] {
+  color:var(--reading-ink); cursor:pointer; text-decoration-line:underline;
+  text-decoration-thickness:1px; text-decoration-style:dotted; text-decoration-color:var(--rule); text-underline-offset:3px;
+  text-decoration-skip-ink:auto; touch-action:manipulation;
+}
+.reading-link { border:0; background:none; font:inherit; font-weight:500; padding:6px 0; line-height:1.5; text-align:start; }
+:is(.reading-link,[data-reading]):focus-visible,
+.resource-row[data-reading]:focus-visible strong { outline:2px solid var(--reading-ink); outline-offset:3px; border-radius:3px; }
+.resource-panel .resource-row[data-reading] { text-decoration:none; cursor:pointer; }
+.resource-panel .resource-row[data-reading] .resource-value { text-decoration:none; }
+.resource-panel .resource-row[data-reading] .resource-value > strong { color:var(--text); }
+.resource-panel .resource-row[data-reading] .resource-value > small,
+.resource-panel .resource-row[data-reading] .resource-value > strong:only-child {
+  text-decoration:underline; text-underline-offset:2px; color:var(--reading-ink);
+}
+.resource-panel .resource-row[data-reading] .resource-value > small.net-loss { color:var(--loss-ink); }
+.resource-panel .resource-row[data-reading] .resource-value > strong { font-variant-numeric:tabular-nums; word-break:normal; }
+.resource-panel .resource-row[data-reading] .resource-value > small:empty { display:none; }
+#reading-dialog {
+  padding:0; width:min(520px,calc(100vw - 32px)); max-width:none; max-height:85vh;
+  max-height:min(85dvh,900px); margin:auto; border:1px solid var(--border);
+  border-radius:5px; font-size:15px; line-height:1.65; background:var(--surface);
+  box-shadow:0 4px 18px rgba(0,0,0,.15);
+}
+#reading-dialog::backdrop { background:rgba(14,27,20,.32); }
+.reading-heading { display:flex; align-items:center; flex:none; gap:12px; padding:12px 20px; border-bottom:1px solid var(--border); }
+#reading-title { margin:0; flex:1; font-size:18px; overflow-wrap:anywhere; line-height:1.4; }
+#reading-body { padding:18px 20px; overflow:auto; min-height:0; overscroll-behavior:contain; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+#reading-dialog button { min-height:44px; flex:none; }
+#reading-body > button { display:block; width:100%; }
+#reading-refresh { margin:0 20px 10px; text-align:center; border-top:1px solid var(--border); }
+#reading-body .reading-lead { display:block; font-size:19px; color:var(--text); line-height:1.4; margin-bottom:14px; }
+.reading-row { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; padding:6px 0; gap:2px 14px; }
+.reading-row > span { color:var(--muted); }
+.reading-row > strong { max-width:100%; font-weight:600; white-space:pre-line; }
+.reading-note { color:var(--text); margin:10px 0; white-space:pre-line; }
+#reading-dialog.wis-dialog-fallback[open] { display:flex; margin:0; overflow:hidden; }
+.reading-section { border-top:1px solid var(--border); margin-top:14px; padding-top:12px; }
+#reading-body > .reading-section:first-child { border-top:0; margin-top:0; padding-top:0; }
+.reading-section h3, .reading-section h4 { margin:0; font-size:16px; line-height:1.5; }
+.reading-section .reading-section { margin-top:10px; padding:10px 0 0; border-top:1px solid var(--border); }
+.reading-section .reading-section .reading-row:last-child { margin-top:6px; border-top:1px solid var(--border); }
+.reading-section .reading-note { color:var(--muted); font-size:14px; }
+.reading-factors { margin-inline-start:6px; padding-inline-start:10px; border-left:2px solid var(--border); font-size:14px; }
+.reading-factors .reading-row { padding-block:3px; }
+@media(max-height:425px) {
+  #reading-dialog .reading-heading { padding-block:4px; }
+  #reading-refresh { margin-bottom:0; }
+}
+#reading-return { float:right; margin:0 0 4px 6px; min-height:40px; min-width:80px; width:auto; padding:3px 7px;
+  color:var(--reading-ink); background:var(--surface); border:1px solid var(--border); }
+#ordinary-upgrades-panel .item-content > [data-reading] { display:block; margin-top:4px; }
+#ordinary-upgrades-panel .single-upgrade { align-items:center; }
+.reading-highlight { outline:2px solid var(--reading-ink); outline-offset:-2px; }
+@media(max-width:740px) {
+  #reading-dialog { width:min(520px,calc(100vw - 24px)); max-height:86vh; max-height:86dvh; }
+  #reading-body { padding:12px 16px; }
+  .reading-heading { padding:9px 16px; }
+  #ordinary-actions-panel .training-row { min-height:0; }
+}
+
+#joint-effect { margin:6px 14px; max-width:calc(100% - 28px); color:var(--loss-ink); }
+#cultivation-choices h2 { font-size:16px; font-weight:600; }
+#cultivation-page #system-tools[data-mode="choose"] { margin-block:4px; }
+@media (max-width:740px) {
+  #cultivation-choices { gap:0; }
+  #cultivation-choices .cultivation-card { border:0; border-radius:0; border-bottom:1px solid var(--border); }
+}
+
+/* High-frequency cards reserve a single line for each decision. */
+#science-progress .sci-milestone-summary > span { flex-basis:100%; }
+#science-progress .sci-milestone-summary .reading-link { padding:6px 2px; font-size:14px; min-height:38px; }
+#science-progress .sci-milestone.sci-compact { padding-block:6px; display:flex; align-items:center; flex-direction:row; }
+#science-progress .sci-compact .item-content h2 { margin:0; font-size:14px; }
+#science-progress .sci-compact .item-content p, #science-progress .sci-compact .sci-note { display:none; }
+#science-progress .sci-compact .sci-tools { margin:0; width:auto; flex-shrink:0; }
+#science-progress .sci-compact .sci-badge { padding:3px 6px; }
+#science-progress .sci-row [data-reading], #adventurer-progress .sci-row [data-reading],
+#adventurer-actions .sci-row [data-reading], #science-actions .sci-row [data-reading] { color:var(--reading-ink); }
+#adventurer-progress .sci-stats, #science-progress .sci-stats { margin-bottom:8px; }
+#adventurer-progress .sci-note, #adventurer-actions .sci-note, #science-progress .sci-note, #science-actions .sci-note {
+  line-height:1.55; font-size:14px; color:var(--muted);
+}
+
+#challenge-active-state { font-size:15px; line-height:1.6; margin-block:8px; }
+#challenge-list .challenge-brief > .purchase-control { min-width:0; }
+
+#science-progress .sci-stats { margin:0 0 8px; padding:8px 10px; gap:4px 8px; }
+#science-progress .sci-stats strong { font-size:16px; }
+#science-progress .sci-stats span { width:auto; margin:0; }
+#science-progress .sci-stats [data-reading] { color:var(--reading-ink); }
+#science-progress #science-hide-completed { width:auto; margin-inline-start:auto; padding:6px 8px; font-size:14px; }
+#science-progress .sci-milestone-summary { padding-block:8px 4px; gap:2px 8px; }
+#science-progress .sci-milestone .item-content h2 { width:fit-content; }
+#science-progress > .item-list > .sci-row.sci-milestone:not([hidden]) { display:flex; flex-direction:row; align-items:center; padding:12px; gap:8px; }
+#science-progress .sci-milestone:not([hidden]) .sci-tools { margin-top:0; width:auto; flex:none; }
+#science-progress .sci-milestone .sci-badge { font-size:13px; white-space:nowrap; padding:4px 6px; }
+.sci-row .sci-tools button.sci-price { width:auto; max-width:100%; height:auto; min-height:44px; padding:6px 10px; }
+.sci-row .sci-tools .reading-link { width:auto; min-width:0; padding:4px 2px; }
+#science-actions .sci-row .sci-lines { display:block; line-height:1.55; }
+@media(max-width:740px) {
+  #science-progress .sci-stats span:last-of-type { font-size:14px; }
+}
+
+#ordinary-upgrades-panel .purchased .single-price,
+#ordinary-upgrades-panel .single-upgrade .item-content > p,
+#running-action.at-cap #running-cost, #rock-action.at-cap #rock-cost { display:none; }
+#ordinary-upgrades-panel .single-upgrade [data-reading],
+.treasure-card .treasure-effect[data-reading],
+.martial-ability-effect[data-reading] { color:var(--reading-ink); line-height:1.5; }
+#ordinary-upgrades-panel .single-upgrade .purchase-control > [data-reading] { align-self:stretch; }
+#ordinary-upgrades-panel .single-upgrade h2 { margin-bottom:0; }
+#martial-progress [id^="martial-ability-"] .martial-ability-effect { display:block; }
+#martial-progress [id^="martial-ability-"] .item-content > small:empty { display:none; }
+
+#xiuzhen-realms .purchase-control small { white-space:pre-line; line-height:1.55; color:var(--text); }
+#xiuzhen-realms .purchase-control { max-width:100%; }
+
+#achievement-notice-effect { display:block; margin-top:3px; font-size:14px; }
+#statistics-page .statistics-summary [data-reading],
+#achievement-list .achievement-reward strong[data-reading] { color:var(--reading-ink); }
+#reality-balance, #reality-advance, #ordinary-upgrades-panel .item-row.single-upgrade { min-height:0; }
+#reality-balance .sci-tools:empty, #reality-balance .sci-note:empty, #reality-balance p:empty { display:none; }
+#reality-balance .item-content { min-height:0; }
+#ordinary-upgrades-panel .single-upgrade .purchase-control { min-height:0; }
+#ordinary-upgrades-panel .single-upgrade .item-content { min-height:0; }
+#ordinary-upgrades-panel .item-row.single-upgrade .purchase-control > button { grid-area:1/2; }
+#immortal-progress #natural-treasure-ability .purchase-control > button { grid-area:1/2/3; }
+#immortal-progress #qi-refining-stage .purchase-control > button { grid-area:1/2/3; }
+
+#super-fractal-progress[data-reading], #super-fractal-sources[data-reading] { display:inline-block; color:var(--reading-ink); }
+
+/* Leave the width of the stock figures to the numbers, not their transient rates. */
+@media (max-width:600px) and (orientation:portrait) {
+  .resource-panel.resources-focused.focus-three { display:flex; flex-flow:row nowrap; }
+  .resource-panel.resources-focused.focus-three .resource-panel-toggle { order:1; flex:0 0 44px; }
+  .resource-panel.resources-focused.focus-three .focus-resource { padding-inline:3px; flex:1 1 auto; min-width:21%; width:auto; }
+  .resource-panel.resources-focused.focus-three strong {
+    font-size:clamp(13px,3.6vw,15px); word-break:break-all; text-wrap:balance;
+  }
+  .resource-panel.resources-focused.focus-three small { contain:inline-size; width:100%; text-wrap:balance; }
+}
+#science-progress .sci-token-flow { display:flex; align-items:baseline; flex-wrap:wrap; gap:2px 8px; flex:1 1 112px; min-width:0; }
+#science-progress .sci-token-flow strong { overflow-wrap:anywhere; }
+#science-progress > .item-list > .sci-milestone.sci-compact:not([hidden]) { padding-block:7px; }
+
+#automation-dialog .automation-row { min-height:0; gap:10px; padding:12px 14px; grid-template-columns:minmax(0,1fr) auto; align-items:center; }
+#automation-dialog .automation-row h4 { margin:0 0 3px; font-size:15px; width:fit-content; }
+#automation-dialog .automation-row p { font-size:13px; line-height:1.5; }
+#automation-dialog .automation-row .automation-wait { color:var(--text); font-weight:600; }
+#automation-dialog .automation-row .automation-risk { color:var(--loss-ink); }
+#automation-dialog .automation-row button.automation-toggle { width:auto; min-height:44px; }
+#automation-dialog .automation-row.with-input { grid-template-columns:minmax(0,1fr); }
+#automation-dialog .automation-row.with-input .automation-toggle { width:100%; }
+
+#science-actions .sci-note.sci-reset { color:var(--loss-ink); font-weight:600; }
+#science-progress .sci-milestone.sci-near .item-content { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; }
+#science-progress .sci-near .item-content h2 { font-size:14px; margin:0; }
+#science-progress .sci-near .item-content p { flex:1 1 140px; margin:0; font-size:14px; }
+#science-progress .sci-near .item-content .sci-note:not([hidden]) { flex-basis:100%; }
+
+.announcement-list summary { font-size:14px; padding:14px 16px; }
+.announcement-list summary time { display:inline-block; margin-inline-start:8px; color:var(--muted); font-size:13px; font-weight:500; }
+.announcement-body p + p { margin-top:8px; }
+@media (max-width:360px) {
+  .announcement-list summary time { display:block; margin:3px 0 0 14px; }
+  #automation-dialog .automation-row { padding:10px 8px; gap:6px; }
+  #automation-dialog .automation-row h4 { font-size:14px; }
+}
+
+/* Keep the same ink and text hierarchy across systems. Reserve strong
+   backgrounds for states which change what the player can do. */
+.app { display:flex; flex-direction:column; }
+.game-bar { flex:none; }
+.game-bar .brand-title { align-items:center; }
+.game-bar .brand-title > strong { font-size:15px; }
+.game-bar .brand-title > span:not(.version-actions) { letter-spacing:.025em; }
+.settings-button { border-color:transparent; border-radius:var(--radius); }
+.settings-button .wis-icon { display:block; width:21px; height:21px; pointer-events:none; flex:none; }
+.game-bar #current-scale { font-size:16px; }
+.game-bar #next-scale-progress { width:fit-content; max-width:100%; color:var(--muted); }
+.game-bar #next-scale-progress[data-reading] { text-decoration:underline dotted var(--rule); text-underline-offset:3px; }
+.game-bar .resource-panel { background:var(--surface); }
+.game-bar #online-compensation-balance[data-reading] { color:var(--reading-ink); width:fit-content; max-width:100%; }
+.resource-panel .resource-row[data-reading] .resource-value > small,
+.resource-panel .resource-row[data-reading] .resource-value > strong:only-child {
+  text-decoration-style:dotted; text-decoration-color:var(--rule); text-underline-offset:3px;
+}
+.resource-panel .resource-row[data-reading] .resource-value strong {
+  font-weight:700; letter-spacing:-.012em; font-variant-numeric:tabular-nums lining-nums;
+}
+.resource-panel .resource-row[data-reading] .resource-value > small { font-size:12px; }
+.resource-panel .resource-row[data-reading] .resource-value > small.net-loss { color:var(--loss-ink); }
+.game-bar .resource-row > span { font-weight:500; font-size:12px; }
+.game-bar .resource-panel-toggle { font-weight:500; border-radius:var(--radius); }
+@media (min-width:901px) {
+  .app-header { height:60px; }
+  .brand-title > span:not(.version-actions) { font-size:16px; }
+  .sidebar .nav-item { gap:7px; padding-inline:clamp(12px,2vw,26px); font-size:15px; }
+  .sidebar .resource-panel { gap:8px; padding:7px 18px; }
+  .sidebar .resource-items .resource-row { padding:0 12px; border-inline-start:1px solid var(--border); }
+  .sidebar .resource-row .resource-value { gap:1px; }
+  .sidebar .resource-row .resource-value strong { font-size:clamp(15px,11cqi,19px); }
+}
+@media(max-width:900px) {
+  .sidebar .nav-item { position:relative; font-size:14px; line-height:1.2; }
+  .sidebar .nav-item.active::before {
+    content:""; position:absolute; top:0; height:2px; width:48%; max-width:40px;
+    background:var(--accent);
+  }
+  .game-bar .app-header { padding-top:4px; padding-bottom:6px; column-gap:4px; row-gap:2px; }
+  .game-bar .brand-title { column-gap:6px; }
+  .game-bar .brand-release { gap:5px; }
+  .game-bar .brand-title > span:not(.version-actions) { font-size:14px; }
+  .game-bar .brand-title > .version-actions:empty { display:none; }
+  .game-bar .brand-title #open-announcements { font-size:12px; padding:4px 6px; }
+  .game-bar .scale-progress p { display:flex; align-items:baseline; column-gap:4px; }
+  .game-bar #next-scale-progress { line-height:1.55; font-size:12px; }
+  .game-bar .resource-panel.resources-focused { padding:6px 9px; }
+  .game-bar .resource-panel.resources-focused .focus-resource { border-inline-start:1px solid var(--border); padding:1px 7px; }
+  .game-bar .resource-panel.resources-focused .resource-panel-toggle { background:var(--surface); font-size:12px; }
+  .game-bar .resources-focused .resource-value strong { font-size:17px; }
+  .game-bar .resources-focused.focus-three .resource-value strong { font-size:clamp(13px,4.1vw,17px); }
+  .game-bar .resources-focused .resource-value small { line-height:1.25; }
+  html[data-theme=dark] .game-bar .resource-panel .resource-items .resource-row { border-color:var(--border); }
+}
+@media(max-width:359px) {
+  .game-bar .scale-prefix { display:none; }
+  .game-bar #current-scale { font-size:14px; white-space:nowrap; }
+  .game-bar .brand-title > span:not(.version-actions) { font-size:13px; }
+  .game-bar .resource-panel.resources-focused .focus-resource { padding-inline:4px; }
+  .game-bar .resources-focused.focus-three .resource-row[data-reading] .resource-value > small { font-size:11px; }
+}
+
+/* A summary lists the amount still actionable, and progress over the full group. */
+.upgrade-groups { gap:9px; margin-top:12px; }
+.upgrade-group > summary { min-height:48px; padding:9px 14px; gap:8px; }
+.upgrade-group > summary b { font-size:15px; }
+.upgrade-group > summary small { font-size:13px; line-height:1.35; }
+.upgrade-group > summary::after {
+  content:""; align-self:center; width:8px; height:8px; flex:none;
+  border-inline-end:1.7px solid currentColor; border-bottom:1.7px solid currentColor;
+  transform:rotate(45deg); margin:0 4px 3px 6px; color:var(--muted);
+}
+.upgrade-group[open] > summary::after { content:""; transform:rotate(225deg); margin-bottom:-4px; }
+.upgrade-group[open] > summary { background:var(--subtle); }
+.upgrade-group > summary.group-summary { gap:12px; min-height:56px; }
+.group-summary > span:first-child { flex:1; min-width:0; }
+.group-summary > .group-rule { min-width:0; margin-inline-end:auto; overflow-wrap:anywhere; }
+#immortal-progress h2[data-reading] { width:fit-content; padding-block:2px; }
+#immortal-progress .item-row .purchase-control > .source-gain-preview { color:var(--reading-ink); }
+#immortal-progress .upgrade-group .has-group-rule { min-height:48px; }
+.group-summary .group-count { flex:none; width:clamp(70px,20%,118px); text-align:end; }
+.group-summary .group-count small { font-weight:600; color:var(--text); }
+.group-summary .group-ready { font-size:13px; font-weight:600; color:var(--accent); font-style:normal; }
+.group-summary .group-ready:not([hidden]) { padding:3px 7px; background:var(--accent-soft); border-radius:4px; }
+.group-complete .group-summary .group-ready { color:var(--muted); background:var(--quiet); }
+.group-count progress,.device-level {
+  display:block; appearance:none; width:100%; height:4px; border:0; border-radius:2px;
+  overflow:hidden; background:var(--border); accent-color:var(--group-ink);
+}
+.group-count progress::-webkit-progress-bar,.device-level::-webkit-progress-bar { background:var(--border); }
+.group-count progress::-webkit-progress-value,.device-level::-webkit-progress-value { background:var(--group-ink); }
+.group-count progress::-moz-progress-bar,.device-level::-moz-progress-bar { background:var(--group-ink); }
+.upgrade-group > summary.has-group-rule { padding-block:0; }
+.has-group-rule .group-rule { min-height:46px; font-size:15px; text-align:start; padding:7px 3px 7px 0; }
+.has-group-rule .group-rule > small { margin-inline-start:12px; font-weight:500; color:var(--muted); }
+#cultivation-choices .cultivation-card > button.primary-button {
+  box-sizing:border-box; flex:none; width:var(--action-width); min-width:var(--action-width);
+  height:var(--action-height); min-height:var(--action-height); align-self:center; justify-self:end; padding:2px;
+  line-height:1.25; font-size:14px;
+}
+#cultivation-choices .cultivation-card > p { font-size:13px; margin-block:4px 0; }
+@media(max-width:359px){
+  .upgrade-group > summary.group-summary { gap:5px; padding-inline:9px; }
+  .group-summary .group-ready:not([hidden]) { padding-inline:5px; font-size:12px; }
+  .upgrade-group > summary.group-summary b { font-size:14px; }
+}
+
+/* The daily actions and the system catalogs share an operation column.
+   A second operation stacks in the same column on narrow screens. */
+#science-actions .upgrade-group > summary { padding-block:0; }
+#science-actions .sci-guide { margin-inline-start:auto; padding:6px; font-size:13px; }
+#science-actions .sci-row,
+#science-progress > .item-list > .sci-row.sci-command:not([hidden]) {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
+  min-height:0; padding:10px var(--action-inset); gap:4px 12px;
+}
+#science-actions .sci-row > .sci-tools,
+#science-progress > .item-list > .sci-row.sci-command > .sci-tools {
+  margin:0; display:flex; justify-content:flex-end; gap:6px; flex-wrap:nowrap;
+}
+#science-actions .sci-row .sci-tools button,
+#science-progress .sci-command .sci-tools button {
+  width:var(--action-width); min-width:var(--action-width); height:var(--action-height);
+  min-height:var(--action-height); padding:2px 4px; margin:0;
+  font-size:14px; line-height:1.22; white-space:pre-line; overflow-wrap:anywhere;
+}
+#science-actions .sci-row .sci-tools button.sci-price,
+#science-progress .sci-command .sci-tools button.sci-price { height:auto; font-size:13px; }
+.sci-price > .buy-label,.sci-price > .buy-cost { display:inline-block; width:100%; vertical-align:middle; }
+.sci-price > .buy-cost { font-size:.95em; font-weight:500; }
+.sci-price > .buy-cost:empty { display:none; }
+#science-actions .sci-row .item-content h2,
+#science-progress .sci-command .item-content h2 { font-size:16px; line-height:1.4; font-weight:600; margin:0; }
+#science-actions .sci-row .item-content p,
+#science-progress .sci-command .item-content p { margin:2px 0 0; font-size:14px; line-height:1.45; }
+#science-actions .sci-note:not(:empty),
+#science-progress .sci-command .sci-note:not(:empty) { display:block; margin:1px 0 0; font-size:13px; line-height:1.45; }
+#science-actions .sci-note:empty,#science-progress .sci-command .sci-note:empty { display:none; }
+#science-actions .device-level { height:2px; margin:5px 0; max-width:230px; }
+#science-actions [data-device] .item-content [data-reading] { font-weight:600; }
+#science-actions .sci-expansion .item-content { display:contents; }
+#science-actions .sci-expansion .sci-tools { grid-area:1 / 2 / 3; }
+#science-actions .sci-expansion .sci-note { grid-column:1/-1; }
+@media(max-width:900px) {
+  #science-actions .sci-row,
+  #science-progress > .item-list > .sci-row.sci-command:not([hidden]) {
+    grid-template-columns:minmax(0,1fr) var(--action-width); padding-block:8px; column-gap:9px;
+  }
+  #science-actions .sci-row > .sci-tools,
+  #science-progress > .item-list > .sci-row.sci-command > .sci-tools {
+    flex-direction:column; gap:4px;
+  }
+}
+
+/* Read the effect and cost together. Keep the command in its own column
+   even if the description or the affordability of an item changes. */
+#ordinary-upgrades-panel .item-row,
+#challenge-list .item-row,
+#immortal-progress .item-row,
+#martial-progress .item-row,
+#adventurer-progress .adv-purchase {
+  display:grid; grid-template-columns:minmax(0,1fr) var(--action-width);
+  align-items:center; gap:3px 12px; min-height:0;
+  padding:10px var(--action-inset); overflow-wrap:anywhere;
+}
+#ordinary-upgrades-panel .item-row h2,
+#challenge-list .item-row h2,
+#immortal-progress .item-row h2,
+#martial-progress .item-row h2,
+#adventurer-progress .item-row h2 { margin:0; font-size:16px; line-height:1.35; }
+#ordinary-upgrades-panel .item-content,
+#immortal-progress .item-content,
+#martial-progress .item-content { min-width:0; grid-column:1; }
+#ordinary-upgrades-panel .purchase-control,
+#immortal-progress .purchase-control,
+#martial-progress .purchase-control { display:contents; text-align:start; }
+#ordinary-upgrades-panel .purchase-control > :not(button),
+#immortal-progress .purchase-control > :not(button),
+#martial-progress .purchase-control > :not(button) {
+  min-width:0; grid-column:1; margin:0; font-size:13px;
+  line-height:1.45; overflow-wrap:anywhere;
+}
+#ordinary-upgrades-panel .purchase-control > button,
+#immortal-progress .purchase-control > button,
+#martial-progress .purchase-control > button { grid-area:1 / 2 / span 4; }
+#challenge-list .purchase-control { min-width:0; width:100%; gap:4px; text-align:center; }
+#challenge-list .item-content { min-width:0; }
+#challenge-list .item-content p,
+#immortal-progress .item-content p,
+#martial-progress .item-content > small,
+#adventurer-progress .item-content p {
+  margin:3px 0 0; font-size:14px; line-height:1.45; overflow-wrap:anywhere;
+}
+#ordinary-upgrades-panel .item-content [data-reading],
+#martial-progress .item-content .martial-ability-effect[data-reading] { font-size:14px; color:var(--reading-ink); }
+.martial-quote { display:flex; flex-wrap:wrap; gap:2px 10px; align-items:baseline; }
+.martial-quote small { font-size:13px; color:var(--muted); }
+#martial-progress .martial-ability-next,
+#martial-progress .item-content > small:not(.martial-ability-effect) { font-size:13px; }
+#martial-progress .martial-quote .martial-ability-price { color:var(--text); }
+#martial-progress .martial-quote .martial-reason { color:var(--muted); }
+#martial-progress .at-cap .primary-button:disabled,
+#immortal-progress .purchased .primary-button:disabled { background:none; color:var(--muted); }
+#ordinary-upgrades-panel .purchase-control .primary-button,
+#challenge-list .item-row .primary-button,
+#immortal-progress .purchase-control .primary-button,
+#martial-progress .purchase-control .primary-button,
+#adventurer-progress .adv-purchase .sci-tools button {
+  box-sizing:border-box; justify-self:end; align-self:center; margin:0;
+  min-width:0; width:var(--action-width); min-height:var(--action-height);
+  height:var(--action-height); padding:2px 4px; white-space:pre-line;
+  overflow-wrap:anywhere; font-size:14px; line-height:1.22;
+}
+#adventurer-progress .adv-purchase .sci-tools { flex-direction:column; justify-content:center; gap:4px; }
+#adventurer-progress .adv-purchase .sci-tools [data-adv-buy] { font-size:13px; }
+#adventurer-progress .adv-career { display:block; min-height:0; padding:10px var(--action-inset); }
+#adventurer-progress .adv-career .sci-tools,
+#adventurer-progress .sci-note:empty { display:none; }
+#adventurer-progress .adv-purchase .sci-note { font-size:13px; }
+#adventurer-progress .adv-purchase .sci-tools button:disabled { opacity:1; color:var(--muted); background:var(--subtle); }
+#adventurer-progress .adv-plan {
+  display:grid; grid-template-columns:minmax(0,1fr); row-gap:4px; padding:10px var(--action-inset); min-height:0;
+}
+#adventurer-progress .adv-plan .sci-tools {
+  display:grid; grid-template-columns:repeat(2,var(--action-width)); justify-content:end; gap:4px 6px; margin:0;
+}
+#adventurer-progress .adv-plan .sci-tools button { height:var(--action-height); }
+#martial-ability-automation,#adventurer-progress .adv-purchase .sci-tools button { font-size:13px; }
+@media(min-width:700px) {
+  #adventurer-progress .adv-plan { grid-template-columns:minmax(0,1fr) auto; align-items:center; }
+}
+#adventurer-actions .item-row.sci-row {
+  display:grid; grid-template-columns:minmax(0,1fr); min-height:0;
+  padding:10px var(--action-inset); align-items:center; gap:6px 9px;
+}
+#adventurer-actions .adv-action:not(.adv-single) { grid-template-columns:minmax(0,1fr) var(--action-width); }
+#adventurer-actions .item-row.sci-row .sci-tools { margin:0; gap:4px; }
+#adventurer-actions .adv-action .sci-tools { flex-direction:column; align-items:flex-end; }
+#adventurer-actions .adv-single .sci-tools { display:none; }
+#adventurer-actions .adv-action .sci-tools button, #adventurer-actions .adv-action .sci-tools select {
+  box-sizing:border-box; width:var(--action-width); min-width:0; height:var(--action-height);
+  padding:3px; font-size:14px; line-height:1.24; white-space:normal;
+}
+#adventurer-actions .item-content h2 { margin:0; font-size:16px; line-height:1.4; }
+#adventurer-actions .item-content p, #adventurer-actions .item-content small {
+  margin:2px 0 0; font-size:14px; line-height:1.45; overflow-wrap:anywhere;
+}
+#adventurer-actions .item-content small { font-size:13px; }
+#martial-final-sources .source-value { display:flex; flex-wrap:wrap; gap:3px 10px; }
+#martial-final-sources .source-value > span { white-space:nowrap; }
+#martial-final-sources .source-value .source-stop { display:none; }
+#martial-progress .martial-toolbar {
+  display:grid; grid-template-columns:auto repeat(2,var(--action-width)); align-items:center;
+  justify-content:end; gap:6px; margin:7px 0;
+}
+#martial-progress .martial-toolbar > button,
+#martial-progress .martial-quantity select { min-height:var(--action-height); margin:0; padding:4px; font-size:13px; }
+#martial-progress .martial-quantity select { min-width:66px; }
+#martial-actions .upgrade-group > summary small:empty { display:none; }
+#martial-actions .upgrade-group > summary { padding-block:0; }
+#martial-actions #martial-action-rules { min-height:44px; margin-inline-start:8px; font-size:13px; }
+#martial-progress .martial-overview { margin:5px 0; }
+#martial-progress .martial-overview .martial-note { margin:2px 0; font-size:13px; }
+#martial-progress .upgrade-groups { margin-top:8px; }
+@media(max-width:740px) {
+  #martial-progress .martial-toolbar { grid-template-columns:auto repeat(2,minmax(0,1fr)); }
+  #ordinary-upgrades-panel .item-row, #challenge-list .item-row,
+  #immortal-progress .item-row, #martial-progress .item-row,
+  #adventurer-progress .adv-purchase { column-gap:8px; padding-block:9px; }
+  #immortal-progress .xiuzhen-fold > .upgrade-groups,
+  #immortal-progress .xiuzhen-fold > .xiuzhen-fold { margin:0; }
+  #immortal-progress .xiuzhen-fold .upgrade-group { border:0; border-radius:0; border-bottom:1px solid var(--border); }
+}
+
+/* Put page-wide actions alongside the heading, outside the scrolling cards. */
+#cultivation-page > .page-header, #challenges-page > .page-header,
+#upgrades-page > .page-header, #achievements-page > .page-header {
+  display:flex; align-items:center; gap:8px; justify-content:space-between;
+  flex-wrap:wrap; padding-block:0 5px; min-height:40px;
+}
+#cultivation-page > .page-header .reading-link, #challenge-rules {
+  min-height:44px; padding:2px; font-size:14px; margin:0;
+}
+#challenges-page > .page-header > button.secondary-button,
+#upgrades-page > .page-header > button.secondary-button,
+#achievements-page .achievement-toolbar button {
+  margin:0; width:auto; min-height:var(--action-height); font-size:13px; padding:4px 10px;
+}
+#challenges-page .page-header > .reading-link { margin-inline-end:auto; }
+#achievements-page > .page-header p { margin:0; }
+#achievements-page .achievement-toolbar {
+  flex-direction:row; align-items:center; justify-content:space-between;
+  border:none; padding:0; margin:6px 0 0; gap:6px; background:none;
+}
+#achievements-page .achievement-toolbar p { font-size:14px; }
+#achievement-list .achievement {
+  display:grid; grid-template-columns:minmax(0,1fr) auto;
+  min-height:0; gap:4px 8px; align-items:start; padding:10px var(--action-inset);
+}
+#achievement-list .achievement-state {
+  grid-area:1/2; min-width:60px; padding:4px 7px; font-size:12px;
+}
+#achievement-list .item-content { grid-area:1/1; min-width:0; }
+#achievement-list .item-content h2 { margin:0; font-size:16px; }
+#achievement-list .item-content p { margin:3px 0 0; font-size:14px; line-height:1.4; }
+#achievement-list .achievement-reward {
+  grid-column:1/-1; text-align:start; width:fit-content; max-width:100%; font-size:14px;
+}
+#achievement-list .achievement-reward > strong { padding-block:2px; }
+#achievement-list .completed { background:var(--subtle); }
+#cultivation-status {
+  display:flex; align-items:center; gap:12px; margin-block:0 5px; background:none; padding:0;
+  border:none; color:var(--text); font-weight:700; font-size:17px; min-height:30px;
+}
+#cultivation-status::after { content:""; flex:1; border-top:1px solid var(--border); }
+#cultivation-choices .cultivation-card {
+  display:grid; grid-template-columns:minmax(0,1fr) var(--action-width);
+  grid-template-rows:auto auto; padding:11px var(--action-inset);
+  column-gap:8px; row-gap:0; align-items:center;
+}
+#cultivation-choices .cultivation-card h2 { margin:0; }
+#cultivation-choices .cultivation-card > button { grid-area:1 / 2 / 3; }
+#cultivation-choices .cultivation-card > p { margin:3px 0 0; line-height:1.4; }
+#cultivation-choices .cultivation-card:last-child { border-bottom:0; }
+@media(max-width:359px) {
+  #challenges-page > .page-header { gap:4px; }
+  #challenges-page > .page-header > button.secondary-button { padding-inline:5px; }
+  #challenge-rules { font-size:13px; }
+  #martial-progress .martial-toolbar { gap:4px; }
+  #martial-progress .martial-quantity { gap:3px; }
+}
+
+/* Every system uses a single active tab indicator. Links on the left
+   explain rules, while the right hand column starts or exits the challenge. */
+#challenge-list .item-row h2 { width:fit-content; max-width:100%; line-height:1.5; }
+#challenge-list .item-content small, #challenge-list .item-content p {
+  display:block; margin-block:3px 0; font-size:13px; line-height:1.45; color:var(--text);
+}
+#challenge-list .item-content .challenge-rule, #challenge-list .item-content .sci-note {
+  font-size:13px; color:var(--muted);
+}
+#challenge-list .item-content .challenge-prize, #challenge-list .item-content [id$="-reward"] {
+  color:var(--reading-ink); font-weight:600;
+}
+#challenge-list .challenge-complete .challenge-goal,
+#challenge-list .challenge-complete [id$="-target"] { display:none; }
+#challenge-list .item-row .sci-tools { margin:0; display:flex; flex-direction:column; gap:5px; }
+#challenge-list .item-row .sci-tools button {
+  width:var(--action-width); min-width:0; height:var(--action-height);
+  font-size:14px; padding:3px; white-space:pre-line; line-height:1.25;
+}
+#challenge-list .item-row .purchase-control > span { font-size:13px; line-height:1.45; text-align:center; }
+#challenge-list .item-row .purchase-control > span:empty { display:none; }
+#challenge-list [id^="martial-challenge-"] > .purchase-control,
+#challenge-list [id^="infinity-challenge-"] > .purchase-control,
+#qi-refining-hundred-thousand-years-challenge > .purchase-control { display:contents; }
+#challenge-list [id^="martial-challenge-"] > .purchase-control > span,
+#challenge-list [id^="infinity-challenge-"] > .purchase-control > span,
+#challenge-list #qi-refining-hundred-thousand-years-challenge > .purchase-control > span {
+  grid-area:2 / 1; text-align:start; overflow-wrap:anywhere;
+}
+#challenge-list [id^="martial-challenge-"] > .purchase-control > button,
+#challenge-list [id^="infinity-challenge-"] > .purchase-control > button,
+#qi-refining-hundred-thousand-years-challenge > .purchase-control > button { grid-area:1 / 2 / 3; }
+
+#cultivation-page .cultivation-tabs,.action-heading .big-number-tabs,#infinity-upgrade-tabs {
+  align-items:stretch; gap:0; padding:0; margin:4px 0 8px; border-bottom:1px solid var(--border);
+}
+#cultivation-page .cultivation-tabs button,
+.action-heading .big-number-tabs button,#infinity-upgrade-tabs button {
+  min-width:0; min-height:var(--action-height); flex:1; padding:4px 8px;
+  background:transparent; color:var(--muted); border:0; border-radius:0;
+  font-size:14px; font-weight:500; line-height:1.3; white-space:normal;
+}
+#cultivation-page .cultivation-tabs button.active,
+.action-heading .big-number-tabs button[aria-selected=true],#infinity-upgrade-tabs button[aria-selected=true] {
+  box-shadow:inset 0 -2px var(--accent); background:transparent; color:var(--text); font-weight:700;
+}
+#science-progress .sci-tabs,#adventurer-progress .sci-tabs { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); }
+#cultivation-page .cultivation-subpage > button.secondary-button,
+#martial-ability-automation,#science-hide-completed,
+#infinity-branches button,#adventurer-progress .sci-stats button { min-height:var(--action-height); }
+#cultivation-page .cultivation-subpage > button.secondary-button { margin:0 0 5px; }
+#immortal-progress .xiuzhen-fold { margin-top:6px; }
+#immortal-progress .xiuzhen-fold .xiuzhen-fold { margin-top:0; }
+#immortal-progress .xiuzhen-fold .xiuzhen-fold:last-child { margin-bottom:0; }
+#immortal-progress .xiuzhen-fold .upgrade-groups { gap:0; }
+#immortal-progress .xiuzhen-fold .realm-ability-groups { gap:0; }
+#science-progress .sci-stats, #adventurer-progress .sci-stats {
+  gap:5px 8px; padding:7px 10px; margin:0 0 6px;
+  background:var(--subtle); border:1px solid var(--border);
+}
+#science-progress .sci-stats > [data-reading],#science-progress .sci-stats .sci-token-flow [data-reading],
+#adventurer-progress .sci-stats [data-reading] { color:var(--group-ink); }
+#adventurer-progress .sci-stats > strong { font-size:16px; }
+#adventurer-progress .sci-stats > span { margin:0; }
+#adventurer-progress .sci-stats .reading-link { font-size:14px; }
+#science-progress .sci-milestone-summary { padding:7px var(--action-inset) 3px; background:var(--subtle); }
+#science-progress .sci-milestone-summary .reading-link { min-height:42px; }
+#science-progress .sci-milestone[data-status="next"] .sci-badge { background:var(--group-ink); color:var(--surface); border-color:transparent; }
+#science-progress .sci-row.sci-contract .sci-note { color:var(--loss-ink); font-size:13px; font-weight:600; }
+#science-progress .sci-row.sci-contract h2 { width:fit-content; }
+#science-progress .sci-row.sci-contract { min-height:0; }
+#science-progress .sci-contract.sci-command .item-content { display:contents; }
+#science-progress .sci-contract.sci-command .sci-tools { grid-area:1 / 2 / 3; }
+#science-progress .sci-contract.sci-command .sci-note { grid-column:1/-1; }
+#science-progress .sci-command .sci-tools > select {
+  width:var(--action-width); min-width:0; height:var(--action-height); padding-inline:4px;
+}
+#science-progress .sci-command .item-content h2[data-reading] { width:fit-content; max-width:100%; }
+#science-progress .sci-command .sci-tools .reading-link { min-width:0; text-align:center; }
+#science-progress #science-budget .sci-tools:not([hidden]) {
+  display:grid; grid-template-columns:minmax(0,1fr) var(--action-width); gap:6px;
+  width:100%; max-width:380px; align-items:center;
+}
+#science-budget .sci-percent { justify-content:space-between; gap:3px; }
+#science-budget .sci-percent input { min-width:0; flex:1; max-width:84px; padding-inline:4px; }
+#science-budget .sci-tools button { width:var(--action-width); }
+#science-budget .sci-tools > select { grid-column:1/-1; width:100%; }
+#science-progress .sci-select { min-height:var(--action-height); }
+#science-progress .sci-command .item-content p:empty,
+#science-progress :is(.reality-controls,.reality-limits,.reality-preset) :is(p,small):empty { display:none; }
+#science-progress .sci-command:has(> .sci-tools[hidden]) > .item-content { grid-column:1/-1; }
+#science-progress :is(#reality-advance,[data-science-tech]) .buy-cost { font-size:12px; }
+#science-progress .reality-controls button[data-reality-auto] { word-break:keep-all; overflow-wrap:normal; }
+#science-progress .sci-command .item-content .simulation-effect { white-space:pre-line; }
+#science-progress :is(.reality-controls,.reality-limits,.reality-preset) {
+  padding:10px var(--action-inset); gap:6px; min-height:0;
+}
+#science-progress :is(.reality-controls,.reality-limits,.reality-preset) h2 {
+  width:fit-content; margin:0; font-size:16px; line-height:1.5;
+}
+#science-progress .reality-controls .sci-tools {
+  display:grid; grid-template-columns:repeat(auto-fit,var(--action-width)); justify-content:start;
+  width:100%; max-width:calc(3 * var(--action-width) + 12px); gap:6px; margin:0;
+}
+#science-progress .reality-controls .sci-tools :is(button,select) {
+  width:var(--action-width); height:var(--action-height); font-size:13px;
+  padding:2px 3px; text-wrap:balance;
+}
+#science-progress .reality-limits .sci-tools,
+#science-progress .reality-preset .sci-tools {
+  width:100%; max-width:360px; display:grid; grid-template-columns:minmax(0,1fr);
+  margin:0; gap:4px;
+}
+#science-progress .reality-preset .sci-tools { grid-template-columns:repeat(2,var(--action-width)); gap:6px; }
+#science-progress :is(.reality-limits,.reality-preset) .sci-tools label {
+  display:flex; grid-column:1 / -1; gap:6px; align-items:center; justify-content:space-between; margin:0;
+}
+#science-progress :is(.reality-limits,.reality-preset) .sci-tools input { width:var(--action-width); }
+#science-progress .sci-row .sci-tools button[aria-pressed=true] { background:#426b4d; color:#fff; border-color:#426b4d; }
+@media(max-width:900px){
+  #cultivation-page .cultivation-tabs button, .action-heading .big-number-tabs button,
+  #infinity-upgrade-tabs button { padding-inline:2px; }
+  #science-progress .sci-tabs { grid-template-columns:repeat(3,minmax(0,1fr)); grid-auto-flow:row; }
+  #science-progress .sci-tabs.has-reality { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  #science-progress .sci-tabs.single-row { grid-template-columns:none; grid-auto-flow:column; }
+  #martial-progress .cultivation-tabs button, #adventurer-progress .sci-tabs button { font-size:13px; }
+}
+
+/* Hover is optional. Touch and keyboard users always have a visible control,
+   a press or focus state, and a separate way to inspect prices and rules. */
+@media (hover: hover) and (pointer: fine) {
+  :is(button:enabled, .reading-link, [role="button"], summary, .app-download-link):active { filter:var(--press); }
+  .settings-button:hover:enabled, .sidebar .nav-item:not(.active,.locked):hover,
+  .upgrade-group > summary:hover, .settings-recovery > summary:hover,
+  .resource-panel .resource-row[data-reading]:hover { background:var(--quiet); color:var(--text); }
+  :is(.primary-button,.secondary-button):enabled:hover {
+    background:var(--quiet); border-color:var(--accent);
+  }
+  .item-row.purchased [id^="martial-buy-"].primary-button:enabled:hover {
+    border-color:var(--accent-hover); box-shadow:inset 0 0 0 1px var(--accent-hover);
+  }
+  .sci-tools button[aria-pressed="true"]:enabled:hover,
+  .secondary-button.settings-toggle[aria-checked="true"]:hover { background:var(--accent-hover); }
+  .automation-toggle:hover { color:var(--text); background:var(--subtle); }
+  .danger-button:enabled:hover { color:#fff; background:#a53d36; border-color:#a53d36; }
+  #open-announcements:hover,.app-download-link:hover { color:var(--text); }
+  :is(.reading-link,[data-reading]):hover,
+  .resource-panel .resource-row[data-reading]:hover .resource-value > small,
+  .game-bar #next-scale-progress[data-reading]:hover { text-decoration-style:solid; }
+  #cultivation-page .cultivation-tabs button:enabled:hover,
+  .action-heading .big-number-tabs button:enabled:hover,
+  #infinity-upgrade-tabs button:enabled:hover { background:var(--subtle); }
+  #science-progress .sci-row .sci-tools button[aria-pressed=true]:enabled:hover { background:#355940; }
 }

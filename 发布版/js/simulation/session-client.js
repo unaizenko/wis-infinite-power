@@ -2,7 +2,7 @@
  'use strict';
  const P=()=>W.Simulation.WorkerProtocol;
  const monotonic=()=>window.performance?.now?.()??Date.now();
- function create({install,render,onBalance,notice,onPresentationError,onFirstOnlineSettlement,onDisplayOwnerChange}){
+ function create({install,render,onBalance,allowBalance,notice,onPresentationError,onFirstOnlineSettlement,onDisplayOwnerChange,deferReconnect}){
   let controller=null,store=null,view=null,active=false,starting=true,busy=0,held=false,timer=null,clockBusy=false,closed=false,mirrorError=null;
   let manual=null,releaseLock=null,watchdog=null,inflight=0,resumeAfterFailedClose=false;
   let importRestoreSlot=null,importOwnerSlot=null,releasingImport=null,releaseEdge=null;
@@ -94,19 +94,39 @@
    }
   }
   let windowOwner=null;
-  function stopBalanceWindow(){
-   const o=windowOwner;windowOwner=null;
+  function cancelWindow(o){
    if(!o)return;
    window.clearTimeout(o.timer);o.unsubscribe?.();o.work?.cancel();
+  }
+  function stopBalanceWindow(){
+   const o=windowOwner;windowOwner=null;cancelWindow(o);
   }
   function balanceView(){
    const o=windowOwner;
    if(!o||o.view!==view||!o.row||closed||held||isAway()||controller?.error()||
-      o.owner!==displayOwner||Date.now()<o.rowAt)return null;
+      o.owner!==displayOwner||Date.now()<o.rowAt||o.elapsed()>=o.until)return null;
    return o.row;
   }
-  function scheduleBalanceWindow(){
-   stopBalanceWindow();
+  // Confirmed deltas share frozen branches. Only the admission clock may
+  // differ. Never compare decoded balances, prices or full JSON on the UI.
+  function sameExcept(a,b,skip){
+   if(!a||!b||!Object.isFrozen(a)||!Object.isFrozen(b))return false;
+   if(a===b)return true;
+   const keys=Object.keys(a);
+   if(keys.length!==Object.keys(b).length)return false;
+   for(const k of keys)if(!Object.prototype.hasOwnProperty.call(b,k)||k!==skip&&!Object.is(a[k],b[k]))return false;
+   return true;
+  }
+  function sameBalanceInputs(a,b){
+   return sameExcept(a,b,'core')&&sameExcept(a.core,b.core,'runtime')&&
+     sameExcept(a.core.runtime,b.core.runtime,'timeLedger');
+  }
+  function scheduleBalanceWindow(confirmedDomain){
+   const previous=windowOwner;windowOwner=null;
+   try{windowOwner=nextBalanceWindow(confirmedDomain,previous)||null;}
+   finally{if(previous!==windowOwner)cancelWindow(previous);}
+  }
+  function nextBalanceWindow(confirmedDomain,previous){
    if(!onBalance||!W.Simulation.MathWorker||foregroundBusy())return;
    const v=view,t=v?.loop,s=v?.snapshot?.domain,rt=s?.core?.runtime,rule=W.Core.Config.fixedSettlement;
    if(rule.version!==6||!rt||!t||!Number.isFinite(t.lastTickAt)||
@@ -116,11 +136,34 @@
       t.trainingComboPrefix!=null||s.activeChallenge||s.meta.challenges?.activeChallenge||s.meta.infinity.ringChallengeActive||s.meta.infinity.daluoPath)return;
    const C=W.Simulation.SettlementClock,period=rule.discreteCadenceSeconds,interval=rule.balanceIntervalSeconds;
    const left=t.tickRemaining||rt.onlineCadenceRemaining||period,speed=v.devSpeed||1;
+   // Don't restart optional work between overload spikes. The rolling
+   // sample belongs to the current owner and never gates clock admission.
+   const online=lastTiming?.online;
+   if(online?.workSampleCount>=8&&online.workP50Ms>=period*500/speed)return;
    const parts=t.onlineIntervals,credit=rt.compensation?.balance||0;
    if(!Array.isArray(parts)||parts.length>1||parts.some(p=>p.source!=='online'||p.legacyPricing||p.speed!==speed||!!p.compensationEligible!==(credit>0)))return;
    const pending=C.multiply(parts[0]?.clock||0,speed);
    const until=Math.min(left,credit>0?C.multiply(credit,speed):left);
    if(!(pending<until&&left>0&&left<=period))return;
+   if(previous&&(!previous.work||!controller?.requestBalance)&&previous.owner===displayOwner&&previous.preview===previewOwner&&previewKey!==null&&
+      Number.isFinite(v.tick)&&previous.view.tick===v.tick&&previous.speed===speed&&
+      previous.period===period&&previous.interval===interval&&previous.left===left&&
+      previous.until===until&&previous.boosted===(credit>0)&&t.lastTickAt>=previous.view.loop.lastTickAt&&
+      C.subtract(pending,previous.pending)===C.multiply((t.lastTickAt-previous.view.loop.lastTickAt)/1000,speed)&&
+      sameBalanceInputs(previous.wire,confirmedDomain)){
+    previous.view=v;previous.wire=confirmedDomain;previous.pending=pending;
+    if(previous.rows){
+     window.clearTimeout(previous.timer);previous.row=null;
+     previous.timer=window.setTimeout(previous.paint,0);
+    }
+    return previous;
+   }
+   return startBalanceWindow({view:v,owner:displayOwner,preview:previewOwner,wire:confirmedDomain,
+    period,interval,speed,left,pending,until,boosted:credit>0});
+  }
+  // Keep callbacks bound to just one owner, never a chain of prior ACKs.
+  function startBalanceWindow(o){
+   const C=W.Simulation.SettlementClock,{period,interval,speed,left,until,boosted}=o;
    const start=C.subtract(period,left);
    const times=[];
    for(let i=1;i*interval<period;i++){
@@ -128,37 +171,39 @@
     if(dt>0&&dt<until)times.push(dt);
    }
    if(!times.length)return;
-   const o=windowOwner={view:v,owner:displayOwner};
-   const current=()=>windowOwner===o&&view===v&&o.owner===displayOwner&&!closed&&!held&&!isAway();
-   const elapsed=()=>C.add(pending,C.multiply((Date.now()-t.lastTickAt)/1000,speed));
+   const current=()=>windowOwner===o&&view===o.view&&o.owner===displayOwner&&!closed&&!held&&!isAway();
+   const elapsed=o.elapsed=()=>C.add(o.pending,C.multiply((Date.now()-o.view.loop.lastTickAt)/1000,speed));
    function paint(){
     if(!current())return;
     const age=elapsed(),due=C.balanceWindow(age,left);
     let i=times.findIndex(dt=>dt>due);
     if(i<0)i=times.length;
     if(i>0&&!busy&&age<until&&o.row!==o.rows[i-1]){
-     o.row=o.rows[i-1];o.rowAt=t.lastTickAt+Math.ceil(1000*C.divide(C.subtract(times[i-1],pending),speed)-1e-7);
+     o.row=o.rows[i-1];o.rowAt=o.view.loop.lastTickAt+Math.ceil(1000*C.divide(C.subtract(times[i-1],o.pending),speed)-1e-7);
      onBalance();
     }
-    if(i<times.length&&age>=0)o.timer=window.setTimeout(paint,Math.max(1,Math.ceil(1000*(times[i]-age)/speed)));
+    if(i<times.length&&age>=0)o.timer=window.setTimeout(paint,Math.max(1,Math.ceil(1000*C.divide(C.subtract(times[i],age),speed)-1e-7)));
    }
    function poll(){
     if(!current())return;
     try{
      // A delayed callback may already have missed the final paint.
      if(elapsed()>=until)return stopBalanceWindow();
-     if(!o.work)o.work=W.Simulation.MathWorker.createWork('balance-window',v.snapshot.domain,{times,boosted:credit>0},{isCurrent:current});
+     // Eligibility may read visible controls. A presentation failure can
+     // cancel this optional hint only, never interrupt a confirmation.
+     if(!o.work&&allowBalance&&allowBalance()===false)return stopBalanceWindow();
+     if(!o.work)o.work=W.Simulation.MathWorker.createWork('balance-window',o.view.snapshot.domain,{times,boosted,displayWindow:true},{isCurrent:current,confirmedDomain:o.wire,balanceRequest:controller?.requestBalance});
      const next=o.work.advance();
      if(next.done){
       o.rows=o.work.result().rows;
-      o.unsubscribe?.();o.work.cancel();o.work=null;
+      o.unsubscribe?.();o.unsubscribe=null;o.work.cancel();o.work=null;
       paint();
      }else if(o.work.waiting())o.unsubscribe=o.work.onReady(poll);
      else stopBalanceWindow();
     }catch(_){if(current())stopBalanceWindow();}
    }
    // Never put packet encoding or optional math on the input/ACK call stack.
-   o.timer=window.setTimeout(poll,0);
+   o.paint=paint;o.timer=window.setTimeout(poll,0);return o;
   }
   function schedulePulse(reset=false){
    const cadence=W.Core.Config.fixedSettlement?.discreteCadenceSeconds??0.1;
@@ -184,16 +229,55 @@
    boundaryDue=due;
    boundaryTimer=window.setTimeout(()=>{if(generation!==boundaryGeneration||owner!==displayOwner||v!==view)return;boundaryTimer=null;void tick(true);},Math.max(1,due-Date.now()));
   }
+  // The controller alone tags a lost transport. A fatal proposal, failed
+  // receipt, validation error or picker transaction cannot opt into replay.
+  let restartTimer=null;
+  const restartTimes=[];
+  function cancelAutomaticRestart(){
+   if(restartTimer!==null)window.clearTimeout(restartTimer);
+   restartTimer=null;
+  }
+  function canRestart(returning=false){
+   const now=monotonic();
+   while(restartTimes.length&&now-restartTimes[0]>=60000)restartTimes.shift();
+   return restartTimes.length<2&&active&&!starting&&!closed&&!held&&!releasingImport&&
+    !isAway()&&!view?.importHeld&&controller?.failed()&&controller.transportLost?.()&&
+    controller.activeSlot()===controller.view()?.slot&&
+    (returning?pendingLifecycle[pendingLifecycle.length-1]?.type==='return':
+      !pendingLifecycle.length&&!wakePaused&&!view?.frozen);
+  }
+  function recoverTransport(e){
+   if(!e?.lostTransport||!canRestart())return false;
+   if(restartTimer!==null)return true;
+   const owner=displayOwner,generation=lifecycleGeneration;
+   const resume=async()=>{
+    if(owner!==displayOwner||generation!==lifecycleGeneration||!canRestart()||restarting)return;
+    if(deferReconnect?.(resume))return;
+    restartTimes.push(monotonic());
+    try{
+     await restart(true);
+     if(!closed&&!held&&!controller.error()&&!mirrorError&&!isAway()){
+      notice?.('已从确认进度恢复，请核对刚才的操作。');
+     }
+    }catch(failure){
+     if(!closed&&!controller.failed())error(failure);
+    }
+   };
+   restartTimer=window.setTimeout(()=>{restartTimer=null;void resume();},restartTimes.length?1200:300);
+   return true;
+  }
   function error(e){
    finishReturnAdmission(false);cancelBoundary();
    for(const fail of failures)fail(e);
    // A later clock ACK is not proof that a rejected file was written.
    // Keep this warning until a fresh validated file reaches the mirror.
    if(e?.savePhase)mirrorError=e;
-   W.Core.Save.noteFailure(e,e?.savePhase?
+   const recovering=recoverTransport(e);
+   const message='结算连接中断，正在恢复。请勿重复操作。';
+   W.Core.Save.noteFailure(e,recovering?message:e?.savePhase?
     '存档'+(e.savePhase==='readback'?'回读':'构造')+'失败（'+e.code+'）。请保留页面，使用应急导出。':
     '进度尚未确认保存，请保留页面并重试。');
-   notice?.(e.message||String(e));
+   notice?.(recovering?message:e.message||String(e));
   }
   function changed(frame,packed){
    // Synchronous level-control presentation has explicit value dependencies.
@@ -211,12 +295,12 @@
    // commits are; old checkpoints without a version conservatively retire work.
    const s=engine.snapshot.domain,key=typeof engine.presentationVersion==='string'?JSON.stringify([frame.slot,frame.epoch,engine.presentationVersion,s.powerSystem.active,s.cultivation.active,s.cultivation.additional,s.activeChallenge]):null;
    if(key===null||key!==previewKey){previewKey=key;previewOwner={};}
-   install(engine.snapshot,engine.tick,engine.rates,previewOwner);
+   install(engine.snapshot,engine.tick,engine.rates,previewOwner,packed?.engine?.snapshot?.domain);
    // Seed loaded history before rendering or replaying this owner’s pending commands.
    if(changedOwner)onDisplayOwnerChange?.();
-   if(!mirrorError)W.Core.Save.confirmExternal();
+   if(!mirrorError&&!restarting&&!controller?.error?.())W.Core.Save.confirmExternal();
    for(const listener of subscribers)try{listener(engine.status);}catch(e){W.Core.Save.diagnose('session-status',e);}
-   render();active=true;if(!starting&&!closed)schedulePulse();scheduleBoundary();scheduleBalanceWindow();
+   render();active=true;if(!starting&&!closed)schedulePulse();scheduleBoundary();scheduleBalanceWindow(packed?.engine?.snapshot?.domain);
    if(changedOwner){lastAlert=-1;noticeAt=-Infinity;}
    showIncomeAlert(engine.incomeAlert);
    if(engine.onlineSettled&&!firstOnlineNotified){firstOnlineNotified=true;onFirstOnlineSettlement?.();}
@@ -278,14 +362,20 @@
   async function resumeForeground(){
    if(closed||held||!active||nativeInactive||document.hidden)return;
    if(!wakePaused&&!view?.frozen&&!pendingLifecycle.length)return;
-   if(returnAdmission)return flushLifecycle();
+   if(returnAdmission)return restarting?returnAdmission.promise:flushLifecycle();
    lifecycleGeneration++;wakePaused=true;cancelBoundary();
    observeLifecycle('return');
    let resolve;
    const promise=new Promise(done=>{resolve=done;});
    const admission=returnAdmission={promise,resolve};
-   try{await flushLifecycle();}
-   finally{if(returnAdmission===admission)finishReturnAdmission(false);}
+   try{
+    // A suspended WebView may discard a frozen worker. Reserve the real
+    // return edge first. The restored owner drains it once after replay.
+    if(canRestart(true)&&!restarting){
+     restartTimes.push(monotonic());
+     await restart(true);
+    }else await flushLifecycle();
+   }finally{if(returnAdmission===admission)finishReturnAdmission(false);}
   }
   function cancel(reason){
    // Freeze already invalidates the deferred action. Repeated UI cancellation
@@ -325,6 +415,7 @@
    return P().encode({settlementRule:W.Core.Config.fixedSettlement.version,snapshot:{domain:W.Core.State.toSerializable(state)},now:Date.now(),recovery,fromSave:true,imported,...(pendingTrainingCombo?{pendingTrainingCombo:true,trainingComboPrefix}:{}),devSpeed:imported?(view?.devSpeed||1):1,tick:0,rates:{}});
   }
   const supportsStorage=()=>!!(window.indexedDB&&window.crypto?.subtle&&navigator.locks);
+  let firstReader=null;
   async function connect(){
    if(controller)return;
    if(!supportsStorage())throw Error('当前浏览器不支持可靠会话存储，请使用受支持的浏览器');
@@ -337,7 +428,7 @@
     }).catch(reject);
    });
    window.WIS_BOOT?.trace?.("session-storage");
-   store=await window.SessionStore.open({name:W.Core.Config.saveKey+'-session-v2',recoverExport:true});
+   store=await window.SessionStore.open({name:W.Core.Config.saveKey+'-session-v2',recoverExport:true,compact:true});
    if(closed){store.close();throw Error('会话已关闭');}
    controller=window.AsyncSessionController.create({
     store,build:W.Core.Build.buildId,onClockWake,stopOnCommitError:()=>held,onView:changed,onError:error,onPresentationError,
@@ -345,7 +436,8 @@
     factory(){
      const bundle=W.Simulation.SessionWorkerBundle;
      if(!bundle||bundle.build!==W.Core.Build.buildId)throw Error('会话线程版本不一致');
-     return W.Simulation.WorkerClient.spawnBlob(W.Simulation.WorkerClient.bundleBlob(bundle));
+     return firstReader?.takeSessionWorker?.()??window.WIS_BOOT?.takeSessionWorker?.(bundle)??
+      W.Simulation.WorkerClient.spawnBlob(W.Simulation.WorkerClient.bundleBlob(bundle),{name:'wis-session'});
     }
    });
    window.WIS_BOOT?.trace?.("session-controller");
@@ -363,11 +455,20 @@
    await connect();
    return !!controller.activeSlot();
   }
-  async function start(state,recovery,pendingTrainingCombo=false,trainingComboPrefix){
+  async function start(state,recovery,pendingTrainingCombo=false,trainingComboPrefix,reader=null){
    await connect();
    const activeSlot=controller.activeSlot(),slot=activeSlot||slotPrefix+'0';
    window.WIS_BOOT?.trace?.(activeSlot?"worker-restore":"worker-create");
-   await controller.start(slot,activeSlot?undefined:initial(state,recovery,false,pendingTrainingCombo,trainingComboPrefix),{coldStart:true});
+   try{
+    if(!activeSlot)firstReader=reader;
+    await controller.start(slot,activeSlot?undefined:initial(state,recovery,false,pendingTrainingCombo,trainingComboPrefix),{coldStart:true});
+   }catch(e){
+    // Loading already wrote the starting slot. Reuse that same durable input,
+    // and only before an initial checkpoint has been published to the page.
+    if(!e?.lostTransport||closed||controller.view())throw e;
+    window.WIS_BOOT?.trace?.("worker-retry");
+    await controller.start(slot,undefined,{coldStart:true});
+   }finally{firstReader=null;}
    if(activeSlot){
     window.WIS_BOOT?.trace?.("checkpoint-return");
     if(view.importHeld)await command({type:'importRelease',at:Date.now(),reason:'reload'});
@@ -433,7 +534,9 @@
   function backgroundFile(id){
    const bundle=W.Simulation.OfflineWorkerBundle,client=W.Simulation.WorkerClient;
    if(!bundle||bundle.build!==W.Core.Build.buildId)return null;
-   const wire=store.rescueCheckpoint();
+   // postMessage clones the confirmed JSON record. Leave its potentially
+   // large stringification to the read-only mirror worker.
+   const wire=store.mirrorCheckpoint?store.mirrorCheckpoint():store.rescueCheckpoint();
    return new Promise((resolve,reject)=>{
     const finish=(result,error)=>{
      if(mirrorJob?.id!==id)return;
@@ -448,7 +551,7 @@
     }
     mirrorJob={id,finish,timer:setTimeout(unavailable,15000)};
     try{
-     if(!validator)validator=client.spawnBlob(client.bundleBlob(bundle));
+     if(!validator)validator=client.spawnBlob(client.bundleBlob(bundle),{name:'wis-mirror-check'});
      validator.onerror=validator.onmessageerror=unavailable;
      validator.onmessage=({data})=>{
       if(data?.id!==id||mirrorJob?.id!==id)return;
@@ -480,7 +583,10 @@
    if(resumeAfterFailedClose&&!options.closing&&!isAway())await resumeForeground();
    if(held&&!options.allowHeld)return false;
    const owner=displayOwner,slot=controller.activeSlot(),start=monotonic();
-   const detached=options.periodic===true&&!options.closing&&!held&&!isAway()&&!wakePaused&&
+   // A second complete evaluator stays resident after the first large save.
+   // In WebView the session worker already provides checked readback and a
+   // durable checkpoint. Keep that path for periodic files of every size.
+   const detached=!W.Core.smallNumericCaches&&options.periodic===true&&!options.closing&&!held&&!isAway()&&!wakePaused&&
     !workerDisabled&&!pendingLifecycle.length&&!mirrorError&&!W.Core.Save.status?.()?.unsaved&&
     metrics.chars>=200000&&fullAt!==null&&start-fullAt<25000&&!!view?.saveRef;
    const stale=()=>closed||serial!==saveSerial||owner!==displayOwner||generation!==lifecycleGeneration||
@@ -506,21 +612,36 @@
     if(options.closing&&!departure&&generation===lifecycleGeneration&&e.sessionPhase!=='admission')resumeAfterFailedClose=true;
     throw e;
    }
-   // Compatibility export remains readable by the previous version. The session
+   // Keep the confirmed storage packet intact through the main write. The session
    // checkpoint is authoritative; failure here is surfaced, never called success.
+   if(options.periodic&&!options.closing&&options.yieldToGesture){
+    const pause=options.yieldToGesture();
+    if(pause){
+     await pause;
+     // Manual saves, imports and departure must win over an old mirror.
+     if(closed||serial!==saveSerial||owner!==displayOwner||slot!==controller.activeSlot()||
+        generation!==lifecycleGeneration||held||isAway()||document.hidden||controller.error()||
+        (detached&&stale()))return false;
+    }
+   }
    try{
     const before=monotonic();
-    W.Core.Save.writePrepared(text,true);mirrorError=null;
+    W.Core.Save.writePrepared(text,true,{periodic:options.periodic===true&&!options.closing});mirrorError=null;
     const background=viaWorker;
     if(!background)fullAt=start;
-    metrics={chars:text.length,savedAt:Date.now(),background,waitMs:Math.round(before-start),writeMs:Math.round(monotonic()-before)};
+    metrics={chars:W.Core.Save.sourceLength(text),storedChars:text.length,savedAt:Date.now(),background,waitMs:Math.round(before-start),writeMs:Math.round(monotonic()-before)};
    }catch(e){mirrorError=e;W.Core.Save.diagnose?.('mirror',e);if(options.closing&&!departure&&generation===lifecycleGeneration)resumeAfterFailedClose=true;throw e;}
    // An admission failure never froze the owner. A successful explicit retry
    // may release its local pause, unless a newer departure now owns the gate.
    if(!options.closing&&generation===lifecycleGeneration&&!closed&&!held&&!nativeInactive&&!document.hidden&&!view?.frozen){wakePaused=false;scheduleBoundary();}
    return true;
   }
-  async function exportSave(){if(pendingLifecycle.length)await watchSave(flushLifecycle);await captureSave('save');return controller.exportSave();}
+  async function exportSave({compact=false}={}){
+   if(pendingLifecycle.length)await watchSave(flushLifecycle);
+   await captureSave('save');
+   const packet=await controller.exportSave();
+   return compact?packet:W.Core.Save.expandBackup(packet);
+  }
   function confirmedBackup(checkpoint){
    return {state:W.Core.State.cloneForSimulation(checkpoint.snapshot.domain),recovery:checkpoint.recovery,
     ...(checkpoint.pendingTrainingCombo?{pendingTrainingCombo:true,trainingComboPrefix:checkpoint.trainingComboPrefix}:{})};
@@ -651,16 +772,24 @@
    }
   }
   let restarting=null;
-  function retry(){
-   if(!restarting)restarting=retryOnce().finally(()=>{restarting=null;});
+  function retry(){return restart(false);}
+  function restart(automatic){
+   cancelAutomaticRestart();
+   if(!restarting)restarting=retryOnce(automatic).finally(()=>{restarting=null;});
    return restarting;
   }
-  async function retryOnce(){
+  async function retryOnce(automatic){
    if(controller?.failed()){
     await controller.restart();
+    if(!controller.retryPresentation())throw Error('确认进度暂时无法显示');
     if(view.importHeld)await command({type:'importRelease',at:Date.now(),reason:'restore-failed-import',away:isAway()});
     if(pendingLifecycle.length)await flushLifecycle();
-    else {await command({type:isAway()?'freeze':'return',at:Date.now()});wakePaused=isAway();}
+    // A live crash is not a background interval. Preserve the restored
+    // tick, reserved work and speed. The next heartbeat owns elapsed time.
+    else if(!automatic||isAway()||wakePaused||view.frozen){
+     await command({type:isAway()?'freeze':'return',at:Date.now()});wakePaused=isAway();
+    }
+    if(!mirrorError&&!closed&&!controller.error())W.Core.Save.confirmExternal();
     resumeAfterFailedClose=false;return;
    }
    controller?.query();
@@ -687,6 +816,7 @@
    },
    nativeActive(value){nativeInactive=!value;if(starting||!active||closed)return;if(held){observeAfterCancellation();return;}void (value?resumeForeground():save({closing:true})).catch(error);},facade:(group,original)=>W.Simulation.SessionActions.facade(group,original,dispatch),
    withManual(meta,fn){const old=manual;manual=meta;try{return fn();}finally{manual=old;}},
+   requestQuote:(...args)=>active&&!held&&!busy&&!closed&&!view?.status?.locked&&controller?.requestQuote?.(...args)||null,
    busy:()=>busy>0||held,view:()=>view,save,exportSave,exportConfirmedSave,rescueMemory,rescueSave:()=>store.rescueSave(),beginImport,noteImportCancellation,rollbackImport,importPrepared,
    setDevSpeed:value=>foregroundCommand({type:'devSpeed',value}),
    resumeAfterExitFailure:()=>view?.frozen&&wakePaused?resumeForeground():Promise.resolve(),
@@ -696,7 +826,7 @@
    recovery:recoveryCommand,status:()=>view?.status||{phase:'idle',locked:false},
    subscribe(fn){subscribers.add(fn);return ()=>subscribers.delete(fn);},
    retry,
-   close(){closed=true;stopBalanceWindow();stopMirror();finishReturnAdmission(false);decodeConfirmed=null;lifecycleGeneration++;cancelBoundary();window.clearInterval(timer);window.clearInterval(watchdog);controller?.close();store?.close();releaseLock?.();}
+   close(){closed=true;cancelAutomaticRestart();stopBalanceWindow();stopMirror();finishReturnAdmission(false);decodeConfirmed=null;lifecycleGeneration++;cancelBoundary();window.clearInterval(timer);window.clearInterval(watchdog);controller?.close();store?.close();releaseLock?.();}
   });
  }
  W.Simulation.SessionClient=Object.freeze({create});

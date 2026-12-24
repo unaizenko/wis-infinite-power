@@ -23,13 +23,20 @@
     return {factor:round(f+20*decades),speed:round(v+4*decades)};
   }
   const checkpointLevel=limit=>anchors.some(([n])=>n>0&&String(n)===limit);
-  const locked=s=>!!(s.activeChallenge||s.meta?.challenges?.activeChallenge||s.meta?.infinity?.ringChallengeActive||s.meta?.infinity?.daluoPath);
+  // Science Daluo accepts scored replays, but never imports the normal run's
+  // basic rebuild bonus or writes challenge levels to the normal run's peak.
+  const inChallenge=s=>!!(s.activeChallenge||s.meta?.challenges?.activeChallenge||s.meta?.infinity?.ringChallengeActive);
+  const regular=s=>!inChallenge(s)&&!s.meta?.infinity?.daluoPath;
+  function locked(s){
+    const path=s.meta?.infinity?.daluoPath;
+    return inChallenge(s)||!!path&&path!=='science';
+  }
   const isolated=s=>!!(s?.cultivation?.systems?.science?.trial||s?.cultivation?.systems?.science?.replay);
   const view=s=>{const main=s.cultivation.systems.science;return main?.replay||main;};
   const initial=peak=>({peak,boundary:'0',best:'0',record:'0',spent:0,enabled:true});
   const unlocked=s=>W.Meta.Achievements.has(s,W.Cultivation.ScienceConfig.replay.unlockAchievementKey);
   function remember(s,x){
-    if(x.rebuild&&!x.replaying&&!x.trial&&!locked(s)&&BigInt(x.limit)>BigInt(x.rebuild.peak))x.rebuild.peak=x.limit;
+    if(x.rebuild&&!x.replaying&&!x.trial&&regular(s)&&BigInt(x.limit)>BigInt(x.rebuild.peak))x.rebuild.peak=x.limit;
   }
   function reset(x,old,kind){
     const a=old.rebuild||initial(old.limit);
@@ -45,10 +52,14 @@
   }
   function active(s,x){
     const a=x.rebuild;
-    return !!(a?.enabled&&!x.trial&&!x.replay&&unlocked(s)&&!locked(s)&&
-      (a.best!=='0'||BigInt(x.limit)<BigInt(a.boundary)));
+    return !!(a?.enabled&&!x.trial&&!x.replay&&unlocked(s)&&
+      (a.best!=='0'?!locked(s):regular(s)&&BigInt(x.limit)<BigInt(a.boundary)));
   }
   function speed(s,x){
+    if(x.replaying){
+      const level=BigInt(x.limit);
+      return level<10n**12n?1:level<D.selfGrowth?2:level<10n**50n?4:8;
+    }
     return active(s,x)?reward(x.rebuild.best).speed:1;
   }
   // Keep the numeric field for old saves and UI. Retain a decimal companion
@@ -68,7 +79,11 @@
     if(x.credit!=null&&D.cmp(credit(x),cap)>0)setCredit(x,cap);
   }
   function boost(s,x){
-    if(x.replaying)return 10;
+    if(x.replaying){
+      if(BigInt(x.limit)<=D.selfGrowth)return 10;
+      const B=W.Core.BigNum;
+      return B.mul(10,B.pow(B.div(D.project(x.limit),'1e21'),.11));
+    }
     if(!active(s,x))return 1;
     return x.rebuild.best==='0'&&x.rebuild.spent>=60?1:reward(x.rebuild.best).factor;
   }
@@ -92,7 +107,7 @@
       return;
     }
     if(x.ceiling!==undefined||x.replaying!==undefined)fail();
-    if(x.rebuild===undefined)x.rebuild=initial(s&&locked(s)?'0':x.limit);
+    if(x.rebuild===undefined)x.rebuild=initial(s&&!regular(s)?'0':x.limit);
     const a=x.rebuild;
     if(!a||![a.peak,a.boundary,a.best,a.record].every(grade)||BigInt(a.boundary)>BigInt(a.peak)||
        BigInt(a.best)>BigInt(a.record)||typeof a.enabled!=='boolean'||

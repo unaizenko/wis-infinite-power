@@ -1,0 +1,116 @@
+(function registerAdventurer(W){
+  'use strict';
+  const A=W.Cultivation.Adventurer,B=W.Core.BigNum,U=W.Meta.UniverseCoefficients,H=W.Meta.HighMultiverse;
+  const C=W.Cultivation.AdventurerConfig;
+  const high=s=>A.stage(s)>=3;
+  function sources(s){
+    if(!A.active(s)||A.get(s).heartRun)return [];
+    const o=A.view(s);
+    return ['joules','power'].map(target=>({id:'adventurer'+target,name:'职业者等级',group:'职业者',target,
+      sourceKind:'normal',value:B.BN(o[target]),dynamicResources:[],dynamic:false}));
+  }
+  function worldLawExponent(s){
+    if(!high(s)||!H.unlocked(s))return 1;
+    const order=BigInt(H.get(s).order);
+    return order>=100n?2:(100+Number(order))/100;
+  }
+  function effects(s){
+    const x=A.get(s),result=[];
+    if(A.stage(s)<2)return result;
+    const law=worldLawExponent(s);
+    for(const target of ['joules','power']){
+      result.push({id:'adventurerMagic'+target,name:'神圣魔法',group:'职业者',target,layer:'regionMultiplier',value:1+Math.log10(1+Number(x.total))**2});
+      if(law>1)result.push({id:'adventurerLaw'+target,name:'世界法则',group:'职业者',target,layer:'regionExponent',value:law});
+    }
+    return result;
+  }
+  function rates(s){
+    if(!A.stage(s))return [B.ZERO,B.ZERO,B.ZERO,B.ZERO];
+    const x=A.get(s),o=A.view(s),{d,stock,relic:t}=o,base=1+.2*Math.log10(1+x.total/1000);
+    // The public purchase of N³ opens supply. Becoming a greater god alone does not.
+    const top=x.god===4?3:o.high?2:Math.min(1,x.god-1);
+    const last=o.rows[o.rows.length-1]?.i,storm=d(6)&&o.selected.some(y=>y.i===last)?.6:.4;
+    const stormBoost=o.up(1,storm),war=x.role===0;
+    function highRate(value){
+      const order=H.get(s).order,highest=top===2;
+      const baseStorm=highest?o.up(1,.4):1,raw=value*baseStorm;
+      let rate=H.weaken(raw,order);
+      if(highest&&war)rate=B.max(H.weaken(raw*1.35,order),B.mul(rate,1.2));
+      // Only the sword's marginal gain and the stone bypass high-order weakening.
+      if(highest&&stormBoost!==baseStorm)rate=B.mul(rate,stormBoost/baseStorm);
+      return B.mul(rate,t(21));
+    }
+    const extra=x.items.slice(17);
+    const raw=[2.1*base,base*Math.sqrt(stock.U/1000)*t(19),
+      2.1*base*(1+.05*extra.filter(Boolean).length)*(d(7)?1+.015*extra.reduce((a,b)=>a+b,0):1)*
+        (d(8)?1+.1*Math.log10(1+x.after/1000):1),
+      2.1*base*Math.log10(1+stock.U/1000)*t(24)*(1+.15*x.world)];
+    return raw.map((value,i)=>{
+      if(i>top)return B.ZERO;
+      const source=i===2?highRate(value):i===top?value*(stormBoost*(war?1.35:1)):value;
+      const amount=i===2?H.amount(s):U.amount(s,U.keys[i===3?2:i]);
+      const decay=B.pow(B.add(1,B.div(amount,i===2?10:1000)),.5);
+      return B.div(B.mul(source,o.mw*(d(11)&&i===top?1.25:1)),decay);
+    });
+  }
+  function contribute(s,result){
+    if(!A.stage(s))return;
+    const v=rates(s);U.keys.forEach((key,i)=>{result[key]=B.add(result[key],v[i===2?3:i]);});
+  }
+  // Same registered resource boundary as other cultivations. Signed Amount tails
+  // are folded only after separating credits and debits, never via display values.
+  const D=W.Cultivation.ScienceEconomy;
+  function currency(shortName,field){
+    const integer=field==='balance',read=s=>A.get(s)?.[field]??'0';
+    function combine(words,start='0'){
+      let credit=String(start),debit='0';
+      for(const word of words){
+        const v=String(word);
+        if(/^[-+]?@/.test(v))throw Error('职业者资源仅支持有限十进制数');
+        if(v.startsWith('-'))debit=D.add(debit,v.slice(1));else credit=D.add(credit,v);
+      }
+      return D.sub(credit,debit);
+    }
+    function replace(s,value){
+      const x=A.get(s),before=read(s);
+      if(!x||x.heartRun||!integer&&!x.god)throw Error('当前无法操作职业者资源');
+      const next=D.decimal(value);
+      if(integer){
+        if(!D.grade(next))throw Error('成长值必须为整数');
+        const n=Number(next),earned=x.growth+Math.max(0,n-x.balance);
+        if(!Number.isSafeInteger(earned))throw Error('成长值超出可结算范围');
+        x.growth=earned;x.balance=n;
+      }else{
+        const total=D.cmp(next,before)>0?D.add(x.total,D.sub(next,before)):x.total;
+        if(!Number.isFinite(Number(total)))throw Error('神力超出可结算范围');
+        x.total=total;x.mana=next;
+      }
+      return B.BN(next);
+    }
+    const writable=s=>A.active(s)&&!A.get(s).heartRun&&(integer||!!A.stage(s));
+    const quote=(s,price)=>writable(s)&&(!integer||D.grade(D.decimal(price)))&&D.cmp(read(s),price)>=0;
+    const spend=(s,price)=>{if(!quote(s,price))return false;replace(s,D.sub(read(s),price));return true;};
+    const exact=price=>combine(W.Core.Amount.words(price));
+    W.Core.Registries.resources.register({
+      id:'cultivation.adventurer.'+shortName,owner:'adventurer',kind:'cultivation',shortName,
+      snapshot:false,exactFees:true,storage:'finite-decimal',
+      get:s=>B.BN(read(s)),getExact:s=>D.exact(String(read(s))),
+      set:replace,setExact:(s,v)=>replace(s,exact(v)),add:(s,v,terms)=>replace(s,combine(terms||[v],read(s))),
+      specialCanAfford:quote,specialSpend:spend,
+      specialCanAffordExact:(s,v)=>quote(s,exact(v)),specialSpendExact:(s,v)=>spend(s,exact(v))
+    });
+  }
+  currency('growth','balance');currency('divinity','mana');
+  W.Core.Effects.register('adventurer',effects,{highestPowerEffects:[],excludedTargets:['googolPenalty','fitnessLevelCap','rockLevelCap']});
+  W.Core.Sources.register('adventurer',sources,{highestPowerIndependent:true,descriptorContextIndependent:true});
+  W.Cultivation.AdventurerSystem=W.Core.Registries.cultivationSystems.register({
+    id:'adventurer',name:'职业者',resource:'growth',realms:[],realmLevel:s=>A.get(s)?.level||0,realmName:()=>'职业者',
+    getState:A.get,getResources:s=>({growth:B.BN(A.get(s)?.balance||0),divinity:B.BN(A.get(s)?.mana||0)}),
+    getActions:()=>C.monsters,getAbilities:()=>[...C.skills.map(a=>a[0]),C.selfEvolution.name],getEffects:effects,
+    highMultiverseEligible:high,highMultiverseVisible:high,highMultiverseInitialQuantity:s=>U.quantity(s,'multiverseCoefficient'),
+    highMultiverseInitialCoefficient:s=>U.amount(s,'multiverseCoefficient'),highMultiverseRate:s=>high(s)?rates(s)[2]:B.ZERO,
+    rates,contribute,worldLawExponent,planAutomaticGain:()=>({}),commitAutomaticGain:U.commitAutomaticGain,getManaPerSecond:()=>B.ZERO,
+    performAction:(...args)=>A.perform(W.Core.Runtime.getState(),...args),autoUpgrade:()=>0,autoBreakthrough:()=>0,update:()=>false,
+    reset:id=>W.Core.Reset.describe(id),resetTransient:()=>{},snapshotTreasureTransient:()=>({}),restoreTreasureTransient:()=>{}
+  });
+}(window.WIS));

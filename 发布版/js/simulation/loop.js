@@ -1,13 +1,14 @@
 (function defineSimulationLoop(WIS) {
   'use strict';
-  const clockAndDisplayKeys=new Set(['timeLedger','lastUpdateAt','discardedElapsedSeconds','discardedRunElapsed','theme','hideUnlockedAchievements','hideCompletedChallenges','hideUnlockedUpgrades','hideUnlockedInfinityUpgrades','hideUnlockedImmortalAbilities','hideUnlockedImmortalRealms','hideMaxedMartialAbilities','autoCloseOfflineDialogEnabled','offlineRewardMode','convertFailedOffline','buttonConfirmationEnabled','disableAutoOnCultivationReset','askOfflineReward']);
+  const clockAndDisplayKeys=new Set(['timeLedger','lastUpdateAt','discardedElapsedSeconds','discardedRunElapsed','theme','hideUnlockedAchievements','hideCompletedChallenges','hideUnlockedUpgrades','hideUnlockedInfinityUpgrades','hideUnlockedImmortalAbilities','hideUnlockedImmortalRealms','hideMaxedMartialAbilities','autoCloseOfflineDialogEnabled','offlineRewardMode','convertFailedOffline','buttonConfirmationEnabled','challengeConfirmationEnabled','disableAutoOnCultivationReset','askOfflineReward']);
   function onlineFailureKey(state){
     const {core,powerSystem,cultivation,meta}=state;
     return JSON.stringify({core,powerSystem,cultivation,meta},(key,value)=>clockAndDisplayKeys.has(key)?undefined:value);
   }
   function committedRateIdentity(state,owner){
     // Ring and Daluo can run alongside a normal challenge. Daluo also locks a specific cultivation path.
-    return [owner,state.powerSystem.active,...WIS.Core.Registries.activeCultivationIds(state),state.activeChallenge,
+    const systems=state.cultivation?.systems,science=systems?.science;
+    return [owner,!!science?.replay,!!science?.trial,!!systems?.adventurer?.heartRun,state.powerSystem.active,...WIS.Core.Registries.activeCultivationIds(state),state.activeChallenge,
       WIS.Meta.Infinity.isChallengeActive(state,'infinityRing'),WIS.Meta.Infinity.get(state).daluoPath];
   }
   // Old worker payloads had no reason tag. Only use the legacy label for those.
@@ -100,25 +101,74 @@
     let committedRates=null,lastRatePresentation=null;
     const rateIdentity=()=>context.rateIdentity?.()||[getState()];
     const sameRateIdentity=(a,b)=>a.length===b.length&&a.every((v,i)=>v===b[i]);
+    const highOrder=()=>String(getState().meta?.highMultiverse?.order??3);
+    const grahamOrder=()=>String(getState().meta?.bigNumbers?.gIndex??0);
+    const extraRateKeys=['token','fractal1','fractal2','fractal3','fractal4','fractal5','graham','construction'];
     function publishCommittedRates(result,identity,source) {
       if(!sameRateIdentity(identity,rateIdentity())){committedRates=null;return;}
       if(!(result?.processedSeconds>0)||!result.resourceGains)return;
-      const B=WIS.Core.BigNum,rates={};
-      // Presentation failure must never interrupt accounting of committed time.
-      for(const [key,gain] of Object.entries(result.resourceGains))try{
-        const value=B.div(gain,result.processedSeconds);
+      const B=WIS.Core.BigNum,rates={},order=highOrder(),graham=grahamOrder();
+      // Compensation and other boundaries can commit multiple pieces of the
+      // same beat. Sum amounts and time, never average the displayed rates.
+      const previous=committedRates;
+      const partial=previous?.partial&&previous.source===source&&sameRateIdentity(previous.identity,identity)&&
+        previous.order===order&&previous.graham===graham?previous.partial:null;
+      let seconds=result.processedSeconds,gains=result.resourceGains,spent=result.flow?.spent;
+      function combined(a,b){
+        if(!a)return b;
+        if(!b)return a;
+        const row={...a};
+        for(const k of Object.keys(b))row[k]=row[k]==null?b[k]:B.add(row[k],b[k]);
+        return row;
+      }
+      // Do not let a presentation failure roll back installed game time.
+      try{
+        gains=combined(gains,result.flow?.added);
+        if(partial){
+          seconds=clockMath.add(partial.seconds,seconds);
+          gains=combined(partial.gains,gains);
+          spent=combined(partial.spent,spent);
+        }
+      }catch(_){committedRates=null;return;}
+      for(const [key,gain] of Object.entries(gains))try{
+        const value=B.div(gain,seconds);
         if(B.isFiniteBN(value)&&B.gte(value,0))rates[key+'PerSecond']=value;
       }catch(_){}
-      committedRates={identity,source,rates:Object.freeze(rates),at:monotonicNow()};
+      let consumed,net;
+      if(spent){
+        consumed={};net={};
+        for(const key of Object.keys(spent))try{
+          const field=key+'PerSecond',cost=B.div(spent[key],seconds);
+          if(!B.isFiniteBN(cost)||!B.gt(cost,0))continue;
+          const delta=B.div(B.sub(gains[key]??B.ZERO,spent[key]),seconds);
+          if(!B.isFiniteBN(delta))continue;
+          if(rates[field]==null)rates[field]=B.ZERO;
+          consumed[field]=cost;net[field]=delta;
+        }catch(_){}
+        Object.freeze(consumed);Object.freeze(net);
+      }
+      committedRates={identity,source,rates:Object.freeze(rates),consumed,net,order,graham,at:monotonicNow(),
+        partial:source==='online'&&result.logicalTickRemaining>epsilon?{gains,spent,seconds}:null};
     }
     function markActionRatesHistorical() {
       if(!committedRates)return;
-      if(sameRateIdentity(committedRates.identity,rateIdentity()))committedRates.at=-Infinity;
-      else committedRates=null;
+      if(!sameRateIdentity(committedRates.identity,rateIdentity())){committedRates=null;return;}
+      committedRates.at=-Infinity;
+      committedRates.partial=null;
+      // Promotion changes a unit, not the owner of the other balances.
+      function invalidate(field){
+        for(const key of ['rates','consumed','net'])if(committedRates[key]?.[field]!=null){
+          const copy={...committedRates[key]};delete copy[field];committedRates[key]=Object.freeze(copy);
+        }
+      }
+      if(committedRates.order!==highOrder())invalidate('highMultiverseCoefficientPerSecond');
+      if(committedRates.graham!==grahamOrder())invalidate('grahamPerSecond');
     }
     function getCommittedRates() {
       const current=committedRates&&sameRateIdentity(committedRates.identity,rateIdentity());
-      return {rates:current?committedRates.rates:null,source:current?committedRates.source:null,
+      return {rates:current?committedRates.rates:null,
+        ...(current&&committedRates.partial?{partialSeconds:committedRates.partial.seconds}:{}),
+        ...(current&&committedRates.consumed?{consumed:committedRates.consumed,net:committedRates.net}:{}),source:current?committedRates.source:null,
         stale:!!current&&monotonicNow()-committedRates.at>2000,
         stopped:!!onlineFailure||!!discardFailure};
     }
@@ -415,23 +465,46 @@
       onlineAccumulator=onlineIntervals.reduce((n,p)=>clockMath.add(n,p.source==='online'?p.clock:0),0);tickRemaining=0;
       writeLedger({pendingContinuousTime:pending});
     }
-    function checkpointRates(view) {
+    function checkpointRates(view,remaining) {
       if (!view?.rates) return null;
       // Checkpoints written before recovery published samples contained only online rates.
       const source = view.source === undefined ? 'online' : view.source;
       if (source !== 'online' && source !== 'offline') return null;
       const rates = {}, B = WIS.Core.BigNum;
-      for (const key of WIS.Simulation.ResourceGroups.keys) {
-        const field = key + 'PerSecond';
+      let consumed,net;
+      // Preserve the published field order for the checkpoint codec. Only
+      // known currencies may enter a resumed display sample.
+      const allowed=new Set([...WIS.Simulation.ResourceGroups.keys,...extraRateKeys].map(key=>key+'PerSecond'));
+      const seconds=view.partialSeconds;
+      const partial=source==='online'&&Number.isFinite(seconds)&&seconds>0&&remaining>epsilon&&
+        seconds+remaining<=stepSeconds+epsilon?{seconds,gains:{},spent:null}:null;
+      for(const field of Object.keys(view.rates)){
+        if(!allowed.has(field))continue;
+        const key=field.slice(0,-'PerSecond'.length);
         const value = B.parseFinite(view.rates[field]);
-        if (value && B.gte(value, 0)) rates[field] = value;
+        if (value==null || !B.gte(value,0))continue;
+        rates[field]=value;
+        if(partial)partial.gains[key]=B.mul(value,seconds);
+        if(view.consumed?.[field]!=null){
+          const cost=B.parseFinite(view.consumed[field]);
+          if(cost&&B.gt(cost,0)){
+            if(!consumed){consumed={};net={};}
+            consumed[field]=cost;
+            net[field]=B.sub(value,cost);
+            if(partial){
+              if(!partial.spent)partial.spent={};
+              partial.spent[key]=B.mul(cost,seconds);
+            }
+          }
+        }
       }
       if (!Object.keys(rates).length) return null;
       // A restarted Worker has a new monotonic clock. The saved sample is historical.
-      return {identity:rateIdentity(), source, rates:Object.freeze(rates), at:-Infinity};
+      return {identity:rateIdentity(),source,partial,rates:Object.freeze(rates),order:highOrder(),graham:grahamOrder(),
+        consumed:consumed&&Object.freeze(consumed),net:net&&Object.freeze(net),at:-Infinity};
     }
     function restore(snapshot,actionLedger=null,publishedRates=null){
-      committedRates=checkpointRates(publishedRates);
+      committedRates=checkpointRates(publishedRates,snapshot.tickRemaining);
       invalidateOnlineScheduler();
       lastOnlineFailure=snapshot.lastOnlineFailure?{...snapshot.lastOnlineFailure}:null;
       timeoutFailures=Math.min(3,Math.max(0,snapshot.timeoutFailures||0));

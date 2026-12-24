@@ -156,6 +156,9 @@
          div(excess,10).eq(penaltySteps))penaltySteps=max(ZERO,sub(penaltySteps,1));
     }
     const evaluatedLog=delayed?add(thresholdLog10,mul(penaltySteps,10)):amountLog10;
+    return evaluateMultiplier(baseQ,penaltySteps,strength,evaluatedLog,aboveThreshold,includeDetails,key,excess,penaltyCount);
+  }
+  function evaluateMultiplier(baseQ,penaltySteps,strength,evaluatedLog,aboveThreshold,includeDetails,key,excess,penaltyCount){
     // B6 holds both the penalty count and high-scale strength until the next
     // full ten-order boundary. Other players retain the continuous formula.
     const highScaleStrength = aboveThreshold
@@ -184,6 +187,16 @@
     return evaluateGoogolPenalty(resource, currentAmount, currentState, true);
   }
 
+  function multiplierForTowerInterval(resource,bounds,scale,currentState){
+    if(leftBoundary!==null||!WIS.Meta.Infinity.has(currentState,'B6'))return null;
+    const key=resourceKey(resource),baseQ=CONFIG.resources[key],origin=thresholdLog10.toNumber();
+    if(!baseQ||!Number.isSafeInteger(origin)||bounds.lo<=BigInt(origin)*scale)return null;
+    const bucket=x=>(x-BigInt(origin)*scale)/(10n*scale);
+    const count=bucket(bounds.lo);
+    if(count!==bucket(bounds.hi))return null;
+    const strength=getGoogolPenaltyStrength(currentState),penaltySteps=BN(String(count));
+    return evaluateMultiplier(baseQ,penaltySteps,strength,add(thresholdLog10,mul(penaltySteps,10)),true);
+  }
   function googolPenaltyMultiplier(resource, currentAmount, currentState) {
     return evaluateGoogolPenalty(resource, currentAmount, currentState, false);
   }
@@ -452,7 +465,7 @@
     GOOGOL_PENALTY: "googolPenalty",
     withGoogolPenaltyLeftLimit,prepareImmutableScope,
     getGoogolPenaltyStrength,
-    googolPenaltyDetails,
+    googolPenaltyDetails,multiplierForTowerInterval,
     nextGoogolPenaltyBoundary,
     googolPenaltyMultiplier,
     applyQuantityGoogolMultiplier,applyGoogolPenalty, settleGoogolGain, prepareGoogolGain, freeTargetCovered

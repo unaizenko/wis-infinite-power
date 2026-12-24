@@ -74,6 +74,7 @@
   // significand is rounded by Decimal; the exact word remains in the ledger.
   // Preserve LRU order and both capacity limits without deleting and
   // reinserting hot entries thousands of times per settlement step.
+  const compact=WIS.Core.smallNumericCaches,projectionCapacity=compact?1024:4096;
   const literalProjections=new Map();
   let literalProjectionCharacters=0,oldest=null,newest=null;
   function unlinkProjection(entry){
@@ -93,7 +94,7 @@
   function rememberProjection(text,result){
     if(literalProjections.has(text))return;
     const characters=text.length+48;
-    while(literalProjections.size>=4096||literalProjectionCharacters+characters>2097152){
+    while(literalProjections.size>=projectionCapacity||literalProjectionCharacters+characters>2097152){
       const victim=oldest;
       unlinkProjection(victim);
       literalProjectionCharacters-=victim.characters;
@@ -111,7 +112,7 @@
       return Decimal.fromComponents_noNormalize(hit.sign,hit.layer,hit.mag);
     }
     const literal=eligible&&WIS.Core.BigNum.isNumericText(text);
-    const cache = injectedCache,result=cache ? cache.get('project', raw, prepared => uncached_project(prepared)) : uncached_project(raw);
+    const cache = injectedCache,result=cache ? cache.get('project', raw, prepared => uncached_project(prepared),literal) : uncached_project(raw);
     if(literal)rememberProjection(text,result);
     return result;
   }
@@ -309,24 +310,41 @@
   // In this range adjacent canonical tower exponents m differ by at
   // least 1e-17. For |m| >= 20, the signed base-10 orders of
   // adjacent towers differ by >2000. Neither
-  // 12 signed counts of at most 64 digits nor the one ordinary residual
-  // can cross this gap. Combine identical atoms exactly, order by m.
-  function shortTowerSum(values){
-    if(!values.length||values.length>12)return null;
-    let decimal=null,first,firstCount,groups=null;
+  // 32 counts of at most 256 digits (< 10^258 in total) nor a
+  // 512-digit decimal at |exponent| < 10^12 can bridge the gap.
+  // Retain the narrow parser contract for callers testing short literals.
+  function shortTowerSum(values){return groupTowers(values,false);}
+  function settlementTowerSum(values){return groupTowers(values,true);}
+  const shortTowerKey=Symbol(),wideTowerKey=Symbol();
+  function groupTowers(values,wide){
+    if(!values.length||values.length>(wide?32:12))return null;
+    const residual=wide?/^-?[1-9]\d{0,511}e(?:0|-?[1-9]\d{0,11})$/:/^-?[1-9]\d{0,127}e(?:0|-?[1-9]\d{0,11})$/;
+    const tower=wide?/^-?ee(-?[2-9]\d\.\d{1,17})(?:\*([1-9]\d{0,255}))?$/:/^-?ee(-?[2-9]\d\.\d{1,17})(?:\*([1-9]\d{0,63}))?$/;
+    // Only a private arithmetic scope can reuse a validated signed parse.
+    // Keep the two repetition limits separate. Never cache a sum or its array.
+    let parsed,decimal=null,first,firstCount,groups=null;
     for(const raw of values){
-      if(typeof raw!=='string'||raw.length>160)return null;
+      if(typeof raw!=='string'||raw.length>(wide?528:160))return null;
       const start=raw[0]==='-'?1:0;
       if(raw[start]!=='e'){
-        if(decimal!==null||!(/^-?[1-9]\d{0,127}e(?:0|-?[1-9]\d{0,11})$/).test(raw))return null;
+        if(decimal!==null||!residual.test(raw))return null;
         decimal=raw;continue;
       }
-      const m=/^-?ee(-?[2-9]\d\.\d{1,17})(?:\*([1-9]\d{0,63}))?$/.exec(raw);
-      if(!m)return null;
-      const mag=Number(m[1]);
-      if(Math.abs(mag)<20||String(mag)!==m[1])return null;
-      const n=m[2]?BigInt(m[2]):1n;
-      const signed=start?-n:n;
+      if(parsed===undefined)parsed=WIS.Core.CertifiedRankMath?.hasMemoScope?.()&&WIS.Core.Amount?.enabled()
+        ? WIS.Core.RankExact.memo(wide?wideTowerKey:shortTowerKey) : null;
+      const hit=parsed?.get(raw);
+      let mag,signed;
+      if(hit){mag=hit.mag;signed=hit.signed;}
+      else{
+        const m=tower.exec(raw);
+        if(!m)return null;
+        mag=Number(m[1]);
+        if(Math.abs(mag)<20||String(mag)!==m[1])return null;
+        const n=m[2]?BigInt(m[2]):1n;
+        signed=start?-n:n;
+        if(parsed&&parsed.size<256)parsed.set(raw,Object.freeze({mag,signed}));
+      }
+
       // A single magnitude (often two cancelling heads) needs no Map,
       // key array or sort. Promote only on a genuinely different tower.
       if(first===undefined){first=mag;firstCount=signed;continue;}
@@ -368,7 +386,7 @@
   }
   function uncached_normalize(values, limit = MAX_TERMS) {
     if(limit>=1&&Array.isArray(values)&&WIS.Core.Amount?.enabled()){
-      const short=shortDecimalSum(values)||shortTowerSum(values)||countedTowerSum(values);
+      const short=shortDecimalSum(values)||settlementTowerSum(values)||countedTowerSum(values);
       if(short&&short.length<=limit)return short;
     }
     const words = [], opaque = new Map();
@@ -495,7 +513,8 @@
     summaries.set(owned,{bound,blocks,size});summarySize+=size;
   }
   const wordCache=new Map(),boundsCache=new Map(),wordOrder=[],boundsOrder=[];
-  let wordCursor=0,boundsCursor=0;
+  const wordCapacity=compact?1024:8192,wordLimit=compact?196608:1048576;
+  let wordCursor=0,wordCharacters=0,boundsCursor=0;
   function decimalBounds(raw){
     const key=String(raw);
     if(largePage(key)){const saved=summaries.get(key);if(saved)return saved.bound;}
@@ -541,11 +560,20 @@
     // Decimal coefficients and exponents can each be thousands of digits.
     // Reuse the single canonical conversion when computing carry widths.
     const coefficient=String(c);
-    const result={c,e,_originalC:c,_originalE:e,_coefficientLength:coefficient.length,_canonical:coefficient+'e'+e};
-    // Preserve FIFO eviction without repeatedly scanning Map tombstones.
-    if(wordCache.size>=8192){wordCache.delete(wordOrder[wordCursor]);wordOrder[wordCursor]=text;wordCursor=(wordCursor+1)%8192;}
-    else wordOrder.push(text);
-    wordCache.set(text,result);return result;
+    const canonical=coefficient+'e'+e;
+    const result={c,e,_originalC:c,_originalE:e,_coefficientLength:coefficient.length,_canonical:canonical===text?text:canonical};
+    // Bound both the spelling and its canonical representation. Keep FIFO
+    // order across multi-entry evictions without scanning Map tombstones.
+    if(typeof text!=='string'||text.length>65536)return result;
+    const size=text.length+canonical.length;
+    while(wordCache.size>=wordCapacity||wordCharacters+size>wordLimit){
+      const key=wordOrder[wordCursor];
+      wordCharacters-=key.length+wordCache.get(key)._canonical.length;
+      wordCache.delete(key);wordOrder[wordCursor]=undefined;
+      wordCursor=(wordCursor+1)%wordCapacity;
+    }
+    wordOrder[(wordCursor+wordCache.size)%wordCapacity]=text;
+    wordCache.set(text,result);wordCharacters+=size;return result;
   }
   // Directed fixed-point intervals for the rare true near-cancellation case.
   // All roundoff and the remaining positive Taylor/atanh tails are enclosed.
@@ -730,7 +758,7 @@
   }
   function sign(terms, limit = MAX_TERMS) {
     if(limit>=1&&Array.isArray(terms)&&WIS.Core.Amount?.enabled()){
-      const short=shortTowerSum(terms);
+      const short=settlementTowerSum(terms);
       if(short&&short.length<=limit)return !short.length?0:short[0][0]==='-'?-1:1;
     }
     terms = safeNormalize(terms, limit);
@@ -865,7 +893,7 @@
     if(word && word.c!==0n && word.e<0) throw new LedgerError("宝物数量不能包含小数");
     return parsed;
   }
-  WIS.Core.SignedLedger=Object.freeze({...bounded(MAX_TERMS),setCache,parseScalar,shortDecimalSum,shortTowerSum,projectionDifference,trailingZeroCount,integerTrailingZeros,LedgerError,Credit,bounded,scale,integer,safeNormalize,negate,
+  WIS.Core.SignedLedger=Object.freeze({...bounded(MAX_TERMS),setCache,parseScalar,shortDecimalSum,shortTowerSum,settlementTowerSum,projectionDifference,trailingZeroCount,integerTrailingZeros,LedgerError,Credit,bounded,scale,integer,safeNormalize,negate,
     strict:Object.freeze({normalize,sign,add,subtract,compare}),exactSign,expand,archiveChildren:page,MAX_TERMS,
     retryPrecision:()=>{retryGuardDigits=Math.min(65536,retryGuardDigits*2);}});
 }(window.WIS));

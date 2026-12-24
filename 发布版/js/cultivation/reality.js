@@ -172,7 +172,8 @@
   }
   function promote(s,x,auto=false){
     const r=run(x),p=x.prefs.reality,Hm=H(),k=tier(s,x);
-    if(!r.high||k<3||auto&&(!p.ascend||k>=p.stop))return false;
+    if(!r.high||k<3)return false;
+    if(auto&&(k>=p.stop||(!p.ascend&&(x.trial||!Hm.automaticEnabled(s)))))return false;
     if(x.trial){
       const cost=Number(Hm.price(String(k)));
       if(k>=99||r.points<cost||D.cmp(r.h,10)<0)return false;
@@ -216,8 +217,12 @@
   function goal(r){
     return r.id===3?D.cmp(r.n,C.cageTarget)>=0:r.k>=[2,3,3,0,5,10,10][r.id];
   }
-  function finish(x){
-    if(x.trial&&goal(x.trial)){x.wins[x.trial.id]=true;delete x.trial;return true;}
+  function finish(s,x){
+    if(x.trial&&goal(x.trial)){
+      const id=x.trial.id;
+      W.Meta.Challenges.noteWin(s.meta.challenges,'reality'+id,!!x.wins[id]);
+      x.wins[id]=true;delete x.trial;return true;
+    }
     return false;
   }
   const highPriority=new Set(['G27','G28','G30','G33','G34','M27','M29','M31','M34','P27','P29','P33','R07']);
@@ -226,8 +231,8 @@
     for(let i=0;i<220;i++){
       const k=tier(s,x),box=r.high&&stage(x)===2,collect=p.strategy===3&&box&&k>=99;
       const allowed=(!box?p.auto:p.box)&&!collect;
-      if(allowed&&advance(s,x,true)){if(finish(x))return;continue;}
-      if(promote(s,x,true)){if(finish(x))return;continue;}
+      if(allowed&&advance(s,x,true)){if(finish(s,x))return;continue;}
+      if(promote(s,x,true)){if(finish(s,x))return;continue;}
       const research=achieved(s,2)&&x.prefs.auto.research;
       if(!collect&&!p.upgrade&&!research)break;
       const choices=projects.filter(id=>!reason(s,x,id));
@@ -323,7 +328,7 @@
     try{
       systems.science=x;
       if(!edit(s,x,kind,v))return false;
-      finish(x);
+      finish(s,x);
       W.Cultivation.Science.validate(x);
       mark(s,x);
       ok=true;return true;
@@ -381,7 +386,7 @@
       reward(s,x,[1,2,3,7][i],delta);
       if(i===2&&shot.k>=99)reward(s,x,6,B.div(delta,100));
     }
-    if(!finish(x)&&!offline&&!unit.options?.deferAutomation)automate(s,x);
+    if(!finish(s,x)&&!offline&&!unit.options?.deferAutomation)automate(s,x);
     mark(s,x);
   }
   W.Cultivation.Reality=Object.freeze({init,mark,progress,progressRate,debit,extra,issue,need,reason,cost,purchaseFee,feeFor,perform,previewHm,previewRates,capture,settle,promoted,projects});

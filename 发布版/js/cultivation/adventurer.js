@@ -1,0 +1,421 @@
+(function defineAdventurer(W){
+  'use strict';
+  const M=W.Cultivation.AdventurerModel,C=W.Cultivation.AdventurerConfig;
+  const {active,get,fresh,has,trial,hist,autoGrowth,omniRace,growthRate,smartUnlocked,kinds,rank,view,profile,validIndex,F,maxLevel}=M;
+  const {BigNum:B,Runtime:R,Effects:E}=W.Core;
+  // Reuse the finite decimal ledger for spendable divinity. Project only for rates.
+  const D=W.Cultivation.ScienceEconomy;
+  const copy=a=>JSON.parse(JSON.stringify(a));
+  const record=(s,i)=>W.Meta.Achievements.record(s,'adv'+i);
+  const add=(a,i)=>{if(!a.includes(i))a.push(i);};
+  const toggle=(a,i,n)=>{if(a.includes(i))a.splice(a.indexOf(i),1);else if(a.length<n)a.push(i);else return false;return true;};
+  const reached=(s,key,value)=>W.Core.Resources.canAfford(key,value,s);
+  const wins=x=>x.wins.length;
+  function select(s){
+    if(!get(s)){
+      const x=s.cultivation.systems.adventurer=fresh();
+      // The first automatic hit must not consume the initial race choice.
+      x.freeRace=true;
+    }
+  }
+  const inheritance=s=>[18,17,16,15,14].find(i=>has(s,i))||13;
+  function reset(old,id,keep=false,disable=false,source,quest){
+    const x=fresh();x.freeRace=true;
+    if(!old)return x;
+    const ordinary=id==='challenge'||id==='cultivation';
+    for(const k of ['items','gates','plans','history','lockedRecord'])x[k]=copy(old[k]);
+    x.sssRaces=(old.sssRaces||[]).slice();
+    if(id==='infinity'&&!disable)x.smart=old.smart;
+    if(ordinary||keep)x.wins=old.wins.slice();
+    if(ordinary||keep||id==='infinity'&&old.carryHeart)x.heart=old.heart;
+    x.carryHeart=ordinary&&old.carryHeart;
+    if(ordinary){
+      x.progress=old.progress.slice();x.races=old.races.slice();
+      if(!disable){x.smart=old.smart;x.queue=old.queue.slice();}
+    }
+    if(id==='challenge'&&source&&quest!=='advQuest4'){
+      const i=inheritance(source)-13;
+      x.balance=x.growth=Math.min([0,100,2000,20000,100000,300000][i],Math.floor(old.growth*[0,.05,.1,.2,.3,.4][i]));
+    }
+    if(quest==='advQuest1')x.race=2;
+    if(quest==='advQuest8')x.soloBest=0;
+    return x;
+  }
+  function restore(next,live){
+    const saved=get(live);if(!saved)return;
+    const target=get(next)||fresh();
+    for(const k of ['items','progress','gates','plans','wins','history','lockedRecord','races'])target[k]=copy(saved[k]);
+    for(const race of saved.sssRaces||[])add(target.sssRaces,race);
+    next.cultivation.systems.adventurer=target;
+  }
+  function check(s,x){
+    const h=hist(x),n=kinds(x),c=wins(x);
+    const tier=rank(x);
+    if(tier>=3)add(x.races,x.race);
+    if(tier===6&&!trial(s,1))add(x.sssRaces,x.race);
+    if(h>=8000&&x.sssRaces.length===C.races.length&&!has(s,23)){
+      // Acquiring the elf's SSS talent preserves the fraction of the current fruit.
+      if(x.race!==5&&tier===6&&!trial(s,1)&&!trial(s,7))x.food=x.food*70000/100000;
+      record(s,23);
+    }
+    const tests=[x.items[0],h>=51,h>=100,x.multiLevels>=100,n>=8,x.races.length>=4,h>=501,
+      x.special.includes(4),h>=1000,x.passive,false,x.dragon>=100,false,x.rebirths,
+      h>=100&&n>=5,h>=501&&c>=2,reached(s,'core.power',2.24e31)&&c>=3,reached(s,'core.power',2.28e40)&&c>=5,
+      reached(s,'core.power',3e68)&&c>=7,x.god>0,x.god>0&&B.gt(W.Meta.UniverseCoefficients.amount(s,'universeCoefficient'),0),
+      x.god===4,x.black>=1];
+    tests.forEach((yes,i)=>{if(yes&&!has(s,i))record(s,i);});
+  }
+  function goal(s,id){
+    const x=get(s),L=x?.level||0;
+    if(!x)return false;
+    return [L>=100,L>=201,L>=301,L>=201,x.rebirths>0&&L>=301,L>=501,
+      L>=1000&&x.kills[7]>=100,x.cap>=3000,reached(s,'core.power',3e68)&&x.kills[14]>=100][Number(id.slice(8))];
+  }
+  function complete(s,id){
+    const x=get(s);add(x.wins,Number(id.slice(8)));
+    if(x.items.slice(0,16).every(Boolean))record(s,12);
+    check(s,x);
+  }
+  function credit(x,n){
+    if(!Number.isSafeInteger(n)||n<0||!Number.isSafeInteger(x.growth+n))throw Error('成长值超出可结算范围');
+    x.growth+=n;x.balance+=n;
+  }
+  function accrue(x,amount){
+    x.carry+=amount;
+    const whole=Math.floor(x.carry);
+    x.carry-=whole;
+    if(whole)credit(x,whole);
+  }
+  function claim(x,automatic=false){
+    const whole=Math.floor(x.pending);
+    credit(x,whole);
+    if(automatic)accrue(x,x.pending-whole);
+    x.pending=0;x.start=x.high;x.best=Math.max(x.best,x.high);
+  }
+  function rebirth(s,current,race){
+    const x=copy(current);
+    if(x.god||autoGrowth(s,x)||x.level<16||x.high<=x.start||x.pending<=0||
+      trial(s,1)&&race!==2||omniRace(s)&&race!==x.race)return false;
+    const king=profile(s,x).j(22);
+    const entry=(omniRace(s)?'全能种族':C.races[x.race][0])+' · Lv.'+x.high+' · '+
+      (x.enabled.map(i=>C.jobs[i][2]).join('、')||'无职业')+' · 战力 '+s.power;
+    x.history.unshift(entry);
+    if(x.lockedRecord)x.history=[x.lockedRecord,...x.history.filter(v=>v!==x.lockedRecord)];
+    x.history=x.history.slice(0,2);
+    const h=x.high;
+    if(!smartUnlocked(s,x)){
+      x.smart=true;x.targets=[];
+    }
+    claim(x);
+    const pct=trial(s,4)?0:[0,.05,.1,.2,.3,.4][inheritance(s)-13];
+    x.high=x.level=x.start=Math.max(1,Math.floor(h*pct));x.exp=0;x.rebirths++;changeRace(x,race);
+    // Route the power reset through the same rebirth transaction used by cultivation.
+    const next=W.Core.Reset.apply('reincarnation',s,()=>R.call('freshState'),{overrides:{
+      'cultivation.active':s.cultivation.active,...(s.cultivation.additional?{'cultivation.additional':s.cultivation.additional}:{}),
+      ...(s.cultivation.paused?{'cultivation.paused':s.cultivation.paused}:{}),lastUpdateAt:Date.now()
+    }});
+    next.cultivation.systems.adventurer=x;
+    if(king)record(next,10);
+    check(next,x);
+    R.setState(next);R.call('resetTransientAccumulators');return true;
+  }
+  function changeRace(x,race){
+    // A legacy save can change race before its first settlement.
+    if(x.race!==race&&rank(x)===6)add(x.sssRaces,x.race);
+    const size=r=>r===5&&rank(x)>=6?70000:100000;
+    x.food=x.food*size(race)/size(x.race);
+    x.race=race;
+  }
+  const jobPrice=(s,id)=>Math.ceil(C.jobs[id][3]*(has(s,1)?.9:1));
+  function cost(s,x,id,o=profile(s,x)){
+    if(id<35){
+      const [tier,l]=C.jobs[id];
+      if(x.god||trial(s,0)||x.jobs.includes(id)||hist(x)<l||tier>1&&!o.tiers[tier-1]||
+        id===10&&(trial(s,5)||!o.j(0)||!o.j(1))||id===11&&(trial(s,5)||!o.j(2)||!o.j(3))||
+        id===34&&x.items.slice(0,16).filter(Boolean).length<14)return null;
+      return jobPrice(s,id);
+    }
+    if(id<77){
+      const i=id-35;
+      if(x.god||x.skills.includes(i)||hist(x)<C.skills[i][1]||!o.prereq[i])return null;
+      return Math.ceil(C.skills[i][3]*(i<16&&o.is(0,1)?.9:1));
+    }
+    const i=id-77;
+    if(x.god<(i>=9?3:2)||x.divine.includes(i)||i===10&&!o.d(5)||i===11&&D.cmp(x.total,30000)<0||i===12&&D.cmp(x.total,80000)<0)return null;
+    if(i>=6&&i<=8&&![[0,1],[3,4],[5,2]][i-6].every(o.d))return null;
+    return C.divine[i][1];
+  }
+  function buy(s,x,id){
+    const o=profile(s,x),fee=cost(s,x,id,o);
+    if(fee===null)return false;
+    if(id>=77){
+      if(D.cmp(x.mana,fee)<0)return false;
+      x.mana=D.sub(x.mana,fee);x.divine.push(id-77);
+    }else{
+      if(x.balance<fee)return false;
+      const paid=o.is(0,4)&&(id===10||id===11)?fee*.9:fee;
+      x.balance-=paid;x.refund+=paid;
+      if(id<35){x.jobs.push(id);x.enabled.push(id);}
+      else{
+        x.skills.push(id-35);
+        if(id===57&&!x.prey.length&&x.items[0])x.prey.push(0);
+      }
+    }
+    x.exp*=profile(s,x).need/o.need;
+    return true;
+  }
+  function autoBuy(s,x){
+    if(!x.queue.length||!M.careerUnlocked(x))return;
+    for(const id of x.queue)if(!(id<35?x.jobs:id<77?x.skills:x.divine).includes(id<35?id:id<77?id-35:id-77))buy(s,x,id);
+  }
+  const sealFunds=x=>x.balance+Math.floor(x.pending);
+  function sealPrerequisites(s,x,o=profile(s,x)){
+    return !x.god&&x.level===8000&&o.r===6&&o.tiers[10]>0&&x.kills[15]>=100&&
+      x.items.slice(0,16).filter(Boolean).length>=13&&W.Meta.Infinity.has(s,'C1');
+  }
+  function seal(s,x,o=profile(s,x)){
+    return sealPrerequisites(s,x,o)&&sealFunds(x)>=1e6&&Number.isSafeInteger(x.growth+Math.floor(x.pending));
+  }
+  function promote(s,x){
+    const H=W.Meta.HighMultiverse,I=id=>W.Meta.Infinity.has(s,id);
+    if(x.god===1&&I('C5')&&reached(s,'meta.universe.universeCoefficient',1000)&&D.cmp(x.mana,1500)>=0)x.mana=D.sub(x.mana,1500);
+    else if(x.god===2&&I('C6')&&reached(s,'meta.universe.multiverseCoefficient',10)&&D.cmp(x.total,5000)>=0){/* no payment */}
+    else if(x.god===3&&I('C8')&&BigInt(H.get(s).order)>=99n&&reached(s,'meta.multiverse.highMultiverseCoefficient',10)&&D.cmp(x.mana,100000)>=0)x.mana=D.sub(x.mana,100000);
+    else return false;
+    x.god++;return true;
+  }
+  const feeFor=(x,i,s)=>i===1&&(x.freeRace||s&&has(s,5))?0:Math.ceil(C.special[i][2]*((x.race===0||s&&omniRace(s))&&rank(x)>=5&&[0,1,2,3,5].includes(i)?.9:1));
+  function special(s,x,i,race){
+    const paid=feeFor(x,i,s);
+    if(x.god||x.level<Math.max(paid+1,paid?C.special[i][1]:1)||x.special.includes(i)||i===7&&!seal(s,x)||
+      i===1&&(!validIndex(race,6)||race===x.race||trial(s,1)||omniRace(s)))return false;
+    if(i===7)claim(x,autoGrowth(s,x));
+    if(paid){x.level-=paid;x.exp=0;}
+    if(i===1){x.freeRace=false;changeRace(x,race);}
+    else if(i===2){x.balance+=x.refund;x.refund=0;x.jobs=[];x.enabled=[];x.skills=[];x.freePair=[];x.queue=[];}
+    else{
+      x.special.push(i);
+      if(i===0)x.features.push(1);
+      if(i===7){x.god=1;x.divine=[0,1,2];x.balance-=1e6;}
+    }
+    return true;
+  }
+  function drop(x,i,n,gift,firstMultiplier=1){
+    x.progress[i]+=n;
+    let need=C.monsters[i][10]*2**x.items[i];
+    while(x.progress[i]>=need){
+      x.progress[i]-=need;
+      // The excess belongs to later copies, even if the scout gifted a second item.
+      if(!x.items[i]&&firstMultiplier>1)x.progress[i]/=firstMultiplier;
+      x.items[i]+=!x.items[i]&&gift?2:1;
+      need=C.monsters[i][10]*2**x.items[i];
+    }
+  }
+  function orchard(s,x,o){
+    if(!x.special.includes(4)||x.cap===8000)return;
+    const size=o.is(5,6)&&!trial(s,7)?70000:100000;
+    const batches=Math.floor(x.food/size);
+    if(batches){x.food-=size*batches;x.fruit=Math.min(55-x.paid,x.fruit+batches*(x.special.includes(6)&&!trial(s,7)?2:1));}
+    const [,next,need]=C.fruit.find(([start])=>x.cap===start);
+    if(x.high>=x.cap&&x.fruit>=need&&!(trial(s,8)&&x.cap===6000)){x.fruit-=need;x.paid+=need;x.cap=next;}
+  }
+  function levelUp(s,x,o,exp){
+    const cap=maxLevel(x);
+    if(x.level>=cap)return;
+    x.exp+=exp;
+    let need=o.need;
+    while(x.level<cap&&x.exp>=need){
+      x.exp-=need;
+      const l=++x.level;
+      if(l===100&&o.win(0))x.exp/=1.5;
+      if(l===hist(x)){
+        // Only the part above the old record loses the re-training bonuses.
+        const retrain=25*o.relic(3)*(o.is(0,2)?1.5:1)*(o.is(1,2)?1.3:1)*(o.j(13)?2:1);
+        x.exp/=retrain;
+      }
+      if(l>x.high){
+        if(!x.god){
+          // Growth grants are integral thousandths before the final floor.
+          x.pending=(Math.round(x.pending*1000)+(F(l)-F(l-1))*(l<=x.best?1:10)*Math.round(o.gm*100))/1000;
+          if(l>x.best&&o.m)x.multiLevels++;
+        }
+        x.high=l;
+
+        if(!x.god&&[1000,1500,3000,6000].includes(l)&&!x.claimed.includes(l)){claim(x,autoGrowth(s,x));x.claimed.push(l);}
+      }
+      need=x.god?10*l:profile(s,x).need;
+    }
+    if(x.level>=cap)x.exp=x.ascend=0;
+  }
+  function tick(s,x,v,dt){
+    const cap=maxLevel(x),post=x.god>0;
+    const black=x.god===4&&reached(s,'meta.universe.infiniteBoxCoefficient',10)&&
+      W.Core.Amount.compare(W.Meta.UniverseCoefficients.quantity(s,'infiniteBoxCoefficient'),10)>0&&[17,19,21,24].every(i=>x.items[i]);
+    for(const row of v.selected){
+      const {i,q,progress}=row;
+      x.kills[i]+=q*dt;
+      if(i===15&&v.m>=2)x.dragon+=q*dt;
+      if(i===24&&black)x.black+=q*dt;
+      drop(x,i,progress*dt,v.j(7),row.firstMultiplier);
+    }
+    if(v.k(25))for(const i of v.prey)if(!v.selected.some(y=>y.i===i))drop(x,i,v.passiveProgress*dt,v.j(7));
+    if(post)x.after+=v.kills*dt;
+    x.food+=v.food*dt;
+    levelUp(s,x,v,v.exp*dt);
+    if(!x.passive&&x.high>=1500&&reached(s,'core.power',2.24e31))x.passive=true;
+    const automatic=autoGrowth(s,x),income=growthRate(s,x,v,dt);
+    const settling=automatic&&x.pending>0;
+    if(settling)claim(x,true);
+    accrue(x,income);
+    if(automatic&&(settling||income>0)&&v.j(22)&&!has(s,10))record(s,10);
+    if(post&&x.godAuto&&x.level<cap){
+      x.ascend+=dt*v.auto;
+      const add=Math.min(cap-x.level,Math.floor(x.ascend));
+      x.exp*=(x.level+add)/x.level;x.level+=add;x.high=Math.max(x.high,x.level);x.ascend-=add;
+      if(x.level===cap)x.exp=x.ascend=0;
+    }
+    if(post){
+      const gain=v.mana*dt;
+      x.total=D.add(x.total,gain);x.mana=D.add(x.mana,gain);
+    }
+    orchard(s,x,v);check(s,x);autoBuy(s,x);
+  }
+  function settle(s,unit){
+    if(!active(s))return;
+    const x=get(s),dt=unit.seconds;
+    if(!dt||x.heartRun)return;
+    const v=view(unit.snapshot);
+    tick(s,x,v,dt);
+  }
+  // Invert the accumulated level cost exactly at the integer boundary.
+  const heartTime=l=>(l-1)/10+(l-1)*(l-2)/20000;
+  function heartLevel(t){
+    let n=Math.floor(1+40000*t/(1999+Math.sqrt(1999**2+80000*t)));
+    if(heartTime(n)>t)n--;if(heartTime(n+1)<=t)n++;
+    return Math.max(1,n);
+  }
+  function advanceHeart(s,dt){get(s).heartRun.seconds+=dt;}
+  function repeatCost(x,key){
+    if(x[key]>1024)throw Error('神力强化次数超出范围');
+    return String((key==='world'?100000n:50000n)*3n**BigInt(x[key]));
+  }
+  function selectTarget(s,x,v,i){
+    if(!v.rows.some(row=>row.i===i))return false;
+    if(trial(s,2)){
+      if(x.soloBest>=v.rows.length)return false;
+      x.soloBest=v.rows.length;x.targets=[i];
+    }else if(v.slots===1)x.targets=x.targets[0]===i?[]:[i];
+    else return toggle(x.targets,i,v.slots);
+    return true;
+  }
+  function perform(s,op,i,arg){
+    if(!active(s)||W.Cultivation.ScienceReplay.isolated(s))return false;
+    R.assertMutable();
+    const x=get(s),o=profile(s,x),before=o.need,level=x.level;
+    if(x.heartRun){
+      if(op!=='exitHeart'&&op!=='abandonHeart')return false;
+      if(op==='exitHeart'){
+        x.heart=heartLevel(x.heartRun.seconds);x.carryHeart=true;
+        W.Meta.Challenges.noteWin(s.meta.challenges,'advNobleHeart');
+      }
+      x.heartRun=null;E.invalidate();return true;
+    }
+    switch(op){
+      case 'toggle':
+        if(i==='smart'){
+          if(!smartUnlocked(s,x)||trial(s,2))return false;
+          // Freeze the currently active set when handing control to the player.
+          x.targets=x.smart?view(s,x).selected.map(row=>row.i):[];
+          x.smart=!x.smart;break;
+        }
+        if(!['godAuto','goddess'].includes(i)||i==='godAuto'&&!x.god||i==='goddess'&&!has(s,22))return false;
+        x[i]=!x[i];break;
+      case 'mode':
+        if(!smartUnlocked(s,x)||trial(s,2)||!validIndex(i,4)||i===3&&!x.god||i===2&&!x.special.includes(4))return false;
+        x.mode=i;break;
+      case 'target':if(!selectTarget(s,x,view(s),i))return false;break;
+      case 'lockRecord':
+        if(!validIndex(i,x.history.length))return false;
+        x.lockedRecord=x.lockedRecord===x.history[i]?'':x.history[i];break;
+      case 'collect':
+        if(!smartUnlocked(s,x)||trial(s,2))return false;
+        x.targets=[];x.smart=true;
+        x.orders=view(s,x).rows.filter(y=>!x.items[y.i]).map(y=>[y.i,1]);
+        break;
+      case 'clear':if(trial(s,2))return false;x.targets=[];break;
+      case 'order':
+        if(!x.special.includes(3)||!validIndex(i,25)||!Number.isSafeInteger(arg)||arg<0)return false;
+        x.orders=x.orders.filter(p=>p[0]!==i);if(arg)x.orders.push([i,arg]);break;
+      case 'rebirth':if(!validIndex(i,6))return false;return rebirth(s,x,i);
+      case 'race':
+        if(!special(s,x,1,i))return false;
+        break;
+      case 'special':
+        if(!validIndex(i,8)||!special(s,x,i,arg))return false;break;
+      case 'job':
+        if(x.god||!x.jobs.includes(i)||trial(s,0)||!toggle(x.enabled,i,35))return false;
+        break;
+      case 'buy':
+        if(!validIndex(i,90)||!buy(s,x,i))return false;
+        check(s,x);E.invalidate();return true;
+      case 'queue':
+        if(!M.careerUnlocked(x)||!validIndex(i,90)||!toggle(x.queue,i,90))return false;
+        break;
+      case 'feature':{
+        if(!o.featureSlots||!validIndex(i,3))return false;
+        // Only replace an active choice. Extra slots may be dormant after a race or job change.
+        if(o.feats.includes(i))x.features.splice(x.features.indexOf(i),1);
+        else{
+          const next=o.feats.slice();
+          if(next.length===o.featureSlots)next.shift();
+          x.features=[...next,i,...x.features.slice(o.featureSlots).filter(id=>id!==i)];
+        }
+        break;
+      }
+      case 'pair':
+        if(!x.special.includes(5)||!o.j(i)||x.god||!toggle(x.freePair,i,2))return false;break;
+      case 'prey':
+        if(!o.k(22)||!validIndex(i,25)||!x.items[i]||!toggle(x.prey,i,o.is(2,4)?2:1))return false;break;
+      case 'mimic':
+        if(!o.k(24)||!validIndex(i,6)||i===x.race||!toggle(x.mimic,i,o.is(2,6)?2:1))return false;break;
+      case 'mark':
+        if(!o.k(6)||!validIndex(i,25))return false;x.marked=i;break;
+      case 'savePlan':case 'loadPlan':{
+        if(!M.careerUnlocked(x)||!validIndex(i,4)||trial(s,2))return false;
+        if(op==='savePlan'){
+          const {queue,targets,mode,orders,enabled,features,freePair}=x;
+          x.plans[i]=copy({queue,targets,mode,orders,enabled,features,freePair});
+        }else{
+          if(!x.plans[i])return false;
+          const p=copy(x.plans[i]);
+          x.queue=p.queue;x.targets=p.targets;x.mode=p.mode;x.orders=p.orders;
+          if(!x.god){x.enabled=p.enabled.filter(n=>x.jobs.includes(n));x.freePair=p.freePair;x.features=p.features;}
+        }
+        break;
+      }
+      case 'gate':{
+        if(!validIndex(i,9))return false;
+        const {id,gate:[lv,fee]}=C.challenges[i];
+        if(x.level<lv||x.gates.includes(id)||s.activeChallenge)return false;
+        x.level-=fee;x.exp=0;x.gates.push(id);break;
+      }
+      case 'promote':if(!promote(s,x))return false;break;
+      case 'role':if(!x.god||!validIndex(i,3))return false;x.role=i;break;
+      case 'repeat':{
+        if(x.god!==4||!['world','release'].includes(i))return false;
+        const fee=repeatCost(x,i);
+        if(D.cmp(x.mana,fee)<0)return false;
+        x.mana=D.sub(x.mana,fee);x[i]++;break;
+      }
+      case 'heart':
+        if(!has(s,20)||!x.god||s.activeChallenge||s.meta.infinity.daluoPath||s.meta.infinity.ringChallengeActive||s.cultivation.systems.science?.remaining)return false;
+        x.heartRun={seconds:0};break;
+      default:return false;
+    }
+    if(x.level===level)x.exp*=profile(s,x).need/before;
+    check(s,x);E.invalidate();return true;
+  }
+  const removes=(s,stage)=>active(s)&&C.monsters.slice(2,15).some(([name,l,,req])=>hist(get(s))>=l&&B.eq(stage.threshold,req));
+  W.Cultivation.Adventurer=Object.freeze({...M,select,reset,restore,goal,complete,perform,settle,advanceHeart,heartLevel,heartTime,
+    cost,jobPrice,seal,sealPrerequisites,sealFunds,feeFor,removes,check,repeatCost});
+}(window.WIS));

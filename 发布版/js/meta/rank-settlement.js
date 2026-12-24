@@ -172,8 +172,8 @@
   if(seconds)advanceElapsed(t,seconds,I().has(state,'D11-1')||own(t,'elapsedBudget'));
   syncTree(n,result,maximum,stopAtTarget,rank);return result;
  }
- function advanceTreeSingle(state,seconds,maximum,factor=1){
-  if(W.Meta.ClosedRankSettlement?.enabled(state))return W.Meta.ClosedRankSettlement.advanceTreeSingle(state,seconds,maximum,factor);
+ function advanceTreeSingle(state,seconds,maximum,factor=1,credits=null){
+  if(W.Meta.ClosedRankSettlement?.enabled(state))return W.Meta.ClosedRankSettlement.advanceTreeSingle(state,seconds,maximum,factor,credits);
   const n=M().get(state),t=n.tree,record=rationalTree(rawTree(t)),rank=t.rank;
   if(['D11-1','D11-2','D11-3'].some(id=>I().has(state,id)))fail('noncontinuous boost ownership is not certified');
   const initial=Budget.settle(record,{limit:limit(rank,maximum,true)});
@@ -181,7 +181,7 @@
   if(initial.count==='0'){
    const full=productionIncome(state,record,seconds,factor),funded=Budget.credit(record,full),probe=Budget.settle(funded,{limit:limit(rank,maximum,true)});
    if(probe.count==='0'){
-    if(I().has(state,'D8')){const gain=W.Core.Amount?.enabled()?M().treeConstructionQuantityGain(state,seconds,factor):M().treeConstructionGain(state,seconds);M().addTreeQuantity(t,'construction',gain);M().addTreeQuantity(t,'totalConstruction',gain);}
+    if(I().has(state,'D8')){const gain=W.Core.Amount?.enabled()?M().treeConstructionQuantityGain(state,seconds,factor):M().treeConstructionGain(state,seconds);if(credits)credits.construction=gain;M().addTreeQuantity(t,'construction',gain);M().addTreeQuantity(t,'totalConstruction',gain);}
     if(seconds)advanceElapsed(t,seconds,I().has(state,'D11-1')||own(t,'elapsedBudget'));
     syncTree(n,probe,maximum,false,rank);return probe;
    }
@@ -189,11 +189,11 @@
    used=Q.divide(Q.multiply(required,Q.decimal(String(seconds))),full);
    result=Budget.settle(Budget.credit(record,required),{limit:limit(rank,maximum,true)});
   }
-  if(I().has(state,'D8')){const gain=W.Core.Amount?.enabled()?M().treeConstructionQuantityGain(state,used,factor):M().treeConstructionGain(state,Q.project(used));M().addTreeQuantity(t,'construction',gain);M().addTreeQuantity(t,'totalConstruction',gain);}
+  if(I().has(state,'D8')){const gain=W.Core.Amount?.enabled()?M().treeConstructionQuantityGain(state,used,factor):M().treeConstructionGain(state,Q.project(used));if(credits)credits.construction=gain;M().addTreeQuantity(t,'construction',gain);M().addTreeQuantity(t,'totalConstruction',gain);}
   if(W.Core.Amount?.enabled())advanceElapsed(t,used,true);else t.superElapsedSeconds=B.add(t.superElapsedSeconds,Q.project(used));finishSingle(state,n,result,maximum,rank);
   if(t.phase==='explicit'){
    const remainder=Q.subtract(Q.decimal(String(seconds)),used),gain=W.Core.Amount?.enabled()?M().treeConstructionQuantityGain(state,remainder,factor):M().treeConstructionGain(state,Q.project(remainder));
-   M().addTreeQuantity(t,'construction',gain);M().addTreeQuantity(t,'totalConstruction',gain);M().addTreeQuantity(t,'sequenceWork',W.Core.Amount?.enabled()?M().treeSequenceQuantityGain(state,gain):M().treeSequenceGain(state,gain));
+   if(credits)credits.construction=gain;M().addTreeQuantity(t,'construction',gain);M().addTreeQuantity(t,'totalConstruction',gain);M().addTreeQuantity(t,'sequenceWork',W.Core.Amount?.enabled()?M().treeSequenceQuantityGain(state,gain):M().treeSequenceGain(state,gain));
   }
   return result;
  }
@@ -261,8 +261,8 @@
   else if(record.gRules.pricing!=='raw'||!sameRules(record,spec))record=Budget.create({rank:n.gIndex,funding:gRaw(record),...spec});
   record=Budget.credit(record,whole?W.Core.AmountLedger.toQ(A.words(amount)):Q.decimal(String(amount)));return {record,limit:gLimit(n.gIndex,profile.maximum)};
  }
- function frozenG(n,seconds,profile){
-  if(n.gBatch||W.Meta.ClosedRankSettlement?.enabled(profile.requirementState))return W.Meta.ClosedRankSettlement.frozenG(n,seconds,profile);
+ function frozenG(n,seconds,profile,credits){
+  if(n.gBatch||W.Meta.ClosedRankSettlement?.enabled(profile.requirementState))return W.Meta.ClosedRankSettlement.frozenG(n,seconds,profile,credits);
   if(!profile.active)return;
   const key=JSON.stringify([n.gIndex,n.gBudget,n.superProgress,n.superResidual,seconds,profile.quantityRate??String(profile.rate),profile.maximum,rules(profile.requirementState,'raw')]);
   const value=W.Core.CertifiedRankMath.task('frozen-g|'+key,function*(){const input=yield ()=>prepareFrozenGInput(n,seconds,profile);if(!input)return null;

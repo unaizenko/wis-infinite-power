@@ -25,30 +25,79 @@
   // This is a restore decision, never a second runner. The existing owner
   // persists the unpaused queue before dispatching its first recovery tick.
   const batchRetryBuild=id=>/^release-0\.3\.3\.10(?:-tap|-apk)?-20261213$/.test(id);
-  function canRetryLegacyBatchPause(snapshot) {
-    const p=snapshot.pauseReason,h=snapshot.tasks[0],e=p?.error;
+  const groupsBuild='release-0.3.3.5-tap-20261211',scienceBuild='release-0.4.1.0-tap-20261220';
+  const treeBuild='release-0.3.2.3-20261207',productBuild='release-0.3.3.8-tap-20261212';
+  // Evaluate evidence before migration clears a predictor or changes a
+  // cadence. A second migration may reject a retry, never enable it again.
+  function blockPlanRetry(snapshot){
+    const build=snapshot.pauseReason?.occurredBuild,rule=snapshot.settlementRule;
+    const specific=build===groupsBuild||build===treeBuild||build===productBuild||build===scienceBuild;
+    if(!specific&&!batchRetryBuild(build))return false;
+    if(snapshot.fastForwardUsed||snapshot.fastForwardMetrics!=null||snapshot.tasks[0].fastForward!=null)return true;
+    if(!specific)return ![4,5,6].includes(rule);
+    const head=snapshot.tasks[0];
+    if((rule!==6&&(build===scienceBuild||rule!==4))||head.playerRetained||head.legacyPricing)return true;
+    // These releases recorded the untouched queue's complete clock total.
+    // Preserve the refusal marker when re-saving would recompute that field.
+    return snapshot.totalClockSeconds!==snapshot.tasks.reduce((sum,t)=>sum+t.clockSeconds,0);
+  }
+  function untouchedPlan(snapshot){
+    const p=snapshot.pauseReason,h=snapshot.tasks[0];
     return snapshot.version===2&&snapshot.numericModelVersion===2&&[4,5,6].includes(snapshot.settlementRule)&&
       snapshot.paused===true&&snapshot.awaitingStart===false&&snapshot.awaySuspended===false&&
       !snapshot.workerRecovery&&snapshot.processedGameSeconds===0&&snapshot.processedClockSeconds===0&&
-      p?.type==='offline-catch-up-paused'&&batchRetryBuild(p.occurredBuild)&&
-      p.occurredRule===4&&p.reason==='online-plan-failed'&&p.eventCommitted===false&&
+      p?.type==='offline-catch-up-paused'&&p.reason==='online-plan-failed'&&p.eventCommitted===false&&
       p.reportedProcessedSeconds===0&&!p.legacyBatchRetryFailed&&!p.legacyBatchRetryBlocked&&!h.legacyBatchRetry&&
-      e?.name==='Error'&&e.code==='amount-unresolved'&&e.message==='Batch purchase proof budget exhausted'&&
       h.source==='online'&&h.randomMode==='state'&&h.sealed===true&&!h.fastForward&&
       (h.compensationEligible===false||h.compensationEligible===true&&p.task?.legacyRetryUsed===false)&&h.logicalTickRemaining===0&&h.speed===1&&h.clockSeconds===h.gameSeconds&&
       h.unverifiableBatchPrecision===false&&h.clockCursor===0&&typeof h.id==='string'&&h.id.length>0&&
       p.task?.id===h.id&&p.task.clockCursor===h.clockCursor&&
       p.requestedStepSeconds===h.gameSeconds&&p.task.remainingGameSeconds===h.gameSeconds&&
-      p.task.remainingClockSeconds===h.clockSeconds&&h.clockSeconds>0&&h.gameSeconds===0.1;
+      p.task.remainingClockSeconds===h.clockSeconds&&h.clockSeconds>0;
+  }
+  function canRetryLegacyBatchPause(snapshot) {
+    const p=snapshot.pauseReason,h=snapshot.tasks[0],e=p?.error;
+    const proofBudget=batchRetryBuild(p?.occurredBuild)&&e?.name==='Error'&&
+      e.code==='amount-unresolved'&&e.message==='Batch purchase proof budget exhausted';
+    // The 0.3.3.5 Tap planner failed before producing a candidate. Only this
+    // specific stack and unconsumed online unit may use the protected retry.
+    const missingGroups=p?.occurredBuild===groupsBuild&&
+      p.planningBudgetExhaustions===0&&p.task?.legacyRetryUsed===false&&h?.compensationEligible===false&&
+      e?.name==='TypeError'&&e.code===null&&e.message==="Cannot read properties of undefined (reading 'groups')"&&
+      typeof e.stack==='string'&&/\bat run \(/.test(e.stack)&&/\bwithWork\b/.test(e.stack)&&
+      /\bwithBudget\b/.test(e.stack)&&/\brunSlice\b/.test(e.stack);
+    return (proofBudget||missingGroups)&&p.occurredRule===4&&h.gameSeconds===0.1&&untouchedPlan(snapshot);
+  }
+  // These old planners failed before assigning a payment or advancing a
+  // cursor. Keep the ordinary recovery runner, cadence and eligibility.
+  // Nothing here may convert, skip or confirm a failed step on its own.
+  function canResumeFixedPlan(snapshot){
+    const p=snapshot.pauseReason,h=snapshot.tasks[0],e=p.error;
+    if(e?.name!=='Error'||typeof e.stack!=='string'||p.planningBudgetExhaustions!==0||
+       p.task?.legacyRetryUsed!==false||h.compensationEligible!==false||h.playerRetained||
+       h.gameSeconds>WIS.Core.Config.fixedSettlement.onlineBacklogSeconds||!untouchedPlan(snapshot))return false;
+    const has=(...names)=>names.every(name=>e.stack.includes(name+' ('));
+    if(p.occurredBuild===scienceBuild)
+      return p.occurredRule===6&&snapshot.settlementRule===6&&h.gameSeconds===0.5&&
+        e.code===null&&e.message==='科幻宝物结算超过单段容量'&&has('at drop','Object.settle','at postNaturalIncome');
+    if(p.occurredRule!==4||snapshot.settlementRule===5||h.legacyPricing)return false;
+    if(p.occurredBuild===treeBuild)
+      return e.code===null&&e.message==='Closed treasure migration cannot round down'&&
+        has('Object.down','at fundingFloor','at settleFunding','at solveTreeBatch');
+    if(p.occurredBuild===productBuild)
+      return e.code==='amount-unresolved'&&e.message==='Quantity product digit capacity'&&
+        has('at digits','at appendArithmeticRow','at collectAdditionSteps');
+    return false;
   }
   function isFixedSettlementPause(snapshot,allowBatchRetry) {
     const pause = snapshot.pauseReason, head = snapshot.tasks[0];
     // Only restart the failed unit at its confirmed cursor. A fresh failure on this build remains paused.
-    if (!pause || pause.occurredBuild === WIS.Core.Build.buildId || pause.occurredRule !== 4 ||
+    if (!pause || pause.occurredBuild === WIS.Core.Build.buildId ||
         pause.eventCommitted !== false || pause.reportedProcessedSeconds !== 0 ||
         typeof head.id !== "string" || pause.task?.id !== head.id || !Number.isFinite(head.clockCursor) ||
         pause.task.clockCursor !== head.clockCursor) return false;
-    if (allowBatchRetry && canRetryLegacyBatchPause(snapshot)) return true;
+    if (allowBatchRetry && (canRetryLegacyBatchPause(snapshot) || canResumeFixedPlan(snapshot))) return true;
+    if (pause.occurredRule !== 4) return false;
     const error = pause.error;
     if (typeof error?.stack !== "string") return false;
     const offlinePlan = head.source === "offline" && pause.reason === "fixed-income-failed";
@@ -86,7 +135,7 @@
   }
   WIS.Simulation.Offline = Object.freeze({
     canAutoConvertFailure,
-    validateConfirmedSources, createPauseNotices,
+    validateConfirmedSources, blockPlanRetry, createPauseNotices,
     create(context) {
       if(context.useWorker===true)return WIS.Simulation.OfflineWorker.create(context);
       const {
@@ -564,7 +613,15 @@
         let batch=[];
         for(const part of segments){
           // Only player conversions grant credit. An imported stale pause is a loss.
-          if(creditOffline && part.source==='offline')continue;
+          if(creditOffline && part.source==='offline'){
+            // Conversion skips production, but the absence still elapsed.
+            if(state.cultivation.systems.science?.remaining){
+              if(batch.length){WIS.Simulation.DiscardEffects.apply(state,batch,reason);batch=[];}
+              const left=state.cultivation.systems.science?.remaining;
+              if(left)WIS.Cultivation.Science.advanceContract(state,Math.min(part.clock,left),true);
+            }
+            continue;
+          }
           if(part.source!=='discard'){batch.push(part);continue;}
           if(batch.length){WIS.Simulation.DiscardEffects.apply(state,batch,reason);batch=[];}
           WIS.Simulation.DiscardEffects.apply(state,[{source:'online',clock:part.clock,speed:part.speed??part.game/part.clock,compensationEligible:false}],part.reason);
@@ -610,7 +667,15 @@
           // Keep loss barriers in FIFO order. A pure conversion leaves the online cadence alone.
           if(online.length || tasks.some(t=>t.source==='discard') || draft.domain.core.runtime.timeLedger.pendingDiscard)
             applyRecoveryLoss(draft.domain,tasks,reason,{creditOffline:true});
-          if(clockSeconds>0)credit=WIS.Simulation.Compensation.grant(draft.domain,clockSeconds);
+          else if(draft.domain.cultivation.systems.science?.remaining){
+            const left=draft.domain.cultivation.systems.science.remaining;
+            WIS.Cultivation.Science.advanceContract(draft.domain,Math.min(clockSeconds,left),true);
+          }
+          if(clockSeconds>0){
+            credit=WIS.Simulation.Compensation.grant(draft.domain,clockSeconds);
+            const receipt=draft.domain.cultivation.systems.science?.offlineSettlement;
+            if(receipt&&world.domain.cultivation.systems.science?.remaining)receipt.clockSeconds=clockSeconds;
+          }
           restoreState(draft);
           pendingCatchUpSeconds=0;pendingCatchUpClockSeconds=0;catchUpTasks.length=0;
           const now=Date.now();getState().lastUpdateAt=now;
@@ -1613,7 +1678,9 @@
               // but preserve its already committed partial-tick position.
               const historicalDuration=historicalOnlineDuration(task);
               const frozenHistorical=historicalDuration>0;
-              const bridgeSeconds = Math.min(getState().cultivation.systems.science?.remaining||Infinity,task.remainingGameSeconds, frozenHistorical?historicalDuration:task.source === "offline"
+              const ratio=task.remainingClockSeconds/task.remainingGameSeconds;
+              const contractEnd=WIS.Cultivation.Science.contractBoundary(getState().cultivation.systems.science,ratio);
+              const bridgeSeconds = Math.min(contractEnd,task.remainingGameSeconds, frozenHistorical?historicalDuration:task.source === "offline"
                 ? (task.macroPlan || (task.macroPlan = {kind:'checkpoint',frozenOffline:true,seconds:task.remainingGameSeconds,frames:[],depth:0,strength:0,hardBoundary:false})).seconds
                 : context.prepareOnlineWork&&task.randomMode==="state" ? onlineBridgeSeconds(task)
                 : task.logicalTickRemaining > epsilon ? task.logicalTickRemaining : simulationStepSeconds);
@@ -1761,7 +1828,7 @@
                   catchUpSessionProcessedClockSeconds += acceptedClockSeconds;
                   confirmedSources[task.source]=true;
                   catchUpOriginalProcessedClockSeconds += acceptedClockSeconds;
-                  const terminal=deadline&&Math.abs(deadline-acceptedSeconds)<=1e-8&&
+                  const terminal=deadline&&Math.abs(deadline-acceptedClockSeconds)<=1e-8&&
                     getState().cultivation.systems.science?.remaining===0;
                   if(terminal)convertTerminalRemainder(task,stepSnapshot);
                   madeProgress = true;

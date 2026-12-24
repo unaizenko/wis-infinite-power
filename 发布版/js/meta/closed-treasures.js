@@ -655,9 +655,11 @@
  // A published display leaf has the standard Decimal serializer. A same-value
  // replacement may carry the closed funding serializer and round differently.
  const samePublished=(value,prior,parts)=>value===prior&&!hasOwn(value,'toJSON')&&sameDecimal(value,parts);
- function idleReceipt(state,key,g,a){
+ function idleReceipt(state,key,g,a,emptySource=false){
+  // The unit rate only prices a new row. Even on an empty source we still
+  // check the queue, prefix, current award, inventory and the exact funds.
   const m=state.meta,b=m.treasureBatch?.[key],receipt=idleReceipts.get(b?.funding);
-  if(!receipt||receipt.key!==key||receipt.policy!==W.Core.Runtime.getMathPolicy()||!sameCoordinates(g,receipt.gain)||!sameCoordinates(a,receipt.award)||
+  if(!receipt||receipt.key!==key||receipt.policy!==W.Core.Runtime.getMathPolicy()||(!emptySource&&!sameCoordinates(g,receipt.gain))||!sameCoordinates(a,receipt.award)||
      b.kind!=='wis-closed-batch'||b.version!==receipt.version||b.paidBatches!==receipt.paidBatches||
      Object.keys(b).length!==(receipt.tail.length?7:6)+(b.version===2?1:0)||
      b.n0!==receipt.origin||b.acc!==receipt.acc||!sameDecimal(b.n0,receipt.anchor)||!sameDecimal(b.funding,receipt.head)||!sameDecimal(b.acc,receipt.carry)||
@@ -724,7 +726,7 @@
   const privateFunding=typeof capturePrivateWork==='function'&&key==='originImprint'&&
    W.Core.State.isReplayableDraft(state)&&W.Core.Runtime.isProjection()&&
    W.Core.Runtime.getState()===state&&W.Core.CertifiedRankMath.isWorkActive();
-  const zero=A.enabled()&&u.eq(0)&&idleKeys.has(key)&&A.wordView(full).length===0;
+  const zero=A.enabled()&&u.eq(0)&&(idleKeys.has(key)||coreImprints.has(key))&&A.wordView(full).length===0;
   const point=key==='willImprint'&&state.meta.challenges?.returnPoint;
   if(point?.will&&(!zero||point.will.pending||point.will.award!==String(a))){
    return atomic(state,()=>{
@@ -732,7 +734,9 @@
     return capturePrivateWork===slicedPosting?cursor:cursor.advance();
    });
   }
-  const receipt=zero&&idleReceipt(state,key,g,a);
+  // Only the active private projection owns a complete, frozen source.
+  // External posts and unbound drafts must still validate a new unit rate.
+  const receipt=zero&&idleReceipt(state,key,g,a,W.Core.Runtime.isProjection()&&W.Core.Runtime.getState()===state);
   if(receipt){
    // The checked empty queue and zero source leave no writes before publication.
    try{
@@ -859,7 +863,7 @@
     }
     return composedWords;
    }
-   const canCertify=A.enabled()&&(idleKeys.has(key)||baseRule.immortal&&!privateFunding&&!recovering);
+   const canCertify=A.enabled()&&(idleKeys.has(key)||(baseRule.immortal||coreImprints.has(key)&&fundingTail.length<32)&&!privateFunding&&!recovering);
    let settledFunds=null,idle=false;
    function* settle(allowCompaction=true,opening=null){
     if(A.enabled()&&fundingTail.length>=32)W.Core.AmountProducts.prepareFundingView(fundingTail);
@@ -1114,7 +1118,10 @@
     // Preserve the exact normalized rows this work would publish, including
     // hidden prepared-row identity. The remaining published fields were checked.
     if(fundingTail.length){
-     state.meta={...state.meta,treasureBatch:{...state.meta.treasureBatch,[key]:{...stored,fundingTail}}};
+     const m=state.meta,batches=m.treasureBatch,record={...stored,fundingTail};
+     if(W.Core.Runtime.isProjection()&&W.Core.Runtime.getState()===state&&
+        W.Core.State.isDraftContainer(m)&&W.Core.State.isDraftContainer(batches))batches[key]=record;
+     else state.meta={...m,treasureBatch:{...batches,[key]:record}};
     }
     return B.ZERO;
    }
@@ -1208,7 +1215,7 @@
     const indexed=canCertify&&fundingTail.length>=(baseRule.immortal?64:256)&&products.isIndexedTail(published.fundingTail)&&
       composedTail===fundingTail&&lastSettlement?.nextCost&&products.preparedView(composedWords);
     if(gained.gt(0)){W.Core.Effects?.invalidate?.();P.rememberQualifications(state);}
-    else if(canCertify&&(idleKeys.has(key)||indexed)&&settledFunds&&lastSettlement?.gained.eq(0)&&!pending.length&&!previousPrefix&&!deferred.length&&
+    else if(canCertify&&(idleKeys.has(key)||coreImprints.has(key)&&fundingTail.length<32||indexed)&&settledFunds&&lastSettlement?.gained.eq(0)&&!pending.length&&!previousPrefix&&!deferred.length&&
             !capacityBlocked&&r.context.type==='exponential'&&(fundingTail.length<=256||indexed)&&
             Object.values(r.context).every(v=>v===null||['string','number','boolean'].includes(typeof v))){
      const interval=indexed?{batches:coordinates(lastSettlement.batches),
@@ -1384,6 +1391,46 @@
   return {hit:prior?.input===input&&prior.signature===signature,
    remember:()=>cache.set(slot,{input,signature})};
  }
+ // Legacy files sometimes publish the next representable inventory above
+ // a paid receipt. Reconcile only a private load, never a live purchase.
+ function reconcilePaidStock(state){
+  const meta=state.meta;
+  if(meta.closedBatchModel!==2)return;
+  return W.Core.State.normalizationTask('treasure-paid-stock',[state],function*(){
+   const replacements=[];
+   for(const key of T.keys){
+    const stored=meta.treasureBatch?.[key];
+    if(stored?.version!==2||stored.context?.type!=='exponential'||stored.context.key!==key||
+       stored.sourcePrefix||meta.treasureStockResidual?.[key]?.length||meta.treasureProgressPending?.[key]?.length)continue;
+    const n=B.BN(meta.treasures[key]);
+    if(n.layer!==1||n.sign!==1)continue;
+    const r=C.read(stored),{batches,count}=C.paidProjection(r);
+    if(count.eq(n)||count.layer!==1||batches.layer!==1||!count.gt(r.n0)||!count.lt(n))continue;
+    const award=B.BN(r.context.award);
+    if(!award.eq(1)&&!award.eq(2))continue;
+    const bits=new DataView(new ArrayBuffer(8));
+    function next(v){
+     bits.setFloat64(0,v.mag);
+     bits.setBigUint64(0,bits.getBigUint64(0)+1n);
+     return B.Decimal.fromComponents(1,1,bits.getFloat64(0));
+    }
+    const higher=next(batches);
+    if(!next(count).eq(n)||!r.n0.add(award.mul(higher)).floor().eq(n)||
+       !n.sub(r.n0).div(award).ceil().eq(higher))continue;
+    // Prove that even the full signed purse cannot buy the displayed
+    // neighbour. A tie, underfunding, or an ambiguous price still fails.
+    const tail=yield* loadFundingTail(stored);
+    const words=yield ()=>fundingWords(r,tail);
+    const curve=yield ()=>model(state,key,r.n0,award,r.context);
+    const paid=yield ()=>curve.cost(batches),upper=yield ()=>curve.cost(higher);
+    if(!upper.gt(paid)||!(yield ()=>C.coversLedger(words,curve,batches,paid))||
+       (yield ()=>C.coversLedger(words,curve,higher,upper)))continue;
+    replacements.push([key,count]);
+   }
+   for(const [key,count] of replacements)meta.treasures[key]=count;
+   return replacements.length;
+  });
+ }
  // Both the migration and the final domain check discard the progress
  // result. Reuse success only, never a mutable remainder or a spending right.
  function validateProgress(state,key,writer){
@@ -1449,5 +1496,5 @@
  function validate(state,legacyPricing=false,legacyReceipt=false,writer=null){
   return W.Core.State.normalizationTask('closed-treasure-validation',[state,legacyPricing,legacyReceipt,writer],()=>validateSteps(state,legacyPricing,legacyReceipt,writer));
  }
- W.Meta.ClosedTreasures=Object.freeze({enabled,model,advance,precisionDiagnostics:()=>({...precisionRecovery}),willRecord,installWill,recoverWill,longPosting,createPosting,progressWords,validateProgress,hasProgress,organizeArchives,ensure,adopt,down,external,write,validate,checkedBlockedQueue,ownsRecovery:key=>coreImprints.has(key),recoveryNeeded,recoverySteps,shengTransaction});
+ W.Meta.ClosedTreasures=Object.freeze({enabled,model,advance,precisionDiagnostics:()=>({...precisionRecovery}),willRecord,installWill,recoverWill,longPosting,createPosting,progressWords,validateProgress,reconcilePaidStock,hasProgress,organizeArchives,ensure,adopt,down,external,write,validate,checkedBlockedQueue,ownsRecovery:key=>coreImprints.has(key),recoveryNeeded,recoverySteps,shengTransaction});
 }(window.WIS));

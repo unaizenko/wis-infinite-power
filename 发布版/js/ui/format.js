@@ -69,6 +69,8 @@
     return `${sign < 0 ? "-" : ""}${layerPrefix}${formatLayerMagnitude(magnitude)}`;
   }
 
+  // Reuse locale rules across paints, without retaining any balances.
+  const fractionalFormats=new Map();
   function formatNumber(value, maximumFractionDigits = 2) {
     const decimal = BN(value);
     if (!isFiniteBN(decimal) || isNaNBN(decimal)) return "0";
@@ -79,13 +81,52 @@
     if (absolute >= 1e6) return formatCompact(number, 1e6, "M");
     if (absolute >= 1e3) return formatCompact(number, 1e3, "k");
     if (maximumFractionDigits === 0 || Number.isInteger(number)) {
-      return Math.round(number).toLocaleString("zh-CN");
+      // Below 1000 the original zh-CN integer has no grouping. Preserve
+      // negative zero, and let locale formatting handle the 999.5 carry.
+      const rounded = Math.round(number);
+      if (Math.abs(rounded) < 1000) return Object.is(rounded, -0) ? "-0" : String(rounded);
+      return rounded.toLocaleString("zh-CN");
     }
-    return number.toLocaleString("zh-CN", {
-      minimumFractionDigits: 0,
-      maximumFractionDigits
-    });
+    if(!Number.isInteger(maximumFractionDigits)||maximumFractionDigits<0||maximumFractionDigits>20||
+       typeof Intl==="undefined"||!Intl.NumberFormat){
+      return number.toLocaleString("zh-CN",{minimumFractionDigits:0,maximumFractionDigits});
+    }
+    // A short decimal already within precision needs no locale rounding.
+    // Exponential notation and every rounding case keep the same formatter.
+    if (absolute >= 1e-6) {
+      const text = String(number);
+      const dot = text.indexOf(".");
+      if (dot >= 0 && text.length - dot - 1 <= maximumFractionDigits) return text;
+    }
+    let formatter=fractionalFormats.get(maximumFractionDigits);
+    if(!formatter){
+      formatter=new Intl.NumberFormat("zh-CN",{minimumFractionDigits:0,maximumFractionDigits});
+      fractionalFormats.set(maximumFractionDigits,formatter);
+    }
+    return formatter.format(number);
   }
+
+  // Use the card's notation for both sides of a link. Keep signed amounts
+  // visible when the chosen precision would print a non-zero value as zero.
+  function formatReadout(value, show = formatNumber) {
+    const text = show(value);
+    if (text !== "0" && text !== "-0") return text;
+    const n = BN(value);
+    if (!isFiniteBN(n) || !n.sign) return "0";
+    return (n.sign < 0 ? "-" : "") + scientificMultiplier(absBN(n));
+  }
+
+  // Whole-unit targets and refunds keep the same suffixes without moving
+  // the boundary. For example, the A-tier target must stay at exactly 15.625k.
+  function formatCount(value) {
+    if (Number.isSafeInteger(value) && value >= 1e3 && value < 1e9)
+      return value < 1e6 ? (value / 1e3) + "k" : (value / 1e6) + "M";
+    return formatReadout(value);
+  }
+
+  // Individual martial and device cards use three fractional places.
+  const systemNumber = value => formatNumber(value, 3);
+  const systemValue = value => formatReadout(value, systemNumber);
 
   function formatSmallMultiplier(value, maximumFractionDigits = 5) {
     const decimal = BN(value);
@@ -112,6 +153,10 @@
     return formatScientificParts(mantissa, exponent, 1, 3);
   }
 
+  function formatContractRemaining(seconds) {
+    const left=Math.max(0,Math.ceil(seconds)), hours=Math.floor(left/3600), minutes=Math.floor(left%3600/60);
+    return (hours?hours+'小时':'')+(hours||minutes?minutes+'分':'')+left%60+'秒（现实时间）';
+  }
   function formatGameRemaining(seconds) {
     const {secondsPerDay,secondsPerHour}=WIS.Core.Config.calendar;
     const left=Math.max(0, Math.ceil(seconds));
@@ -192,9 +237,9 @@
   }
   const formatCost = (value) => formatNumber(WIS.Core.Amount?.enabled()?WIS.Core.Amount.project(WIS.Core.Amount.price(value)):value, 0);
   WIS.UI.Format = Object.freeze({
-    elapsedTime: formatElapsedTime, gameCalendar: formatGameCalendar, gameRemaining: formatGameRemaining, multiplierGroups: formatMultiplierGroups, progressPercentage,
+    elapsedTime: formatElapsedTime, gameCalendar: formatGameCalendar, gameRemaining: formatGameRemaining, contractRemaining: formatContractRemaining, multiplierGroups: formatMultiplierGroups, progressPercentage,
     compact: formatCompact,
-    number: formatNumber, quantity: formatQuantity, rank: formatRank,
+    number: formatNumber, readout: formatReadout, count: formatCount, systemValue, quantity: formatQuantity, rank: formatRank,
     cost: formatCost,
     scientificMultiplier, smallMultiplier: formatSmallMultiplier
   });

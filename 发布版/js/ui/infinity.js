@@ -10,9 +10,44 @@
     const attribute=(el,name,value)=>{if(el.getAttribute(name)!==value)el.setAttribute(name,value);};
     const repaint=()=>R.call('renderImmediately');
     const element=(tag,cls,text)=>{const el=document.createElement(tag);if(cls)el.className=cls;if(text)el.textContent=text;return el;};
+    const reading=WIS.UI.Reading;
+    function consequences(respec,v){
+      const plan=WIS.Core.Reset.challengePlan(s,'infinity');
+      const ends=s.cultivation.systems.science?.remaining>0;
+      const reset='重置行动、普通强化和体系进度。';
+      const stock='高阶多元库存清零，阶位与历史最高保留。';
+      const cap='每种宝物最多保留 '+f(v.cap)+' 件。';
+      const extra=[
+        ends?'本次操作将结束轮回之终末契约，不触发到期清算。':'',
+        s.meta.challenges.returnPoint?'本次转生将结束挑战，之后无法恢复挑战前的进度。':'',
+        s.activeChallenge&&WIS.Core.Config.challenges[s.activeChallenge]?.manualCompletion?'未结算的挑战纪录不计入。':''
+      ].filter(Boolean);
+      const scope=plan.systems?'保留体系挑战与有效纪录。':'重置体系挑战、三尸入口与有效纪录。';
+      const saved=WIS.Simulation.Compensation.eligibleAtEnqueue(s)?'剩余双倍时间保留。':'';
+      const refund=respec?'清空无限强化，返还 '+f(v.refund)+' 实际支付点数。':'';
+      const lead='本轮获得 '+f(v.points)+' 无限点数';
+      const count=plan.clear.length?'清除 '+plan.clear.length+' 项挑战完成记录。':'';
+      const prompt=[(respec?'重置无限强化并进行一次无限转生':'无限转生')+' · '+lead+'。'+refund,...extra,reset+cap,scope+count,stock+saved,'确定继续吗？'].filter(Boolean).join('\n');
+      const rows=[...extra,refund,reset,cap,stock,saved,scope,
+        ['将清除的挑战',plan.clear.join('、')||'无'],['保留的挑战',plan.preserved.join('、')||'无'],
+        '体系挑战包括现实挑战。三尸入口、无龙与炼气有效纪录、文明重演有效纪录和快照随体系挑战处理。'];
+      return {title:respec?'重置强化与转生':'无限转生',lead,rows,prompt,refresh:true};
+    }
+    function route(id){
+      const node=C.nodes[id];
+      return {page:'upgrades',label:nodeName(node),selector:'[data-node="'+id+'"]',
+        locked:()=>!I.get(s).upgradesUnlocked||I.has(s,id)&&s.hideUnlockedInfinityUpgrades,
+        why:I.has(s,id)?'已经持有此强化，可在无限强化页取消筛选后查看。':'无限强化尚未开放。请先在行动页推进 TREE，进行无限转生。',
+        reveal(){
+          const before={branch,upgrades};
+          upgrades=true;branch=node.branch;
+          renderUpgrades();
+          return ()=>{branch=before.branch;upgrades=before.upgrades;renderUpgrades();};
+        }};
+    }
     async function rebirth(respec){const v=I.previewRebirth(s,{respec});if(!v.allowed)return;
       const expectedRebirthCount=displayedRun;
-      if(!window.confirm(`${respec?'重置无限强化并进行一次无限转生':'无限转生'}：本轮获得 ${f(v.points)} 无限点数，将重置行动、普通强化及体系进度，每种宝物最多保留 ${f(v.cap)}${respec?`；清空无限强化，返还 ${f(v.refund)} 实际支付点数`:''}；高阶多元阶位和历史最高记录保留，当前库存清零。${WIS.Simulation.Compensation.eligibleAtEnqueue(s)?'剩余双倍时间保留。':''}${s.meta.challenges.returnPoint?'本次转生将结束挑战，之后无法恢复挑战前的进度。':''}${WIS.Core.Reset.challengeSummary(s,"infinity")}确定继续吗？`))return;
+      if(!window.confirm(consequences(respec,v).prompt))return;
       try{await R.call('infinityRebirth',{respec,expectedRebirthCount});repaint();}catch(error){console.error(error);R.call('showNotice',`无限转生未完成：${error.message}`);}
     }
     function renderActions(){
@@ -38,17 +73,25 @@
       $('high-multiverse-upgrade').hidden=!fourth&&!retainedTier&&!H.eligible(s);
       if(fourth||retainedTier||H.eligible(s)){
         const advance=H.preview(s);
-        text($('high-multiverse-condition'),'升阶条件：C6·体系高阶多元'+(advance.prerequisite?'（已解锁）':'（未解锁）')+'；当前体系高阶多元资格'+(advance.eligible?'（已满足）':'（未满足或封印）')+'；当前'+advance.fromSymbol+'系数 ≥ '+advance.threshold+'（当前 '+context.format(advance.coefficient,2)+'）');
-        text($('high-multiverse-cost'),'费用：'+f(advance.cost)+' 无限点数'+(advance.enoughPoints?'':'（点数不足）'));
-        text($('high-multiverse-preview'),'升阶预览：'+context.format(advance.coefficient,2)+' '+advance.fromSymbol+' → '+context.format(advance.nextAmount,2)+' '+advance.toSymbol+'；N、N²库存保留');
+        const conditions=[
+          !advance.prerequisite&&'需 C6',
+          !advance.eligible&&'体系资格未满足或被封印',
+          !advance.enoughCoefficient&&('需 '+advance.fromSymbol+' 系数 ≥ '+advance.threshold)
+        ].filter(Boolean);
+        text($('high-multiverse-condition'),conditions.join(' · '));
+        $('high-multiverse-condition').hidden=!conditions.length;
+        const auto=I.has(s,'B7')?' · B7 自动升阶'+(H.automaticEnabled(s)?'已开启':'已关闭'):'';
+        text($('high-multiverse-cost'),'费用：'+f(advance.cost)+' 无限点数'+(advance.enoughPoints?'':'（点数不足）')+auto);
+        text($('high-multiverse-preview'),context.format(advance.coefficient,2)+' '+advance.fromSymbol+' → '+context.format(advance.nextAmount,2)+' '+advance.toSymbol+' · 保留 N、N²');
         $('high-multiverse-promote').disabled=!advance.allowed;
       }
       const v=I.previewRebirth(s);displayedRun=n.rebirthCount;
       text($('infinity-balance'),'累计获得 '+f(n.totalPointsEarned)+' 无限点数');
-      text($('infinity-gain'),'本次转生 +'+f(v.points)+' 无限点数');
+      text($('infinity-gain'),'本次无限转生 +'+f(v.points)+' 无限点数');
       $('infinity-silver-sea').hidden=!WIS.Meta.Achievements.has(s,'silverSea');
       if(!$('infinity-silver-sea').hidden)text($('infinity-silver-sea'),'银海：+'+context.format(WIS.Simulation.Compensation.previewProduction(s,'silverSea',I.silverSeaRate(s)),2)+' 无限点数/秒');
-      text($('infinity-preview'),'重置行动、普通强化与体系进度。保留高阶多元阶位和历史最高，清空当前高阶库存。每种宝物最多保留 '+f(v.cap)+'。'+WIS.Core.Reset.challengeSummary(s,'infinity'));
+      const risk=s.cultivation.systems.science?.remaining>0?'终末提前解约，不触发清算。':'';
+      text($('infinity-preview'),risk+'重置行动、普通强化与体系进度。每种宝物最多保留 '+f(v.cap)+' 件。查看清单');
       $('infinity-rebirth').disabled=!v.allowed;
       $('infinity-requirement').hidden=v.allowed;
       text($('infinity-requirement'),'需要当前 TREE ≥ TREE(3)');
@@ -61,6 +104,7 @@
       $('ordinary-upgrades-panel').classList.toggle('hide-unlocked-upgrades',s.hideUnlockedUpgrades);
       for(const [id,hidden] of [['toggle-upgrade-filter',s.hideUnlockedUpgrades],['toggle-infinity-upgrade-filter',s.hideUnlockedInfinityUpgrades]]){
         text($(id),hidden?'显示全部强化':'隐藏已解锁强化');attribute($(id),'aria-pressed',String(hidden));
+        $(id).hidden=upgrades!==(id==='toggle-infinity-upgrade-filter');
       }
       if(!upgrades){closeDetails();$('context-resource').hidden=true;return false;}
       context.summary('无限点数', f(n.points), '');displayedRun=n.rebirthCount;
@@ -102,7 +146,7 @@
           view.button.style.gridRow=String(row);view.button.style.gridColumn=String(siblings.indexOf(node)*span+1)+' / span '+span;
         }
       }
-      $('infinity-invested').textContent=`已投入无限点数：${f(I.invested(s))}`;renderDetails();return true;
+      text($('infinity-invested'),'已投入 '+f(I.invested(s))+' 无限点数 · 查看退款与重置清单');renderDetails();return true;
     }
     function closeDetails(){
       if(nodeId)WIS.UI.Dialog.close($('infinity-details'));
@@ -112,26 +156,27 @@
       if(!nodeId)return;
       const node=C.nodes[nodeId],status=I.status(s,nodeId);
       text($('infinity-node-name'),nodeName(node));
-      text($('infinity-node-price'),'价格：'+f(node.price)+' 无限点数 · '+label[status]);
+      text($('infinity-node-price'),status==='purchased'?'已购买':f(node.price)+' 无限点数 · '+label[status]);
       text($('infinity-node-prerequisites'),'前置：'+(node.prerequisites.map(id=>nodeName(C.nodes[id])).join(node.prerequisiteMode==='any'?' / ':' + ')||'无')+(node.prerequisiteMode==='any'?'（任意一项）':''));
-      text($('infinity-node-effect'),node.description);
+      const use=nodeId==='C1'?'科幻创建单体宇宙需要 C1。':'';
+      text($('infinity-node-effect'),WIS.Cultivation.Science.active(s)?use+node.description:node.description+use);
       $('infinity-buy').hidden=status==='purchased';
       $('infinity-buy').disabled=status!=='available';
     }
     function renderChallenges(isolate=(key,node,draw)=>draw()){for(const [id,def] of Object.entries(C.challenges)){const card=$(`infinity-challenge-${id}`);isolate(id,card,()=>{card.hidden=!WIS.Meta.Challenges.challengeVisible(id);if(card.hidden)return;
       let status;
       if(id==='daluoCultivation'){
-        const names={immortal:'仙道',martial:'武道',science:'科幻'}, n=I.get(s);
+        const names={immortal:'仙道',martial:'武道',science:'科幻',adventurer:'职业者'}, n=I.get(s);
         status='已通关：'+(n.daluoVictories.map(key=>names[key]).join('、')||'无')+(n.daluoPath?'　'+(names[n.daluoPath]?'锁定：'+names[n.daluoPath]:'等待选择体系'):'');
       }else status=`${(def.achievementKey||def.rewardKey)?'本轮完成':'完成'}：${s.challengeCompletions[id]||0}/${def.maxCompletions}${I.isChallengeActive(s,id)?id==='infinityRing'?'　进行中':`　当前 ${context.format(s.activeChallengeElapsedSeconds + (def.deadlineSeconds ? s.meta.challenges.discardedElapsedSeconds || 0 : 0),2)}秒`:''}`;
       text(card.querySelector('.infinity-challenge-status'),status);
       const earned=def.rewardKey?I.rewardUnlocked(s,id):def.achievementKey&&WIS.Meta.Achievements.has(s,def.achievementKey);
       text(card.querySelector('.infinity-challenge-reward'),def.rewardKey
-        ? `${earned?'永久奖励已获得':'首次完成奖励'}：${def.rewardDescription}；当前 ×${context.format(I.rapidPointMultiplier(s),4)}`
+        ? earned?`已生效 · 无限点数 ×${context.format(I.rapidPointMultiplier(s),4)}`:'首通 · 宇宙意志提高无限点数收益'
         : def.achievementKey
-        ? earned?'对应成就已获得':`首次完成：${def.rewardDescription}`
+        ? earned?'对应成就已获得':id==='infinityRing'?'首通 · 获得「一证永证」':`首次完成：${def.rewardDescription}`
         : `奖励：${def.rewardDescription}`);
-      const button=card.querySelector('button');text(button,I.isChallengeActive(s,id)?WIS.Meta.Challenges.exitLabel(s,id):((def.achievementKey||def.rewardKey)?earned:s.challengeCompletions[id])?'重复挑战（无额外奖励）':'开启挑战');button.disabled=!I.isChallengeActive(s,id)&&!WIS.Meta.Challenges.challengeStartable(id);});}}
+      const button=card.querySelector('button');text(button,I.isChallengeActive(s,id)?WIS.Meta.Challenges.exitLabel(s,id):((def.achievementKey||def.rewardKey)?earned:s.challengeCompletions[id])?'重复挑战\n无额外奖励':'开启挑战');button.disabled=!I.isChallengeActive(s,id)&&!WIS.Meta.Challenges.challengeStartable(id);});}}
     function bind(){
       const tab=element('button','','无限');tab.id='infinity-tab';tab.type='button';tab.setAttribute('role','tab');$('big-number-tabs').append(tab);
       tab.setAttribute('aria-controls','infinity-panel');
@@ -152,8 +197,9 @@
       const tabs=element('div','big-number-tabs');tabs.id='infinity-upgrade-tabs';tabs.hidden=true;tabs.innerHTML='<button type="button" id="ordinary-upgrades-tab">普通强化</button><button type="button" id="infinity-upgrades-tab">无限强化</button>';
       const up=element('section','infinity-panel');up.id='infinity-upgrades-panel';up.hidden=true;
       up.innerHTML='<h2>无限强化</h2><p id="infinity-points"></p><div class="infinity-branches" id="infinity-branches" role="tablist"></div><div class="infinity-tree" id="infinity-tree"></div><p id="infinity-filter-empty" hidden>本分支强化已全部解锁。</p><p id="infinity-invested"></p><button type="button" id="infinity-respec">重置无限强化并转生</button>';
-      for(const [parent,id,key] of [[ordinary,'toggle-upgrade-filter','hideUnlockedUpgrades'],[up,'toggle-infinity-upgrade-filter','hideUnlockedInfinityUpgrades']]){
-        const filter=element('button','secondary-button','隐藏已解锁强化');filter.id=id;filter.type='button';filter.setAttribute('aria-pressed','false');parent.prepend(filter);
+      for(const [id,key] of [['toggle-upgrade-filter','hideUnlockedUpgrades'],['toggle-infinity-upgrade-filter','hideUnlockedInfinityUpgrades']]){
+        const filter=element('button','secondary-button','隐藏已解锁强化');filter.id=id;filter.type='button';filter.setAttribute('aria-pressed','false');
+        page.querySelector('.page-header').append(filter);
         filter.addEventListener('click',async()=>{await context.savePreference(key,!s[key]);repaint();});
       }
       const dialog=element('dialog','settings-dialog infinity-details');
@@ -169,6 +215,18 @@
       back.dataset.uiLink='actions';back.type='button';back.addEventListener('click',()=>context.openInfinity());
       up.insertBefore(back,up.querySelector('#infinity-invested'));
       page.append(tabs,ordinary,up);
+      reading.link($('infinity-preview'),()=>consequences(false,I.previewRebirth(s)));
+      reading.link($('infinity-gain'),()=>consequences(false,I.previewRebirth(s)));
+      reading.link($('infinity-invested'),()=>consequences(true,I.previewRebirth(s,{respec:true})));
+      reading.link($('high-multiverse-preview'),()=>{
+        const H=WIS.Meta.HighMultiverse,advance=H.preview(s);
+        return {title:'高阶多元升阶',lead:$('high-multiverse-preview').textContent,refresh:true,
+          rows:[['C6 · 体系高阶多元',advance.prerequisite?'已解锁':'未解锁'],['当前体系资格',advance.eligible?'已满足':'未满足或封印'],
+            [advance.fromSymbol+' 系数 ≥ '+advance.threshold,context.format(advance.coefficient,2)],$('high-multiverse-cost').textContent]};
+      });
+      for(const key of ['universeCoefficient','multiverseCoefficient','infiniteBoxCoefficient','high-multiverse']){
+        reading.link($('infinity-'+key),()=>reading.balance(key));
+      }
       function showUpgrades(next){
         if(next===upgrades)return;
         context.rememberScroll();upgrades=next;repaint();context.restorePageScroll();
@@ -192,11 +250,21 @@
       challengePanel.closest('details').after(infiniteGroup);
       for(const [id,def] of Object.entries(C.challenges)){const card=element('article','item-row');card.id=`infinity-challenge-${id}`;card.dataset.challengeKey=id;card.dataset.catalogSystem=I.isInfinityChallenge(id)?'无限':'普通';card.hidden=true;
         const info=element('div','item-content'),control=element('div','purchase-control'),button=element('button','primary-button','开启挑战');button.type='button';
-        info.append(element('h2','',['trueG1','trueGraham','trueTree3','infinityRing'].includes(id)?def.name:`${I.isInfinityChallenge(id)?'无限挑战':'挑战'}·${def.name}`),element('p','',def.description));
-        control.append(element('span','infinity-challenge-status'),element('small','',`目标：${def.targetG?`G${def.targetG}`:def.targetTree?`TREE(${def.targetTree})`:id==='daluoCultivation'?'抵达无限盒子量级':def.targetXiuzhenRealm?'抵达单体宇宙量级':'无限转生后5秒内抵达宇宙结构'}`),element('small','infinity-challenge-reward'),button);
+        const heading=element('h2','',def.name);
+        const goal=def.targetG?'G'+def.targetG:def.targetTree?'TREE('+def.targetTree+')':
+          id==='daluoCultivation'?'抵达无限盒子量级':def.targetXiuzhenRealm?'抵达单体宇宙量级':'无限转生后5秒内抵达宇宙结构';
+        const brief={daluoCultivation:'按圆环重置，锁定首次选择的体系',
+          infinityRing:'重置本轮进度，退出不恢复',infinityFast:'入场无限转生，超时失败'};
+        const prize=element('small','infinity-challenge-reward challenge-prize');
+        const progress=element('span','infinity-challenge-status');
+        info.append(heading,element('p','','目标 · '+goal),
+          element('small','challenge-rule',brief[id]||def.description),prize);
+        control.append(progress,button);
+        reading.challenge(heading,()=>({target:goal,rule:def.description,reward:def.rewardDescription,
+          status:progress.textContent,notes:[def.resetLevel==='infinity'?'退出不恢复。':'',prize.textContent]}));
         button.addEventListener('click',()=>{if(I.isChallengeActive(s,id))context.exitChallenge(id);else context.startChallenge(id);});card.append(info,control);(I.isInfinityChallenge(id)?infinitePanel:challengePanel).append(card);}
     }
-    return {bind,renderActions,renderUpgrades,renderChallenges,isUpgrades:()=>upgrades};
+    return {bind,renderActions,renderUpgrades,renderChallenges,route,isUpgrades:()=>upgrades};
   }});
 }(window.WIS));
 

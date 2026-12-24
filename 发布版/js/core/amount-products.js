@@ -118,7 +118,8 @@
    }
   });
  }
- const externalRanges=new WeakMap(),externalAliases=new WeakMap(),externalKeys=new WeakMap(),tokenCache=new Map(),atomCache=createLiteralCache();let tokenBytes=0;
+ const compactCache=W.Core.smallNumericCaches;
+ const externalRanges=new WeakMap(),externalAliases=new WeakMap(),externalKeys=new WeakMap(),tokenCache=new Map(),atomCache=compactCache?createLiteralCache(1024,null,524288):createLiteralCache();let tokenBytes=0;
  // Repeated rational factors in an inverse solve use the same exact BigInts.
  // Cache only a bounded set of large, strictly positive operand pairs.
  const divisors=new Map();
@@ -199,10 +200,20 @@
  }
  // Private canonical negation preserves denominator/exponent/factor ordering.
  function negateRow(row){if(negativeRows.has(row))return negativeRows.get(row);const value=Object.freeze(new CanonicalRow({...row,n:-row.n}));negativeRows.set(row,value);negativeRows.set(value,row);return value;}
+ // Success is a property of the complete literal, independent of its
+ // coefficient or multiplicity. Never cache failures, pages or balances here.
+ const positiveLiterals=createLiteralCache(512,null,65536,256);
+ function positiveFactor(text){
+  if(typeof text!=='string'||text.length>8192)return false;
+  if(positiveLiterals.get(text))return true;
+  if(!B.isNumericText(text)||!B.parseFinite(text)||B.lte(text,0))return false;
+  positiveLiterals.set(text,true,text.length);
+  return true;
+ }
  function token(raw){if(tokenCache.has(raw))return tokenCache.get(raw);if(typeof raw!=='string'||raw.length>1048576)fail('Quantity product page capacity','amount-unresolved');const m=/^(-?)(@product:.*?)(?:\*([1-9]\d*))?$/.exec(raw);if(!m||!m[2].startsWith(PREFIX)||m[3]?.length>2048)fail('Quantity product page version/format');let v;try{v=JSON.parse(m[2].slice(PREFIX.length));}catch(e){fail('Quantity product JSON');}
   if(!v||Array.isArray(v)||Object.keys(v).sort().join(',')!=='d,e,f,n'||typeof v.n!=='string'||! /^-?(0|[1-9]\d*)$/.test(v.n)||typeof v.d!=='string'||! /^[1-9]\d*$/.test(v.d)||typeof v.e!=='string'||! /^-?(0|[1-9]\d*)$/.test(v.e)||!Array.isArray(v.f)||v.f.length>128)fail('Quantity product shape');
   if(v.n.length>2049||v.d.length>2048||v.e.length>4097)fail('Quantity product input capacity','amount-unresolved');const f=new Map();
-  for(const pair of v.f){if(!Array.isArray(pair)||pair.length!==2||typeof pair[0]!=='string'||pair[0].length>8192||!B.isNumericText(pair[0])||!B.parseFinite(pair[0])||B.lte(pair[0],0)||typeof pair[1]!=='string'||! /^-?[1-9]\d*$/.test(pair[1])||pair[1].length>2049)fail('Quantity product factor');const count=BigInt(pair[1]);digits(count);f.set(pair[0],(f.get(pair[0])||0n)+count);}
+  for(const pair of v.f){if(!Array.isArray(pair)||pair.length!==2||!positiveFactor(pair[0])||typeof pair[1]!=='string'||! /^-?[1-9]\d*$/.test(pair[1])||pair[1].length>2049)fail('Quantity product factor');const count=BigInt(pair[1]);digits(count);f.set(pair[0],(f.get(pair[0])||0n)+count);}
   const result=canonical({n:BigInt(v.n)*(m[1]?-1n:1n)*BigInt(m[3]||1),d:BigInt(v.d),e:BigInt(v.e),f});if(raw.length<=65536){while(tokenCache.size>=1024||tokenBytes+raw.length>1048576){const first=tokenCache.keys().next().value;tokenBytes-=first.length;tokenCache.delete(first);}tokenCache.set(raw,result);tokenBytes+=raw.length;}return result;
  }
  function atom(text){
@@ -214,7 +225,8 @@
   if(!B.isNumericText(text)||!B.parseFinite(text))fail('Quantity product numeric atom');const normalized=[...L.expand(L.safeNormalize([text]))];if(normalized.length!==1)fail('Quantity product atom normalization');const word=normalized[0],match=/^(.*?)(?:\*([1-9]\d*))?$/.exec(word);if(/^-?\d+(?:\.\d*)?(?:e[+-]?\d+)?$/i.test(match[1])){const v=atom(match[1]),count=BigInt(match[2]||1);return count===1n?v:canonical({...v,n:v.n*count});}
   const negative=match[1].startsWith('-'),factor=negative?match[1].slice(1):match[1];return canonical({n:(negative?-1n:1n)*BigInt(match[2]||1),d:1n,e:0n,f:new Map([[factor,1n]])});
  }
- const ratioRowCache=createLiteralCache(4096,evictRatio);
+ const ratioRowCache=compactCache?createLiteralCache(1024,evictRatio,524288):
+   W.Core.foregroundNumericCaches?createLiteralCache(2048,evictRatio,1048576):createLiteralCache(4096,evictRatio);
  // Repeated detached save validation scans can exceed the short LRU.
  // Keep only its expensive scalar evictions in a second, bounded pool.
  // Exact raw text is the key. Never retain an enclosing save string,
@@ -224,11 +236,36 @@
  function evictRatio(key,rows,characters){
   if(key.length<256||rows.length!==1||rows[0].f.size)return;
   const entry={rows,characters};
-  while(coldRatios.size>=8192||coldCharacters+entry.characters>8388608){
+  while(coldRatios.size>=8192||coldCharacters+entry.characters>8388608||
+        (compactCache||W.Core.foregroundNumericCaches)&&(coldRatios.size>=512||coldCharacters+entry.characters>524288)){
    const first=coldRatios.keys().next().value;
    coldCharacters-=coldRatios.get(first).characters;coldRatios.delete(first);
   }
   coldRatios.set(key.split('').join(''),entry);coldCharacters+=entry.characters;
+ }
+ // Decode the exact one-factor wire form emitted by packRow. In this
+ // grammar a power-of-ten denominator is precisely a negative decimal
+ // shift. A numerator without trailing zeroes already has the final
+ // canonical scale, even when its GCD with the denominator is >1.
+ // Noncanonical, integral, repeated and wide forms still use the full
+ // rational decoder (including all of its version and capacity checks).
+ function shiftedTowerRow(text){
+  if(typeof text!=='string'||text.length>180)return null;
+  const m=/^(-?)@ratio:1:\{"terms":\["(ee(-?[2-9]\d\.\d{1,17}))(?:\*([1-9]\d{0,47}))?"\],"denominator":"1(0{1,48})"\}$/.exec(text);
+  if(!m||m[4]==='1'||m[4]?.endsWith('0')||String(Number(m[3]))!==m[3])return null;
+  const f=new CanonicalFactors(new Map([[m[2],1n]]));
+  const row=Object.freeze(new CanonicalRow({n:BigInt(m[1]+(m[4]||'1')),d:1n,e:-BigInt(m[5].length),f}));
+  // The strict single-factor grammar has no escaped characters. Its
+  // canonical spelling is exactly the literal just decoded by this path.
+  factorKeys.set(f,'[["'+m[2]+'","1"]]');
+  packedRows.set(row,text);
+  wireAgreement.set(row,true);
+  // A positive, canonical fractional magnitude here is in (20,100).
+  // Decimal keeps layer two and the original magnitude. Use the very
+  // same decimal digits as towerCoordinate, never a rounded m*1e12.
+  if(m[3][0]!=='-')towerCoordinates.set(row,{row,word:m[2],
+    bin:BigInt(m[3].slice(0,2)+m[3].slice(3,15).padEnd(12,'0'))});
+  return row;
  }
  function ratioRows(text){
   if(W.Core.Amount?.enabled()){
@@ -236,6 +273,14 @@
    if(entry)return entry;
    const cold=coldRatios.get(text);
    if(cold)return cold.rows;
+   const single=shiftedTowerRow(text);
+   if(single){
+    const one=Object.freeze([single]);
+    // A load owns its prepared rows. Do not fill the rolling literal
+    // table with historical coordinates that may be archived immediately.
+    if(!W.Core.State?.loadNormalizationId?.())ratioRowCache.set(text,one,text.length*2);
+    return one;
+   }
   }
   let r;
   if(W.Core.AmountLedger?.ratioValue)r=W.Core.AmountLedger.ratioValue(text);
@@ -447,6 +492,14 @@
  // Each pair can split an 8192-digit numerator into four 2048-digit rows.
  const workingRowsLimit=productPairLimit*4;
  function collect(input,limit=productRowsLimit){
+  // These short, already canonical inputs cannot split, carry or cancel.
+  // Return a fresh result in the same order, without a generator or LRU key.
+  if(input.length===1&&CanonicalRow.has(input[0]))return input[0].n?[input[0]]:[];
+  if(input.length===2&&limit>=2){
+   const a=input[0],b=input[1];
+   if(CanonicalRow.has(a)&&CanonicalRow.has(b)&&a.n&&b.n&&factorKey(a)!==factorKey(b))
+    return rowKey(a)<rowKey(b)?[a,b]:[b,a];
+  }
   return finishSteps(collectSteps(input,limit,false));
  }
  // If an exponent bucket cannot be stored as one fraction, retry with
@@ -562,11 +615,29 @@
   return true;
  }
  const compareRowKeys=(a,b)=>rowKey(a)<rowKey(b)?-1:rowKey(a)>rowKey(b)?1:0;
+ // Two reduced rows with the same factor product can be aligned directly
+ // when none of the optional carry limits can bind. Their denominators
+ // contain no 2 or 5. The LCM has at most 256 digits. Each multiplied
+ // coefficient has at most 384 digits before a shift of at most 512.
+ // The general collector therefore produces the same single row or zero.
+ const pairNumerator=10n**256n,pairDenominator=10n**128n;
+ function collectPair(a,b){
+  if(!CanonicalRow.has(a)||!CanonicalRow.has(b)||!a.n||!b.n||
+     abs(a.n)>=pairNumerator||abs(b.n)>=pairNumerator||
+     a.d>=pairDenominator||b.d>=pairDenominator||abs(a.e)>pairDenominator||
+     abs(a.e-b.e)>512n||factorKey(a)!==factorKey(b))return null;
+  const e=a.e<b.e?a.e:b.e;
+  const {n,d}=addReduced(a.e===e?a.n:a.n*10n**(a.e-e),a.d,b.e===e?b.n:b.n*10n**(b.e-e),b.d);
+  return n?[canonicalReduced({e,f:a.f},n,d,false)]:[];
+ }
  function* collectUncached(input,limit,sliced,separate){
   const bucket=separate?fractionKey:rowKey;
   let processed=0;
   if(input.length===1){const row=canonical(input[0]);return row.n?[row]:[];}
-  if(!separate&&input.length<=8&&input.length<=limit&&distinctFactors(input))return input.slice().sort(compareRowKeys);
+  if(!separate&&input.length<=31&&input.length<=limit){
+   if(distinctFactors(input))return input.slice().sort(compareRowKeys);
+   if(input.length===2){const rows=collectPair(input[0],input[1]);if(rows)return rows;}
+  }
   const table=new Map();for(const raw of input){if(sliced&&++processed%64===0)yield;const r=canonical(raw);if(!r.n)continue;const key=bucket(r),old=table.get(key);
    if(old){
     if(sliced&&(old.d>wideDenominator||r.d>wideDenominator))yield;
@@ -596,17 +667,36 @@
    return yield* collectSteps(result,limit,sliced);
   return result.sort(compareRowKeys);
  }
+ // A product of ordinary positive layer-two factors has no possible
+ // reciprocal cancellation or decimal carry. Accumulate exact multiplicities
+ // and sort the factors once, with the same limits as general products.
+ function towerProduct(values){
+  if(!Array.isArray(values)||!values.length||values.length>128)return null;
+  const f=new Map();
+  for(const value of values){
+   const name=String(value);
+   if(!/^ee[1-9]\d\.\d{1,17}$/.test(name)||String(B.BN(name))!==name)return null;
+   f.set(name,(f.get(name)||0n)+1n);
+  }
+  const row=canonical({n:1n,d:1n,e:0n,f});
+  return preparedWords.get(finalizedRows([row]));
+ }
  function pack(r){r=canonical(r);if(packedRows.has(r))return packedRows.get(r);const result=packRow(r);packedRows.set(r,result);return result;}
+ // n,d,e are canonical BigInts. Keep the old field order and decimal
+ // strings byte-for-byte and escape all factor names via factorKey.
+ function packedProduct(r,sign,n){
+  return sign+PREFIX+'{"n":"'+n+'","d":"'+r.d+'","e":"'+r.e+'","f":'+factorKey(r)+'}';
+ }
  function packRow(r){r=canonical(r);if(!r.n)return null;const sign=r.n<0n?'-':'',n=abs(r.n);
   if(!r.f.size)return r.d===1n?String(r.n)+'e'+String(r.e):sign+'@ratio:1:'+JSON.stringify({terms:[String(n)+'e'+String(r.e)],denominator:String(r.d)});
   if(r.f.size===1&&[...r.f.values()][0]===1n){
     let numerator=n,denominator=r.d;
     if(r.e>=0n&&BigInt(String(n).length)+r.e<=2048n)numerator*=10n**r.e;
     else if(r.e<0n&&BigInt(String(r.d).length)-r.e<=2048n)denominator*=10n**(-r.e);
-    else return sign+PREFIX+JSON.stringify({n:String(n),d:String(r.d),e:String(r.e),f:[...r.f].map(([k,v])=>[k,String(v)])});
+    else return packedProduct(r,sign,n);
     const factor=[...r.f.keys()][0],term=factor+(numerator===1n?'':'*'+numerator);if(denominator===1n)return sign+term;return sign+'@ratio:1:'+JSON.stringify({terms:[term],denominator:String(denominator)});
   }
-  return sign+PREFIX+JSON.stringify({n:String(n),d:String(r.d),e:String(r.e),f:[...r.f].map(([k,v])=>[k,String(v)])});
+  return packedProduct(r,sign,n);
  }
 
  // Work-private complete-input caches are bounded by total key text, not
@@ -687,6 +777,18 @@
    if(frozen&&Object.getOwnPropertyDescriptor(values,'0')?.value===value)PreparedWords.remember(values,key);
    return key;
   }
+  // A pair is common during income and automatic quotes. Keep the same
+  // JSON identity and the same single read per element even on fallback.
+  if(!frozen&&values.length===2){
+   const a=values[0];
+   if(typeof a!=='string'||a.length>1048576)return null;
+   const b=values[1];
+   if(typeof b!=='string'||a.length+b.length>1048576)return null;
+   const plain=a.length<=64&&b.length<=64&&/^-?\d+(?:e-?\d+)?$/.test(a)&&/^-?\d+(?:e-?\d+)?$/.test(b);
+   const key=plain?'["'+a+'","'+b+'"]':JSON.stringify([a,b]);
+   if(key.length>1048576)return null;
+   return key;
+  }
   const copy=[];let characters=0,cacheable=frozen;
   for(let i=0;i<values.length;i++){
    const value=values[i];
@@ -702,13 +804,16 @@
  // Bound a short quantity's log10 to within 11000 of its largest tower's
  // log10. Read prepared rows directly: printed aliases are not arithmetic.
  // 0 denotes one scalar with |log10| <= 11000. Null means no proof.
- function remoteTower(values){
-  if(!values.length||values.length>12)return null;
+ function remoteTower(values,ordered=true){
+  if(!values.length||values.length>64)return null;
   const rows=preparedInput(values);
   let best=null,opposite=null;
   if(rows){
-   if(!rows.length||rows.length>12)return null;
+   if(!rows.length||rows.length>64)return null;
    for(const {n,d,e,f} of rows){
+    // An integer reciprocal tower can normalize to an arbitrarily tiny
+    // plain decimal. Only a second, dominant positive tower can cover it.
+    if(rows.length>1&&!f.size&&e< -9999n&&abs(n)<remoteCoefficientLimit)continue;
     if(!n||abs(n)>=remoteCoefficientLimit||d>=remoteCoefficientLimit||abs(e)>9999n)return null;
     if(!f.size){
      if(rows.length===1)return n>0n?0:null;
@@ -716,12 +821,16 @@
     }
     if(f.size!==1)return null;
     const [atom,count]=f.entries().next().value;
-    const mag=count===1n?remoteMagnitude(atom,n<0n?30:36):null;
-    if(mag===null||mag<0&&rows.length!==1)return null;
+    const mag=count===1n?remoteMagnitude(atom,30):null;
+    if(mag===null)return null;
     if(n<0n){if(opposite===null||mag>opposite)opposite=mag;}
     else if(best===null||mag>best)best=mag;
    }
   }else{
+   if(ordered){
+    const anchor=W.Core.Amount?.orderedTowerAnchor(values);
+    if(anchor!=null)return anchor;
+   }
    for(const word of values){
     if(typeof word!=='string'||word.length>160)return null;
     if(/^-?[1-9]\d{0,127}e-?\d{1,4}$/.test(word)){
@@ -729,17 +838,21 @@
      continue;
     }
     const negative=word[0]==='-';
-    const mag=negative?remoteMagnitude(word.slice(1),30):remoteMagnitude(word);
-    if(mag===null||mag<0&&values.length!==1)return null;
+    const mag=negative?remoteMagnitude(word.slice(1),30):remoteMagnitude(word,30);
+    if(mag===null)return null;
     if(negative){if(opposite===null||mag>opposite)opposite=mag;}
     else if(best===null||mag>best)best=mag;
    }
   }
-  // With a gap > 1/2 the negative towers have log10 below 0.4 times
-  // the positive leader's (>=1e36), even allowing for binary conversion.
-  // Coefficients are between 10^-10127 and 10^10127. Twelve terms,
-  // including signed decimal rows, still fit the original 11000 bound.
-  if(opposite!==null&&(best===null||best-opposite<=.5))return null;
+  // A reciprocal may be the only term, or accompany a positive high
+  // tower. A sum dominated by a reciprocal needs the full proof.
+  if(best<0&&(rows||values).length!==1)return null;
+  // Distinct canonical positive exponents in [30,100) with at most 17
+  // decimal places differ by at least 1e-17. Their log10 values are
+  // therefore separated by >1e13. Even 64 signed coefficients in
+  // [10^-10127,10^10127] cannot cancel the leader. A tie still requires
+  // the complete proof. Keep the narrow contract for unprepared input.
+  if(opposite!==null&&(best===null||best<=opposite||!rows&&best-opposite<=.5))return null;
   return best;
  }
  const remoteCoefficientLimit=10n**128n;
@@ -799,14 +912,43 @@
  function forgetCollection(key){
   const old=collectedInputs.get(key);collectedCharacters-=key.length;collectedRowCount-=old.size;collectedInputs.delete(key);
  }
+ // Most legacy purses are already in canonical order. Different factor
+ // lists cannot carry into each other. For plain integer coefficients a
+ // gap over 2048 decimal places prevents a carry and leaves their orders
+ // at least two apart, even at the full 2048-digit coefficient limit.
+ // Keep every decoded row, including signs, or run the ordinary collector.
+ function orderedFundingRows(input){
+  if(input.length<256||input.length>productRowsLimit)return null;
+  const seen=new Set(),exponents=[];
+  let previous=null;
+  for(const row of input){
+   if(!CanonicalRow.has(row)||!row.n||row.d!==1n)return null;
+   const order=rowKey(row);
+   if(previous!==null&&previous>=order)return null;
+   previous=order;
+   if(!row.f.size)exponents.push(row.e);
+   else{
+    const key=factorKey(row);
+    if(seen.has(key))return null;
+    seen.add(key);
+   }
+  }
+  if(!seen.size)return null;
+  exponents.sort((a,b)=>a<b?-1:a>b?1:0);
+  for(let i=1;i<exponents.length;i++)if(exponents[i]-exponents[i-1]<=2048n)return null;
+  return input.slice();
+ }
  function collectLongInput(key,decoded){
   const old=collectedInputs.get(key);
   if(old&&old.input.length===decoded.length&&decoded.every((row,i)=>{
    const prior=old.input[i];
    return row===prior||row.n===prior.n&&row.d===prior.d&&rowKey(row)===rowKey(prior);
   }))return old.result.slice();
-  const result=collect(decoded),size=decoded.length+result.length;
+  const result=orderedFundingRows(decoded)||collect(decoded),size=decoded.length+result.length;
   if(old)forgetCollection(key);
+  // A detached import already has its own input memo. Do not let a
+  // long decoded history outlive an archive that replaced its tail.
+  if(decoded.length>=256&&decoded.length<=productRowsLimit&&W.Core.State?.loadNormalizationId?.())return result;
   while(collectedInputs.size>=12||collectedCharacters+key.length>2097152||collectedRowCount+size>16384){
    forgetCollection(collectedInputs.keys().next().value);
   }
@@ -1308,6 +1450,27 @@
   return copyPrepared(computeSum(null,header,true,null,false,funded));
  }
  function collectAddition(left,right,limit=productRowsLimit){
+  // A short balance often pays a single price. Only the matching factor
+  // group can carry. Recollect that whole group in its original order,
+  // then splice it into this private array with the streaming merge's <
+  // comparison. Keep the original cursor for large or sliced operations.
+  if(right.length===1&&left.length<=31&&CanonicalRow.has(right[0])&&right[0].n){
+   const key=factorKey(right[0]),result=[],changed=[];
+   for(const row of left)(factorKey(row)===key?changed:result).push(row);
+   let updates=right;
+   if(changed.length){
+    changed.push(right[0]);
+    updates=collect(changed,limit);
+   }
+   if(!result.length)return updates===right?right.slice():updates;
+   let index=0;
+   for(const row of updates){
+    const k=rowKey(row);
+    while(index<result.length&&rowKey(result[index])<k)index++;
+    result.splice(index++,0,row);
+   }
+   return result;
+  }
   return finishSteps(collectAdditionSteps(left,right,limit,false,false));
  }
  function* collectAdditionSteps(left,right,limit,inverse,sliced=true){
@@ -1822,11 +1985,12 @@
  }
  // Completed proofs of numeric atoms contain only immutable integer bounds.
  // They have no state, source, policy, callback or candidate owner in the key.
- const logCertificates=createLiteralCache();
+ const logCertificates=compactCache?createLiteralCache(1024,null,524288):createLiteralCache();
  function numericLog(c,key,factory){
   if(c!==C.context(c.places))fail('Numeric logarithm context invalid');
   const id=c.places+'|'+key;
-  if(logCertificates.has(id)){return logCertificates.get(id);}
+  const prior=logCertificates.get(id);
+  if(prior)return prior;
   const result=C.task('amount-numeric-log|'+id,factory);if(result==null)return result;
   const interval=result.log||result;if(typeof interval.lo!=='bigint'||typeof interval.hi!=='bigint'||interval.lo>interval.hi)fail('Numeric logarithm certificate invalid');
   const bounds=Object.freeze({lo:interval.lo,hi:interval.hi}),value=result.log?Object.freeze({log:bounds,negative:result.negative}):bounds;
@@ -1881,7 +2045,47 @@
   return id;
  }
  function proofIdentity(value){return numericIdentity('product-inputs',value,()=>{if(!Array.isArray(value))return 'row|'+pack(value);const words=preparedWords.get(value)||value.map(pack);return 'sum|'+(inputKey(words)??JSON.stringify(words));});}
- function rowLog(row,c){const old=W.Core.Amount?.enabled()?rowLogCertificates.get(row):null;if(old?.context===c)return old.value;const value=numericLog(c,'monomial|'+pack(row),function*(){let out=c.fraction(row.e);const coefficient=yield ()=>c.logFraction(abs(row.n),row.d),ln10=yield ()=>c.logFraction(10n,1n);out=c.add(out,c.div(coefficient,ln10));for(const [text,count]of row.f){const part=yield ()=>atomLog(text,c);out=c.add(out,c.times(part,count));}return out;});if(W.Core.Amount?.enabled()){const floor=n=>n>=0n?n/c.scale:-((-n+c.scale-1n)/c.scale),ceil=n=>-floor(-n);invalidateProofBlocks(row);rowLogCertificates.set(row,Object.freeze({context:c,value,bounds:Object.freeze({lo:floor(value.lo),hi:ceil(value.hi)})}));}return value;}
+ // One completed prefix per kind within this private numeric owner. Never
+ // publish a partial row, or add the tail to a differently rounded seed.
+ const productPrefixes=Symbol('product-prefixes');
+ function prefixOwner(f){return f.size>=4&&C.hasMemoScope()?C.memo(productPrefixes):null;}
+ function rowLog(row,c){
+  const old=W.Core.Amount?.enabled()?rowLogCertificates.get(row):null;
+  if(old?.context===c)return old.value;
+  const value=numericLog(c,'monomial|'+pack(row),function*(){
+   let out=c.fraction(row.e);
+   const coefficient=yield ()=>c.logFraction(abs(row.n),row.d),ln10=yield ()=>c.logFraction(10n,1n);
+   out=c.add(out,c.div(coefficient,ln10));
+   // A completed atom certificate is immutable and belongs to this exact
+   // precision. Cold children still suspend outside the parent iterator.
+   const prefix=c.places+'|atom|',owner=prefixOwner(row.f);
+   const last=owner?.get('fine'),seed=out,steps=owner?[]:null;
+   let shared=last?.context===c&&last.seed.lo===seed.lo&&last.seed.hi===seed.hi;
+   let hits=0;
+   for(const [text,count]of row.f){
+    const step=shared&&last.steps[steps.length];
+    if(step&&step.text===text&&step.count===count){
+     steps.push(step);out=step.value;
+    }else{
+     shared=false;
+     const cached=logCertificates.get(prefix+text);
+     const part=cached||(yield ()=>atomLog(text,c));
+     out=c.add(out,c.times(part,count));
+     if(steps)steps.push({text,count,value:out});
+     if(!cached)continue;
+    }
+    if(++hits===8){hits=0;yield;}
+   }
+   if(owner)owner.set('fine',{seed,context:c,steps});
+   return out;
+  });
+  if(W.Core.Amount?.enabled()){
+   const floor=n=>n>=0n?n/c.scale:-((-n+c.scale-1n)/c.scale),ceil=n=>-floor(-n);
+   invalidateProofBlocks(row);
+   rowLogCertificates.set(row,Object.freeze({context:c,value,bounds:Object.freeze({lo:floor(value.lo),hi:ceil(value.hi)})}));
+  }
+  return value;
+ }
  // Certified constants enclosing10^(j/16), with integer six-decimal
  // numerators. Binary search and exact sixteenth powers prove every endpoint;
  // no floating transcendental estimate enters these discard bounds.
@@ -1907,14 +2111,49 @@
   return value.mag<0?{lo:-hi,hi:-lo}:{lo,hi};
  }
  const decimalAtomPattern=/^(-?)(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i;
+ // The same layer-two literal can occur in many different signed rows.
+ // Only complete canonical spellings are stable keys. Keep tight enclosures
+ // separate, and do not reuse them for the rescaled sparse-logarithm proof.
+ const towerEnclosures=[createLiteralCache(512,null,262144),createLiteralCache(512,null,262144)];
  function roughAtomLog(text){return boundedAtomLog(text,false);}
  function boundedAtomLog(text,tight){const m=decimalAtomPattern.exec(text);if(m){const n=BigInt(m[2]+(m[3]||''));if(!n)return null;const e=BigInt(m[4]||0)-BigInt((m[3]||'').length),digits=String(n).length;return {lo:e+BigInt(digits-1),hi:e+BigInt(digits)};}
   // Coarse integer bounds need at most4097 digits here; even the512-place
   // cutoff product stays below the8192-digit proof capacity. Fine logarithms
   // retain their existing2048 coordinate limit.
-  const value=B.BN(text);if(value.layer!==2||Math.abs(value.mag)>4096)return null;return roughTowerLog(value,tight);
+  const cache=typeof text==='string'&&text.length<=96&&text.startsWith('ee')?towerEnclosures[tight?1:0]:null;
+  const prior=cache?.get(text);
+  if(prior)return prior;
+  const value=B.BN(text);
+  if(value.layer!==2||Math.abs(value.mag)>4096)return null;
+  const bounds=roughTowerLog(value,tight);
+  if(bounds&&cache&&String(value)===text){
+   // A short substring may otherwise pin an entire archive in the VM.
+   const key=text.split('').join('');
+   cache.set(key,Object.freeze(bounds),key.length+2*(Math.ceil(Math.abs(value.mag))+3));
+  }
+  return bounds;
  }
- function roughFactorLog(factors){if(roughFactors.has(factors))return roughFactors.get(factors);let lo=0n,hi=0n;for(const [text,count]of factors){const b=roughAtomLog(text);if(!b){roughFactors.set(factors,null);return null;}lo+=count>=0n?count*b.lo:count*b.hi;hi+=count>=0n?count*b.hi:count*b.lo;}const result=Object.freeze({lo,hi});roughFactors.set(factors,result);return result;}
+ function roughFactorLog(factors){
+  if(roughFactors.has(factors))return roughFactors.get(factors);
+  const owner=prefixOwner(factors),steps=owner?[]:null;
+  let previous=owner?.get('rough'),lo=0n,hi=0n;
+  for(const text of factors.keys()){
+   const count=factors.get(text),step=previous&&previous[steps.length];
+   if(step&&step.text===text&&step.count===count){
+    lo=step.lo;hi=step.hi;steps.push(step);continue;
+   }
+   previous=null;
+   const b=roughAtomLog(text);
+   if(!b){roughFactors.set(factors,null);return null;}
+   if(count===1n){lo+=b.lo;hi+=b.hi;}
+   else if(count===-1n){lo-=b.hi;hi-=b.lo;}
+   else if(count>0n){lo+=count*b.lo;hi+=count*b.hi;}
+   else {lo+=count*b.hi;hi+=count*b.lo;}
+   if(steps)steps.push({text,count,lo,hi});
+  }
+  if(owner)owner.set('rough',steps);
+  const result=Object.freeze({lo,hi});roughFactors.set(factors,result);return result;
+ }
  function roughRowLog(row){if(roughRows.has(row))return roughRows.get(row);const factors=roughFactorLog(row.f);if(!factors)return null;const digits=String(abs(row.n)).length-String(row.d).length,result=Object.freeze({lo:row.e+BigInt(digits-1)+factors.lo,hi:row.e+BigInt(digits+1)+factors.hi});roughRows.set(row,result);return result;}
  // Exact coarse powers-of-ten enclosures of complete signed sums. A
  // separated positive anchor can dominate all negative rows; overlapping
@@ -2592,6 +2831,35 @@
  // integer/paid-price ledgers do not call this function.
  const tailPolicy=Object.freeze({id:'directed-tail-32-8-24-v3',version:3,coefficientPlaces:32,capacity:24,target:8,retainedFullRows:5,coefficientDigits:96});
  function rationalOrder(n,d){n=abs(n);if(d===1n&&n)return BigInt(String(n).length-1);let k=String(n).length-String(d).length;if(k>=0?n<d*10n**BigInt(k):n*10n**BigInt(-k)<d)k--;return BigInt(k);}
+ // A sufficiently separated row is the only one whose log must be
+ // evaluated. Keep the original log and error interval for that row.
+ // A canonical fractional coordinate below 60 has <=17 decimal places.
+ // Distinct coordinates, the larger >=24, have powers of ten more than
+ // 10^6 apart (already 10^23 * 2 * 10^-17). A shifted rational changes
+ // its log by <10128. A plain exponent must be at most half
+ // the leading decade. Even a 2048-digit coefficient cannot bridge it.
+ // Thus the other rows all enter the original interval [0,1] at every precision.
+ // A tie needs the full proof.
+ function uniqueTowerLeader(group){
+  let top=0,index=-1,plain=0n;
+  for(let i=0;i<group.length;i++){
+   const row=group[i];
+   if(!row.n)return -1;
+   if(!row.f.size){
+    if(abs(row.n)>=digitBound(2048)||row.d>=digitBound(2048)||abs(row.e)>=digitBound(61))return -1;
+    if(row.e>plain)plain=row.e;
+    continue;
+   }
+   if(row.f.size!==1||abs(row.e)>9999n||abs(row.n)>=remoteCoefficientLimit||row.d>=remoteCoefficientLimit)return -1;
+   const [word,count]=row.f.entries().next().value;
+   if(count!==1n||!/^ee-?(?:1[5-9]|[2-5]\d)\.\d{1,17}$/.test(word))return -1;
+   const text=word.slice(2),m=Number(text);
+   if(String(m)!==text||Math.abs(m)<16&&B.BN(word).layer!==2)return -1;
+   if(m>top){top=m;index=i;}
+   else if(m===top)index=-1;
+  }
+  return index>=0&&top>=24&&2n*plain<=10n**BigInt(Math.trunc(top))?index:-1;
+ }
  // Short, canonical layer-two terms only. At >=80 places the scaled
  // series and 13 squarings for a fractional decade have error <10^-65
  // before multiplying by 10^k (k<=60). A full decade of slack therefore
@@ -2599,7 +2867,9 @@
  // anchor's coefficient normalization (<1 decade), and every cutoff
  // through 512 places. Other forms retain their original capacity checks.
  function tailLeader(group){
-  if(!W.Core.Amount?.enabled()||group.length>64)return -1;
+  if(!W.Core.Amount?.enabled()||group.length>4096)return -1;
+  const top=uniqueTowerLeader(group);
+  if(top>=0||group.length>64)return top;
   let index=-1,lower=null,others=null;
   for(let i=0;i<group.length;i++){
    const row=group[i];
@@ -2997,5 +3267,5 @@
     digits.length>4*width||!/^[0]+$/.test(digits.slice(width,-width));
   });
  };
- W.Core.AmountProducts=Object.freeze({createLiteralCache,remoteTower,exactFractionArchive,boundedTowerFunding,fundingUpperWord,fractionalTowerCredit,positiveFundingBins,loadNormalizationSteps,fundingKinds,creditFundingTail,retainFundingTail,isIndexedTail:words=>indexedTails.has(words),prepareFundingView,prepareTowerPrice,fundingOrder,samePreparedSum,positivePreparedView,ownFundingWords,isOwnedFundingWords:words=>ownedFundingWords.has(words),economyPolicy,finiteEconomic,continuousPolicy,needsContinuousCompaction,splitInteger,compact,boundFundingArchive,tailPolicy,needsCompaction,termCount:values=>prepare(values).length,wordKinds,compareRanges,scalarBounds,prepareFormulaQuotient,numericIdentity,preparedView:values=>{const rows=preparedInput(values);return rows?preparedWords.get(rows):null;},extended:values=>{const rows=preparedInput(values);return rows?extendedRows.get(rows):null;},wordView:values=>preparedWords.get(prepare(values)),copyPrepared,sumView,isPrepared:values=>preparedInput(values)!==null,separatedPositiveProduct,mathWorkMemo,workMemo,inputKey,releaseWorkMemo,numericLog,coordinatePower10,isProduct,hasProduct,validate:raw=>{token(raw);return String(raw);},normalize,prepareNormalization,multiply,divide,sign,value,logarithm});
+ W.Core.AmountProducts=Object.freeze({createLiteralCache,remoteTower,towerProduct,exactFractionArchive,boundedTowerFunding,fundingUpperWord,fractionalTowerCredit,positiveFundingBins,loadNormalizationSteps,fundingKinds,creditFundingTail,retainFundingTail,isIndexedTail:words=>indexedTails.has(words),prepareFundingView,prepareTowerPrice,fundingOrder,samePreparedSum,positivePreparedView,ownFundingWords,isOwnedFundingWords:words=>ownedFundingWords.has(words),economyPolicy,finiteEconomic,continuousPolicy,needsContinuousCompaction,splitInteger,compact,boundFundingArchive,tailPolicy,needsCompaction,termCount:values=>prepare(values).length,wordKinds,compareRanges,scalarBounds,prepareFormulaQuotient,numericIdentity,preparedView:values=>{const rows=preparedInput(values);return rows?preparedWords.get(rows):null;},extended:values=>{const rows=preparedInput(values);return rows?extendedRows.get(rows):null;},wordView:values=>preparedWords.get(prepare(values)),copyPrepared,sumView,isPrepared:values=>preparedInput(values)!==null,separatedPositiveProduct,mathWorkMemo,workMemo,inputKey,releaseWorkMemo,numericLog,coordinatePower10,isProduct,hasProduct,validate:raw=>{token(raw);return String(raw);},normalize,prepareNormalization,multiply,divide,sign,value,logarithm});
 }(window.WIS));

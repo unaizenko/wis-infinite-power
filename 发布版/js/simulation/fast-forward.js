@@ -224,6 +224,15 @@ module.exports={create};
 function create(){
   const maps={project:new Map(),normalize:new Map(),decimalWord:new Map()},powers=new Map();
   const orders={project:[],normalize:[],decimalWord:[]},cursors={project:0,normalize:0,decimalWord:0};
+  const small=WIS.Core.smallNumericCaches,foreground=WIS.Core.foregroundNumericCaches;
+  const capacity=small?1024:foreground?4096:8192,limit=small?196608:foreground?524288:1048576;
+  const used={project:0,normalize:0,decimalWord:0},unchanged=Symbol();
+  function charge(kind,key,v){
+    let size=key.length;
+    if(kind==='normalize'&&v!==unchanged)for(let i=0;i<v.length;i++)size+=v[i].length;
+    if(kind==='decimalWord'&&v)size+=v._canonical.length;
+    return size;
+  }
   const texts=new WeakMap();
   function word(value){
     if(typeof value==='string')return value;
@@ -236,7 +245,10 @@ function create(){
     pow10(e){if(!powers.has(e))powers.set(e,10n**BigInt(e));return powers.get(e);},
     wordText(w){return w._originalC===w.c&&w._originalE===w.e?w._canonical:`${w.c}e${w.e}`;},
     coefficientLength(w){return w._originalC===w.c?w._coefficientLength:w.c.toString().length;},
-    get(kind,input,calculate){
+    get(kind,input,calculate,ownedLiteral=false){
+    // SignedLedger owns literal projections in a bounded LRU of components.
+    // Do not retain a second copy or its caller-visible Decimal in the FIFO.
+    if(kind==='project'&&ownedLiteral)return calculate(word(input));
     // A single string has a lossless key disjoint from JSON arrays.
     // Defer building the input array until a miss. Never retain the caller's array.
     const map=maps[kind];
@@ -247,15 +259,29 @@ function create(){
     }else{
       prepared=input.map(word);key=JSON.stringify(prepared);
     }
-    if(map.has(key)){global.__jointRevision?.count('ledgerCache.'+kind+'Hit');const v=map.get(key);return kind==='normalize'?v.slice():v;}
+    if(map.has(key)){
+      global.__jointRevision?.count('ledgerCache.'+kind+'Hit');
+      const v=map.get(key);
+      if(kind==='project')return Decimal.fromComponents_noNormalize(v.sign,v.layer,v.mag);
+      if(v===unchanged)return [prepared];
+      return kind==='normalize'?v.slice():v;
+    }
     global.__jointRevision?.count('ledgerCache.'+kind+'Miss');const value=calculate(kind==='normalize'&&typeof prepared==='string'?[prepared]:prepared);
     if(kind==='decimalWord'&&value){const coefficient=String(value.c);Object.assign(value,{_originalC:value.c,_originalE:value.e,
       _coefficientLength:coefficient.length,_canonical:coefficient+'e'+value.e});}
-    // Same bounded FIFO policy; avoid scanning deleted Map entries per miss.
-    const order=orders[kind];
-    if(map.size>=8192){const cursor=cursors[kind];map.delete(order[cursor]);order[cursor]=key;cursors[kind]=(cursor+1)%8192;}
-    else order.push(key);
-    map.set(key,kind==='normalize'?value.slice():value);
+    // An unchanged singleton is fully represented by the key. Return a
+    // fresh array on every hit. Bound the rest by both entry and text cost.
+    const same=kind==='normalize'&&typeof prepared==='string'&&value.length===1&&value[0]===prepared;
+    const entry=same?unchanged:value,order=orders[kind],size=charge(kind,key,entry);
+    if(size>65536||map.has(key))return value;
+    let cursor=cursors[kind];
+    while(map.size>=capacity||used[kind]+size>limit){
+      const old=order[cursor];used[kind]-=charge(kind,old,map.get(old));
+      map.delete(old);order[cursor]=undefined;cursor=(cursor+1)%capacity;
+    }
+    cursors[kind]=cursor;order[(cursor+map.size)%capacity]=key;used[kind]+=size;
+    if(kind==='project')map.set(key,{sign:value.sign,layer:value.layer,mag:value.mag});
+    else map.set(key,kind==='normalize'&&!same?value.slice():entry);
     return value;
   }};
 }

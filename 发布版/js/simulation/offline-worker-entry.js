@@ -17,7 +17,7 @@
       confirmed:WIS.Simulation.FixedSegment.confirmed(),onlineConfirmed:engine.step.onlineMetrics()};
     if(status.pendingGameSeconds<startingDebt-1e-10)retryCount=0;
     if(recovery)recovery.workerRecovery={version:1,retries:retryCount,sequence:stamp.sequence+1};
-    checkpoint.saveText=WIS.Core.Save.checkedText(WIS.Core.Save.envelope(state,false,{offlineRecoveryOverride:recovery}));
+    checkpoint.saveText=WIS.Core.Save.storageText(WIS.Core.Save.checkedText(WIS.Core.Save.envelope(state,false,{offlineRecoveryOverride:recovery})));
     const payload=P.encode(checkpoint);
     await new Promise(resolve=>{ack={resolve,startedAt:clockNow()};post('checkpoint',{sequence:stamp.sequence+1,payload});});
   }
@@ -27,21 +27,7 @@
     // A large cold mirror goes through the same private migration, ledger
     // proofs and archive organization as a sliced read on the host.
     if(message?.type==='prepare-mirror'&&!running&&!engine){
-      const {build,id,protocol}=message;
-      try{
-        if(build!==WIS.Core.Build.buildId||protocol!==P.version||typeof message.text!=='string')throw Error('Invalid mirror request');
-        const input=JSON.parse(message.text);
-        // Legacy backlog disposal owns a host load timestamp. Keep that path local.
-        if(!Number.isInteger(input.schemaVersion)||input.schemaVersion<76)throw Error('Legacy mirror');
-        const task=WIS.Core.Save.prepareWork(input);
-        task.runSync();
-        const {state,data,...flags}=task.result();
-        const plain=WIS.Core.State.toSerializable(state),domain=P.encode(plain);
-        // Decline any wire shape that cannot be restored losslessly. The
-        // expanded input data is not needed by bootstrap and stays here.
-        if(JSON.stringify(P.decodeMirror(domain))!==JSON.stringify(plain))throw Error('Unsupported mirror shape');
-        self.postMessage({type:'mirror-ready',protocol,build,id,domain,flags});
-      }catch{self.postMessage({type:'mirror-fallback',protocol,build,id});}
+      self.postMessage(P.prepareMirror(message));
       return;
     }
     // Dedicated read-only instance. No simulation, slot access or ACK authority.
@@ -49,7 +35,8 @@
       let phase='decode';
       try{
         if(message.build!==WIS.Core.Build.buildId)throw Error('Worker build mismatch');
-        const checkpoint=P.decodeFileCheckpoint(message.wire),state=checkpoint.snapshot.domain;
+        const wire=typeof message.wire==='string'?message.wire:JSON.stringify(message.wire);
+        const checkpoint=P.decodeFileCheckpoint(wire),state=checkpoint.snapshot.domain;
         state.lastUpdateAt=checkpoint.now;
         phase='envelope';
         const file=WIS.Core.Save.envelope(state,false,{
@@ -58,7 +45,7 @@
         });
         if(checkpoint.loop?.lastOnlineFailure)file.lastOnlineFailure=checkpoint.loop.lastOnlineFailure;
         phase='readback';
-        const text=WIS.Core.Save.checkedText(file);
+        const text=WIS.Core.Save.checkedText(file,undefined,null,{periodic:true,storage:true});
         self.postMessage({id:message.id,text});
       }catch(error){
         self.postMessage({id:message.id,phase,code:WIS.Core.Save.diagnosticCode(error),message:String(error.message||error).slice(0,500)});

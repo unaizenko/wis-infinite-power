@@ -129,6 +129,8 @@
    let earned=A.multiply(exposure,speed);
    if(pricing==='raw')earned=A.multiply(earned,M.milestoneMultiplier(n.gIndex));
    if(factor!==1)earned=W.Simulation.Compensation.scale('graham',earned,factor);
+   // Only the full endpoint is a receipt. Binary search probes are not.
+   if(time===seconds&&options.credits)options.credits.graham=pricing==='raw'?earned:B.mul(A.project(earned),M.milestoneMultiplier(n.gIndex));
    return creditFunding(initial,earned,!!initial.context.unitFees);
   }
   const final=yield ()=>at(seconds);
@@ -172,7 +174,7 @@
   while(!step.done)step=stages.next(step.value());
   return step.value.milestoneCrossings;
  }
- function frozenG(n,seconds,profile){if(!profile.active)return;let r=gRecord(n,profile.requirementState,'raw'),earned=profile.quantityRate?A.scale(profile.quantityRate,seconds):B.mul(profile.rate,seconds);r=creditFunding(r,earned,!!r.context.unitFees);writeG(n,r,settleFunding(r,G.model(r.n0,r.context),{previous:rank(n.gIndex),limit:maxCount(n.gIndex,profile.maximum)}));}
+ function frozenG(n,seconds,profile,credits){if(!profile.active)return;let r=gRecord(n,profile.requirementState,'raw'),earned=profile.quantityRate?A.scale(profile.quantityRate,seconds):B.mul(profile.rate,seconds);if(credits)credits.graham=earned;r=creditFunding(r,earned,!!r.context.unitFees);writeG(n,r,settleFunding(r,G.model(r.n0,r.context),{previous:rank(n.gIndex),limit:maxCount(n.gIndex,profile.maximum)}));}
  function treePrice(n,boosted){const target=n.lt(3)?B.BN(3):n.add(1),raw=B.BN(28800).mul(B.BN(1.4).pow(target.sub(3)));if(!boosted)return raw;
   const boost=B.BN(1.2).pow(n);
   if(raw.layer>=2&&raw.eq(boost)){
@@ -321,7 +323,7 @@
   }
   return settleTree(n,r,maximum,stop,null,seconds);
  }
- function advanceTreeSingle(state,seconds,maximum,factor=1){
+ function advanceTreeSingle(state,seconds,maximum,factor=1,credits=null){
   const n=M.get(state),t=n.tree,old=rank(t.rank);
   let r=treeRecord(t,false),x=solveTreeBatch(t,r,B.ONE),used=0,remaining=seconds;
   if(x.gained.eq(0)){
@@ -350,8 +352,8 @@
     x=settleTree(n,paid,maximum,true,1,used);
    }
   }else writeTree(n,x.record,x,maximum,true);
-  if(I.has(state,'D8')){const gain=M.treeConstructionQuantityGain(state,used,factor);M.addTreeQuantity(t,'construction',gain);M.addTreeQuantity(t,'totalConstruction',gain);}
-  if(t.phase==='explicit'){M.setTreeQuantity(t,'sequenceWork',A.from(0));if(!I.has(state,'D8'))M.setTreeQuantity(t,'construction',A.from(0));const gain=M.treeConstructionQuantityGain(state,remaining,factor);M.addTreeQuantity(t,'construction',gain);M.addTreeQuantity(t,'totalConstruction',gain);M.addTreeQuantity(t,'sequenceWork',M.treeSequenceQuantityGain(state,gain));}return x;
+  if(I.has(state,'D8')){const gain=M.treeConstructionQuantityGain(state,used,factor);if(credits)credits.construction=gain;M.addTreeQuantity(t,'construction',gain);M.addTreeQuantity(t,'totalConstruction',gain);}
+  if(t.phase==='explicit'){M.setTreeQuantity(t,'sequenceWork',A.from(0));if(!I.has(state,'D8'))M.setTreeQuantity(t,'construction',A.from(0));const gain=M.treeConstructionQuantityGain(state,remaining,factor);if(credits)credits.construction=credits.construction?B.add(A.project(credits.construction),A.project(gain)):gain;M.addTreeQuantity(t,'construction',gain);M.addTreeQuantity(t,'totalConstruction',gain);M.addTreeQuantity(t,'sequenceWork',M.treeSequenceQuantityGain(state,gain));}return x;
  }
  function frozenTree(n,state,seconds,profile){
   const branch=W.Core.State.shallowBranch(state);branch.meta={...state.meta,bigNumbers:n};

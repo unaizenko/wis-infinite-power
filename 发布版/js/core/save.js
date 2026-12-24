@@ -34,10 +34,14 @@
     }
     return false;
   }
+  function adventurerFile(domain){
+    return !!(domain?.cultivation?.systems?.adventurer||domain?.core?.preferences?.cultivationAutomationTarget==='adventurer');
+  }
   function scienceFile(domain){
     return !!(domain?.cultivation?.systems?.science||domain?.core?.preferences?.cultivationAutomationTarget==='science');
   }
   function readerFormat(domain, recovery) {
+    if(adventurerFile(domain))return 14;
     if(scienceFile(domain))return 13;
     if (needsChallengeHistory(domain)) return 11;
     if (needsNaturalPages(domain)) return 9;
@@ -73,8 +77,29 @@
     if (onlineClock > 0.1 + 1e-12 || (onlineClock > 0 && ledger?.pendingDiscard)) return 4;
     return ordered ? 3 : 2;
   }
+  // Released schema 83 readers use half as many seconds per tier. Share
+  // the exact conversion across file and IndexedDB snapshots. The runtime
+  // retains wall seconds and the compensation for fractional subtraction.
+  function scienceFileData(x){
+    const wire={...x};
+    if(x.contractClock===2 && Number.isFinite(x.remaining) && x.remaining/2*2===x.remaining){
+      wire.contractClock=1;
+      wire.remaining=x.remaining/2;
+    }
+    if(x.replay)wire.replay=scienceFileData(x.replay);
+    if(x.archive)wire.archive=scienceFileData(x.archive);
+    return wire;
+  }
+  function storageEngine(engine){
+    const snapshot=engine?.snapshot,domain=snapshot?.domain,cultivation=domain?.cultivation;
+    const systems=cultivation?.systems,x=systems?.science;
+    if(x?.contractClock!==2)return engine;
+    const projected={...cultivation,systems:{...systems,science:scienceFileData(x)}};
+    return {...engine,snapshot:{...snapshot,domain:{...domain,cultivation:projected}}};
+  }
   WIS.Core.SaveCompatibility = Object.freeze({
-    readerFormat, scienceFile, needsPaidReader, needsNaturalPages, needsChallengeHistory,
+    scienceFileData,storageEngine,
+    readerFormat, adventurerFile, scienceFile, needsPaidReader, needsNaturalPages, needsChallengeHistory,
     requiresNewReader: (domain, recovery) => readerFormat(domain, recovery) > 2
   });
 }(window.WIS));
@@ -104,6 +129,7 @@
   function persistText(text, snapshot) {
     const receipt = snapshot?.transaction;
     if (receipt && !receipt.active) throw Error("存储事务已结束");
+    flushHistory();
     const beforeText = assertStorageUnchanged();
     try{localStorage.setItem(storageKey(),text);}
     catch(error){
@@ -214,15 +240,44 @@
       if(a!==b)throw bindingError(key,b,a);
     }
   }
-  // Run on the writer (including the session/offline Worker), before an ACK.
-  // Re-enter the real reader with detached JSON, without installing its state.
-  function checkedText(file,indent,writer=null){
-    const text=JSON.stringify(file,null,indent);
-    validateText(text,writer);
+  // A migrated rollback file may contain hundreds of thousands of digits but
+  // only a handful of non-ASCII characters. Keep large periodic JSON narrow
+  // across postMessage and Web Storage. Work on the serializer's output only.
+  function periodicJson(text){
+    if(text.length<200000||text.length>1048576||
+       typeof TextEncoder!=='function'||typeof TextDecoder!=='function')return text;
+    const wide=/[^\x00-\x7f]/g;
+    let start=0,match;
+    const chunks=[];
+    // Bound both the number of edits and growth (5 extra bytes per escape).
+    const limit=Math.min(1024,Math.floor(text.length/500));
+    while((match=wide.exec(text))){
+      if(chunks.length>=2*limit)return text;
+      // Preserve UTF-16 code units, including each half of a surrogate pair.
+      chunks.push(text.slice(start,match.index),'\\u'+match[0].charCodeAt(0).toString(16).padStart(4,'0'));
+      start=wide.lastIndex;
+    }
+    if(!start)return text;
+    chunks.push(text.slice(start));
+    const escaped=chunks.join('');
+    // A concatenation of slices can still have a wide backing string.
+    // A codec failure must never prevent the ordinary save or change its value.
+    try{
+      const narrow=new TextDecoder().decode(new TextEncoder().encode(escaped));
+      if(narrow===escaped)return narrow;
+    }catch(_){}
     return text;
   }
+  // Run on the writer (including the session/offline Worker), before an ACK.
+  // Re-enter the real reader with detached JSON, without installing its state.
+  function checkedText(file,indent,writer=null,options=null){
+    const json=JSON.stringify(file,null,indent);
+    const text=options?.periodic===true&&indent===undefined?periodicJson(json):json;
+    validateText(text,writer);
+    return options?.storage?storageText(text):text;
+  }
   function validateText(text,writer=null){
-    const parsed=JSON.parse(text),restored=prepareInput(parsed,null,writer).state,A=WIS.Core.Amount;
+    const parsed=unpackSave(JSON.parse(text)),restored=prepareInput(parsed,null,writer).state,A=WIS.Core.Amount;
     if(!A?.enabled())return;
     const boxes=s=>[s.core?.resources,s.cultivation?.systems?.immortal?.resources];
     const after=boxes(restored);
@@ -248,21 +303,482 @@
   const historyKey=()=>storageKey()+'-verified';
   // One atomic value per slot. No separate index can get ahead of the data.
   const slotKeys=()=>[0,1,2].map(i=>historyKey()+'-'+i);
-  // Keep the primary, exports and the previous plain history reader intact.
-  // Only history records use this lossless codec. The tagged sequence is
-  // deliberately non-numeric to readers that cannot decode the record.
+  // Legacy plain and z2 files remain readable. New large files share one lossless container.
+  // Unknown history tags are non-numeric so older readers skip them safely.
   const historyLimit=16*1024*1024;
-  function historyRecord(seq,text){
-    if(text.length>=65536&&text.length<=historyLimit&&text.includes('00000000')){
-      const packed=text.replace(/~|0{8,}/g,s=>s==='~'?'~~':'~'+s.length+':');
-      if(packed.length<text.length*.92)return seq+'z1/'+text.length+'\n'+packed;
+  const compressionMin=16384;
+  function backupCodec(historyLimit){
+    // LZ over UTF-16 code units. The same lossless stream backs local history
+    // and optional downloads, including WebViews without CompressionStream.
+    // A token is ~~ or ~ followed by 3 distance digits and 2 length digits.
+    const digits='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    function packText(text){
+      // A fixed size, single-candidate dictionary bounds work for repeated input.
+      const previous=new Uint32Array(65536),parts=[],chunks=[];
+      let start=0,i=0;
+      const end=text.length;
+      while(i<end){
+        if(parts.length>=8192){chunks.push(parts.join(''));parts.length=0;}
+        if(i+8<=end){
+          const key=Math.imul((text.charCodeAt(i)<<24)^(text.charCodeAt(i+1)<<16)^
+            (text.charCodeAt(i+2)<<8)^text.charCodeAt(i+3),0x9e3779b1)>>>16;
+          const pos=previous[key]-1,d=i-pos;
+          previous[key]=i+1;
+          if(pos>=0&&d<=262143){
+            const max=Math.min(end-i,4103);
+            let n=0;
+            while(n<max&&text.charCodeAt(pos+n)===text.charCodeAt(i+n))n++;
+            if(n>=8){
+              if(start<i)parts.push(text.slice(start,i));
+              parts.push('~'+digits[d>>>12]+digits[d>>>6&63]+digits[d&63]+digits[(n-8)>>>6]+digits[(n-8)&63]);
+              i+=n;start=i;continue;
+            }
+          }
+        }
+        if(text.charCodeAt(i)===126){parts.push(text.slice(start,i+1));start=i;}
+        i++;
+      }
+      if(start<end)parts.push(text.slice(start));
+      if(!chunks.length)return parts.join('');
+      chunks.push(parts.join(''));
+      return chunks.join('');
     }
-    return seq+'\n'+text;
+    function unpackText(packed,length){
+      if(!Number.isSafeInteger(length)||length<1||length>historyLimit||typeof packed!=='string'||
+        packed.length>=length||length>packed.length*684)return null;
+      const out=new Uint16Array(length);
+      let size=0;
+      for(let i=0;i<packed.length;){
+        if(size>=length)return null;
+        const code=packed.charCodeAt(i++);
+        if(code!==126){out[size++]=code;continue;}
+        if(packed[i]==='~'){i++;out[size++]=code;continue;}
+        if(i+5>packed.length)return null;
+        const a=digits.indexOf(packed[i++]),b=digits.indexOf(packed[i++]),c=digits.indexOf(packed[i++]),
+          e=digits.indexOf(packed[i++]),f=digits.indexOf(packed[i++]);
+        if((a|b|c|e|f)<0)return null;
+        const d=(a<<12)+(b<<6)+c,end=size+(e<<6)+f+8;
+        if(!d||d>size||end>length)return null;
+        while(size<end){out[size]=out[size-d];size++;}
+      }
+      if(size!==length)return null;
+      return decodeUnits(out);
+    }
+    function decodeUnits(out){
+      // A fatal decoder never replaces an unmatched surrogate silently.
+      if(typeof TextDecoder==='function'&&new Uint8Array(Uint16Array.of(1).buffer)[0]===1){
+        try{return new TextDecoder('utf-16le',{fatal:true,ignoreBOM:true}).decode(out);}catch(_){}
+      }
+      const chunks=[];
+      for(let j=0;j<out.length;j+=8192)chunks.push(String.fromCharCode(...out.subarray(j,j+8192)));
+      return chunks.join('');
+    }
+    // Detect damaged text before use. The ordinary reader still validates all
+    // economic records, clocks, versions and bindings after decompression.
+    function textCheck(text){
+      let n=2166136261;
+      for(let i=0;i<text.length;i++)n=Math.imul(n^text.charCodeAt(i),16777619);
+      return n>>>0;
+    }
+    const backupTitle='WIS-压缩备份';
+    // Measure the file without allocating a second encoded copy. Byte
+    // counts can differ from string lengths near the break-even point.
+    function utf8Size(text){
+      let n=0;
+      for(let i=0;i<text.length;i++){
+        const code=text.charCodeAt(i);
+        if(code<128)n++;
+        else if(code<2048)n+=2;
+        else if(code>=0xd800&&code<=0xdbff&&(text.charCodeAt(i+1)&0xfc00)===0xdc00){n+=4;i++;}
+        else n+=3;
+      }
+      return n;
+    }
+    // Lossless ledger-v1. Code units, signs and order are data, not floating-point
+    // values. Numeric literals use 7 digits per 24-bit word plus a short BCD remainder. Repeated columns, terms
+    // and full pages use backward distances, including across different purses.
+    const ledgerTitle='WIS-紧凑存档',ledgerTag='ledger-v1';
+    const invalid=()=>{throw Error('紧凑存档损坏或格式不受支持');};
+    function packLedger(text,binary=false){
+      const size=text.length,bytes=new Uint8Array(size);
+      const recent=new Uint32Array(binary&&size<65536?16384:65536);
+      let cursor=binary?8:0,start=0,i=0,last=0,far=0;
+      // Literal runs are either narrow bytes, individual UTF-16 units or
+      // decimal pairs. The last nibble of an odd run is always zero.
+      function literals(stop){
+        let p=start;
+        while(p<stop&&cursor<size){
+          const c=text.charCodeAt(p);
+          if(c>=48&&c<=57){
+            let end=p+1;
+            while(end<stop&&end-p<35&&text.charCodeAt(end)>=48&&text.charCodeAt(end)<=57)end++;
+            if(end-p>=5){
+              bytes[cursor++]=96+end-p-4;
+              while(p+7<=end){
+                let word=0;
+                for(let k=0;k<7;k++)word=word*10+(text.charCodeAt(p++)-48);
+                bytes[cursor++]=word;bytes[cursor++]=word>>>8;bytes[cursor++]=word>>>16;
+              }
+              while(p<end){
+                const top=text.charCodeAt(p++)-48;
+                bytes[cursor++]=(top<<4)|(p<end?text.charCodeAt(p++)-48:0);
+              }
+              continue;
+            }
+          }
+          const wide=c>255,at=cursor++,from=p;
+          do{
+            const val=text.charCodeAt(p++);
+            bytes[cursor++]=val;
+            if(wide)bytes[cursor++]=val>>>8;
+            if(p>=stop||p-from>=(wide?32:64))break;
+            const next=text.charCodeAt(p);
+            if(wide!==(next>255))break;
+            if(next>=48&&next<=57&&p+4<stop&&text.charCodeAt(p+4)>=48&&text.charCodeAt(p+4)<=57)break;
+          }while(true);
+          bytes[at]=(wide?64:0)+p-from-1;
+        }
+      }
+      while(i+5<=size){
+        const key=Math.imul((text.charCodeAt(i)<<24)^(text.charCodeAt(i+1)<<16)^
+          (text.charCodeAt(i+2)<<8)^text.charCodeAt(i+3),0x9e3779b1)>>>16;
+        let index=key;
+        if(i+10<size&&text.charCodeAt(i)>=48&&text.charCodeAt(i)<=57&&text.charCodeAt(i+9)>=48&&text.charCodeAt(i+9)<=57){
+          index^=Math.imul((text.charCodeAt(i+4)<<24)^(text.charCodeAt(i+6)<<16)^(text.charCodeAt(i+7)<<8)^text.charCodeAt(i+9),0x85ebca6b)>>>16;
+        }
+        index&=recent.length-1;
+        const pos=recent[index]-1;
+        recent[index]=i+1;
+        let n=0;
+        if(pos>=0)while(i+n<size&&text.charCodeAt(pos+n)===text.charCodeAt(i+n))n++;
+        if(n<5){i++;continue;}
+        if(n>=6&&i+n+6<size&&text.charCodeAt(i+n)>=48&&text.charCodeAt(i+n)<=57&&
+           text.charCodeAt(i+n+5)>=48&&text.charCodeAt(i+n+5)<=57){
+          let cut=n;
+          while(cut>5&&text.charCodeAt(i+cut-1)>=48&&text.charCodeAt(i+cut-1)<=57)cut--;
+          if(cut>5)n=cut;
+        }
+        literals(i);
+        if(cursor>=size)return null;
+        const distance=i-pos,delta=distance-far;
+        const width=distance===last?0:distance<=128||far&&delta>=-64&&delta<64?1:distance<=65536?2:3;
+        // Consecutive purses often repeat exponent columns at slightly shifted offsets.
+        if(distance>65536)far=distance;
+        bytes[cursor++]=128+(width<<5)+Math.min(31,n-5);
+        if(width===1&&distance>128)bytes[cursor++]=192+delta;
+        else for(let k=0;k<width;k++)bytes[cursor++]=(distance-1)>>>(8*k);
+        if(n>=36){
+          let extra=n-36;
+          while(extra>=128){bytes[cursor++]=128|(extra&127);extra>>>=7;}
+          bytes[cursor++]=extra;
+        }
+        last=distance;
+        i+=n;start=i;
+      }
+      literals(size);
+      if(cursor>=size)return null;
+      if(binary){
+        const head=new DataView(bytes.buffer);
+        head.setUint32(0,size,true);
+        head.setUint32(4,textCheck(text),true);
+        return bytes.slice(0,cursor);
+      }
+      // Use the native base64url encoder where present. The fallback writes
+      // ASCII directly to avoid a chain of one-character strings per file.
+      if(typeof bytes.toBase64==='function'){
+        try{return bytes.subarray(0,cursor).toBase64({alphabet:'base64url',omitPadding:true});}catch(_){}
+      }
+      const out=new Uint8Array(Math.ceil(cursor*4/3));
+      let j=0,k=0;
+      for(;j+2<cursor;j+=3){
+        const word=(bytes[j]<<16)|(bytes[j+1]<<8)|bytes[j+2];
+        out[k++]=codes[word>>>18];out[k++]=codes[(word>>>12)&63];
+        out[k++]=codes[(word>>>6)&63];out[k++]=codes[word&63];
+      }
+      if(j<cursor){
+        const word=(bytes[j]<<8)|(j+1<cursor?bytes[j+1]:0);
+        out[k++]=codes[word>>>10];out[k++]=codes[(word>>>4)&63];
+        if(j+1<cursor)out[k++]=codes[(word&15)<<2];
+      }
+      if(typeof TextDecoder==='function'){
+        try{return new TextDecoder().decode(out);}catch(_){}
+      }
+      const parts=[];
+      for(let i=0;i<out.length;i+=8192)parts.push(String.fromCharCode(...out.subarray(i,i+8192)));
+      return parts.join('');
+    }
+    const codes=Uint8Array.from(digits,c=>c.charCodeAt(0));
+    const alphabet=new Int16Array(128).fill(-1);
+    for(let k=0;k<digits.length;k++)alphabet[digits.charCodeAt(k)]=k;
+    function unpackLedger(file,binary=false){
+      const {length:size,check,payload}=file;
+      if(file.game!==ledgerTitle||file.codec!==ledgerTag||Object.keys(file).length!==5||
+         !Number.isSafeInteger(size)||size<1||size>historyLimit||
+         !Number.isSafeInteger(check)||check<0||check>4294967295||
+         (binary?payload.length>=size:typeof payload!=='string'||!payload.length||payload.length>size*2||payload.length%4===1))invalid();
+      const data=new Uint16Array(size);
+      let offset=binary?8:0,bits=0,acc=0,cursor=0,last=0,far=0;
+      function take(){
+        if(binary){if(offset>=payload.length)invalid();return payload[offset++];}
+        while(bits<8){
+          if(offset>=payload.length)invalid();
+          const c=payload.charCodeAt(offset++);
+          if(c>127||alphabet[c]<0)invalid();
+          acc=(acc<<6)|alphabet[c];bits+=6;
+        }
+        bits-=8;return (acc>>>bits)&255;
+      }
+      while(cursor<size){
+        const tag=take();
+        if(tag>=128){
+          const width=(tag>>>5)&3;
+          let d=width?1:last,n=(tag&31)+5;
+          for(let k=0;k<width;k++)d+=take()<<(8*k);
+          if(width===1&&d>128){if(!far)invalid();d=far+d-193;}
+          if(d>65536)far=d;
+          if(n===36){
+            for(let shift=0;;shift+=7){
+              if(shift>21)invalid();
+              const b=take();n+=(b&127)<<shift;
+              if(b<128){if(shift&&b===0)invalid();break;}
+            }
+          }
+          if(d<1||d>cursor||n>size-cursor)invalid();
+          last=d;
+          const end=cursor+n;
+          while(cursor<end){data[cursor]=data[cursor-d];cursor++;}
+        }else if(tag>=96){
+          const end=cursor+tag-96+4;
+          if(end>size)invalid();
+          while(cursor+7<=end){
+            let word=take()|(take()<<8)|(take()<<16);
+            if(word>=10000000)invalid();
+            for(let k=6;k>=0;k--){data[cursor+k]=48+word%10;word=(word/10)|0;}
+            cursor+=7;
+          }
+          while(cursor<end){
+            const b=take(),a=b>>>4,v=b&15;
+            if(a>9||v>9)invalid();
+            data[cursor++]=48+a;
+            if(cursor<end)data[cursor++]=48+v;
+            else if(v)invalid();
+          }
+        }else{
+          const wide=tag>=64,end=cursor+(wide?tag-64:tag)+1;
+          if(end>size)invalid();
+          if(wide)while(cursor<end)data[cursor++]=take()|(take()<<8);
+          else while(cursor<end)data[cursor++]=take();
+        }
+      }
+      if(offset!==payload.length||(acc&((1<<bits)-1)))invalid();
+      const text=decodeUnits(data);
+      if(textCheck(text)!==check||!/^\s*\{/.test(text))invalid();
+      return text;
+    }
+    // Internal IndexedDB records use the same stream without base64. The
+    // first eight bytes bind the decoded length and complete UTF-16 text.
+    // This codec never parses a save or substitutes for the store's digest.
+    function decodeRow(payload,maxLength=historyLimit){
+      if(!(payload instanceof Uint8Array)||payload.length<9)invalid();
+      const header=new DataView(payload.buffer,payload.byteOffset,8);
+      const length=header.getUint32(0,true),check=header.getUint32(4,true);
+      if(length>maxLength)invalid();
+      return unpackLedger({game:ledgerTitle,codec:ledgerTag,length,check,payload},true);
+    }
+    function encodeRow(text){
+      if(typeof text!=='string'||text.length<4096||text.length>historyLimit||text[0]!=='{')return null;
+      const data=packLedger(text,true);
+      if(!data||data.byteLength+64>=text.length)return null;
+      if(decodeRow(data,text.length)!==text)invalid();
+      return data;
+    }
+    const preferCompact=text=>typeof text==='string'&&text.length>=49152&&text.length<=historyLimit;
+    // The title is the only non-ASCII field in a newly packed file. The
+    // original contains at least one UTF-8 byte per UTF-16 code unit.
+    const extraTitleBytes=utf8Size(ledgerTitle)-ledgerTitle.length;
+    function storageText(text){
+      if(!preferCompact(text))return text;
+      // Rotation, native saves and manual exports may receive an already
+      // checked packet. Never create a second layer around either format.
+      if(text.includes(ledgerTitle)||text.includes(backupTitle)){
+        const {game}=JSON.parse(text);
+        if(game===ledgerTitle||game===backupTitle)return text;
+      }
+      const payload=packLedger(text);
+      if(!payload)return text;
+      const file={game:ledgerTitle,codec:ledgerTag,length:text.length,check:textCheck(text),payload};
+      const wire=JSON.stringify(file);
+      const wireBytes=wire.length+extraTitleBytes;
+      if(wire.length>=text.length||wireBytes>=text.length&&wireBytes>=utf8Size(text))return text;
+      if(unpackLedger(file)!==text)throw Error('紧凑存档回读不一致');
+      return wire;
+    }
+    function unpackSave(file){
+      if(file?.game!==ledgerTitle)return file;
+      const nested=JSON.parse(unpackLedger(file));
+      if(nested?.game!=='WIS-无限战力系统'||nested.encoding!=='sparse-v1'||!nested.data)invalid();
+      return nested;
+    }
+    function compactBackup(text){
+      if(typeof text!=='string'||!text.length||text.length>historyLimit)throw Error('请使用普通存档');
+      const payload=packText(text);
+      if(payload.length>=text.length)return null;
+      const file=JSON.stringify({game:backupTitle,codec:'z2',length:text.length,check:textCheck(text),payload});
+      if(file.length>=text.length||utf8Size(file)>=utf8Size(text))return null;
+      if(expandBackup(file)!==text)throw Error('压缩备份回读不一致');
+      return file;
+    }
+    function expandBackup(text){
+      if(typeof text!=='string'||(!text.includes(backupTitle)&&!text.includes('"z2"')&&!text.includes(ledgerTitle)&&!text.includes(ledgerTag)))return text;
+      const file=JSON.parse(text);
+      if(file?.game===ledgerTitle)return unpackLedger(file);
+      if(file?.game!==backupTitle)return text;
+      const raw=file.codec==='z2'&&Object.keys(file).length===5&&
+        unpackText(file.payload,file.length);
+      if(!raw||textCheck(raw)!==file.check||!/^\s*\{/.test(raw))throw Error('压缩备份损坏或格式不受支持');
+      return raw;
+    }
+    const rowCodec=Object.freeze({encode:encodeRow,decode:decodeRow,
+      get program(){return '('+backupCodec.toString()+')('+historyLimit+').rowCodec';}});
+    return {packText,unpackText,textCheck,compactBackup,expandBackup,backupTitle,ledgerTag,ledgerTitle,preferCompact,storageText,unpackSave,rowCodec};
+  }
+  const {packText,unpackText,textCheck,compactBackup,expandBackup,backupTitle,ledgerTag,ledgerTitle,preferCompact,storageText,unpackSave,rowCodec}=backupCodec(historyLimit);
+
+  // An opt-in transfer of the current progress only. The input is the
+  // ordinary, already checked manual export. Never edit the live domain,
+  // recovery tasks, a challenge return point or any automatic backup.
+  function progressText(text){
+    if(typeof text!=='string'||!text.includes('"rollbackSourceJson":"'))return null;
+    const save=JSON.parse(text),prefs=save?.data?.core?.preferences;
+    if(save?.game!=='WIS-无限战力系统'||save.encoding!=='sparse-v1'||save.rescue||
+       !Number.isSafeInteger(save.schemaVersion)||typeof prefs?.rollbackSourceJson!=='string')return null;
+    let archive;
+    try{archive=JSON.parse(prefs.rollbackSourceJson);}catch{return null;}
+    if(archive?.game!==save.game||archive.encoding!=='sparse-v1'||!archive.data?.core||
+       !Number.isSafeInteger(archive.version)||archive.version<1||
+       archive.schemaVersion!==archive.version||archive.version>save.schemaVersion)return null;
+    delete prefs.rollbackSourceJson;
+    return JSON.stringify(save);
+  }
+
+  // Only the fixed codec is sent as code. Save text travels as data and
+  // never enters a worker with access to the session or its storage keys.
+  function backupWork(kind,text){
+    const storage=kind==='store',packing=kind==='compact'||storage;
+    if(!packing&&kind!=='expand')throw Error('无效备份操作');
+    let cancel;
+    const result=new Promise((resolve,reject)=>{
+      const local=()=>storage?storageText(text):packing?compactBackup(text):expandBackup(text);
+      const client=WIS.Simulation?.WorkerClient;
+      const large=typeof text==='string'&&(packing?text.length>=131072:
+        text.includes(backupTitle)||text.includes('"z2"')||text.includes(ledgerTitle)||text.includes(ledgerTag));
+      if(!packing&&!large){resolve(text);return;}
+      if(!large||!client?.spawnBlob){resolve(local());return;}
+      let worker,timer,stopped=false;
+      function finish(value,error){
+        if(stopped)return;
+        stopped=true;clearTimeout(timer);
+        if(worker){
+          worker.onmessage=worker.onmessageerror=worker.onerror=null;
+          worker.terminate();worker=null;
+        }
+        cancel=null;
+        if(error)reject(error);else resolve(value);
+      }
+      function fallback(){
+        if(stopped)return;
+        try{finish(local());}catch(error){finish(null,error);}
+      }
+      cancel=()=>finish(null);
+      try{
+        const source=new Blob(['"use strict";const codec=(',backupCodec.toString(),')(',String(historyLimit),');',
+          'self.onmessage=({data})=>{try{self.postMessage({text:codec.',storage?'storageText':packing?'compactBackup':'expandBackup',
+          '(data)})}catch(e){self.postMessage({error:e.message||"压缩备份处理失败"})}};'],{type:'text/javascript'});
+        worker=client.spawnBlob(source,{name:'wis-backup-codec'});
+        worker.onmessage=({data})=>{
+          if(data?.error){finish(null,Error(data.error));return;}
+          if(typeof data?.text==='string'||(packing&&data?.text===null))finish(data.text);
+          else fallback();
+        };
+        worker.onerror=e=>{e.preventDefault?.();fallback();};
+        worker.onmessageerror=fallback;
+        timer=setTimeout(()=>finish(null,Error('备份处理超时，请重试')),30000);
+        worker.postMessage(text);
+      }catch{fallback();}
+    });
+    return {result,cancel:()=>cancel?.()};
+  }
+  // A migrated save can carry the same large rollback file for every
+  // rotation. Cache one exact, quote-delimited fragment in both directions.
+  // The marker is only a hint. Quotes cannot split a zero run or a ~ escape.
+  const archiveMarker='"rollbackSourceJson":"';
+  let historyFragment=null;
+  function packRuns(text){
+    return text.replace(/~|0{8,}/g,s=>s==='~'?'~~':'~'+s.length+':');
+  }
+  function splitHistory(text){
+    const start=text.length>=65536&&text.length<=1048576?text.indexOf(archiveMarker):-1;
+    const end=start<0?-1:text.indexOf('","',start+archiveMarker.length);
+    if(end-start<65536){
+      if(historyFragment){historyFragment=null;rotationRecords.clear();}
+      return null;
+    }
+    const raw=text.slice(start,end+1);
+    if(historyFragment?.raw!==raw){
+      const runs=packRuns(raw);
+      const lz=runs.length>raw.length/4?packText(raw):null;
+      const useLz=lz!==null&&lz.length+32<Math.min(raw.length*.92,runs.length);
+      const packed=useLz?lz:runs;
+      rotationRecords.clear();
+      // Keep only one encoding of a shared archive. A z1 reader may
+      // substitute a fragment only if it was encoded as zero runs.
+      historyFragment={raw,packed,useLz,runsSize:runs.length,first:useLz?-1:packed.indexOf('~')};
+    }
+    return {head:text.slice(0,start),part:historyFragment,tail:text.slice(end+1)};
+  }
+  const compactPrefix='{"game":"'+ledgerTitle+'","codec":"'+ledgerTag+'",';
+  // Routing hints only. Validation always checks the actual stream and source.
+  function sourceLength(text){
+    if(!text.startsWith(compactPrefix))return text.length;
+    const match=/^"length":(\d+),/.exec(text.slice(compactPrefix.length,compactPrefix.length+32));
+    return match&&Number(match[1])<=historyLimit?Number(match[1]):text.length;
+  }
+  function historyRecord(seq,text){
+    if(text.startsWith(compactPrefix))return seq+'L1/'+textCheck(text)+'\n'+text;
+    const split=splitHistory(text);
+    let runs=null,runsSize=Infinity;
+    if(text.length>=65536&&text.length<=historyLimit&&text.includes('00000000')){
+      if(split){
+        const head=packRuns(split.head),tail=packRuns(split.tail);
+        runsSize=head.length+split.part.runsSize+tail.length;
+        if(!split.part.useLz)runs=head+split.part.packed+tail;
+      }else{
+        runs=packRuns(text);runsSize=runs.length;
+      }
+    }
+    if(text.length>=compressionMin&&text.length<=1048576&&runsSize>text.length/4){
+      // Each fragment uses backward distances relative to its own start.
+      // Concatenation is a valid stream, with no cross-fragment references.
+      const packed=split?.part.useLz
+        ?packText(split.head)+split.part.packed+packText(split.tail):packText(text);
+      if(packed.length+32<Math.min(text.length*.92,runsSize))
+        return seq+'z2/'+text.length+'/'+textCheck(text)+'\n'+packed;
+    }
+    return runsSize<text.length*.92?seq+'z1/'+text.length+'\n'+(runs??packRuns(text)):seq+'\n'+text;
   }
   function expandHistory(packed,length){
     if(!Number.isSafeInteger(length)||length>historyLimit||length<65536||packed.length>=length)return null;
     const parts=[];let cursor=0,size=0;
+    const fragment=historyFragment;
+    const start=fragment?.first>=0?packed.indexOf(archiveMarker):-1;
     for(let i=packed.indexOf('~');i!==-1;i=packed.indexOf('~',cursor)){
+      if(start>=cursor&&i===start+fragment.first&&packed.startsWith(fragment.packed,start)){
+        size+=start-cursor+fragment.raw.length;
+        if(size>length)return null;
+        parts.push(packed.slice(cursor,start),fragment.raw);
+        cursor=start+fragment.packed.length;
+        continue;
+      }
       size+=i-cursor;
       if(size>=length)return null;
       parts.push(packed.slice(cursor,i));
@@ -274,14 +790,63 @@
     if(size+packed.length-cursor!==length)return null;
     parts.push(packed.slice(cursor));return parts.join('');
   }
-  function historySlots(){
+  // Never keep three more copies of the same packed rollback file. Own
+  // only the changing edges. Compare every code unit before skipping decode.
+  const rotationRecords=new Map();
+  function rememberRotation(key,record){
+    const part=historyFragment?.packed,start=part?record.indexOf(archiveMarker):-1;
+    if(start<0||record.length-part.length>131072||!record.startsWith(part,start)||
+       typeof structuredClone!=='function'){
+      rotationRecords.delete(key);return;
+    }
+    // V8 substring views alone could pin the entire parent record.
+    try{
+      const [head,tail]=structuredClone([record.slice(0,start),record.slice(start+part.length)]);
+      if(rotationRecords.size>=3&&!rotationRecords.has(key))rotationRecords.clear();
+      rotationRecords.set(key,{head,tail});
+    }catch{rotationRecords.delete(key);}
+  }
+  function sameRotation(key,value){
+    const entry=rotationRecords.get(key),part=historyFragment?.packed;
+    if(!entry||!part)return false;
+    const {head,tail}=entry;
+    return value.length===head.length+part.length+tail.length&&value.startsWith(head)&&
+      value.endsWith(tail)&&value.startsWith(part,head.length);
+  }
+  function historySlots(candidate){
     const slots=[];
     for(const key of slotKeys()){
       const value=localStorage.getItem(key),end=value?.indexOf('\n');
       if(!(end>0))continue;
       const header=value.slice(0,end),tag=/^(\d+)z1\/(\d+)$/.exec(header);
-      const seq=Number(tag?tag[1]:header);
+      const lz=/^(\d+)z2\/(\d+)\/(\d+)$/.exec(header);
+      const ledger=/^(\d+)L1\/(\d+)$/.exec(header);
+      const seq=Number(ledger?ledger[1]:lz?lz[1]:tag?tag[1]:header);
       if(!Number.isSafeInteger(seq)||seq<=0)continue;
+      if(ledger){
+        const text=value.slice(end+1);
+        if(text.startsWith(compactPrefix)&&textCheck(text)===Number(ledger[2]))slots.push({key,seq,text,raw:value});
+        continue;
+      }
+      if(lz){
+        if(Number(lz[2])>1048576)continue;
+        if(candidate&&value.slice(lz[1].length)===candidate.suffix){
+          slots.push({key,seq,text:candidate.text,raw:value});
+          continue;
+        }
+        if(candidate&&sameRotation(key,value)){
+          slots.push({key,seq,text:null,raw:value});
+          continue;
+        }
+        const text=unpackText(value.slice(end+1),Number(lz[2]));
+        if(text!==null&&textCheck(text)===Number(lz[3]))slots.push({key,seq,text,raw:value});
+        continue;
+      }
+      if(tag&&candidate&&sameRotation(key,value)){
+        const same=value.slice(tag[1].length)===candidate.suffix;
+        slots.push({key,seq,text:same?candidate.text:null,raw:value});
+        continue;
+      }
       const payload=value.slice(end+1),text=tag?expandHistory(payload,Number(tag[2])):payload;
       if(text!==null)slots.push({key,seq,text,raw:value});
     }
@@ -296,7 +861,39 @@
     }catch(error){diagnose('history-read',error);}
     return [];
   }
+  // Only periodic compatibility mirrors may split the two storage writes.
+  // A newer write or a backup reader drains the pending rotation first.
+  // Never let an old timer repopulate cleared history or cross a page change.
+  let pendingHistory=null;
+  function flushHistory(){
+    const job=pendingHistory;
+    if(!job)return;
+    pendingHistory=null;
+    try{
+      if(job.key===storageKey()&&job.text===acknowledgedText&&localStorage.getItem(job.key)===job.text)
+        rememberVerified(job.text);
+    }catch(error){
+      historyStatus={...historyStatus,mode:'failed'};
+      diagnose('history-write',error);
+    }
+  }
+  function queueHistory(text){
+    const job=pendingHistory={key:storageKey(),text};
+    const run=()=>{if(pendingHistory===job)flushHistory();};
+    try{
+      if(typeof window.requestAnimationFrame==='function'&&window.document?.visibilityState==='visible'){
+        // Leave a paint between the primary write and the backup. If the
+        // page stops producing frames, the timer still drains the rotation.
+        const fallback=setTimeout(run,180);
+        window.requestAnimationFrame(()=>{
+          if(pendingHistory!==job)return;
+          setTimeout(run,0);clearTimeout(fallback);
+        });
+      }else setTimeout(run,0);
+    }catch(_){run();}
+  }
   function verifiedBackups(){
+    flushHistory();
     try{
       return [...new Set([...historySlots().map(row=>row.text),...legacyHistory(localStorage.getItem(historyKey()))])].slice(0,3);
     }catch(error){diagnose('history-read',error);return [];}
@@ -314,7 +911,9 @@
   function rotateVerified(text){
     const legacy=localStorage.getItem(historyKey());
     if(legacy===text)return; // Single-value adapter.
-    const slots=historySlots();
+    const candidate=!legacy&&text.length>=compressionMin&&text.length<=1024*1024
+      ?{text,suffix:historyRecord(1,text).slice(1)}:null;
+    const slots=historySlots(candidate);
     if(legacy){
       // Write newest first. If quota interrupts the copy, the installed
       // prefix and the still-intact legacy array remain in recency order.
@@ -357,7 +956,11 @@
     const same=slots.find(row=>row.text===text);
     if(same&&same===slots[0])return;
     const key=same?.key||slotKeys().find(k=>!slots.some(row=>row.key===k))||slots[slots.length-1].key;
-    localStorage.setItem(key,historyRecord((slots[0]?.seq||0)+1,text));
+    const seq=(slots[0]?.seq||0)+1;
+    const record=candidate?seq+candidate.suffix:historyRecord(seq,text);
+    localStorage.setItem(key,record);
+    if(candidate&&historyFragment&&/^z[12]\//.test(candidate.suffix))rememberRotation(key,record);
+    else rotationRecords.delete(key);
   }
   function validateRecovery(recovery) {
     try{return validateRecoveryFields(recovery);}
@@ -449,9 +1052,7 @@
     if(WIS.Core.Amount?.enabled())WIS.Core.AmountMigration.assertEnvelope(recovery,schemaVersion);
     const validated = validateRecovery({ ...recovery, segmentBudget,...(WIS.Core.Amount?.enabled()?{numericModelVersion:recovery.numericModelVersion||1}:{}) });
     // Do not turn an ineligible historic pause into a retryable one by normalizing its rule or cursor.
-    const blockRetry = validated.paused && /^release-0\.3\.3\.10(?:-tap|-apk)?-20261213$/.test(validated.pauseReason?.occurredBuild) &&
-      (![4,5,6].includes(validated.settlementRule) || validated.fastForwardUsed || validated.fastForwardMetrics != null ||
-        validated.tasks[0].fastForward != null);
+    const blockRetry = validated.paused && WIS.Simulation.Offline.blockPlanRetry(validated);
     return { ...validated, settlementRule: rule.version, offlineSegmentSeconds: rule.offlineSeconds,
       ...(blockRetry ? {pauseReason:{...validated.pauseReason,legacyBatchRetryBlocked:true}} : {}),
       fastForwardUsed: false, fastForwardMetrics: null,
@@ -504,13 +1105,16 @@
     defaults.core.preferences.martialAbilityAutomationEnabled = development;
     for (const key of martialAutoKeys) defaults.cultivation.systems.martial.automation[key] = development;
   }
-  function prepare(parsed) {return prepareInput(parsed,null);}
+  function prepare(parsed) {return prepareInput(unpackSave(parsed),null);}
   function prepareInput(parsed,preparation,writer=null) {return WIS.Core.State.normalizationTask('save-input',[parsed,preparation,writer],()=>prepareInputSteps(parsed,preparation,writer));}
   function* prepareInputSteps(parsed,preparation,writer) {
     if (!isRecord(parsed) || (parsed.game !== undefined && parsed.game !== "WIS-无限战力系统"))
       throw Error("不是WIS存档");
     verifyBindings(parsed);
-    if(WIS.Core.SaveCompatibility.scienceFile(parsed.data??parsed)){
+    if(WIS.Core.SaveCompatibility.adventurerFile(parsed.data??parsed)){
+      if(parsed.schemaVersion!==84||parsed.version!==84||![76,77,78,79,80,81,82].includes(parsed.adventurerBaseVersion))throw Error('职业者存档版本不匹配');
+      parsed={...parsed,version:parsed.adventurerBaseVersion,schemaVersion:parsed.adventurerBaseVersion};
+    }else if(WIS.Core.SaveCompatibility.scienceFile(parsed.data??parsed)){
       if(parsed.schemaVersion!==83||parsed.version!==83||![76,77,78,79,80,81,82].includes(parsed.scienceBaseVersion))throw Error('科幻存档版本不匹配');
       parsed={...parsed,version:parsed.scienceBaseVersion,schemaVersion:parsed.scienceBaseVersion};
     }
@@ -663,17 +1267,18 @@
   // Candidate migration may restart its pure outer preparation after an inner
   // proof suspends. Completed arithmetic tasks remain private to this work.
   function prepareWork(parsed,{isCurrent=()=>true}={}) {
+    parsed=unpackSave(parsed);
     const text=JSON.stringify(parsed,(_key,value)=>{if(typeof value==='number'&&!Number.isFinite(value)||['function','symbol','bigint'].includes(typeof value))throw Error('存档必须为有效JSON数据');return value;});
     // One private immutable-input preparation per work. Mathematical retries
     // retain the expanded prefix; they never rebuild defaults or parse JSON.
     // Nothing is published before migration and all post-checks complete.
-    const Exact=WIS.Core.RankExact,scope=Exact&&WIS.Core.Amount?.enabled()?WIS.Core.State.createLoadNormalizationScope():null,input=scope?scope.seal(JSON.parse(text)):JSON.parse(text),preparation={data:null,scope,phase:'validating',loadedAt:Date.now(),migrationContext:Exact?WIS.Core.State.createMigrationContext():null},evaluate=()=>scope?scope.run(()=>prepareInput(input,preparation)):prepareInput(input,preparation);
+    const Exact=WIS.Core.RankExact,scope=Exact&&WIS.Core.Amount?.enabled()?WIS.Core.State.createLoadNormalizationScope():null,input=scope?scope.parse(text):JSON.parse(text),preparation={data:null,scope,phase:'validating',loadedAt:Date.now(),migrationContext:Exact?WIS.Core.State.createMigrationContext():null},evaluate=()=>scope?scope.run(()=>prepareInput(input,preparation)):prepareInput(input,preparation);
     if(Exact){const inner=Exact.createWork(evaluate,{isCurrent}),release=()=>{scope?.close();preparation.data=null;preparation.migrationContext?.close();preparation.migrationContext=null;};return Object.freeze({...inner,phase:()=>preparation.phase,
       advance(options){
         // Large challenge files validate two sets of exact ledgers. Re-entering
         // a suspended proof can consume a short slice before its next operation.
         // Amortize that prefix while respecting the caller's hard operation cap.
-        if ((input.schemaVersion===79||input.schemaVersion===80||input.schemaVersion===81||input.schemaVersion===82) && options?.deadline!==undefined && options.minimumOperations===undefined)
+        if ((input.schemaVersion>=79&&input.schemaVersion<=84) && options?.deadline!==undefined && options.minimumOperations===undefined)
           options={...options,minimumOperations:Math.min(32,options.maximumOperations??256)};
         try{const next=inner.advance(options);if(next.done)release();return next;}catch(error){release();throw error;}
       },
@@ -683,7 +1288,7 @@
     return {phase:()=>preparation.phase,advance({deadline=Infinity}={}){check();if(performance.now()>=deadline&&!done)return {done:false,operations:0};try{if(!done){value=evaluate();done=true;}return {done:true,operations:0};}catch(e){error=e;throw e;}},result(){check();return done?value:null;},cancel(){cancelled=true;preparation.data=null;preparation.migrationContext?.close();preparation.migrationContext=null;value=null;}};
   }
   // Only bootstrap uses this optimization, after confirming no active slot.
-  // A dedicated worker has no storage or settlement authority. Failure to
+  // A file check has no storage or settlement authority. Failure to
   // start, an incompatible reply or an invalid file takes the normal reader.
   let mirrorSequence=0;
   function readWork() {
@@ -692,13 +1297,28 @@
     acknowledgedText=text;
     const current=()=>!cancelled&&localStorage.getItem(storageKey())===text;
     let prepared=null,stop=null;
-    function prepareStartup(){
-      const {WorkerClient:client,OfflineWorkerBundle:bundle,WorkerProtocol:protocol}=WIS.Simulation??{};
+    let idle=null,expiry=null;
+    function releaseIdle(){
+      const worker=idle;
+      if(!worker)return;
+      idle=null;clearTimeout(expiry);expiry=null;
+      worker.onerror=worker.onmessageerror=null;
+      return worker;
+    }
+    function discardIdle(){try{releaseIdle()?.terminate();}catch{}}
+    function takeSessionWorker(){
+      if(!done||!idle||cancelled||failure)return null;
+      try{if(current())return releaseIdle();}catch{}
+      discardIdle();return null;
+    }
+    function prepareStartup({reuseSession=false}={}){
+      const {WorkerClient:client,OfflineWorkerBundle,SessionWorkerBundle,WorkerProtocol:protocol}=WIS.Simulation??{};
+      const bundle=reuseSession?SessionWorkerBundle:OfflineWorkerBundle;
       const build=WIS.Core.Build?.buildId;
-      if(!text||text.length<262144||cancelled||done||work||prepared||stop||failure||
+      if(!text||sourceLength(text)<(reuseSession?32768:262144)||cancelled||done||work||prepared||stop||failure||
          typeof Worker!=='function'||!client||!protocol||!build||bundle?.build!==build)return null;
       let worker;
-      try{worker=client.spawnBlob(client.bundleBlob(bundle),{name:'WIS mirror validation'});}
+      try{worker=client.spawnBlob(client.bundleBlob(bundle),{name:reuseSession?'wis-session':'WIS mirror validation'});}
       catch{return null;}
       const id=++mirrorSequence;
       return new Promise(resolve=>{
@@ -707,7 +1327,14 @@
           if(closed)return;
           closed=true;stop=null;clearTimeout(timer);
           worker.onmessage=worker.onerror=worker.onmessageerror=null;
-          try{worker.terminate();}catch{}
+          if(reuseSession&&prepared&&!cancelled){
+            // Hand off only the idle thread. The locked controller still
+            // reads its initial state and journal from the durable slot.
+            idle=worker;
+            worker.onerror=event=>{event.preventDefault?.();discardIdle();};
+            worker.onmessageerror=discardIdle;
+            expiry=setTimeout(discardIdle,5000);
+          }else try{worker.terminate();}catch{}
           resolve();
         }
         stop=finish;
@@ -730,14 +1357,14 @@
         catch{finish();}
       });
     }
-    return {prepareStartup,phase:()=>prepared?"organizing":work?.phase?.()??"reading",advance(options){if(cancelled)throw Object.assign(Error('load cancelled'),{code:'rank-work-cancelled'});if(failure)throw failure;
+    return {prepareStartup,takeSessionWorker,phase:()=>prepared?"organizing":work?.phase?.()??"reading",advance(options){if(cancelled)throw Object.assign(Error('load cancelled'),{code:'rank-work-cancelled'});if(failure)throw failure;
       try {if(!current())throw Object.assign(Error('storage changed during load'),{code:'rank-work-stale'});
         if(done)return {done:true,operations:0};
         if(prepared){value=prepared;prepared=null;}
         else if(text){if(!work)work=prepareWork(JSON.parse(text),{isCurrent:current});const next=work.advance(options);if(!next.done)return next;value=work.result();}
         acknowledgedText=text;loadError=null;done=true;return {done:true,operations:0};
-      }catch(error){if(!failure){failure=error;loadError=String(error.message||error);noteFailure(error,'原存档读取失败，已保留原文并停用自动保存。');}throw error;}
-    },result(){if(failure)throw failure;return done?value:null;},cancel(){cancelled=true;stop?.();work?.cancel();value=prepared=null;}};
+      }catch(error){discardIdle();if(!failure){failure=error;loadError=String(error.message||error);noteFailure(error,'原存档读取失败，已保留原文并停用自动保存。');}throw error;}
+    },result(){if(failure)throw failure;return done?value:null;},cancel(){cancelled=true;stop?.();discardIdle();work?.cancel();value=prepared=null;}};
   }
   function read() {
     try {
@@ -831,7 +1458,7 @@
     const text = loadError ? localStorage.getItem(storageKey()) : checkedText(envelope(saved, false,
       { ...options, offlineRecoveryOverride: recovery ? { ...recovery, closedAt: capturedAt } : null }));
     assertStorageUnchanged(current);
-    localStorage.setItem(backupKey(), text);
+    localStorage.setItem(backupKey(), loadError?text:storageText(text));
     return backupKey();
   }
 
@@ -857,26 +1484,27 @@
   }
   function writeSnapshot(state, options) {
     if (loadError) throw Error("原存档读取失败，自动保存已停用：" + loadError);
-    const text=checkedText(envelope(state,false,options));
+    const text=storageText(checkedText(envelope(state,false,options)));
     persistText(text,options?.storageTransaction);
     if(!options?.storageTransaction?.transaction)rememberVerified(text);
   }
 
   // Only the version-checked offline Worker coordinator calls this boundary.
   // Serialization is performed in the Worker; storage success is its durable ACK.
-  function writePrepared(text,fromCheckedWorker=false) {
+  function writePrepared(text,fromCheckedWorker=false,options=null) {
     try {
       if(loadError)throw Error('原存档读取失败，自动保存已停用：'+loadError);
       if(typeof text!=='string'||!text.length)throw Error('离线检查点存档为空');
-      if(fromCheckedWorker)verifyBindings(JSON.parse(text),true);
+      if(fromCheckedWorker)verifyBindings(unpackSave(JSON.parse(text)),true);
       else validateText(text);
       persistText(text);
-      rememberVerified(text);
+      if(options?.periodic&&fromCheckedWorker&&text.length>=compressionMin)queueHistory(text);
+      else rememberVerified(text);
       saveStatus={unsaved:false,message:'',revision:saveStatus.revision+1};publishStatus();
     }catch(error){noteFailure(error);throw error;}
   }
 
-  function clearVerifiedBackups(){historyStatus={mode:"idle",updatedAt:null};for(const key of [historyKey(),...slotKeys()])localStorage.removeItem(key);}
+  function clearVerifiedBackups(){pendingHistory=null;historyFragment=null;rotationRecords.clear();historyStatus={mode:"idle",updatedAt:null};for(const key of [historyKey(),...slotKeys()])localStorage.removeItem(key);}
   function remove() {
     localStorage.removeItem(WIS.Core.Config.saveKey);
     clearVerifiedBackups();
@@ -912,6 +1540,7 @@
     } catch(error) { WIS.Core.Save.noteFailure(error); throw error; }
   }
 
+
   function sparseData(state,rescue=false) {
     const S=WIS.Core.State;
     if (!rescue && !persistenceDefaults) persistenceDefaults = S.fresh();
@@ -935,7 +1564,8 @@
       if(WIS.Core.Config.saveVersion>=76 && (key==='martialAbilityAutomationEnabled' ||
           key==='automation' && value===martialAutomation)) return value;
       // Required numerical context must not be reconstructed from fresh defaults.
-      if(key==='science'&&value===data.cultivation.systems.science)return value;
+      if(key==='adventurer'&&value===data.cultivation.systems.adventurer)return value;
+      if(key==='science'&&value===data.cultivation.systems.science)return rescue?value:WIS.Core.SaveCompatibility.scienceFileData(value);
       if(key==='returnPoint' && value===meta.challenges.returnPoint)return value;
       if(key==='martialConversionAchievementsVersion')return value;
       if(key==='rankBasis'&&WIS.Core.Config.saveVersion>=74)return value;
@@ -992,7 +1622,7 @@
     const point = state.meta.challenges.returnPoint;
     if (point !== undefined && (!point?.key || point.key !== state.activeChallenge || typeof point.text !== 'string'))
       throw Error('缺少当前挑战的恢复记录');
-    const sci=WIS.Core.SaveCompatibility.scienceFile(state);
+    const adv=WIS.Core.SaveCompatibility.adventurerFile(state),sci=WIS.Core.SaveCompatibility.scienceFile(state);
     const historyFile=WIS.Core.SaveCompatibility.needsChallengeHistory(state);
     const fileVersion = WIS.Core.SaveCompatibility.needsNaturalPages(state) ? 81 :
       WIS.Core.SaveCompatibility.needsPaidReader(state) ? 80 : point ? 79 : pending ? 78 : baseSchemaVersion;
@@ -1001,9 +1631,9 @@
     return {
       game: "WIS-无限战力系统",
       encoding: "sparse-v1",
-      schemaVersion: sci?83:historyFile?82:fileVersion,
-      version: sci?83:historyFile?82:fileVersion,
-      ...(sci?{scienceBaseVersion:historyFile?82:fileVersion}:{}),
+      schemaVersion: adv?84:sci?83:historyFile?82:fileVersion,
+      version: adv?84:sci?83:historyFile?82:fileVersion,
+      ...(adv?{adventurerBaseVersion:historyFile?82:fileVersion}:sci?{scienceBaseVersion:historyFile?82:fileVersion}:{}),
       ...(historyFile?{challengeBaseVersion:fileVersion}:{}),
       ...(pending ? {pendingTrainingCombo:true,trainingComboPrefix,baseSchemaVersion} : {}),
       ...(WIS.Core.Amount?.enabled()?{numericModelVersion:state.meta.closedBatchModel===2?2:1,numericTailPolicyVersion:WIS.Core.AmountProducts.tailPolicy.version,numericEconomyPolicyVersion:WIS.Core.AmountProducts.economyPolicy.version,...(state.meta.closedBatchModel===2?{settlementRule:WIS.Core.Config.fixedSettlement.version,imprintPriceVersion:1,pricingRuleVersion:2,paymentReceiptVersion:2}:{})}:{}),
@@ -1021,7 +1651,9 @@
   // Operate on detached bytes. Neither a marker nor UI consent waives
   // validation of bindings, policies, inventory, obligations or funding.
   function repairCopy(text) {
-    const file=JSON.parse(text),data=file.data,meta=data?.meta;
+    // The rescue panel may pass the raw local mirror. Validate its packet
+    // first and edit only the detached ordinary document, never the mirror.
+    const file=unpackSave(JSON.parse(text)),data=file.data,meta=data?.meta;
     let error;
     try { prepare(file);return {text,keys:[],rock:0}; } catch(e){error=e;}
     if(error.code==='recovery-invalid'){
@@ -1090,5 +1722,5 @@
       pendingTrainingCombo:loaded.pendingTrainingCombo,trainingComboPrefix:loaded.trainingComboPrefix}));
     return {text:output,keys,rock};
   }
-  WIS.Core.Save = Object.freeze({ repairCopy,rescueBackup,memoryText,diagnosticCode,towerBindings,verifyBindings,checkedText, verifiedBackups, historyStatus:()=>({...historyStatus}), clearVerifiedBackups, status:()=>({...saveStatus}), subscribeStatus, markPending, confirmExternal, noteFailure, diagnose, diagnostics:()=>diagnostics.map(d=>({...d})), prepare, prepareWork, readWork, validateRecovery, migrateRecovery, backup, backupKey, storageSnapshot, finishStorageTransaction, restoreStorage, persistLive, sessionPolicy, confirmSessionLoad, stageProtectedImport, getLoadError: () => loadError, acceptLoaded, read, readRaw, write, writePrepared, remove, envelope, unwrap, bindOfflineRecovery });
+  WIS.Core.Save = Object.freeze({ rowCodec,preferCompact,storageText,progressText,sourceLength,unpackSave,backupWork,compactBackup,expandBackup,repairCopy,rescueBackup,memoryText,diagnosticCode,towerBindings,verifyBindings,checkedText, verifiedBackups, historyStatus:()=>({...historyStatus}), clearVerifiedBackups, status:()=>({...saveStatus}), subscribeStatus, markPending, confirmExternal, noteFailure, diagnose, diagnostics:()=>diagnostics.map(d=>({...d})), prepare, prepareWork, readWork, validateRecovery, migrateRecovery, backup, backupKey, storageSnapshot, finishStorageTransaction, restoreStorage, persistLive, sessionPolicy, confirmSessionLoad, stageProtectedImport, getLoadError: () => loadError, acceptLoaded, read, readRaw, write, writePrepared, remove, envelope, unwrap, bindOfflineRecovery });
 }(window.WIS));

@@ -52,7 +52,7 @@
   // target selection and progress multipliers as settlement. Never award items.
   function relicPreview(s,x){
     if(!active(s)||x.trial)return [];
-    const outputs=x.tech.P01?M.generators(s,x):null;
+    const outputs=x.tech.P01?M.engineeringGenerators(s,x):null;
     const seconds=W.Simulation.Compensation.eligibleAtEnqueue(s)?2:1;
     const inputs=naturalInputs({},x,outputs,previewTokenRate(s,x),seconds);
     const rates=Object.fromEntries(relicCredits(s,x,inputs,x)?.credits||[]);
@@ -164,7 +164,7 @@
   }
   function geneStrength(s,x=get(s),rates=null){
     if(!geneAvailable(s,x))return B.ZERO;
-    const j=(rates||M.generators(s,x))[0];
+    const j=(rates||M.engineeringGenerators(s,x))[0];
     return B.gt(j,0)?B.pow(B.div(j,10),.75):B.ZERO;
   }
   function geneTrain(s,x,strength,count,at){
@@ -189,7 +189,16 @@
     geneTrain(s,x,strength,count,x.age-tail);
     x.geneCooldown=Math.round((interval-tail)*1e9)/1e9;
   }
-  function reason(s,x,id){
+  function empireSlots(x){
+    const used=keys(x).length,missing=['P01','P02'].filter(k=>!x.tech[k]);
+    return {used,missing,remaining:8-used};
+  }
+  function empireBlock(x,id,slots){
+    if(!slots||x.tech[id]||!/^[GMP]/.test(id))return '';
+    if(slots.remaining<=0)return '名额已满';
+    return slots.remaining<=slots.missing.length&&!slots.missing.includes(id)?'名额已预留':'';
+  }
+  function reason(s,x,id,slots=s.activeChallenge==='sciEmpire'?empireSlots(x):null){
     if(!Object.prototype.hasOwnProperty.call(C.byId,id))return '无此项目';
     const [, ,deps,max]=C.byId[id],ch=s.activeChallenge,t=x.tech;
     if(x.replaying&&!M.known(x,id))return '重演仅限主线已学项目';
@@ -201,7 +210,6 @@
     }
     if(/^[GMP]/.test(id)){
       if(M.blocked(s,1n)&&id[0]!=='P'||ch==='sciRevolt'&&id[0]==='M'&&!['M01','M03'].includes(id))return '挑战禁用';
-      if(ch==='sciEmpire'&&!t[id]&&keys(x).length>=8)return '名额已满';
       if(!M.available(s,x,id[0]==='P'?12n:1n))return id[0]==='P'?'需上限器 12 级':'需首次扩容';
     }
     if(id==='P04'&&!M.normal(s))return '需完成普通挑战';
@@ -210,7 +218,7 @@
     if(id==='P18'&&M.victories(s)!==6)return '需通关六项';
     if(id[0]==='U')return '已并入现实科技';
     const missing=deps.filter(k=>!t[k]);
-    return missing.length?'需 '+missing.join('、'):'';
+    return missing.length?'需 '+missing.join('、'):empireBlock(x,id,slots);
   }
   const release=x=>{x.reserved='0';x.funds={};};
   function pay(x,fee){
@@ -224,15 +232,15 @@
     x.tech[id]=(x.tech[id]||0)+1;M.remember(x,id);
     return true;
   }
-  const empireSlots=x=>({used:keys(x).length,missing:['P01','P02'].filter(k=>!x.tech[k])});
   const researchIndex=new Map(C.research.map(([id],i)=>[id,i]));
   function order(s,x,future=false){
     const p=x.prefs,t=x.tech;
     const slots=s.activeChallenge==='sciEmpire'?empireSlots(x):null;
     const allowed=p.selected.filter(k=>{
       if(k[0]==='U'||!M.known(x,k))return false;
-      if(slots&&!t[k]&&/^[GMP]/.test(k)&&!slots.missing.includes(k)&&8-slots.used<=slots.missing.length)return false;
-      const why=reason(s,x,k);
+      // Future budgets must also skip reserved seats before prerequisites unlock.
+      if(future&&empireBlock(x,k,slots))return false;
+      const why=reason(s,x,k,slots);
       return future ? why&&!['已满级','挑战禁用','热寂禁用','名额已满','无此项目'].includes(why) : !why;
     });
     let preferred;
@@ -243,7 +251,7 @@
           const gate=M.early.find(([a],i)=>level(x)>=D.integer(a)&&!x.early[i]);
           preferred=null;
           if(gate){
-            const [j,v]=M.generators(s,x);
+            const [j,v]=M.engineeringGenerators(s,x);
             preferred=B.lt(B.div(j,gate[1]),B.div(v,gate[2]))?'G03':'G04';
           }
         }
@@ -566,7 +574,7 @@
   }
   function refresh(s,x){
     if(level(x)>=10n**16n){
-      const [j,p]=M.generators(s,x);
+      const [j,p]=M.engineeringGenerators(s,x);
       M.early.forEach(([a,b,c],i)=>{if(level(x)>=D.integer(a)&&B.gte(j,b)&&B.gte(p,c))x.early[i]=true;});
     }
     M.record(s,x);
@@ -736,20 +744,48 @@
   function snapshot(s){
     if(!active(s))return null;
     const x=Replay.view(s);
-    if(x.replaying)return {replay:true,rate:M.tokenRate(s,x),generatorRates:x.tech.P01?M.generators(s,x):null,p:B.ZERO};
+    if(x.replaying)return {replay:true,rate:M.tokenRate(s,x),generatorRates:x.tech.P01?M.engineeringGenerators(s,x):null,p:B.ZERO};
     // Scope these values to this read-only snapshot. Never reuse them after a purchase.
     const view=x.reality?W.Cultivation.RealityModel.view(s,x):null;
-    const outputs=M.generators(s,x,null,view),p=outputs[1];
+    const outputs=M.engineeringGenerators(s,x,null,view);
     const share=(v,values)=>B.gt(v,0)?B.div(v,B.max(v,values.reduce((a,b)=>B.add(a,b),B.ZERO))):B.ZERO;
     const S=W.Power.ScaleLogic;
     // Before other power sources open, the generator owns the entire credit.
     const solo=!s.activeChallenge&&!s.cultivation.additional?.length&&!s.focusPurchased&&!s.rockLevel&&
       !s.ghostBrainPurchased&&!s.ultimateIntentPurchased&&!B.gt(S.fiveSpiritStoneCount(),0);
+    const p=solo?outputs[1]:M.generators(s,x,null,view)[1];
     return {space:Reality.capture(s,x,view,outputs),rate:M.tokenRate(s,x,x.foil,true,view),
       generatorRates:(x.tech.P01||x.tech.G06&&x.prefs.auto.gene)?outputs:null,
       p:!B.gt(p,0)?B.ZERO:solo?B.ONE:share(p,S.currentAutomaticPowerSourceGains())};
   }
+  // The ledger owns elapsed wall time. Project only the deadline into game
+  // seconds for segment splitting. Never consult the player's current speed.
+  function contractBoundary(x,clockRatio=1){
+    if(!x?.remaining||clockRatio===0)return Infinity;
+    if(!(clockRatio>0&&Number.isFinite(clockRatio)))throw Error('终末契约时钟倍率无效');
+    return W.Simulation.SettlementClock.divide(x.remaining,clockRatio);
+  }
   const terminalDue=(x,dt)=>x.remaining>0&&x.remaining-dt<=1e-9;
+  function advanceContract(s,elapsed,offline=false){
+    const main=get(s);
+    if(!main?.remaining||elapsed===0)return false;
+    if(!Number.isFinite(elapsed)||elapsed<0||elapsed>main.remaining+1e-8)throw Error('终末契约需按到期时间分段');
+    if(terminalDue(main,elapsed)){
+      delete main.trial;delete main.replay;
+      W.Cultivation.ScienceUniverse.liquidate(s,elapsed,offline);
+      return true;
+    }
+    // Repeated fractions of a wall second (e.g. 0.5 / 1.2) must not
+    // accumulate a visible extra tick over a multi-day contract.
+    const previous=main.remaining, debit=elapsed+(main.contractRounding??0);
+    const left=W.Simulation.SettlementClock.subtract(previous,debit);
+    const rounding=debit-(previous-left);
+    if(rounding && !(Number.isSafeInteger(previous*1e6)&&Number.isSafeInteger(debit*1e6)))
+      main.contractRounding=rounding;
+    else if(main.contractRounding!==undefined)delete main.contractRounding;
+    main.remaining=left;
+    return false;
+  }
   // Capture at segment entry: finishing a trial or liquidating can replace the active run.
   const advancesMainClock=(x,dt)=>!x||!(x.trial||x.replay||terminalDue(x,dt));
   function* settleParts(s,unit,options={}){
@@ -764,7 +800,7 @@
       const prior={...x,tech:{...x.tech},stock:x.stock.slice()},inputs=counters();
       const online=!unit.options?.offline&&!unit.options?.frozenOffline;
       const speed=Replay.speed(s,x);
-      // Replay snapshots already include their fixed bonus. Only unscored
+      // Replay snapshots already include their production bonus. Only unscored
       // rebuilding consumes an online time allowance.
       const sustained=x.rebuild&&x.rebuild.best!=='0';
       const rebuilding=online&&!sustained&&Replay.active(s,x);
@@ -788,21 +824,24 @@
       // Bidirectional supply still counts the actual credited power share.
       x.fed=String(B.add(x.fed,B.mul(plan.gains.power,science.p)));
       if(online){
+        const credited=x.token;
         allocate(s,x,gain,unit.options?.deferAutomation);
         if(!unit.options?.deferAutomation)yield* automate(s,x,inputs,options);
-        Replay.capCredit(x,Replay.speed(s,x));
+        // Allocation reserves are still in stock. Include only real payments,
+        // including the unretained stock cleared by an automatic expansion.
+        if(unit.flow&&credited!==x.token){
+          const debit=D.cmp(credited,x.token)>0;
+          W.Simulation.RateReceipts.record(unit.flow,debit?'spent':'added','token',
+            D.project(debit?D.sub(credited,x.token):D.sub(x.token,credited)));
+        }
+        Replay.capCredit(x,x.replaying?1:Replay.speed(s,x));
       }
       drop(s,x,inputs,prior);
       if(main.replay)Replay.checkpoint(main);
       else {refresh(s,x);Reality.settle(s,x,unit);}
     }
-    if(main.remaining){
-      if(seconds>main.remaining+1e-8)throw Error('终末契约需按到期时间分段');
-      if(terminalDue(main,seconds)){
-        delete main.trial;delete main.replay;
-        W.Cultivation.ScienceUniverse.liquidate(s,seconds,!!unit.options?.offline&&!unit.options.historicalOnline);
-      }else main.remaining-=seconds;
-    }
+    if(main.remaining)advanceContract(s,W.Simulation.SettlementClock.multiply(seconds,unit.options?.clockRatio??1),
+      !!unit.options?.offline&&!unit.options.historicalOnline);
     W.Core.Effects.invalidate();
     // Report gross production before the research and equipment debits.
     return produced;
@@ -813,5 +852,5 @@
     do{next=parts.next();}while(!next.done);
     return next.value;
   }
-  W.Cultivation.Science=Object.freeze({...M,pay,canExpand,seedPoints,reason,need,order,empireSlots,previewTokenRate,relicPreview,signalRate,cost,canPurchaseAt,perform,createBatchWork,train,geneAvailable,geneStrength,snapshot,deviceMode,advancesMainClock,settleParts,settle});
+  W.Cultivation.Science=Object.freeze({...M,pay,canExpand,seedPoints,reason,need,order,empireSlots,previewTokenRate,relicPreview,signalRate,cost,canPurchaseAt,perform,createBatchWork,train,geneAvailable,geneStrength,snapshot,deviceMode,contractBoundary,advanceContract,advancesMainClock,settleParts,settle});
 }(window.WIS));

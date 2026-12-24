@@ -18,7 +18,7 @@
   // Shared final X/Y source query: no treasure enumeration, income or clocks.
   function xiuzhenRates(snapshot, factor = WIS.Simulation.Compensation.factor()) {
     if (snapshot === R.state) snapshot = R.getState();
-    if (!["martial","immortal","science"].includes(snapshot.cultivation.active) || !snapshot.cultivation.systems.immortal.xiuzhen)
+    if (!["martial","immortal","science","adventurer"].includes(snapshot.cultivation.active) || !snapshot.cultivation.systems.immortal.xiuzhen)
       return Object.fromEntries(WIS.Cultivation.Xiuzhen.resourceKeys.map(k=>[k,B.ZERO]));
     return R.withState(snapshot, () => E.withFrozenState(snapshot, () => {
       const raw = WIS.Meta.UniverseCoefficients.rates(snapshot);
@@ -49,7 +49,7 @@
       const once=(key,compute)=>{if(!entry)return compute();if(entry.values.has(key))return entry.values.get(key);const value=compute();entry.values.set(key,value);return value;};
       const steps=function*(){
       const scale = snapshot.powerSystem.active === "scale", immortal = WIS.Core.Registries.isCultivationActive(snapshot,"immortal");
-      if (snapshot.powerSystem.active && !scale || snapshot.cultivation.active && !immortal && !["martial","science"].includes(snapshot.cultivation.active))
+      if (snapshot.powerSystem.active && !scale || snapshot.cultivation.active && !immortal && !["martial","science","adventurer"].includes(snapshot.cultivation.active))
         throw Error("当前体系尚无固定来源适配；资产和剩余时间保留");
       // Resource-only offline evolution already validated these rates at this
       // exact snapshot. Reuse that profile while sampling progress sources.
@@ -113,6 +113,52 @@
       if(entry)return WIS.Core.CertifiedRankMath.task(entry.taskKey,steps);
       const iterator=steps();let next=iterator.next();while(!next.done){const value=typeof next.value==='function'?next.value():undefined;next=iterator.next(value);}return next.value;
     }));
+  }
+  // Only four resources are shown between formal cadences. Query the same
+  // start-of-segment groups, including the science contract, under a private
+  // frozen scope. The full profile remains the exact non-display reference.
+  function createBalanceWork(snapshot,request,options={}){
+    const C=WIS.Core.CertifiedRankMath,effects=E.createFrozenScope(snapshot);
+    function evaluate(){
+      const A=WIS.Core.Amount,F=WIS.Simulation.FixedSources,G=WIS.Simulation.ResourceGroups;
+      const times=request.times,rule=WIS.Core.Config.fixedSettlement;
+      if(rule.version!==6||!Array.isArray(times)||!times.length||times.length>4||
+         times.some((t,i)=>!Number.isFinite(t)||t<=(times[i-1]||0)||t>=rule.discreteCadenceSeconds))throw Error('余额时间范围无效');
+      return WIS.Simulation.Compensation.withFactor(request.boosted?2:1,()=>C.task('balance-window',function*(){
+        const profile=yield ()=>request.displayWindow
+          ? G.evaluate(snapshot,{factor:request.boosted?2:1,groupIds:['scale','immortal']})
+          : F.query(snapshot,{resourcesOnly:true});
+        const rows=[],openings=Object.create(null);
+        for(const dt of times){
+          const row={};
+          for(const key of ['joules','power','mana','immortalPower']){
+            row[key]=yield ()=>{
+              // Every hint starts from this snapshot, never the previous hint.
+              let input=openings[key];
+              if(!input){
+                const rate=profile.quantities?.[key]??profile.rates[key];
+                input=openings[key]={rate,row:F.matchingRow(snapshot,key,rate,request.boosted?2:1),
+                  balance:G.readExact(snapshot,key)};
+              }
+              return A.add(input.balance,F.cumulativeCredit(input.rate,dt,input.row));
+            };
+          }
+          if(request.displayWindow){
+            // The four 100 ms hints are often superseded before they can paint.
+            // Send their Decimal components and keep each exact balance separate.
+            const display={},exact={};
+            for(const key of Object.keys(row)){
+              display[key]=A.project(row[key]);
+              exact[key]=JSON.stringify(A.serialize(row[key]));
+            }
+            rows.push({display,exact});
+          }else rows.push(row);
+        }
+        return {rows};
+      }));
+    }
+    const work=C.createWork(()=>R.withState(snapshot,()=>effects.run(evaluate)),options);
+    return Object.freeze({advance:o=>work.advance(o),result:()=>work.result(),cancel(){work.cancel();effects.cancel();}});
   }
   // General fixed-process contract: a resource-limited process cannot run on
   // missing input, even if its nominal output is positive. Duration remains a
@@ -295,6 +341,6 @@
       return snapshot()||{done:false,diagnostics:{evaluations:0}};
     },snapshot,sampleRates:current=>({...Object.fromEntries(dormantMartial.map(k=>[k,B.ZERO])),...rateAt({...initial,...current})})};
   }
-  WIS.Simulation.FixedSources = Object.freeze({progressDependencies, get keys(){return keys();}, query, validateWindow, matchingRow, cumulativeCredit, resumeRates, rememberRates, calculate, continuousWork, xiuzhenRates, previewXiuzhen,
+  WIS.Simulation.FixedSources = Object.freeze({createBalanceWork,progressDependencies, get keys(){return keys();}, query, validateWindow, matchingRow, cumulativeCredit, resumeRates, rememberRates, calculate, continuousWork, xiuzhenRates, previewXiuzhen,
     evaluations: () => evaluations, resetMetrics: () => {evaluations=0;} });
 }(window.WIS));

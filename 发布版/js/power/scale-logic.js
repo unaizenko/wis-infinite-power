@@ -177,7 +177,7 @@
 
   function resourceSoftcapStageActive(stage, realmLevel = resourceSoftcapRealmLevel(), normalLayer = true, sourceKind = "normal") {
     const martial = WIS.Cultivation.Martial;
-    if(normalLayer&&WIS.Cultivation.Science?.removes(state,stage))return false;
+    if(normalLayer&&(WIS.Cultivation.Adventurer?.removes(state,stage)||WIS.Cultivation.Science?.removes(state,stage)))return false;
     if (normalLayer && sourceKind === "normal" && martial?.heartRemovesStage(state,stage)) return false;
     if (normalLayer && WIS.Cultivation.Xiuzhen?.softcapRemoved(state, stage)) return false;
     return stage.removedAtRealm === null || realmLevel < stage.removedAtRealm;
@@ -776,6 +776,138 @@
     return maxBN(ZERO, settledGain);
   }
 
+  // When every ordinary softcap is gone, an adaptive step multiplies every
+  // stock row by the same tower. Keep that product factored until a boundary
+  // needs full rows. Only advance a prefix whose every rounding is certified.
+  function* towerTrainingPrefix(initial,raw,resource){
+    const {Amount:A,AmountFormulas:F,BigNum:B,CertifiedRankMath:C,Penalties:P}=WIS.Core;
+    const I=WIS.Meta.Infinity;
+    if(resource!=='power'||!A.enabled()||B.coordinateArithmetic.active()||state.activeChallenge||
+       !I.has(state,'B6')||initial===raw)return null;
+    const w=I.softcapWeakening(state,WIS.Meta.InfinityConfig.earlyLastStage);
+    if(!(w>0&&w<1)||w!==I.softcapWeakening(state,'宇宙结构'))return null;
+    const base=A.wordView(initial),source=A.wordView(raw);
+    if(base.length<2||base.length>64||source.length!==1||!/^ee\d{2}\.\d+$/.test(source[0]))return null;
+    const realm=resourceSoftcapRealmLevel();
+    if(RESOURCE_SOFTCAP_STAGES.some(s=>resourceSoftcapStageActive(s,realm)))return null;
+    // At least two distinct positive high factors keep all stock expressions
+    // on the full logarithm path. Small signed decimal tails remain included.
+    const factors=new Set();
+    let least=100;
+    for(const term of base){
+      if(/^-?\d{1,64}e-?\d{1,3}$/.test(term))continue;
+      const m=/^(?:@ratio:1:\{"terms":\["(ee\d{2}\.\d{1,16})(?:\*\d{1,64})?"\],"denominator":"\d{1,64}"\}|(ee\d{2}\.\d{1,16})(?:\*\d{1,64})?)$/.exec(term);
+      if(!m)return null;
+      const factor=m[1]||m[2],mag=Number(factor.slice(2));
+      if(mag<36||mag>62||String(BN(factor))!==factor||factors.has(factor))return null;
+      factors.add(factor);least=Math.min(least,mag);
+    }
+    if(factors.size<2||Number(source[0].slice(2))>64||Number(source[0].slice(2))<36)return null;
+    const c=C.context(80),quick=C.context(32),q=10n**48n;
+    const roundLog=x=>x.lo<10n**17n*c.scale?null:
+      quick.shortLog10Round({lo:x.lo/q,hi:(x.hi+q-1n)/q});
+    // The same Decimal interpolation still runs when the ordinary exponent
+    // is one. Both inputs see the same certified remaining logarithm.
+    let stock=yield ()=>F.stockLogBounds(initial);
+    const original=F.curveTowerLog(BN(source[0]));
+    if(!original)return null;
+    const opening=yield ()=>roundLog({lo:original.lo-c.scale,hi:original.hi});
+    if(opening===null||opening!==Number(source[0].slice(2)))return null;
+    const r=B.Decimal.fromComponents(1,1,opening),g=pow10(add(mul(r,1-w),mul(r,w)));
+    if(g.layer!==2||g.mag<35||g.mag>65||!g.isFinite()||Number.isInteger(g.mag))return null;
+    const logs=F.curveTowerLog,normalized=logs(g);
+    const charges=[],coefficients=[];
+    let finish=false;
+    const limit=RESOURCE_SOFTCAP_PROGRESSIVE_MAX_SEGMENTS;
+    for(let i=0;i<limit;i++){
+      const head=yield ()=>roundLog(stock);
+      if(head===null)break;
+      const penalty=yield ()=>P.multiplierForTowerInterval(resource,stock,c.scale,state);
+      if(!penalty||penalty.layer!==2||penalty.mag>=-16||penalty.mag< -70||Number.isInteger(penalty.mag))break;
+      const gain=c.add(normalized,logs(penalty));
+      // log(S+G) in [log G, log G + 1] for G>S. Use the old adaptive
+      // branch only when the entire interval yields one binary64 coordinate.
+      if(gain.lo<=stock.hi){
+        // An increment smaller than 1e-20 of stock may still be payable.
+        // With identical rounded endpoint logs, no ordinary cap or grid
+        // and the whole step strictly below the next B6 price, the normal
+        // loop goes directly to its last two interpolation passes.
+        if(charges.length&&gain.hi+20n*c.scale<stock.lo){
+          const upper={lo:stock.lo,hi:stock.hi+c.scale};
+          finish=(yield ()=>roundLog(upper))===head&&
+            !!(yield ()=>P.multiplierForTowerInterval(resource,upper,c.scale,state));
+        }
+        break;
+      }
+      const end=yield ()=>roundLog({lo:gain.lo,hi:gain.hi+c.scale});
+      if(end===null||end>=80||end<=16)break;
+      const span=toNumber(sub(B.Decimal.fromComponents(1,1,end),B.Decimal.fromComponents(1,1,head)),0);
+      const step=span/(limit-i);
+      if(!(step>1e18&&Number.isFinite(step)))break;
+      const multiplier=pow10(step);
+      if(!multiplier.isFinite()||multiplier.layer!==2||multiplier.mag>=least||multiplier.mag<=17||Number.isInteger(multiplier.mag))break;
+      const factor=logs(multiplier);
+      // Interpolation uses round(sqrt(F)) then round(S * round(sqrt(F))).
+      const sqrt=yield ()=>roundLog(c.times(factor,1n,2n));
+      if(sqrt===null||sqrt<=16||sqrt>=80||Number.isInteger(sqrt))break;
+      const midway=c.add(stock,logs(B.Decimal.fromComponents(1,2,sqrt)));
+      const mid=yield ()=>roundLog(midway);
+      if(mid===null||mid>=80||mid<=16||Number.isInteger(mid))break;
+      const price=yield ()=>P.multiplierForTowerInterval(resource,logs(B.Decimal.fromComponents(1,2,mid)),c.scale,state);
+      if(!price||price.layer!==2||price.mag>=-16||price.mag< -70||Number.isInteger(price.mag))break;
+      // S*(F-1) is in (S*F/10,S*F). With unit ordinary exponent
+      // both endpoints of the weakening inverse are the very same log.
+      const next=c.add(stock,factor),debit=c.sub(next,logs(price));
+      if(next.hi>=gain.lo)break;
+      const cost=yield ()=>roundLog({lo:debit.lo-c.scale,hi:debit.hi});
+      if(cost===null)break;
+      const hi=B.Decimal.fromComponents(1,1,cost);
+      if(!eq(div(add(hi,hi),2),hi))break;
+      const paid=pow10(hi);
+      if(paid.layer!==2||paid.mag<17||paid.mag>65||Number.isInteger(paid.mag))break;
+      const posted=logs(paid);
+      // At most 60 costs below 1/1000 of the raw gain. Even the log of
+      // their cumulative remainder stays inside the proved opening interval.
+      if(posted.hi+3n*c.scale>=original.lo){
+        finish=posted.lo>original.hi||charges.length>0&&String(paid)===source[0];
+        break;
+      }
+      charges.push(String(paid));coefficients.push(multiplier);stock=next;
+    }
+    if(!charges.length)return null;
+    const words=WIS.Core.AmountProducts.towerProduct(coefficients);
+    if(!words)return null;
+    const product=yield ()=>A.fromParts(0,words);
+    const amount=yield ()=>A.multiply(initial,product);
+    const gain=yield ()=>A.subtract(amount,initial);
+    const remaining=yield ()=>A.subtract(raw,A.fromParts(0,charges));
+    const batch={amount,gain,remaining,count:charges.length,finish};
+    if(!finish)return batch;
+    // Reproduce both final midpoint prices using the certified stock, still
+    // unrounded. Interpolation rounds sqrt((S + G)/S) before multiplying by
+    // S. When G/S < 1e-20 the first result rounds to exactly one. When G>S,
+    // log10(1+G/S) is bracketed by log10(G/S) and that value plus one.
+    let at=stock;
+    for(let i=0;i<2;i++){
+      const penalty=yield ()=>P.multiplierForTowerInterval(resource,at,c.scale,state);
+      if(!penalty||penalty.layer!==2||penalty.mag>=-16||penalty.mag< -70||Number.isInteger(penalty.mag))return batch;
+      const diff=c.sub(c.add(normalized,logs(penalty)),stock);
+      let midpoint=stock;
+      if(diff.lo>0n){
+        const root=yield ()=>roundLog(c.times({lo:diff.lo,hi:diff.hi+c.scale},1n,2n));
+        if(root===null||root<=16||root>=80||Number.isInteger(root))return batch;
+        midpoint=c.add(stock,logs(B.Decimal.fromComponents(1,2,root)));
+      }else if(diff.hi>=-20n*c.scale)return batch;
+      const m=yield ()=>roundLog(midpoint);
+      if(m===null||m<=16||m>=80||Number.isInteger(m))return batch;
+      at=logs(B.Decimal.fromComponents(1,2,m));
+    }
+    // Keep the last gain as an exact product, including its tail.
+    const final=yield ()=>P.multiplierForTowerInterval(resource,at,c.scale,state);
+    if(final&&final.layer===2&&final.mag< -16&&final.mag>=-70&&!Number.isInteger(final.mag))
+      batch.rest=yield ()=>A.multiply(g,final);
+    return batch;
+  }
   let quantityCurveSequence=0n;
   function applyQuantitySoftcapProgressive(rawGain,currentAmount,{googolResource=null}={}) {
     const A=WIS.Core.Amount,C=WIS.Core.CertifiedRankMath;
@@ -823,7 +955,16 @@
       if(yield ()=>!gt(remainingRawGain,ZERO))return ZERO;
       let settledAmount=initialAmount,settledGain=ZERO,continuousSegments=0,exactStageSegments=0;
       const stageCount=RESOURCE_SOFTCAP_STAGES.length+(googolResource?1:0),maximumSegments=RESOURCE_SOFTCAP_PROGRESSIVE_MAX_SEGMENTS+stageCount;
-      for(let segment=0;segment<maximumSegments;segment++){
+      let batch;
+      try{batch=yield* towerTrainingPrefix(initialAmount,remainingRawGain,googolResource);}
+      catch(error){
+        if(!['amount-unresolved','amount-formula-unresolved','rank-cost-unresolved','ledger-capacity'].includes(error?.code))throw error;
+      }
+      if(batch){
+        settledAmount=batch.amount;settledGain=batch.gain;remainingRawGain=batch.remaining;continuousSegments=batch.count;
+        if(batch.finish){const rest=batch.rest??(yield ()=>refine(remainingRawGain,settledAmount));return yield ()=>add(settledGain,rest);}
+      }
+      for(let segment=continuousSegments;segment<maximumSegments;segment++){
         if(yield ()=>!gt(remainingRawGain,ZERO))break;
         const projectedGain=yield ()=>settle(remainingRawGain,settledAmount),projectedEnd=yield ()=>add(settledAmount,maxBN(ZERO,projectedGain)),nextStageBoundary=yield ()=>nextStage(settledAmount);
         const canCrossStage=nextStageBoundary&&(yield ()=>gt(projectedEnd,nextStageBoundary));

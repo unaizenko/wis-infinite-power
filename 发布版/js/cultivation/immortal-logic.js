@@ -3510,7 +3510,7 @@
 
   function applyCultivationSelection(current,systemName) {
     if(WIS.Cultivation.ScienceReplay?.isolated(current))return null;
-    const id = systemName === "仙道" ? "immortal" : systemName === "武道" ? "martial" : systemName==="科幻"?"science":null;
+    const id = systemName === "仙道" ? "immortal" : systemName === "武道" ? "martial" : systemName==="科幻"?"science":systemName==="职业者"?"adventurer":null;
     if (!id || cultivationSelectionStatus(current,id) !== "ready") return null;
     runtime.assertMutable();
     const cultivation = {...current.cultivation};
@@ -3523,6 +3523,7 @@
     }
     current.cultivation = cultivation;
     if(id==='science')WIS.Cultivation.Science.select(current);
+    if(id==='adventurer')WIS.Cultivation.Adventurer.select(current);
     if(current.meta.infinity?.daluoPath==="pending")current.meta.infinity.daluoPath=id;
     if(cultivation.additional?.length)WIS.Meta.Achievements.record(current,"dualCultivation");
     let granted=false;
@@ -3552,7 +3553,7 @@
 
   function chooseCultivation(systemName,mode="choose") {
     if (mode==="stop") {
-      const id = systemName==="仙道" ? "immortal" : systemName==="武道" ? "martial" : systemName==="科幻"?"science":null;
+      const id = systemName==="仙道" ? "immortal" : systemName==="武道" ? "martial" : systemName==="科幻"?"science":systemName==="职业者"?"adventurer":null;
       if (!stopAdditionalCultivation(state,id)) return;
       runtime.call("resetCultivationPage");saveState();render();
       showNotice(`已停止兼修${systemName}，进度已保留`);
@@ -3764,10 +3765,12 @@
     }
     if (safeTargetLayer <= currentLayer || !canAffordMana(qiLayerRequirement(safeTargetLayer))) return 0;
     state.currentQiLayer = safeTargetLayer;
-    if (safeTargetLayer >= QI_CHALLENGE_CONFIG.targetLayer &&
-        WIS.Meta.Challenges.completionCount(state, "qiRefiningHundredThousandYears") < 1) {
-      state.challengeCompletions.qiRefiningHundredThousandYears = 1;
-      showNotice("挑战目标达成：炼气十万层；可继续停留或主动退出");
+    if (safeTargetLayer >= QI_CHALLENGE_CONFIG.targetLayer) {
+      const key = "qiRefiningHundredThousandYears";
+      const repeat = WIS.Meta.Challenges.completionCount(state, key) >= 1;
+      if (!repeat) state.challengeCompletions[key] = 1;
+      if (!repeat || currentLayer < QI_CHALLENGE_CONFIG.targetLayer)
+        WIS.Meta.Challenges.noteWin(state.meta.challenges, key, repeat);
     }
     if (shouldRender) {
       saveState();

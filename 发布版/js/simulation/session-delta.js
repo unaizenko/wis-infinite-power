@@ -108,21 +108,30 @@ function sparseFundingDiff(a,b,path,out,start,suffix){
  out.push(...ops);return true;
 }
 function compactDiff(a,b,path=[],out=[]){
+ // Reuse a private traversal stack. Only changed leaves and specialized
+ // splice writers own paths that can escape the comparison.
+ return visit(a,b,path.slice(),out);
+}
+function visit(a,b,stack,out){
  if(Object.is(a,b))return out;
  if(Array.isArray(a)&&Array.isArray(b)&&a.length===b.length){
-  if(path[path.length-1]==='fundingTail')return diffFundingWords(a,b,path,out);
-  for(let i=0;i<b.length;i++)if(!Object.is(a[i],b[i]))compactDiff(a[i],b[i],[...path,String(i)],out);
+  if(stack[stack.length-1]==='fundingTail')return diffFundingWords(a,b,stack.slice(),out);
+  for(let i=0;i<b.length;i++)if(!Object.is(a[i],b[i])){
+   stack.push(String(i));visit(a[i],b[i],stack,out);stack.pop();
+  }
   return out;
  }
  const object=x=>x&&typeof x==='object'&&!Array.isArray(x);
  if(object(a)&&object(b)){
   const keys=Object.keys(b),previous=Object.keys(a);
   if(previous.length===keys.length&&keys.every((k,i)=>previous[i]===k&&!bad(k))){
-   for(const k of keys)if(!Object.is(a[k],b[k]))compactDiff(a[k],b[k],[...path,k],out);
+   for(const k of keys)if(!Object.is(a[k],b[k])){
+    stack.push(k);visit(a[k],b[k],stack,out);stack.pop();
+   }
    return out;
   }
  }
- const full={path,value:b};
+ const path=stack.slice(),full={path,value:b};
  if(typeof a==='string'&&typeof b==='string'&&b.length>=256){
   out.push(smallerTextPatch(a,b,path)||full);return out;
  }
@@ -139,7 +148,38 @@ function compactDiff(a,b,path=[],out=[]){
  }
  if(JSON.stringify(a)!==JSON.stringify(b))out.push({path,value:clone(b)});return out;
 }
-function applyShared(base,ops){
+// Only adjacent paths in one patch share a prefix. There is no global
+// dictionary to persist or carry across slots, revisions or restarts.
+// The tuple is [retained key count, operation, value, ...new keys].
+function packPaths(ops){
+ if(!ops.length||ops.length>8192)return ops;
+ const paths=[];let previous=[];
+ for(const op of ops){
+  const path=op.path;
+  if(path.length>95)return ops;
+  let keep=0;
+  while(keep<path.length&&path[keep]===previous[keep])keep++;
+  const row=Object.prototype.hasOwnProperty.call(op,'value')?[keep,0,op.value]:
+   op.text?[keep,1,op.text]:[keep,2,op.splice];
+  for(let i=keep;i<path.length;i++)row.push(path[i]);
+  previous=path;paths.push(row);
+ }
+ return {paths};
+}
+function checkpointOps(changes,revision){
+ if(Array.isArray(changes))return [...changes.map(op=>({...op,path:['checkpoint',...op.path]})),{path:['revision'],value:revision}];
+ // Called only after applyShared verified every tuple against its base.
+ const paths=changes.paths.map((row,i)=>i?[row[0]+1,...row.slice(1)]:[0,row[1],row[2],'checkpoint',...row.slice(3)]);
+ paths.push([0,0,revision,'revision']);
+ return {paths};
+}
+function applyShared(base,ops,pathsMode=false){
+ const stored=pathsMode==='stored';
+ const path=pathsMode&&ops&&!Array.isArray(ops)&&Array.isArray(ops.paths)&&Object.keys(ops).length===1?[]:null;
+ if(path){
+  ops=ops.paths;
+  if(!ops.length||ops.length>(stored?8193:8192))throw Error('invalid redo count');
+ }
  if(!Array.isArray(ops))throw Error('invalid redo');let value=base,lastWordArray=null;const owned=new WeakSet(),copies=[];
  const copy=node=>{if(!node||typeof node!=='object')throw Error('invalid redo parent');if(owned.has(node))return node;const out=Array.isArray(node)?node.slice():{...node};owned.add(out);copies.push(out);return out;};
  const key=(parent,k)=>{if(Array.isArray(parent)&&(!/^(0|[1-9][0-9]*)$/.test(k)||!Number.isSafeInteger(Number(k))||Number(k)>=parent.length))throw Error('invalid redo array index');};
@@ -158,8 +198,18 @@ function applyShared(base,ops){
   }
   return freeze(prior.slice(0,a.index).concat(clone(a.items),prior.slice(a.index+a.deleteCount)));
  };
- for(const op of ops){
-  if(!op||!Array.isArray(op.path)||op.path.some(k=>typeof k!=='string'||bad(k)))throw Error('invalid redo path');
+ for(let op of ops){
+  if(path){
+   if(!Array.isArray(op)||op.length<3||!Number.isSafeInteger(op[0])||op[0]<0||op[0]>path.length||
+      op[0]+op.length-3>(stored?96:95)||![0,1,2].includes(op[1]))throw Error('invalid redo prefix');
+   path.length=op[0];
+   for(let i=3;i<op.length;i++){
+    if(typeof op[i]!=='string'||bad(op[i]))throw Error('invalid redo path');
+    path.push(op[i]);
+   }
+   // The path is private scratch. The result never holds a reference to it.
+   op=op[1]===0?{path,value:op[2]}:op[1]===1?{path,text:op[2]}:{path,splice:op[2]};
+  }else if(!op||!Array.isArray(op.path)||op.path.some(k=>typeof k!=='string'||bad(k)))throw Error('invalid redo path');
   if(!op.path.length){value=replacement(value,op);continue;}
   value=copy(value);let parent=value;
   for(const k of op.path.slice(0,-1)){key(parent,k);if(!Object.prototype.hasOwnProperty.call(parent,k))throw Error('missing redo parent');parent[k]=copy(parent[k]);parent=parent[k];}
@@ -169,5 +219,5 @@ function applyShared(base,ops){
 }
 function normalize(s){return {initial:s.checkpoint?null:s.initial,checkpoint:s.checkpoint?JSON.parse(s.checkpoint):null,revision:s.revision,nextSeq:s.nextSeq,journal:clone(s.journal)};}
 function expand(s){return {...clone(s),checkpoint:s.checkpoint?JSON.stringify(s.checkpoint):null,receipts:clone(s.checkpoint?.receipts||{}),saveText:s.checkpoint?.engine?.saveText||null};}
-const api={clone,bytes,diff,compactDiff,apply,applyShared,freeze,normalize,expand};if(typeof module==='object'&&module.exports)module.exports=api;else g.SessionDelta=api;
+const api={clone,bytes,diff,compactDiff,packPaths,checkpointOps,apply,applyShared,freeze,normalize,expand};if(typeof module==='object'&&module.exports)module.exports=api;else g.SessionDelta=api;
 }(typeof window==='object'?window:globalThis));

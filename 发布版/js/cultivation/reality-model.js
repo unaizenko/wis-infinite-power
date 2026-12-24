@@ -2,7 +2,7 @@
   'use strict';
   const B=W.Core.BigNum,D=W.Cultivation.ScienceEconomy,C=W.Cultivation.RealityConfig;
   const {add,mul,div,pow,log10,BN}=B;
-  const L=n=>Math.min(1e30,Number(log10(add(1,D.project(n))))),log=n=>L(n)*Math.LN10;
+  const L=n=>B.toNumber(B.min(1e30,log10(add(1,D.project(n))))),log=n=>L(n)*Math.LN10;
   // Shared coefficients can predate this science run. A continuous tail keeps
   // the initial slope and approaches twice the threshold, even for +Infinity.
   const soften=(value,start)=>value<=start?value:start*(2-start/value);
@@ -145,7 +145,9 @@
     }
     return list;
   }
-  function hm(s,x,computed=null){
+  // The detail panel can request the intermediate results of this exact evaluation.
+  // Ordinary projections and settlement continue to return the scalar only.
+  function hm(s,x,computed=null,explain=false){
     const {r,has,amp,win,u,v,order:k,w,z,p,E,count}=computed||view(s,x);
     const [a,d]=r.fac.map(n=>n*E),m=r.stock;
     const base=(2+2*a+1.5*u)*(1+.025*u)*(1+.4*v)*Math.max(1,k-1)**1.55*(1+.1*w)*
@@ -157,18 +159,27 @@
       (1+(amp('R11')?Math.min(.15,.025*L(div(D.project(r.paid),'1e45'))):0));
     const bonus=(win(6)?1+.04*x.wins.filter(Boolean).length:1)*(1+.03*r.sim[1]);
     const I=1+(has('M32')?.01:0)+(has('M35')?.012*L(z):0)+(win(0)?.01:0);
-    let rate=pow(base*tech*laws*bonus,I);
+    const gross=pow(base*tech*laws*bonus,I);
+    let rate=gross;
     if(r.id===0)rate=pow(rate,.8);
     if(r.id===2)rate=div(rate,(1+r.age/300)**.6);
     if(r.id===4)rate=div(rate,1+.12*L(r.spent));
     const challengeFactor=win(4)&&!r.owned.includes('R08')?1.1:1;
     const lawFactor=achieved(s,17)&&r.owned.some(id=>id[0]==='R')?1.1:1;
     const bonusRate=mul(rate,challengeFactor*lawFactor*(achieved(s,21)?1.05:1)*(achieved(s,25)?1.05:1)*(achieved(s,29)?1.1:1));
-    return mul(W.Cultivation.ScienceModel.penalize(s,'hm',r.hm,W.Core.Penalties.cultivationGain(s,bonusRate)),W.Cultivation.ScienceModel.contractMultiplier(x));
+    const shared=W.Core.Penalties.cultivationGain(s,bonusRate);
+    const adjusted=W.Cultivation.ScienceModel.penalize(s,'hm',r.hm,shared);
+    const contract=W.Cultivation.ScienceModel.contractMultiplier(x);
+    const final=mul(adjusted,contract);
+    return explain?{base,tech,laws,bonus,I,gross,rate,bonusRate,shared,adjusted,contract,final}:final;
   }
+  const investment=r=>1+.10*L(r.spent);
+  const recovery=(level,h)=>1+.5*level/(level+10)*(1-B.toNumber(B.min(h,10))/10);
+  const promotionDiscount=(r,level=r.sim[1])=>r.owned.includes('M27')?
+    10+(r.owned.includes('M36')?2*Math.min(5,level):0):0;
   function rates(s,x=get(s),preview=null,computed=null,outputs=null){
     const {r,n,b,h,order:k,u,v,w,p,z,phase,has,amp,win,Dg,E,W3}=computed||view(s,x,preview);
-    const [j,combat]=outputs||W.Cultivation.Science.generators(s,x,preview,computed),R=L(B.min(div(j,10),combat))/50;
+    const [j,combat]=outputs||W.Cultivation.Science.engineeringGenerators(s,x,preview,computed),R=L(B.min(div(j,10),combat))/50;
     const compress=y=>10*Math.log1p(log(div(y,10)));
     const both=(has('G29')?1+.01*k*Dg:1)*(has('M28')?1+.25*Math.log10(k):1)*(win(3)?1.15:1)*
       (1+.6*amp('R06'))*(1+.015*k*amp('R10'));
@@ -182,10 +193,13 @@
       (1+.30*amp('R07'))*(1+.05*r.stock[3])*(win(3)?1.05:1)*
       (achieved(s,19)&&r.restoredAt!=null&&r.age-r.restoredAt<600?1.2:1)*
       (achieved(s,20)&&k<10?1.25:1)*(achieved(s,23)&&k>=60?1.15:1);
+    // Boost the science contribution exactly once, ahead of shared rewards.
+    const highFactor=x.trial||x.replay?1:(has('G27')?investment(r):1)*
+      (!preview?.withoutRecovery&&has('M36')&&r.sim[0]?recovery(r.sim[0],h):1);
     const box=phase===3?R*L(div(n,1000))*(has('G36')?1+.05*x.locks:1)*(has('P34')?1+.1*p:1)*
       (has('M36')?1+.06*(u+v+w):1)*(1+.8*amp('R12'))*(1+.06*r.stock[7])*(x.wins.every(Boolean)?1.1:1):0;
     return [div(a,pow(add(1,div(n,1000)),has('G23')?.4:.5)),div(multi,B.sqrt(add(1,div(b,1000)))),
-      div(mul(high,has('M29')?pow(1.003,k-9):1),pow(add(1,div(h,10)),beta)),BN(box)].map((y,i)=>mul(y,(1+.06*r.sim[2])*(achieved(s,[14,18,22,26][i])?(i===3?1.1:1.05):1)));
+      div(mul(mul(high,highFactor),has('M29')?pow(1.003,k-9):1),pow(add(1,div(h,10)),beta)),BN(box)].map((y,i)=>mul(y,(1+(i===2 ? .12 : .06)*r.sim[2])*(achieved(s,[14,18,22,26][i])?(i===3?1.1:1.05):1)));
   }
   function globalProgress(s){
     const x=get(s);
@@ -197,5 +211,5 @@
     const x=s?.cultivation?.systems?.science;
     return x?.reality&&active(s)&&view(s,x).law('R05')?1.2:1;
   }
-  W.Cultivation.RealityModel=Object.freeze({fresh,options,run,stage,tier,slots,acquired,achieved,migrate,validate,view,devices,token,dimensionExponent,effects,hm,rates,globalProgress,speed,L});
+  W.Cultivation.RealityModel=Object.freeze({fresh,options,run,stage,tier,slots,acquired,achieved,migrate,validate,view,devices,token,dimensionExponent,effects,hm,investment,recovery,promotionDiscount,rates,globalProgress,speed,L});
 })(window.WIS);

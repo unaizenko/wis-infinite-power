@@ -86,12 +86,12 @@
           const preferences=context.getState().core.preferences;
           const changed=S.presentationPreferenceKeys.filter(key=>prepared.domain.core.preferences[key]!==preferences[key]);
           if(changed.length||clockChanged){
-            const saved=JSON.parse(next.saveText);
+            const saved=WIS.Core.Save.unpackSave(JSON.parse(next.saveText));
             if(!saved.data?.core)throw Error('离线检查点存档内容无效');
             saved.data.core.preferences={...saved.data.core.preferences};
             for(const key of changed){prepared.domain.core.preferences[key]=preferences[key];saved.data.core.preferences[key]=preferences[key];}
             if(clockChanged)saved.data.core.runtime.timeLedger=clock;
-            next.snapshot=prepared;next.saveText=JSON.stringify(saved);
+            next.snapshot=prepared;next.saveText=WIS.Core.Save.storageText(JSON.stringify(saved));
             // Retrying from a durable checkpoint must retain the same settings.
             payload=P.encode(next);
           }

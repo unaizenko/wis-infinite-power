@@ -142,6 +142,7 @@ const definitions={
     "Cultivation.ImmortalLogic",
     false
   ],
+  "adventurer": [["perform"],"Cultivation.Adventurer",true],
   "science": [["perform"],"Cultivation.Science",true],
   "martial": [
     [
@@ -199,7 +200,7 @@ const definitions={
 };
 function accepts(group,method){return Object.prototype.hasOwnProperty.call(definitions,group)&&definitions[group][0].includes(method);}
 function target(group){return definitions[group][1].split('.').reduce((x,k)=>x[k],W);}
-function allowed(state,group){return group==='science'||!W.Cultivation.ScienceReplay.isolated(state);}
+function allowed(state,group){if(state.cultivation.systems.adventurer?.heartRun)return group==='adventurer';return group==='science'||!W.Cultivation.ScienceReplay.isolated(state);}
 function invoke(command){const {group,method,args=[],manual}=command;if(!accepts(group,method)||!Array.isArray(args)||args.length>8)throw Error('unsupported resource command');
  // During an isolated reality trial the main run stays at its entry snapshot.
  if(!allowed(W.Core.Runtime.getState(),group))return false;

@@ -8,21 +8,25 @@
  const isRatio=raw=>typeof raw==='string'&&/^-?@ratio:/.test(raw);
  // Strict numeric page decoding only. Values contain frozen strings and
  // denominators; rank-session trust is never inherited by another owner.
- const parsedRatios=P.createLiteralCache();
+ const parsedRatios=W.Core.smallNumericCaches?P.createLiteralCache(1024,null,524288):
+   W.Core.foregroundNumericCaches?P.createLiteralCache(2048,null,1048576):P.createLiteralCache();
  function rememberRatio(raw,value){
   if(!W.Core.Amount?.enabled()||raw.length>65536)return;
   if(W.Core.RankExact.is(value)||!Object.isFrozen(value)||!Object.isFrozen(value.terms))fail('rational numeric decoder result invalid');
   const characters=raw.length+value.denominator.length+value.terms.reduce((n,word)=>n+word.length,0);if(characters>65536)return;
-  parsedRatios.set(raw,value,characters);
+  parsedRatios.set(raw,value,characters);return true;
  }
  function readRatio(raw){
   if(typeof raw!=='string'||raw.length>1048576)fail('rational quantity page capacity','amount-unresolved');
   if(W.Core.Amount?.enabled()){const hit=parsedRatios.get(raw);if(hit)return hit;}
-  const cache=raw.length<=1048576?P.workMemo('amount-ratio-reads'):null;if(cache?.has(raw))return cache.get(raw);
+  // Ordinary immutable records already belong to parsedRatios. Reserve
+  // work-local storage for oversized inputs and the legacy numeric path.
+  const cache=!W.Core.Amount?.enabled()||raw.length>65536?P.workMemo('amount-ratio-reads'):null;
+  if(cache?.has(raw))return cache.get(raw);
   const m=/^(-?)(@ratio:.*?)(?:\*([1-9]\d*))?$/.exec(raw);if(!m||!m[2].startsWith(PREFIX)||m[3]?.length>2048)fail('rational quantity page version/format');
   let data;try{data=JSON.parse(m[2].slice(PREFIX.length));}catch(e){fail('rational quantity page JSON');}
   if(!data||Array.isArray(data)||Object.keys(data).sort().join(',')!=='denominator,terms'||typeof data.denominator!=='string'||!Array.isArray(data.terms)||data.terms.some(v=>typeof v!=='string'||isRatio(v)))fail('rational quantity page shape');
-  let value=Q.read(data);if(m[1])value=Q.negate(value);if(m[3])value=Q.multiply(value,Q.decimal(m[3]));if(cache)cache.set(raw,value);rememberRatio(raw,value);return value;
+  let value=Q.read(data);if(m[1])value=Q.negate(value);if(m[3])value=Q.multiply(value,Q.decimal(m[3]));if(!rememberRatio(raw,value)&&cache)cache.set(raw,value);return value;
  }
  function validate(raw){if(P.isProduct(raw)){P.validate(raw);return String(raw);}if(isRatio(raw)){readRatio(raw);return String(raw);}for(const word of L.expand([raw])){if(isRatio(word)){readRatio(word);continue;}const m=/^(.*?)(?:\*([1-9]\d*))?$/.exec(String(word));if(!m||m[2]?.length>2048||!B.isNumericText(m[1])||!(B.parseFinite(m[1])||B.isFiniteBN(L.project(m[1]))))fail('quantity numeric word invalid');}return String(raw);}
  const hasRatio=values=>!!(P.wordKinds(values)&2);

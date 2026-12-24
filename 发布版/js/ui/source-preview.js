@@ -22,9 +22,33 @@
   const display=value=>WIS.Core.Amount?.isAmount(value)?WIS.Core.Amount.project(value):B.BN(value);
   const stock=(resource,state)=>quantityModel()?WIS.Simulation.ResourceGroups.readExact(state,resource):state[resource];
   const penalty = (resource, gain, state) => WIS.Core.Penalties.applyGoogolPenalty(resource, stock(resource,state), quantityModel()?quantityModel().from(gain):gain, state);
+  // Read the actual machine operands also during an isolated replay, where
+  // the main J and power ledger intentionally refers to a different state.
+  function generatorInputs(s,x,index) {
+    const {steps,reality}=WIS.Cultivation.Science.generators(s,x,null,null,false,true);
+    const v=steps[index],rows=[];
+    const add=(label,...parts)=>rows.push({label,parts:parts.map(p=>typeof p==="string"?p:display(p))});
+    if(!v){add("挑战限制","当前不产出");return rows;}
+    const factor=(label,n,op="×")=>{if(!B.eq(n,1))add(label,op,n);};
+    const plain=B.mul(B.mul(v.level,v.limit),v.base);
+    const args=[B.BN(v.level)];
+    if(!B.eq(v.limit,1))args.push(" × ",B.BN(v.limit));
+    add("生成器基础",...args," × ",v.base," = ",plain);
+    factor("基因科技",v.genes);
+    factor("专项强化",v.dedicated);
+    if(v.exp)add("基因表达","×",v.expression,"^",v.exp);
+    if(v.more)add("额外表达","×",v.expression,"^",v.more);
+    if(!B.eq(v.raw,plain))add("指数前",v.raw);
+    if(!B.eq(v.exponent,1))add("生成器指数",v.raw," ^ ",v.exponent," = ",v.powered);
+    factor("共同与宝物加成",v.boost);
+    factor(index?"基因锁与科技":"发动机与供能",v.device);
+    if(v.transfer)add("协同补足","+",v.transfer);
+    factor("现实加成",reality);
+    return rows;
+  }
   // actionFinals may reuse only exact action results computed synchronously by
   // this caller for currentState. It is ignored for an unlock candidate.
-  function query(ids, currentState = R.getState(), { assumeUnlocked = false, includeProcess = false, actionFinals = null } = {}) {
+  function query(ids, currentState = R.getState(), { assumeUnlocked = false, includeProcess = false, includeInputs = false, combined = "", actionFinals = null } = {}) {
     if (currentState === R.state) currentState = R.getState();
     const needsUnlock = assumeUnlocked && (ids || []).some(id =>
       (unlocks[id] && !currentState[unlocks[id]]) ||
@@ -151,6 +175,122 @@
         }
         return steps;
       }
+      // Only detail requests ask for inputs. A term is text or a display
+      // projection from this evaluation. No UI numeral feeds a quote.
+      function inputsFor(id, raw) {
+        const rows=[];
+        const add=(label,...parts)=>rows.push({label,parts:parts.map(x=>typeof x==="string"?x:display(x))});
+        const factor=(label,value,op="×")=>{if(!B.eq(display(value),1))add(label,op,value);};
+        const effect=(target,layer="sourceMultiplier")=>{
+          const byGroup=E.groups(target,layer,state);
+          for(const [name,entries] of Object.entries(byGroup)){
+            const value=entries.reduce((n,step)=>B.mul(n,display(step.value)),B.ONE);
+            factor(name+(layer==="sourceExponent"?"指数":"倍率"),value,layer==="sourceExponent"?"^":"×");
+          }
+        };
+        if(id==="achievement"){
+          const earned=WIS.Meta.Achievements.states();
+          if(earned.brick)add("成就",Object.values(earned).filter(Boolean).length," 项 × 0.1 = ",raw);
+          else add("成就","达成爆砖后，每项 +0.1 J/秒");
+        }else if(id==="fitness"){
+          const level=S.effectiveFitnessLevel();
+          add("有效等级",level," × 2 = ",level*2);
+          const life=S.longevityFitnessMultiplier(),base=E.product("fitness","baseMultiplier",state);
+          const carbon=S.carbonLimitFitnessBonus(),card=S.fitnessMembershipCardFitnessBonus();
+          if(!B.eq(life,1)||!B.eq(base,1)||!B.eq(carbon,0)||!B.eq(card,0))
+            add("健身倍率",life," × ",base," + ",carbon," + ",card);
+          effect("fitness");factor("健身来源指数",S.fitnessSourceExponent(),"^");
+        }else if(id==="rock"){
+          const n=S.effectiveRockLevel();
+          // A bonus level alone does not start the rock source.
+          if(state.rockLevel<=0){
+            add("开启条件","打岩升到 1 级后开始产出");
+            if(n>0){
+              add("待生效的额外等级","+",n," 级");
+              return rows;
+            }
+          }
+          add("有效等级", "16 × ",n,"^1.2 = ",B.mul(16,B.pow(n,1.2)));
+          effect("rock");effect("rock","sourceExponent");
+        }else if(id==="training"||id==="focus"){
+          add("基础战力","⌊(",stock("joules",state)," ÷ 10)^0.75⌋ = ",S.baseConversionGain());
+          factor("锻炼衰减",S.trainingPowerDecayMultiplier());
+          effect(id);
+          if(id==="training")factor("锻炼来源指数",S.trainingSourceExponent(),"^");
+          else {effect("focus","sourceExponent");add("平滑衰减前",S.rawFocusPowerPerSecond());}
+        }else if(id==="killingIntent"){
+          add("集中与提取比例",S.actualFocusPowerPerSecond()," × ",S.killingIntentExtractionRatio());
+          effect(id);factor("杀气波动",S.killingIntentWaveExponent(),"^");
+        }else if(id==="elementalization"||id==="ultimateIntent"){
+          add(id==="elementalization"?"健身来源":"集中来源",id==="elementalization"?S.fitnessJBonus():S.focusPowerPerSecond());
+          add("基础换算","1e12 × (来源 ÷ 1e12)^1.4");
+          effect(id);effect(id,"sourceExponent");
+        }else if(id==="ghostBrain"){
+          add("鬼脑基础",S.ghostBrainPowerBonus());
+          factor("脑域开发",S.brainDomainDevelopmentExponent(),"^");
+        }else if(id==="fiveSpiritStoneJ"||id==="fiveSpiritStonePower"){
+          const t=WIS.Core.Config.scaleTreasures.fiveSpiritStone,j=id==="fiveSpiritStoneJ";
+          add("五灵石",j?t.joulesBase:t.powerBase," × [(1 + ",S.fiveSpiritStoneCount(),")^",j?t.joulesExponent:t.powerExponent," − 1]");
+        }else if(id==="manaJ"){
+          add("法力换算",I.manaJRawBonus());
+          factor("法力液化",I.manaLiquefactionManaJMultiplier());
+          factor("转世",I.reincarnationManaJExponent(),"^");effect(id,"sourceExponent");
+        }else if(id==="magicTreasure"){
+          add("法力换算","10 × ",I.magicTreasureManaCurve());
+          effect(id);effect(id,"sourceExponent");
+        }else if(id==="breathing"){
+          add("消耗",stock("joules",state)," J");add("吐纳基础",I.effectiveBaseBreathingManaGain());
+          effect(id);effect(id,"sourceExponent");
+        }else if(id==="circulation"){
+          add("吐纳 × 周天比例",I.breathingManaSource()," × ",I.circulationPercent());
+          factor("周天指数",I.circulationSourceExponent(),"^");
+        }else if(id==="immortalPower"){
+          const c=WIS.Core.Config.immortalPower;
+          add("法力换算",c.baseMultiplier," × (",stock("mana",state)," ÷ ",c.manaScale,")^",c.manaExponent);
+        }else if(id==="martialQiJ"||id==="martialBodyPower"||id==="martialQiPower"){
+          const M=WIS.Cultivation.Martial,qi=id!=="martialBodyPower",joules=id==="martialQiJ";
+          const key=qi?"qi":"body",current=quantityModel()?M.quantity(state,key):M.amount(state,key);
+          const level=id=>M.level(state,id);
+          const exponent=!qi&&level("shenJin")?1.5:1.25;
+          add((qi?"气":"体")+"的换算",joules?20:2," × [(1 + ",current,")^",exponent," − 1] ÷ (2^",exponent," − 1)");
+          const skill=id=>{
+            if(!level(id))return;
+            const name=WIS.Cultivation.MartialConfig.abilities.find(a=>a.key===id).name;
+            factor(name,M.abilityMultiplier(state,id));
+          };
+          if(id==="martialQiPower"){
+            factor("乾坤大挪移等级",level("qianKun"));skill("liuMai");
+          }else{
+            const skills=qi?["fleshRebirth","jiuYang","longXiang","undying"]:
+              ["mingJin","anJin","huaJin","acupoints","lifeCore","undying"];
+            skills.forEach(skill);
+            if(level("jiaYi"))factor("嫁衣神功",.5);
+            if(qi){
+              if(state.activeChallenge==="martialIntentQi")add("挑战限制","气暂停产出 J");
+              else if(B.gt(state.challengeCompletions?.martialIntentQi??0,0))factor("挑战奖励",3);
+            }
+          }
+          factor(joules?"烙印·源石":"烙印·帝经",M.imprintMultiplier(state,joules?"sourceStoneImprint":"emperorImprint",.4));
+        }else if(id==="scienceJ"||id==="sciencePower"){
+          return generatorInputs(state,WIS.Cultivation.Science.get(state),id==="scienceJ"?0:1);
+        }else if(id==="adventurerjoules"||id==="adventurerpower"){
+          const a=WIS.Cultivation.Adventurer,x=a.get(state),v=a.view(state);
+          add("职业者等级",x.level);add("累计成长值",x.growth);
+          add("等级基础",v.X,id==="adventurerjoules"?" × 10":" × 1");
+        }
+        return rows;
+      }
+      // A single joint quotation shares the frozen state used for the
+      // individual inputs. Never sum independently capped source quotes.
+      function combinedRate(resource) {
+        const isJ=resource==="joules",amount=stock(resource,state);
+        const p=isJ?S.createAutomaticJRateProfile():S.createAutomaticPowerRateProfile();
+        const region=p.rawRate(),capped=p.settledRate();
+        const rate=quantityModel()?(isJ?S.automaticJSettledQuantityAt:S.automaticPowerSettledQuantityAt)(amount,p):
+          (isJ?S.automaticJSettledPerSecondAt:S.automaticPowerSettledPerSecondAt)(amount,p);
+        return {region:display(region),capped:display(capped),final:display(WIS.Simulation.Compensation.preview(state,resource,rate)),
+          cultivation:display(WIS.Core.Penalties.cultivationGainExponent(state)),split:I.qiRefiningChallengeActive()};
+      }
       function one(id) {
         let raw = B.ZERO, final, resource = "power", unit = "秒", extra = [];
         switch (id) {
@@ -231,6 +371,12 @@
           process.push({label:'轮回之终末',op:'multiply',value:B.BN(contract)});
         if(boosted&&process)process.push({label:'在线补偿',op:'multiply',value:B.BN(2)});
         return { id, name: names[id] || externalSources().find(s => s.id === id)?.name || id,
+          ...(includeInputs && needsUnlock ? {projectedUnlock:true} : {}),
+          ...(includeInputs && (B.gt(display(raw),0)||["training","breathing","fitness","rock"].includes(id)) ? {inputs:inputsFor(id,raw)} : {}),
+          ...(includeInputs && resource==="power" && combined==="power" ?
+            {contribution:display(S.challengeAdjustedPowerSource(display(raw),id))} : {}),
+          ...(includeInputs && combined===resource && (id==="baseJ"||id==="focus") && state.powerSystem.active==="scale" ?
+            {combinedRate:combinedRate(resource)} : {}),
           resource, raw: display(raw), final: display(final), unit, extra:extra.map(row=>({...row,raw:display(row.raw),final:display(row.final)})),
           ...(includeProcess ? { process,
             effectiveLevel: id === "fitness" ? S.effectiveFitnessLevel() : id === "rock" ? S.effectiveRockLevel() : null,
@@ -255,65 +401,30 @@
       return `${step.label} ${expression}${groups}`;
     }).join(" → ");
   }
-  function text(records, format, { includeProcess = false } = {}) {
+  function text(records, format, { includeProcess = false, finalOnly = false } = {}) {
     if (!Array.isArray(records)) records = [records];
     const parts = records.flatMap(r => [{ ...r, label: r.label || labels[r.resource] }, ...(r.extra || [])]);
-    const amount = value => B.gt(value, 0) && B.lt(value, "0.001")
-      ? WIS.UI.Format.scientificMultiplier(value) : format(value);
-    const line = key => parts.map(r => `${amount(r[key])} ${key === "raw" ? r.rawLabel || r.label : r.label}/${r.unit}`).join("；");
+    const amount = value => WIS.UI.Format.readout(value, format);
+    const line = key => parts.map(r => {
+      const sign=finalOnly&&!B.lt(r[key],0)?"+":"";
+      const label=key==="raw"?r.rawLabel||r.label:r.label;
+      return sign+amount(r[key])+" "+label+"/"+r.unit;
+    }).join("；");
+    if(finalOnly)return line("final");
     const process = includeProcess ? `\n乘区：${records.map(r => processText(r.process || [], format) +
       (r.extraProcess?.length ? `；${processText(r.extraProcess, format)}` : "")).join("；")}` : "";
     return `原始获取：${line("raw")}${process}\n最终获取：${line("final")}`;
   }
-  // Only format metadata returned by the same snapshot as the final quote.
-  // Multipliers precede nonlinear steps. Their product is not final / raw.
-  const detailCache = new WeakMap();
-  function breakdown(records, format) {
-    const previous = detailCache.get(records);
-    if (previous?.format === format) return previous.value;
-    const value = records.map(row => {
-      if (!row.process) return "正在计算加成明细…";
-      const modifiers = [], limits = [], registered = [], notes = [];
-      for (const step of [...row.process,...(row.extraProcess || [])]) {
-        if (step.op === "note") { notes.push(step.label); continue; }
-        for (const group of step.groups || []) {
-          const factor = step.op === "power" ? "^" : "×";
-          const value=B.gt(group.value,0)&&B.lt(group.value,"0.001") ? WIS.UI.Format.scientificMultiplier(group.value) : format(group.value,5);
-          registered.push(group.name + factor + value);
-        }
-        if (B.eq(step.value,1) && !step.bonus && step.op !== "shiftedPower") continue;
-        const target = step.op === "softcap" || step.op === "shiftedPower" || /惩罚|衰减|瓶颈|压制|限制/.test(step.label) ? limits : modifiers;
-        target.push(processText([{...step,groups:null}],format));
-      }
-      const lines = [];
-      if(records.length>1) lines.push(row.name);
-      if(row.effectiveLevel!=null) lines.push("有效等级："+row.effectiveLevel);
-      lines.push("总加成："+(modifiers.join(" → ") || "无额外加成"),
-        "软上限影响："+(limits.join(" → ") || "当前无额外压制"),
-        "有效登记："+(registered.join("，") || "无额外乘区"));
-      return lines.concat(notes).join("\n");
-    }).join("\n");
-    detailCache.set(records, {format, value});
-    return value;
-  }
   function writeRecords(element, records, format, options) {
     if (!element) return;
     if (!element.classList.contains("source-gain-preview")) element.classList.add("source-gain-preview");
-    const value = text(records, format);
-    if (element.hasAttribute?.("data-fold-source")) {
-      let details = element.firstElementChild;
-      if (!details || details.tagName !== "DETAILS") {
-        details = document.createElement("details");
-        details.append(document.createElement("summary"), document.createElement("small"));
-        element.textContent = "";
-        element.append(details);
-      }
-      const [raw, result] = value.split("\n");
-      const final = options?.summary || result;
-      const body = details.open ? raw + "\n" + breakdown(records,format) : raw;
-      if (details.firstElementChild.textContent !== final) details.firstElementChild.textContent = final;
-      if (details.lastElementChild.textContent !== body) details.lastElementChild.textContent = body;
-    } else if (element.textContent !== value) element.textContent = value;
+    if (element.hasAttribute?.("data-source-link") && WIS.UI.Reading) {
+      const result=options?.summary??text(records,format,{finalOnly:true});
+      WIS.UI.Reading.sourceLink(element,records,result,!!options?.assumeUnlocked);
+    } else {
+      const value=text(records,format);
+      if(element.textContent!==value)element.textContent=value;
+    }
     const title = options?.assumeUnlocked ? "未解锁的来源按解锁后预览；最终获取按该来源单独结算。" : "按当前状态单独结算该来源。";
     if (element.title !== title) element.title = title;
     return records;
@@ -322,5 +433,5 @@
     if (!element) return;
     return writeRecords(element, query(Array.isArray(ids) ? ids : [ids], state, options), format, options);
   }
-  WIS.UI.SourcePreview = Object.freeze({ query, text, write, writeRecords, names });
+  WIS.UI.SourcePreview = Object.freeze({ query, text, write, writeRecords, names, generatorInputs });
 }(window.WIS));

@@ -9,7 +9,7 @@
     x.token=D.sub(x.token,'1e49');x.universe=1;
     W.Cultivation.Reality.init(x);return true;
   }
-  function base(s,i){return stage(s)?R.rates(s)[i]:B.ZERO;}
+  function base(s,i,preview=null){return stage(s)?R.rates(s,S.get(s),preview)[i]:B.ZERO;}
   function contribute(s,result){
     if(!stage(s))return;
     const income=R.rates(s);

@@ -3,20 +3,23 @@
 
   const BOOT = window.WIS_BOOT || {enter(){},fail(stage,error){console.error(stage,error);},ready(){},diagnostics(){return {failed:false};}};
   let abortStartup = () => {};
-  function paintOpportunity() {
+  function paintOpportunity(waitForPaint=true) {
     return new Promise(resolve => {
       let done=false, fallback;
       const finish=()=>{if(done)return;done=true;window.clearTimeout(fallback);resolve();};
-      fallback=window.setTimeout(finish,document.hidden?0:250);
-      if(!document.hidden && typeof window.requestAnimationFrame==="function")
-        window.requestAnimationFrame(()=>window.requestAnimationFrame(()=>window.setTimeout(finish,0)));
+      const frames=!document.hidden&&typeof window.requestAnimationFrame==="function";
+      fallback=window.setTimeout(finish,frames?250:0);
+      if(frames){
+        const after=()=>{if(!done)window.setTimeout(finish,0);};
+        window.requestAnimationFrame(()=>waitForPaint?window.requestAnimationFrame(after):after());
+      }
     });
   }
   function assertBootHealthy(){if(BOOT.diagnostics().failed)throw new Error("启动已中止；请先导出原始存档并重新加载");}
   async function bootstrap() {
   if(BOOT.diagnostics().failed)return;
   BOOT.enter("read-save");
-  await paintOpportunity();
+  await paintOpportunity(false);
   assertBootHealthy();
   for(const [name,value] of [["Core.Save",window.WIS?.Core?.Save?.read],["Core.Save.readWork",window.WIS?.Core?.Save?.readWork],["Core.Save.prepareWork",window.WIS?.Core?.Save?.prepareWork],["UI.App",window.WIS?.UI?.App?.create],["Simulation.Loop",window.WIS?.Simulation?.Loop?.create]])
     if(typeof value!=="function")throw new Error("关键游戏接口缺失："+name);
@@ -56,16 +59,31 @@
   } = Immortal;
 
   let savedOfflineRecovery = null, savedTrainingCombo = false, savedTrainingPrefix, saveReadError = null;
-  let session=null, hasActiveSlot=false;
+  let session=null, hasActiveSlot=false, confirmedPreview=null, firstReader=null;
   session=WIS.Simulation.SessionClient.create({
     onPresentationError:reportRenderFailure,
-    onBalance(){if(initialLoadComplete)UI.refreshBalanceWindow();},
+    // Leave the journal and diagnostics stable while a player inspects a
+    // recovery copy. The callback rechecks the session owner after close.
+    deferReconnect(resume){
+      const box=document.querySelector('#rescue-dialog[open], #recovery-center[open]');
+      if(!box)return false;
+      box.addEventListener('close',()=>setTimeout(resume,0),{once:true});
+      return true;
+    },
+    onBalance(){if(initialLoadComplete&&!scrolling())UI.refreshBalanceWindow();},
+    allowBalance(){return !initialLoadComplete||(!scrolling()&&UI.wantsBalanceWindow());},
     onDisplayOwnerChange:()=>{UI.cancelActiveHolds();UI.resetAchievementPresentation();},
     onFirstOnlineSettlement:()=>UI.onFirstOnlineSettlement(),
-    install(snapshot,tick,rates,owner){const next=session.readonly(WIS.Core.State.cloneForSimulation(snapshot.domain));previewOwners.set(next,owner);setStateDirect(next);WIS.Power.Scale.restoreTreasureTransient(snapshot.powerTransient);WIS.Cultivation.Immortal.restoreTreasureTransient(snapshot.cultivationTransient);WIS.tmp.tick=tick;WIS.tmp.rates=rates;},
+    install(snapshot,tick,rates,owner,wire){
+      const next=session.readonly(WIS.Core.State.cloneForSimulation(snapshot.domain));
+      confirmedPreview=wire&&Object.isFrozen(wire)?{root:next,wire}:null;
+      previewOwners.set(next,owner);setStateDirect(next);WIS.Power.Scale.restoreTreasureTransient(snapshot.powerTransient);WIS.Cultivation.Immortal.restoreTreasureTransient(snapshot.cultivationTransient);WIS.tmp.tick=tick;WIS.tmp.rates=rates;},
     render(){
+      UI.syncChallengeNotices();
       requestRender();
-      scheduleRender(Date.now());
+      // A restored snapshot is about to receive the new-page return. Wait
+      // for its confirmed owner before requesting action quotes.
+      if(!hasActiveSlot||initialLoadComplete)scheduleRender(Date.now());
       if(initialLoadComplete && !trainingRefreshPending){
         trainingRefreshPending=true;
         queueMicrotask(()=>{
@@ -75,10 +93,10 @@
       }
     },notice:message=>showNotice(message,6000)
   });
-  abortStartup = () => session?.close();
-  const loadedState = await loadState();
+  abortStartup = () => {firstReader?.cancel();session?.close();};
+  let loadedState = await loadState();
   BOOT.enter("initialize");
-  await paintOpportunity();
+  await paintOpportunity(false);
   assertBootHealthy();
   let state = WIS.Core.State.cloneForSimulation(loadedState);
   const previewOwners = new WeakMap();
@@ -102,7 +120,8 @@
   let renderPending = false;
   let queuedRender = null;
   let queuedRenderForce = false, trainingRefreshPending = false;
-  let lastRenderAt = 0;
+  let lastRenderAt = 0, scrollUntil = 0;
+  const scrolling=()=>scrollUntil>performance.now();
   let lastUpgradeCostSortSignature = "";
   let lastCultivationCostSortSignature = "";
   let lastUpgradeUnlockSignature = "";
@@ -152,8 +171,9 @@
   async function loadState() {
     // Observe the mirror before any asynchronous lookup. Future writes must
     // still detect if another page replaced it while this page was starting.
+    const staged=window.WIS_BOOT?.takeStagedRead?.();
     let work;
-    try { work=WIS.Core.Save.readWork(); }
+    try { work=staged?.work??WIS.Core.Save.readWork(); }
     catch {
       // A transient storage error may clear on the next task. Until a read
       // succeeds, neither a fresh session nor a mirror write is safe.
@@ -164,15 +184,6 @@
     window.WIS_BOOT?.trace?.("checkpoint-lookup");
     hasActiveSlot=await session.hasCheckpoint();
     window.WIS_BOOT?.trace?.(hasActiveSlot?"checkpoint-found":"mirror-read");
-    if(hasActiveSlot){
-      work.cancel();
-      const placeholder=freshDefaultState(),theme=session.checkpointTheme();
-      if(theme){
-        placeholder.theme=theme;
-        document.documentElement.dataset.theme=theme;
-      }
-      return placeholder;
-    }
     let channel = null, useChannel = typeof window.MessageChannel === "function";
     function closeChannel() {
       if (!channel) return;
@@ -198,8 +209,28 @@
         }
       });
     }
+    async function newWorld(){
+      if(!WIS.Core.RankExact?.createWork||!WIS.Core.Amount?.enabled())return freshDefaultState();
+      const creation=WIS.Core.State.freshWork();
+      try{
+        while(!creation.advance({maximumOperations:512,deadline:performance.now()+3}).done){
+          await nextReadTask();
+          assertBootHealthy();
+        }
+        return creation.result();
+      }finally{creation.cancel();}
+    }
     try {
-      const preparing=work.prepareStartup?.();
+      if(hasActiveSlot){
+        work.cancel();
+        const placeholder=await newWorld(),theme=session.checkpointTheme();
+        if(theme){
+          placeholder.theme=theme;
+          document.documentElement.dataset.theme=theme;
+        }
+        return placeholder;
+      }
+      const preparing=staged?.preparing??work.prepareStartup?.();
       if(preparing){
         window.WIS_BOOT?.trace?.("validating");
         await preparing;
@@ -216,17 +247,18 @@
           // must abort startup before an empty authoritative slot can be created.
           if (!WIS.Core.Save.getLoadError()) throw error;
           saveReadError=error;
-          return freshDefaultState();
+          return await newWorld();
         }
         if (result.done) break;
         await nextReadTask();
         assertBootHealthy();
       }
       const saved=work.result();
+      if(staged&&saved)firstReader=work;
       savedOfflineRecovery=saved?.offlineRecovery ?? null;
       savedTrainingCombo=saved?.pendingTrainingCombo === true;
       savedTrainingPrefix=saved?.trainingComboPrefix;
-      return saved ? saved.state : freshDefaultState();
+      return saved ? saved.state : await newWorld();
     } catch (error) {
       work.cancel();
       throw error;
@@ -298,7 +330,22 @@
   }
 
   const renderPanel=document.getElementById('render-failure-panel');
+  // A transient view fault can outlive two paint frames. Keep manual
+  // recovery visible while allowing two slower foreground-only repairs.
+  function cancelViewRetry(){
+    if(retryTimer!==null)window.clearTimeout(retryTimer);
+    retryTimer=null;
+  }
+  function deferViewRetry(){
+    if(document.hidden||retryTimer!==null||renderFailures<3||renderFailures>4)return;
+    retryTimer=window.setTimeout(()=>{
+      retryTimer=null;
+      if(!document.hidden&&renderFailures>=3&&renderFailures<=4)retryDisplay();
+    },renderFailures===3?1000:4000);
+  }
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelViewRetry();else deferViewRetry();});
   function retryDisplay(){
+    cancelViewRetry();
     if(retryFrame!==null)window.cancelAnimationFrame(retryFrame);
     retryFrame=null;
     try{
@@ -313,6 +360,7 @@
     renderFailures++;
     if(renderFailures>=3){
       if(renderPanel)renderPanel.hidden=false;
+      deferViewRetry();
       return;
     }
     if(retryFrame===null)retryFrame=window.requestAnimationFrame(retryDisplay);
@@ -359,7 +407,7 @@
       window.clearTimeout(queuedRender);
     }
     queuedRenderForce = force;
-    const delay = force || now < lastRenderAt ? 0 : Math.max(0, renderInterval() - (now-lastRenderAt));
+    const delay = force || now < lastRenderAt ? 0 : Math.max(0, renderInterval(now) - (now-lastRenderAt));
     const handle = window.setTimeout(() => {
       if (queuedRender !== handle) return;
       queuedRender = null;
@@ -376,17 +424,24 @@
     return true;
   }
 
-  const renderInterval=()=>RENDER_INTERVAL_MS*(1+(session?.foregroundLoad?.()??(session?.foregroundBusy?.()?1:0)));
-  let renderFailures=0, retryFrame=null;
+  function renderInterval(now){
+    const base=RENDER_INTERVAL_MS*(1+(session?.foregroundLoad?.()??(session?.foregroundBusy?.()?1:0)));
+    // Yield a periodic refresh to the end of a swipe. Keep a trailing paint
+    // during continuous motion and never delay an explicit action or tab.
+    const wait=scrollUntil-performance.now();
+    return wait>0?Math.max(base,Math.min(750,now-lastRenderAt+wait)):base;
+  }
+  let renderFailures=0, retryFrame=null, retryTimer=null;
   function flushRender(now = Date.now(), { force = false } = {}) {
     if (!renderPending && !force) return false;
-    if (!force && now >= lastRenderAt && now - lastRenderAt < renderInterval()) return false;
+    if (!force && now >= lastRenderAt && now - lastRenderAt < renderInterval(now)) return false;
     if (queuedRender !== null) window.clearTimeout(queuedRender);
     queuedRender = null;
     queuedRenderForce = false;
     render();
     if(renderFailures){
       renderFailures=0;
+      cancelViewRetry();
       if(renderPanel)renderPanel.hidden=true;
       if(retryFrame!==null)window.cancelAnimationFrame(retryFrame);
       retryFrame=null;
@@ -630,6 +685,9 @@
     achievementDefinitions, achievementsUnlocked, upgradesUnlocked, cultivationUnlocked, treasuresUnlocked,
     challengesUnlocked, statisticsUnlocked, hasAchievement, startChallenge: (...args)=>session?session.dispatch({type:'action',group:'challenges',method:'startChallenge',args}):playerAction(startChallenge)(...args), exitChallenge: (...args)=>session?session.dispatch({type:'action',group:'challenges',method:'exitChallenge',args}):playerAction(exitChallenge)(...args), setLastTickAt,
     previewOwner, preparePageRender, foregroundBusy:()=>session?.foregroundBusy?.(),
+    confirmedState:()=>confirmedPreview?.root,
+    requestQuote:(...args)=>session?.requestQuote?.(...args),
+    confirmedDomain:root=>confirmedPreview&&confirmedPreview.root===root?confirmedPreview.wire:null,
     getCommittedRates:()=>session?.active()?session.view().publishedRates:simulationLoop?.getCommittedRates(),
     onNativeAppState: active => session?session.nativeActive(active):simulationLoop?.setNativeAppActive(active),
     canChangeForegroundSpeed:()=>simulationLoop?.canChangeForegroundSpeed?.()!==false,
@@ -785,8 +843,13 @@
       scheduleRender(Date.now(), { force: true });
     },
     renderImmediately: (pageName) => {
-      requestRender(pageName);
-      flushRender(Date.now(), { force: true });
+      try {
+        requestRender(pageName);
+        flushRender(Date.now(), { force: true });
+      } catch (error) {
+        if (!initialLoadComplete) throw error;
+        reportRenderFailure(error);
+      }
     },
     showNotice,
     switchPage,
@@ -819,7 +882,11 @@
     grantThreeDeficienciesResetReward
   });
 
-  completePlayerAction();
+  // An active slot restores from its checkpoint. The temporary world supplies
+  // a theme and placeholders only, and cannot earn achievements or statistics.
+  if(!hasActiveSlot)completePlayerAction();
+  await new Promise(resolve=>window.setTimeout(resolve,0));
+  assertBootHealthy();
   UI.bindEvents();
   WIS.Game = Object.freeze({
     version: GAME_VERSION,
@@ -865,11 +932,16 @@
   BOOT.enter("register-recovery");
   // No save or action may advance the saved watermark before this succeeds.
   if(session){
-    await session.start(state,savedOfflineRecovery,savedTrainingCombo,savedTrainingPrefix);
+    try{await session.start(state,savedOfflineRecovery,savedTrainingCombo,savedTrainingPrefix,firstReader);}
+    finally{firstReader?.cancel();firstReader=null;}
     if(protectedMirror)WIS.Core.Save.confirmSessionLoad();
     applyTheme();
   }else simulationLoop.restoreClosedTime(null);
   initialLoadComplete=true;
+  // Past this point abortStartup closes the confirmed owner. Its private
+  // pre-start rollback and recovery inputs would otherwise stay captured
+  // by the long-lived UI callbacks for the entire life of the page.
+  loadedState=savedOfflineRecovery=savedTrainingPrefix=null;
   const startedAway = session ? session.isAway() : document.hidden;
   if(startedAway){if(session)await session.save({closing:true});else simulationLoop.prepareSave({closing:true});}
   ensureAdvancedRealmAbilityGroups();
@@ -897,11 +969,36 @@
   if(!offlineSimulation.isCatchUpPaused()&&!WIS.Core.Save.getLoadError())notifyNewAchievements();
   // Periodic saves must not accumulate while an earlier save awaits durable
   // confirmation. Manual, closing and import saves retain independent receipts.
-  let periodicSavePending=false;
+  let periodicSavePending=false,interactionUntil=0;
+  // Avoid starting a periodic mirror during a tap or a kinetic scroll.
+  // A continuous gesture can postpone one request by at most 600 ms.
+  const noteInteraction=event=>{
+    interactionUntil=performance.now()+150;
+    scrollUntil=event.type==="pointerdown"?0:interactionUntil;
+  };
+  for(const event of ["pointerdown","scroll","touchmove"])
+    window.addEventListener(event,noteInteraction,{capture:true,passive:true});
   window.setInterval(async()=>{
     if(document.hidden||session?.isAway()||periodicSavePending)return;
     periodicSavePending=true;
-    try {await persistStateNow({preserveSourceModels:true,captureOnly:true,periodic:true});}
+    try {
+      const owner=session?.displayOwner?.();
+      // A second gesture can start while the worker prepares the file.
+      // Share one wait budget between submission and the actual write.
+      let remaining=600;
+      function yieldToGesture(){
+        const now=performance.now(),wait=Math.min(remaining,Math.ceil(interactionUntil-now));
+        if(wait<=0||document.hidden||session?.isAway()||session?.displayOwner?.()!==owner)return;
+        remaining-=wait;
+        return new Promise(resolve=>window.setTimeout(resolve,wait)).then(yieldToGesture);
+      }
+      const pause=yieldToGesture();
+      if(pause){
+        await pause;
+        if(document.hidden||session?.isAway()||session?.displayOwner?.()!==owner)return;
+      }
+      await persistStateNow({preserveSourceModels:true,captureOnly:true,periodic:true,yieldToGesture});
+    }
     catch {} // persistStateNow reports the storage failure through Save.
     finally {periodicSavePending=false;}
   },5000);

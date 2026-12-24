@@ -142,6 +142,18 @@
   function reciprocalAt(index){
    return reciprocalConstants[index]||(reciprocalConstants[index]=Object.freeze(fraction(1n,BigInt(index))));
   }
+  // For a nonnegative term t and integer divisor k with t*(k-1)<S,
+  // multiplying by the two rounded reciprocals is exact using only a
+  // short division. When S%k!=0, the lower product lies less than 1/k
+  // below t/k and the upper less than 1/k above it. For t>0 they round
+  // to (t-1)/k and t/k+1, including multiples of k. At t=0 the lower
+  // expression still gives 0 (k>1 and BigInt division truncates).
+  const divisors=[];
+  function seriesDivisor(index){
+   if(divisors[index])return divisors[index];
+   const k=BigInt(index);
+   return divisors[index]={k,exact:S%k===0n};
+  }
   function scale(a,n,d=1n){
    if(typeof n!=='bigint'||typeof d!=='bigint'||d<=0n)fail('rational interval input');
    if(d===1n){if(n>=integerCapacity||n<=negativeIntegerCapacity)fail('interval allocation capacity');if(a.lo===a.hi){const value=bound(a.lo*n);return {lo:value,hi:value};}return n>=0n?{lo:bound(a.lo*n),hi:bound(a.hi*n)}:{lo:bound(a.hi*n),hi:bound(a.lo*n)};}
@@ -167,8 +179,13 @@
     let termLo=y.lo,termHi=y.hi,sumLo=0n,sumHi=0n;
     for(let j=0;j<places*2+64;j++){
      if(j===0){sumLo+=termLo;sumHi+=termHi;}
-     else {const reciprocal=reciprocalAt(2*j+1);
-      sumLo+=termLo*reciprocal.lo/S;sumHi+=(termHi*reciprocal.hi+roundUp)/S;}
+     else {
+      // 1<=n/d<=2 gives y<=1/3 before rounding and yy.hi<=S/4.
+      // termHi<=S/4^j+2, so 2*j*termHi<S for 1<=j<1088.
+      const {k,exact}=seriesDivisor(2*j+1);
+      if(exact){sumLo+=termLo/k;sumHi+=(termHi+k-1n)/k;}
+      else {sumLo+=(termLo-1n)/k;sumHi+=termHi/k+1n;}
+     }
      termLo=termLo*yy.lo/S;termHi=(termHi*yy.hi+roundUp)/S;
      if(termHi<=4n){tail=div(scale({lo:termLo,hi:termHi},1n,BigInt(2*j+3)),sub(one,yy));return {lo:2n*sumLo,hi:2n*(sumHi+tail.hi)};}
      if((j+1)%batch===0)yield;
@@ -213,14 +230,19 @@
    if(x<0n){const value=yield ()=>expPoint(-x);return div(one,value);}if(x>2048n*S)fail('exponential magnitude capacity');
    const y=reduced||fraction(x,8192n*S);let term=one,sum=one,answer;
    if(W.Core.Amount?.enabled()){
-    // x/8192<=1/4. All positive Taylor intermediates are below2*S;
-    // retain the SAME two rounded products (including reciprocal enclosure),
-    // not a replacement division by n. No per-term interval wrappers escape.
+    // y.hi<=S/4. The upper rounded reciprocal is <=S, so the
+    // pre-division term hi<=S/4^n+2, hence (n-1)*hi<S throughout
+    // n<=1600. A zero y.hi ends the loop at the exact divisor 1.
     let termLo=S,termHi=S,sumLo=S,sumHi=S;
     for(let n=1;n<places*3+64;n++){
-     const reciprocal=reciprocalAt(n);
-     const lo=termLo*y.lo/S,hi=(termHi*y.hi+roundUp)/S;
-     termLo=lo*reciprocal.lo/S;termHi=(hi*reciprocal.hi+roundUp)/S;sumLo+=termLo;sumHi+=termHi;
+     if(n===1){termLo=y.lo;termHi=y.hi;}
+     else {
+      const {k,exact}=seriesDivisor(n);
+      const lo=termLo*y.lo/S,hi=(termHi*y.hi+roundUp)/S;
+      if(exact){termLo=lo/k;termHi=(hi+k-1n)/k;}
+      else {termLo=(lo-1n)/k;termHi=hi/k+1n;}
+     }
+     sumLo+=termLo;sumHi+=termHi;
      if(termHi<=4n){
       const nextReciprocal=reciprocalAt(n+1);
       const nextHi=(((termHi*y.hi+roundUp)/S)*nextReciprocal.hi+roundUp)/S;

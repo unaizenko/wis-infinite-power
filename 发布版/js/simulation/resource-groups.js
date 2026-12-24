@@ -77,7 +77,7 @@
     return S.evaluateScaleRates(c.factor,c.fastProfile?.groups.scale,c.income);
   }});
   register({id:'immortal',outputs:['mana','immortalPower'],dynamicResources:['joules','power','mana','immortalPower','yuanForce','multiverseCoefficient'],outputDependencies:{mana:['joules','power','mana','immortalPower','multiverseCoefficient'],immortalPower:['joules','mana','immortalPower','yuanForce','multiverseCoefficient']},mapSignature:s=>softcapSignature(s,['mana','immortalPower']),legacyCommit:true,rate(s,c){
-    if(s.cultivation.active&&!['immortal','martial','science'].includes(s.cultivation.active))throw Error('未支持的修行 ResourceGroup');
+    if(s.cultivation.active&&!['immortal','martial','science','adventurer'].includes(s.cultivation.active))throw Error('未支持的修行 ResourceGroup');
     const values=c.memo('immortal-sources',()=>WIS.Core.Registries.isCultivationActive(s,"immortal")?WIS.Cultivation.ImmortalLogic.fixedAutomaticSources(c.factor,c.income):{mana:B.ZERO,passiveMana:B.ZERO,explorationMana:B.ZERO,immortalPower:B.ZERO,explorationAmount:B.ZERO,circulation:false});
     return WIS.Core.Amount?.enabled()?{mana:values.quantities?.mana??WIS.Core.Amount.from(values.mana),immortalPower:values.quantities?.immortalPower??WIS.Core.Amount.from(values.immortalPower)}:{mana:values.mana,immortalPower:values.immortalPower};
   }});
@@ -102,5 +102,39 @@
       const calculate=()=>WIS.Core.Amount?.enabled()?WIS.Core.Amount.scale(H.rate(s),c.factor):B.mul(H.rate(s),c.factor);
       return {[H.key]:c.income?c.income(H.key,calculate):calculate()};
     },commit:(s,gains,quantities)=>WIS.Core.Amount?.enabled()&&quantities?WIS.Core.Resources.creditExact(quantityIds[H.key],quantities[H.key]||0,s):H.credit(s,gains[H.key]??B.ZERO)});
+  // Presentation receipts live only on a private settlement result. Never add
+  // them to plan.gains (inputs to linked rewards) or the player save.
+  const paymentKeys=new Map(Object.entries(quantityIds).map(([k,id])=>[id,k]));
+  function record(flow,side,key,quantity) {
+    if(!flow||quantity==null)return;
+    const A=WIS.Core.Amount;
+    const value=A?.isAmount(quantity)?A.project(quantity):B.BN(quantity);
+    if(!B.gt(value,0))return;
+    const row=flow[side]||(flow[side]={});
+    row[key]=row[key]==null?value:B.add(row[key],value);
+  }
+  function merge(target,flow) {
+    if(!flow||(!flow.added&&!flow.spent))return target;
+    if(!target)return flow;
+    for(const side of ['added','spent'])if(flow[side]){
+      const row=target[side]||(target[side]={});
+      for(const [key,value] of Object.entries(flow[side]))row[key]=row[key]==null?value:B.add(row[key],value);
+    }
+    return target;
+  }
+  // Hooks are scoped to synchronous, mutating automation only. Quotes, user
+  // actions and other candidates running between slices have no observer.
+  let automatic=null;
+  function observe(flow,work){
+    const previous=automatic;
+    automatic=flow;
+    try{return work();}finally{automatic=previous;}
+  }
+  function payment(id,value){
+    if(!automatic)return;
+    const key=paymentKeys.get(id);
+    if(key)record(automatic,'spent',key,value);
+  }
+  WIS.Simulation.RateReceipts=Object.freeze({record,merge,observe,payment});
   WIS.Simulation.ResourceGroups=Object.freeze({register,compile,evaluate,read,readExact,resourceIdFor,write,commitAdditional,get groups(){return Object.freeze([...groups]);},get keys(){return resourceKeys;}});
 }(window.WIS));

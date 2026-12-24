@@ -98,6 +98,7 @@
 
   const challenges = Object.freeze({
     ...WIS.Cultivation.ScienceConfig?.challengeMap,
+    ...WIS.Cultivation.AdventurerConfig?.challengeMap,
     martialDragon:Object.freeze({name:'化龙',system:'martial',catalogSystem:'武道',martialPrerequisite:'dragonTransform',unlockAchievementKey:'martialDragon',maxCompletions:1,targetMartialAbility:'dragonTransform',targetMartialAbilityLevel:1,resourceName:'仅秘境流能力生效且可购买；保留基础转换',rewardDescription:'持有的体越多，化龙九变给打岩的倍率越高'}),
     martialHeartless:Object.freeze({name:'无心',system:'martial',catalogSystem:'武道',unlockAchievementKey:'martialGrandHarmony',maxCompletions:1,targetMartialScale:6,resourceName:'心的加成和支撑失效',rewardDescription:'炼心不再消耗气、体'}),
     martialSoulWound:Object.freeze({name:'神伤',system:'martial',catalogSystem:'武道',unlockAchievementKey:'martialGrandHarmony',maxCompletions:1,targetMartialScale:7,resourceName:'神魂获取指数为 0.5',rewardDescription:'神魂兑换不再消耗气、体、心'}),
@@ -124,8 +125,8 @@
     completeRealm: Object.freeze({ name: "完全境界", maxCompletions: 3, sourceExponents: [0.85, 0.75, 0.65], rewardExponents: [1.1, 1.15, 1.2], requiredScaleIndex: 9, resourceName: "非极意战力来源", rewardSourceName: "极意", unlockAchievementKey: "trueScale8" }),
     moonless: Object.freeze({ name: "无月", maxCompletions: 3, sourceExponents: [0.85, 0.75, 0.65], rewardExponents: [1.05, 1.08, 1.15], requiredScaleIndex: 9, resourceName: "非打岩战力来源", rewardSourceName: "打岩", unlockAchievementKey: "trueScale9" }),
     planetSuppression: Object.freeze({ name: "星球压制", maxCompletions: 1, requiredScaleIndex: 10, resourceName: "额外爆星级动态软上限", unlockAchievementKey: "trueScale10" }),
-    severEvilCorpse: Object.freeze({ name: "斩恶尸", maxCompletions: 1, requiredScaleIndex: 11, resourceName: "J、战力、法力与仙灵力", system: "immortal", catalogSystem: "仙道", threeCorpseOrder: 1, minimumDynamicExponent: 0.85 }),
-    severGoodCorpse: Object.freeze({ name: "斩善尸", maxCompletions: 1, limitExponents: [0.82], rewardExponents: [1.02], requiredScaleIndex: 11, resourceName: "J、战力、法力与仙灵力", system: "immortal", catalogSystem: "仙道", threeCorpseOrder: 2 }),
+    severEvilCorpse: Object.freeze({ name: "斩恶尸", maxCompletions: 1, requiredScaleIndex: 11, resourceName: "J、战力、法力与仙灵力", system: "immortal", catalogSystem: "仙道", threeCorpseOrder: 1, minimumDynamicExponent: 0.90 }),
+    severGoodCorpse: Object.freeze({ name: "斩善尸", maxCompletions: 1, limitExponents: [0.88], rewardExponents: [1.02], requiredScaleIndex: 11, resourceName: "J、战力、法力与仙灵力", system: "immortal", catalogSystem: "仙道", threeCorpseOrder: 2 }),
     severSelfCorpse: Object.freeze({ name: "斩自我尸", maxCompletions: 1, targetAdvancedRealmLevel: 9, resourceName: "法则失效；仙灵力额外倒数指数", system: "immortal", catalogSystem: "仙道", threeCorpseOrder: 3 }),
     solarPower: Object.freeze({
       name: "太阳之力", maxCompletions: 1, requiredScaleIndex: 11,
@@ -155,9 +156,9 @@
   const scatterRetainedUpgradeTiers = Object.freeze(["", "普通人", "爆砖及之前", "爆墙及之前"]);
   const reincarnationRoots = Object.freeze([
     null,
-    Object.freeze({ name: "上品灵根", manaMultiplier: 1.5, requirementMultiplier: 1 }),
-    Object.freeze({ name: "地灵根", manaMultiplier: 1.8, requirementMultiplier: 0.9 }),
-    Object.freeze({ name: "天灵根", manaMultiplier: 2.4, requirementMultiplier: 0.75 })
+    Object.freeze({ name: "上品灵根", manaMultiplier: 2, requirementMultiplier: 1 }),
+    Object.freeze({ name: "地灵根", manaMultiplier: 4, requirementMultiplier: 0.9 }),
+    Object.freeze({ name: "天灵根", manaMultiplier: 8, requirementMultiplier: 0.75 })
   ]);
   const breathingRealms = Object.freeze([
     null,
@@ -173,7 +174,7 @@
   WIS.Core.Config = Object.freeze({
     // A simulation second advances the calendar by one game minute.
     calendar: Object.freeze({ secondsPerHour: 60, hoursPerDay: 24, secondsPerDay: 1440 }),
-    saveKey: "wis-infinite-power-save-v2", gameVersion: "0.4.6.0", saveVersion: 76,
+    saveKey: "wis-infinite-power-save-v2", gameVersion: "0.5.0.0", saveVersion: 76,
     closedBatchVersion: 2,
     costs, realms, scales, softcaps, challenges, scatterRetainedUpgradeTiers, reincarnationRoots, breathingRealms,
     rockBaseLevelCap: 10, minorTribulationBaseTriggerLoad: 150,

@@ -11,7 +11,14 @@ function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},on
  // storage so an aborted transaction cannot change the published record.
  async function write(change,exported){const next={...data,slots:Object.fromEntries(Object.entries(data.slots).map(([slot,value])=>[slot,copySlot(value)]))};change(next);await store.write(next,exported);data=next;}
  const packet=(o,m)=>({protocol:'wis-session-v2',build,slot:o.slot,epoch:o.epoch,...m});
- function send(o,m){if(!o.fatal&&o.worker&&filter('out',packet(o,m)))o.worker.postMessage(packet(o,m));}
+ function transportFailure(error){return ['InvalidStateError','NetworkError','AbortError'].includes(error?.name);}
+ function send(o,m){
+  if(o.fatal||!o.worker)return;
+  const wire=packet(o,m);
+  if(!filter('out',wire))return;
+  try{o.worker.postMessage(wire);}
+  catch(e){stopWorker(o,e,transportFailure(e));}
+ }
  function receiptError(receipt){
   const error=Error(receipt.message);
   if(['envelope','readback'].includes(receipt.savePhase)){
@@ -21,7 +28,7 @@ function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},on
  }
  function finish(slot,id,r){const k=slot+':'+id,group=waiters.get(k);if(!group)return;waiters.delete(k);for(const w of group)r.status==='failed'?w.reject(receiptError(r)):w.resolve(clone(r));}
  function high(slot,s){if(!s.revision)return 0;const cached=highWatermarks.get(slot);if(cached?.revision===s.revision)return cached.high;const value=JSON.parse(s.checkpoint).high;highWatermarks.set(slot,{revision:s.revision,high:value});return value;}
- function stopWorker(o,cause){
+ function stopWorker(o,cause,lostTransport=false){
   if(owner!==o||o.fatal)return;
   const numeric=['closed-form-batch','amount-unresolved','amount-compaction-unresolved',
    'rank-cost-unresolved','economic-policy-unresolved'].includes(cause?.code);
@@ -30,6 +37,7 @@ function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},on
    '会话已停止，操作结果尚未确认，请重试保存以恢复会话。'+detail);
   failure.code=typeof cause?.code==='string'?cause.code:(cause?.name==='QuotaExceededError'?'storage-quota':'session-stopped');
   failure.savePhase=cause?.savePhase;
+  if(lostTransport){failure.lostTransport=true;o.lostTransport=true;}
   o.fatal=true;error=failure.message;clearClockTimer(o);try{o.worker?.terminate();}catch{}
   for(const group of waiters.values())for(const waiter of group)waiter.reject(failure);
   waiters.clear();
@@ -48,7 +56,7 @@ function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},on
   if(!(elapsed>0)){o.silence=0;return;}
   const prior=o.silence;
   o.silence+=elapsed;
-  if(o.silence>=30000){stopWorker(o,'会话线程无响应');return;}
+  if(o.silence>=30000){stopWorker(o,'会话线程无响应',true);return;}
   if(o.silence>=5000)send(o,{type:'query'});
   if(prior<15000&&o.silence>=15000)onSlow();
  }
@@ -61,7 +69,59 @@ function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},on
   presentationError=null;
   return true;
  }
+ let quoteId=0;
+ // Only requests for the exact displayed checkpoint can use the session.
+ // Keep just the listener and revision. In particular never retain the old
+ // domain here while newer checkpoints advance the simulation.
+ function requestQuote(kind,payload,receive,domain){
+  const o=owner,frame=display;
+  if(!o?.sessionQuotes||o.fatal||!o.worker||!o.replayed||!frame||frame.epoch!==o.epoch||
+     frame.slot!==o.slot||o.quotes.size>=3||!domain||domain!==packedBySlot.get(o.slot)?.value.engine.snapshot.domain)return null;
+  const id=++quoteId,revision=frame.revision;
+  o.quotes.set(id,{revision,receive});
+  send(o,{type:'quote',kind,payload,revision,id});
+  return ()=>{
+   if(!o.quotes.delete(id))return;
+   if(o===owner&&!o.fatal)send(o,{type:'quote-cancel',revision,id});
+  };
+ }
+ let balanceId=0;
+ // Only the page's current frozen checkpoint can address its session worker.
+ // Do not enqueue optional reads behind durable writes or retain the domain.
+ function requestBalance({times,boosted},receive,domain){
+  const o=owner;
+  if(!o?.sessionBalance)return null;
+  const frame=display,packed=packedBySlot.get(o.slot);
+  if(o.fatal||!o.worker||!o.replayed||o.balance||!frame||frame.epoch!==o.epoch||
+     frame.slot!==o.slot||frame.revision!==packed?.revision||
+     !domain||domain!==packed.value.engine.snapshot.domain)throw Error('余额预览已过期');
+  const id=++balanceId,revision=frame.revision;
+  o.balance={id,revision,receive};
+  try{send(o,{type:'balance-preview',id,revision,times,boosted});}
+  catch(e){o.balance=null;throw e;}
+  return ()=>{
+   if(o.balance?.id!==id)return;
+   o.balance=null;
+   if(owner===o)try{send(o,{type:'balance-cancel',id,revision});}catch{}
+  };
+ }
  function accept(o,m){if(owner!==o||o.fatal||m.protocol!=='wis-session-v2'||m.build!==build||m.slot!==o.slot||m.epoch!==o.epoch||!filter('in',m))return;
+  if(m.type==='quote-result'){
+   const q=o.quotes.get(m.id);
+   if(q&&q.revision===m.revision){
+    o.quotes.delete(m.id);
+    q.receive(m.payload);
+   }
+   return;
+  }
+  if(m.type==='balance-result'){
+   const b=o.balance;
+   if(b&&b.id===m.id&&b.revision===m.revision){
+    o.balance=null;
+    b.receive(display?.revision===m.revision?m.payload:null);
+   }
+   return;
+  }
   if(m.type==='fatal'){stopWorker(o,{code:m.code,savePhase:m.savePhase,message:m.message||'Worker error'});return;}
   if(m.type==='clockWake'){
    if(o.replayed&&m.seq===o.confirmedHigh&&o.reserved===0&&!o.stagedClock&&o.sentClock<=o.confirmedHigh)
@@ -114,6 +174,8 @@ function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},on
    o.lastWire={payload:m.payload,encoding,baseRevision:m.baseRevision};
    highWatermarks.set(o.slot,{revision:m.revision,high:x.high});o.confirmedHigh=x.high;
    const timing=Object.freeze({...m.timing,confirmationMs:Math.max(0,(g.performance?.now?.()??0)-receivedAt)});
+   o.sessionBalance=m.sessionBalance===true;
+   o.sessionQuotes=m.sessionQuotes===true;
    display=Object.freeze(Object.defineProperty({slot:o.slot,epoch:o.epoch,revision:m.revision,get payload(){return text();}},'timing',{value:timing}));error=null;
    // The durable revision and its owner are installed. The worker can resume
    // while the main thread decodes and presents the same immutable checkpoint.
@@ -125,7 +187,15 @@ function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},on
    if(!o.replayed){o.replayed=true;for(const c of data.slots[o.slot].journal)send(o,{type:'input',...c});}
    // Startup may append return/importRelease only after the old journal prefix
    // has been durably replayed. Publishing its initial snapshot alone is not ready.
-   if(x.high>=o.replayThrough){o.resolve?.(display);o.resolve=o.reject=null;}
+   if(o.resolve&&x.high>=o.replayThrough){
+    // A replayed action may have been admitted but not committed yet.
+    // A new-page return would cancel its private work. Allow this worker
+    // to finish it first, except where the recovery needs the page itself.
+    const action=x.engine.pendingAction,status=x.engine.status;
+    const pending=Number.isSafeInteger(action)&&action>=o.replayFrom&&action<=o.replayThrough&&
+      m.receipts[action]?.status==='pending'&&!status?.historicalOnlinePending&&!status?.locked;
+    if(!pending){o.resolve(display);o.resolve=o.reject=null;}
+   }
   }catch(e){if(owner===o&&!o.fatal){
    globalThis.WIS?.Core?.Save?.diagnose?.('checkpoint',e);
    // A picker owns the normal save/retry controls. Reject its waiters so
@@ -136,10 +206,18 @@ function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},on
  }
  function start(slot,initial,options={}){if(!/^[a-zA-Z0-9_.-]{1,64}$/.test(slot)||['__proto__','constructor','prototype'].includes(slot))return Promise.reject(Error('slot identity'));
   const old=owner;error=null;presentationError=null;clearClockTimer(old);old?.worker?.terminate();old?.reject?.(Error('session replaced'));for(const [key,group]of waiters){for(const w of group)w.reject(Error('session replaced'));waiters.delete(key);}
-  const o={slot,silence:0,committing:0,loaded:false,epoch:0,worker:null,replayed:false,reserved:0,stagedClock:null,clockTimer:null,clockDue:false,lastClockAt:null,sentClock:0,confirmedHigh:0};owner=o;
+  const o={slot,quotes:new Map(),silence:0,committing:0,loaded:false,epoch:0,worker:null,replayed:false,reserved:0,stagedClock:null,clockTimer:null,clockDue:false,lastClockAt:null,sentClock:0,confirmedHigh:0};owner=o;
   const ready=new Promise((resolve,reject)=>{o.resolve=resolve;o.reject=reject;});
-  void queue(async()=>{if(owner!==o)throw Error('session replaced');if(options.replace&&Object.prototype.hasOwnProperty.call(data.slots,slot)){if(data.active===slot)throw Error('cannot replace active slot');await write(d=>{delete d.slots[slot];});}if(!Object.prototype.hasOwnProperty.call(data.slots,slot)&&typeof initial!=='string')throw Error('initial snapshot required');await write(d=>{if(!Object.prototype.hasOwnProperty.call(d.slots,slot))d.slots[slot]={initial,checkpoint:null,revision:0,receipts:{},journal:[],nextSeq:1,saveText:null};d.epoch++;});if(owner!==o)throw Error('session replaced');o.epoch=data.epoch;o.worker=factory();o.worker.onmessage=({data:m})=>accept(o,m);o.worker.onerror=e=>stopWorker(o,e.message||'Worker error');o.worker.onmessageerror=()=>stopWorker(o,'会话线程消息无法读取');const s=data.slots[slot];o.replayThrough=s.nextSeq-1;const rebuildExport=store.needsExport?.(slot,s.saveRef)===true;
-  const saveBlob=s.saveRef&&!rebuildExport?await store.readSave(slot,s.saveRef):undefined;if(owner!==o)throw Error('session replaced');const historicalOnline=(options.coldStart===true||options.replace===true)&&s.journal.length===0&&!Object.values(s.receipts).some(r=>r.status==='pending');o.loaded=true;send(o,{type:'load',...(onClockWake?{clockWake:true}:{}),replayThrough:o.replayThrough,historicalOnline,incremental:!!(D&&store.commit),revision:s.revision,payload:s.checkpoint||s.initial,restore:!!s.checkpoint,...(rebuildExport?{rebuildExport:true}:{}),...(saveBlob?{saveBlob}:{})});}).catch(e=>stopWorker(o,e));return ready;
+  void queue(async()=>{if(owner!==o)throw Error('session replaced');if(options.replace&&Object.prototype.hasOwnProperty.call(data.slots,slot)){if(data.active===slot)throw Error('cannot replace active slot');await write(d=>{delete d.slots[slot];});}if(!Object.prototype.hasOwnProperty.call(data.slots,slot)&&typeof initial!=='string')throw Error('initial snapshot required');await write(d=>{if(!Object.prototype.hasOwnProperty.call(d.slots,slot))d.slots[slot]={initial,checkpoint:null,revision:0,receipts:{},journal:[],nextSeq:1,saveText:null};d.epoch++;});if(owner!==o)throw Error('session replaced');o.epoch=data.epoch;
+   // Only creation of the transport can be retried here. Storage, ownership,
+   // bundle and security failures keep their original stop conditions.
+   try{o.worker=factory();}
+   catch(e){stopWorker(o,e,transportFailure(e));return;}
+   o.worker.onmessage=({data:m})=>accept(o,m);
+   o.worker.onerror=e=>{e.preventDefault?.();stopWorker(o,e.message||'Worker error',true);};
+   o.worker.onmessageerror=()=>stopWorker(o,'会话线程消息无法读取',true);
+   const s=data.slots[slot];o.replayFrom=s.journal[0]?.seq??s.nextSeq;o.replayThrough=s.nextSeq-1;const rebuildExport=store.needsExport?.(slot,s.saveRef)===true;
+  const saveBlob=s.saveRef&&!rebuildExport?await store.readSave(slot,s.saveRef):undefined;if(owner!==o)throw Error('session replaced');const historicalOnline=(options.coldStart===true||options.replace===true)&&s.journal.length===0&&!Object.values(s.receipts).some(r=>r.status==='pending');o.loaded=true;send(o,{type:'load',...(onClockWake?{clockWake:true}:{}),replayThrough:o.replayThrough,historicalOnline,incremental:!!(D&&store.commit),compactPaths:store.compactPaths===true,revision:s.revision,payload:s.checkpoint||s.initial,restore:!!s.checkpoint,...(rebuildExport?{rebuildExport:true}:{}),...(saveBlob?{saveBlob}:{})});}).catch(e=>stopWorker(o,e));return ready;
  }
  // An admitted heartbeat already survives a crash as an ordinary journal row.
  // While it is still private to admission, adjacent observations can extend it.
@@ -206,10 +284,10 @@ function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},on
   return submit({type:'clock',at},clockWindow);
  }
  async function command(body){const o=owner,seq=await submit(body);if(owner!==o)throw Error('session replaced after admission');return waitFor(o.slot,seq);}
- return {ready:()=>loaded,retryPresentation,checkHealth,start,submit,command,heartbeat,heartbeatInFlight:()=>!!owner&&owner.sentClock>owner.confirmedHigh,heartbeatPending:()=>!!owner&&(!!owner.stagedClock||owner.sentClock>owner.confirmedHigh),wait:seq=>loaded.then(()=>waitFor(owner?.slot,seq)),query(){if(owner)send(owner,{type:'query'});},hold(kind,value){if(owner)send(owner,{type:'hold',kind,value});},
+ return {ready:()=>loaded,requestBalance,requestQuote,retryPresentation,checkHealth,start,submit,command,heartbeat,heartbeatInFlight:()=>!!owner&&owner.sentClock>owner.confirmedHigh,heartbeatPending:()=>!!owner&&(!!owner.stagedClock||owner.sentClock>owner.confirmedHigh),wait:seq=>loaded.then(()=>waitFor(owner?.slot,seq)),query(){if(owner)send(owner,{type:'query'});},hold(kind,value){if(owner)send(owner,{type:'hold',kind,value});},
   async switchTo(slot,initial,at){const old=owner?.slot;if(old)await command({type:'freeze',at});try{return await start(slot,initial);}catch(e){if(old)await start(old);throw e;}},restart(){if(!owner)return Promise.reject(Error('no owner'));return start(owner.slot);},
   replay(seq,body){if(!owner?.replayed)throw Error('session not ready');send(owner,{type:'input',seq,body});},
-  exportSave(){const o=owner;return queue(async()=>{if(!o||owner!==o)throw Error('session replaced');const ref=data.slots[o.slot].saveRef;if(!ref)return null;const blob=await store.readSave(o.slot,ref);if(owner!==o)throw Error('session replaced');return blob.text;});},failed:()=>owner?.fatal===true,view:()=>display,error:()=>error,presentationError:()=>presentationError,activeSlot:()=>data?.active||null,record:()=>data&&clone(data),idle:()=>chain,
+  exportSave(){const o=owner;return queue(async()=>{if(!o||owner!==o)throw Error('session replaced');const ref=data.slots[o.slot].saveRef;if(!ref)return null;const blob=await store.readSave(o.slot,ref);if(owner!==o)throw Error('session replaced');return blob.text;});},failed:()=>owner?.fatal===true,transportLost:()=>owner?.lostTransport===true,view:()=>display,error:()=>error,presentationError:()=>presentationError,activeSlot:()=>data?.active||null,record:()=>data&&clone(data),idle:()=>chain,
   close(){clearClockTimer(owner);owner?.worker?.terminate();owner?.reject?.(Error('session closed'));owner=null;for(const group of waiters.values())for(const w of group)w.reject(Error('session closed'));waiters.clear();}
  };
 }

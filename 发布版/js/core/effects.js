@@ -364,10 +364,18 @@
     return effects.map(effect => {
       const resolved=WIS.Core.Formulas.descriptor(effect,{provider:providerId,refresh:current=>provider(current)?.find(v=>v.id===effect.id)?.value});
       resolved.declaredDynamicResources=resolved.dynamicResources;
-      resolved.dynamicResources=[...new Set([...(effect.dynamicResources||[]),...(effect.celestialFiveDecline?["immortalPower"]:[])])];
+      // Most providers are static. Do not build a Set and filtered copies
+      // merely to discover that the dependency list is empty.
+      const declared=resolved.declaredDynamicResources;
+      if(!declared.length)resolved.dynamicResources=effect.celestialFiveDecline?["immortalPower"]:[];
+      else {
+        const resources=new Set(declared);
+        if(effect.celestialFiveDecline)resources.add("immortalPower");
+        resolved.dynamicResources=[...resources];
+      }
       resolved._valueProvider = typeof effect.value === "function" ? effect.value : null;
       resolved._dynamic = effect.dynamic === true || effect.celestialFiveDecline === true ||
-        effectDynamicResources(effect).length > 0;
+        (Array.isArray(effect.dynamicResources)&&declared.some(key=>dynamicResourceKeys.has(key)));
       resolved._dynamicState = null;
       resolved._dynamicResolved = null;
       resolved._resolved = false;

@@ -510,14 +510,18 @@
   }
   // One bounded pass per committed online frame. Reuse all manual gates and
   // payments; entry is last so the current construction multiplier is locked.
-  function automate(state) {
+  function automate(state,flow=null) {
     const fractal=I.has(state,'D7-1') && state.fractalAutomationEnabled,
       upgrades=I.has(state,'D7-2') && state.treeUpgradeAutomationEnabled,
       enter=I.has(state,'D7-3') && state.treeSuperAutomationEnabled;
     if(!fractal && !upgrades && !enter)return 0;
     WIS.Core.Runtime.assertMutable();
     let count=0;
-    if(fractal && purchase(state,get(state).fractalLevel+1))count++;
+    if(fractal && purchase(state,get(state).fractalLevel+1)){
+      const level=get(state).fractalLevel;
+      if(flow)WIS.Simulation.RateReceipts.record(flow,'spent','fractal'+Math.max(1,level-1),COSTS[level-1]);
+      count++;
+    }
     if(upgrades)for(const key of Object.keys(TREE_UPGRADES))if(purchaseTreeUpgrade(state,key))count++;
     if(enter && canEnterTreeSuper(state) && B.gte(treeEffectiveSuperMultiplier(state),state.treeSuperAutomationMultiplier))
       if(enterTreeSuper(state))count++;
@@ -595,22 +599,24 @@
     t.superProgress=nonnegative(B.div(B.max(0,B.sub(available,cost(lo))),stopAtTarget?IC.treeTimeGrowth:B.mul(nextRatio,B.pow(ratio,safeRank(lo)?lo-1:B.sub(lo,1)))));
     if(stopAtTarget)stopTreeAtTarget(t);
   }
-  function advanceTree(state, seconds, factor=1) {
+  function advanceTree(state, seconds, factor=1,credits=null) {
     if (!treeActive(state)) return;
     const t = treeState(state);
     if (t.phase === "explicit") {
       const gain = WIS.Core.Amount?.enabled()?treeConstructionQuantityGain(state,seconds,factor):treeConstructionGain(state,seconds);
+      if(credits)credits.construction=gain;
       addTreeQuantity(t,'construction',gain);
       addTreeQuantity(t,'totalConstruction',gain);
       addTreeQuantity(t,'sequenceWork',WIS.Core.Amount?.enabled()?treeSequenceQuantityGain(state,gain):treeSequenceGain(state,gain));
     } else if (t.phase === "super") {
-      if(rankSchema()&&!I.has(state,'D10'))return WIS.Meta.RankSettlement.advanceTreeSingle(state,seconds,maximumTree(state),factor);
+      if(rankSchema()&&!I.has(state,'D10'))return WIS.Meta.RankSettlement.advanceTreeSingle(state,seconds,maximumTree(state),factor,credits);
       // Continuous super construction earns D8 points for the full interval.
       // Its settlement prices the batch directly in the archived funding units.
       const continuous=I.has(state,'D10');
       const remaining=continuous?seconds:B.toNumber(B.div(B.mul(B.max(0,B.sub(1,t.superProgress)),treeSuperRequirement(state,targetTreeRank(state))),treeTempoEntryMultiplier(state)),Infinity);
       if(I.has(state,"D8")){
         const duration=Math.min(seconds,remaining),gain=WIS.Core.Amount?.enabled()?treeConstructionQuantityGain(state,duration,factor):treeConstructionGain(state,duration);
+        if(credits)credits.construction=gain;
         addTreeQuantity(t,'construction',gain);
         addTreeQuantity(t,'totalConstruction',gain);
       }
@@ -831,7 +837,7 @@
     if(!progress.isFinite()||progress.lt(0))throw Error('超分形进度无法表示，未提交');
     n.superProgress=progress;n.superResidual=[];return crossings;
   }
-  function gModifiersActive(state) { return WIS.Core.Penalties.cultivationGainExponent(state)!==1 || I.has(state,'D1-1') || I.has(state,'D2-1') || I.has(state,'D4') || I.has(state,'D6') || I.rewardUnlocked(state,'trueG1') || I.rewardUnlocked(state,'trueGraham') || ['trueG1','trueGraham'].includes(state.activeChallenge); }
+  function gModifiersActive(state) { return WIS.Meta.Achievements.singleUniverseCount(state)>0 || WIS.Core.Penalties.cultivationGainExponent(state)!==1 || I.has(state,'D1-1') || I.has(state,'D2-1') || I.has(state,'D4') || I.has(state,'D6') || I.rewardUnlocked(state,'trueG1') || I.rewardUnlocked(state,'trueGraham') || ['trueG1','trueGraham'].includes(state.activeChallenge); }
   function drainStages(iterator){let step=iterator.next();while(!step.done)step=iterator.next(typeof step.value==='function'?step.value():undefined);return step.value;}
   function* advanceStages(state,seconds,options,n,atomic=fn=>fn()) {
       const q = yield ()=>WIS.Core.Amount?.enabled()?quantity(state,4):amount(state,4);
@@ -879,12 +885,13 @@
         // field preparation instead of replaying the whole meta transaction.
         const construction=()=>treeConstructionQuantityGain(state,treeSeconds,factor);
         const gain=yield ()=>options.income?options.income('construction',construction):construction();
+        if(options.credits)options.credits.construction=gain;
         for(const key of ['construction','totalConstruction','sequenceWork']){
           const income=key==='sequenceWork'?yield ()=>treeSequenceQuantityGain(state,gain):gain;
           const next=yield ()=>{const copy={...treeState(state)};addTreeQuantity(copy,key,income);return copy;};
           get(state).tree=next;
         }
-      }else yield ()=>atomic(()=>advanceTree(state, treeSeconds,factor));
+      }else yield ()=>atomic(()=>advanceTree(state, treeSeconds,factor,options.credits));
       n=get(state);
       const A=WIS.Core.Amount;
       if(A?.enabled()){
@@ -909,7 +916,9 @@
           // The held Y sample is a base rate. Its remaining duration may
           // outlive this segment's credit, so scale only the settled gain.
           const settled=factor===1?gain:WIS.Simulation.Compensation.scale('fractal'+(i+1),gain,factor);
-          credit(entry,A.boundContinuousGain(settled).value);
+          const value=A.boundContinuousGain(settled).value;
+          credit(entry,value);
+          if(options.credits)options.credits['fractal'+(i+1)]=value;
           return entry;
         });
         return yield ()=>{n=get(state);n.ySample=sampled.ySample;n.resources=resources;n.elapsedSeconds+=seconds;return {milestoneCrossings};};
@@ -1159,7 +1168,7 @@
       try{return fn();}catch(e){working.meta=before;throw e;}}
     function* stages(){
       if(rankSchema())yield* WIS.Meta.RankSettlement.detachSteps(working.meta.bigNumbers);
-      if(profile)return yield ()=>atomic(()=>prepareFrozenBody(working,seconds,profile,true));
+      if(profile)return yield ()=>atomic(()=>prepareFrozenBody(working,seconds,profile,true,control.credits));
       if(!syncUnlock(working))return get(working);
       yield* advanceStages(working,seconds,options,get(working),atomic);
       yield ()=>syncMilestones(working);return get(working);
@@ -1222,8 +1231,8 @@
     if(funding&&A.compare(funding,0)<0)invalid();
     return {...profile,quantities:profile.quantities.map((value,i)=>read(value,profile.rates[i])),g:{...profile.g,quantityRate:read(profile.g.quantityRate,profile.g.rate)},tree:{...profile.tree,quantities:{...(funding?{funding}:{}),construction:read(profile.tree.quantities.construction,profile.tree.constructionRate),sequence:read(profile.tree.quantities.sequence,profile.tree.sequenceRate),super:read(profile.tree.quantities.super,profile.tree.superRate)}}};
   }
-  function advanceFrozenGraham(n,seconds,profile) {
-    if(rankSchema())return WIS.Meta.RankSettlement.frozenG(n,seconds,profile);
+  function advanceFrozenGraham(n,seconds,profile,credits) {
+    if(rankSchema())return WIS.Meta.RankSettlement.frozenG(n,seconds,profile,credits);
     if(!profile.active)return;
     const state=profile.requirementState,L=ledger(),startingIndex=n.gIndex;
     const income=nonnegative(B.mul(nonnegative(profile.rate),seconds));
@@ -1259,7 +1268,7 @@
     n.superResidual=L.subtract(available,[n.superProgress]);
     if(profile.maximum===null&&n.gIndex===SAFE_RANK)settleLargeG(n,state,B.ZERO);
   }
-  function prepareFrozenBody(state,seconds,profile=captureFrozen(state),alreadyPrepared=false) {
+  function prepareFrozenBody(state,seconds,profile=captureFrozen(state),alreadyPrepared=false,credits=null) {
     if(!Number.isFinite(seconds)||seconds<0)throw Error('大数冻结结算时间无效');
     if(profile?.kind!=='FrozenBigNumbersProfile')throw Error('大数冻结来源无效');
     profile=quantityFrozenProfile(profile);
@@ -1269,11 +1278,16 @@
     if(rankSchema()&&!alreadyPrepared)WIS.Meta.RankSettlement.detach(n);
     if(!profile.unlocked)return n;
     n.unlocked=true;
-    for(let i=0;i<5;i++)credit(n.resources[i],WIS.Core.Amount?.enabled()?WIS.Core.Amount.boundContinuousGain(WIS.Core.Amount.scale(profile.quantities[i],seconds)).value:B.mul(nonnegative(profile.rates[i]),seconds));
-    advanceFrozenGraham(n,seconds,profile.g);
+    for(let i=0;i<5;i++){
+      const gain=WIS.Core.Amount?.enabled()?WIS.Core.Amount.boundContinuousGain(WIS.Core.Amount.scale(profile.quantities[i],seconds)).value:B.mul(nonnegative(profile.rates[i]),seconds);
+      credit(n.resources[i],gain);
+      if(credits)credits['fractal'+(i+1)]=gain;
+    }
+    advanceFrozenGraham(n,seconds,profile.g,credits);
     const t=n.tree,frozen=profile.tree;
     if(frozen.active&&rankCompare(t.rank,frozen.rank)===0&&t.phase===frozen.phase) {
       const gain=WIS.Core.Amount?.enabled()?WIS.Core.Amount.scale(frozen.quantities.construction,seconds):B.mul(nonnegative(frozen.constructionRate),seconds);
+      if(credits)credits.construction=gain;
       addTreeQuantity(t,'construction',gain);
       addTreeQuantity(t,'totalConstruction',gain);
       if(frozen.phase==='explicit') {
@@ -1292,19 +1306,19 @@
     if(!Number.isFinite(n.elapsedSeconds))throw Error('大数冻结结算累计时间无法表示');
     return n;
   }
-  function prepareFrozen(state,seconds,profile=captureFrozen(state)){if(!rankSchema())return prepareFrozenBody(state,seconds,profile);const work=prepareFrozenWork(state,seconds,profile);while(!work.advance({maximumOperations:65536}).done){}return work.result();}
+  function prepareFrozen(state,seconds,profile=captureFrozen(state),credits=null){if(!rankSchema())return prepareFrozenBody(state,seconds,profile,false,credits);const work=prepareFrozenWork(state,seconds,profile,{credits});while(!work.advance({maximumOperations:65536}).done){}return work.result();}
   // The global header consumes one display branch, never TREE controls/costs.
-  function headerSummary(state) {
+  function headerSummary(state,includeRate=true) {
     const n=get(state),treeRank=(n.tree||freshTree()).rank;
     if(rankCompare(treeRank,3)>=0)return {phase:'tree',treeRank};
     if(rankCompare(n.gIndex,0)>0){
-      const q=amount(state,4);
+      const q=includeRate?amount(state,4):null;
       return {phase:'g',gIndex:n.gIndex,
         progress:ledger().value(ledger().normalize([n.superProgress,...n.superResidual])),
-        speed:B.mul(I.gSpeedMultiplier(state),B.mul(BASE_SUPER_SPEED,B.mul(milestoneMultiplier(n.gIndex),fractalMultiplier(q,n.beyondFractal))))};
+        speed:!includeRate?null:B.mul(I.gSpeedMultiplier(state),B.mul(BASE_SUPER_SPEED,B.mul(milestoneMultiplier(n.gIndex),fractalMultiplier(q,n.beyondFractal))))};
     }
     const order=Math.max(0,n.fractalLevel-1),A=WIS.Core.Amount;
-    const rate=A?.enabled()?A.project(fractalRate(state,baseQuantityRate(state,n,order),order))
+    const rate=!includeRate?null:A?.enabled()?A.project(fractalRate(state,baseQuantityRate(state,n,order),order))
       :fractalRate(state,baseRate(state,n,order),order);
     return {phase:'ordinary',dominantOrder:order,symbol:SYMBOLS[order],amount:amount(state,order),rate};
   }

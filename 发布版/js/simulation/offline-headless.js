@@ -10,6 +10,7 @@
     if (infinity.daluoVictories === undefined) infinity.daluoVictories = [];
     restored.askOfflineReward = restored.askOfflineReward === true;
     restored.buttonConfirmationEnabled = restored.buttonConfirmationEnabled === true;
+    restored.challengeConfirmationEnabled = restored.challengeConfirmationEnabled !== false;
     restored.disableAutoOnCultivationReset = restored.disableAutoOnCultivationReset !== false;
     // Older IndexedDB checkpoints predate these filters. The session
     // accepts only existing boolean preferences, unlike JSON migration.
@@ -27,13 +28,16 @@
     WIS.Cultivation.Xiuzhen.restoreCheckpointResources(restored);
     // Older active slots bypass JSON imports. Upgrade only this private copy.
     const science=restored.cultivation.systems.science;
-    if(science&&(science.contractClock!==1||science.milestoneLevel===undefined||science.version===1||!science.rebuild||!science.stats||!science.learned||
-        science.replay||science.trial||science.archive?.ceiling!==undefined)){
+    if(science&&(science.contractClock!==2||science.milestoneLevel===undefined||science.version===1||!science.rebuild||!science.stats||!science.learned||
+        science.replay||science.trial||science.archive?.ceiling!==undefined||(science.archive&&science.archive.contractClock!==2))){
       WIS.Cultivation.Science.validate(science,restored);
       WIS.Cultivation.Science.restoreMilestones(restored,science);
       if(science.universe)restored.meta.achievements.universe=restored.meta.achievements.sci14=true;
     }
     if(science)WIS.Cultivation.ScienceReplay.validateMembership(restored);
+    if(WIS.Meta.ClosedTreasures?.reconcilePaidStock(restored))
+      WIS.Meta.ClosedTreasures.validate(restored);
+    WIS.Meta.Achievements.restoreSystemProficiency(restored);
     return restored;
   }
   function create(initial,host={}) {

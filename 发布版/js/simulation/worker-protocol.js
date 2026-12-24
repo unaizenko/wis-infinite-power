@@ -21,7 +21,14 @@
       return result;
     }
     if(value&&typeof value==='object'){
-      if(!checkpoint)return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,pack(v)]));
+      if(!checkpoint){
+        const result={...value};
+        for(const k of Object.keys(result)){
+          const item=result[k];
+          if(item&&typeof item==='object'||typeof item==='number')result[k]=pack(item);
+        }
+        return result;
+      }
       // An enumerable custom JSON hook observes its receiver and property key.
       // Preserve the ordinary encoder for that subtree and defer to the wire text.
       if(Object.prototype.propertyIsEnumerable.call(value,'toJSON') && typeof value.toJSON==='function'){
@@ -143,7 +150,13 @@
         if(!n.isFinite()||n.isNan())throw Error('Worker Decimal 无效');
         return n;
       }
-      const decoded=Object.fromEntries(Object.entries(value).map(([k,v])=>[k,unpack(v,verify,mirror)]));
+      // Confirmed frames are frozen JSON. A shallow data-property copy also
+      // keeps "__proto__" inert. Rebuild every child, never alias a mutable view.
+      const decoded={...value};
+      for(const key of Object.keys(decoded)){
+        const child=decoded[key];
+        if(child&&typeof child==='object')decoded[key]=unpack(child,verify,mirror);
+      }
       // Component transfer preserves binary values; restore the closed record's
       // local JSON boundary before its Worker result is cloned or saved.
       if(decoded.kind!=='wis-closed-batch')return decoded;
@@ -154,6 +167,12 @@
       const keys=Object.keys(decoded);
       if(keys.length!==Object.keys(record).length||keys.some(k=>!Object.prototype.hasOwnProperty.call(record,k)))
         throw Error('Worker 闭式账本字段不一致');
+      // A normalized save can still own the exact archived decimal spellings.
+      // Keep those strings after readClosed validates them. Rebuilt Decimal
+      // objects retain their own JSON boundary for component transfers.
+      for(const field of ['n0','funding','acc']){
+        if(typeof decoded[field]==='string')record[field]=decoded[field];
+      }
       return Object.fromEntries(keys.map(k=>[k,record[k]]));
     }
     return value;
@@ -174,5 +193,25 @@
    }
    return value;
   }
-  WIS.Simulation.WorkerProtocol=Object.freeze({version:1,decodeFileCheckpoint:text=>JSON.parse(text,rescueDecimal),createConfirmedDecoder,encodeCheckpoint,encode:value=>JSON.stringify(pack(value)),decode:text=>unpack(JSON.parse(text)),decodeMirror:text=>unpack(JSON.parse(text),undefined,true),decodeValue:value=>unpack(value)});
+  // No session, persistence or clock ownership. The mirror may be prepared
+  // before the host acquires the slot lock. Only a later load can start it.
+  function prepareMirror(message) {
+    const P=WIS.Simulation.WorkerProtocol;
+    const {build,id,protocol}=message;
+    try{
+      if(build!==WIS.Core.Build.buildId||protocol!==P.version||typeof message.text!=='string')throw Error('Invalid mirror request');
+      const input=WIS.Core.Save.unpackSave(JSON.parse(message.text));
+      // Legacy backlog disposal owns a host load timestamp. Keep that path local.
+      if(!Number.isInteger(input.schemaVersion)||input.schemaVersion<76)throw Error('Legacy mirror');
+      const task=WIS.Core.Save.prepareWork(input);
+      task.runSync();
+      const {state,data,...flags}=task.result();
+      const plain=WIS.Core.State.toSerializable(state),domain=P.encode(plain);
+      // Decline any wire shape that cannot be restored losslessly. The
+      // expanded input data is not needed by bootstrap and stays here.
+      if(JSON.stringify(P.decodeMirror(domain))!==JSON.stringify(plain))throw Error('Unsupported mirror shape');
+      return {type:'mirror-ready',protocol,build,id,domain,flags};
+    }catch{return {type:'mirror-fallback',protocol,build,id};}
+  }
+  WIS.Simulation.WorkerProtocol=Object.freeze({version:1,prepareMirror,decodeFileCheckpoint:text=>JSON.parse(text,rescueDecimal),createConfirmedDecoder,encodeCheckpoint,encode:value=>JSON.stringify(pack(value)),decode:text=>unpack(JSON.parse(text)),decodeMirror:text=>unpack(JSON.parse(text),undefined,true),decodeValue:value=>unpack(value)});
 }(window.WIS));
