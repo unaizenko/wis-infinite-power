@@ -33,6 +33,12 @@
       + Number(adventurerUniverse(s));
   }
 
+  function treeProficiencyMultiplier(s) {
+    const paths = singleUniverseCount(s);
+    // 1.2 per path. Divide once so three paths also display as 1.728.
+    return 6**paths / 5**paths;
+  }
+
   function restoreSystemProficiency(s) {
     const flags=s.meta.achievements;
     const missingUniverse=!flags.universe && adventurerUniverse(s);
@@ -146,7 +152,7 @@
     const paths = singleUniverseCount(state);
     const definitions = [
       { key:"systemProficiency", name:"体系精通", description:"任一体系首次抵达单体宇宙量级。",
-        reward:includeDetails ? `每个曾抵达单体的体系分别提供分形 1～5 倍率 ×4、超分形进度 ×2、TREE 树构造点获取 ×3。同一体系只计一次。当前 ${paths} 个体系，合计 ×${4**paths}、×${2**paths}、×${3**paths}。` : '',
+        reward:includeDetails ? `每个体系首次抵达单体后，分形 1～5 产量 ×4、超分形 G 进度 ×2、树构造点获取 ×3、TREE 超构造进度 ×1.2。当前 ${paths} 个体系，合计 ×${4**paths}、×${2**paths}、×${3**paths}、×${treeProficiencyMultiplier(state)}。` : '',
         completed:completedAchievement("systemProficiency",paths>0) },
       { key:"infiniteMultiverse", name:"无限多元", description:"抵达N³。", reward:includeDetails ? '无限点数获取×当前N的阶位；当前 ×'+format(multiverseAchievementMultiplier(state,"infiniteMultiverse"),2) : '', completed:completedAchievement("infiniteMultiverse",BigInt(WIS.Meta.HighMultiverse.highest(state).order)>=3n) },
       { key:"silverSea", name:"银海", description:"抵达N^99。", reward:"当前达到单体宇宙且TREE≥3时，每秒自动获得当前无限转生收益的1%。", completed:completedAchievement("silverSea",BigInt(WIS.Meta.HighMultiverse.highest(state).order)>=99n) },
@@ -364,7 +370,7 @@
   }
 
   WIS.Meta.Achievements = Object.freeze({
-    singleUniverseCount, restoreSystemProficiency, greatHeavenlyVenerableMultiplier, ordinaryTreasureRequirementDivisor, multiverseAchievementMultiplier, otherShoreMultiplier, infiniteBoxExponent, applyInfiniteBoxReward,
+    singleUniverseCount, treeProficiencyMultiplier, restoreSystemProficiency, greatHeavenlyVenerableMultiplier, ordinaryTreasureRequirementDivisor, multiverseAchievementMultiplier, otherShoreMultiplier, infiniteBoxExponent, applyInfiniteBoxReward,
     has(state, key) {
       return state.meta.achievements?.[key] === true;
     },

@@ -496,7 +496,7 @@
       const contract=item(panels.P,'轮回之终末','');
       contract.row.classList.add('sci-contract');
       const terms=tier=>'全局正常收益 ×'+tier.multiplier+'，持续现实 '+tier.hours+' 小时，不受游戏速度影响';
-      const earlyEnd='加成包括 J、战力、法力（含吐纳、周天和探寻）、武道兑换、Token 和现实度。免消耗兑换只补足加成后的上限。文明重演副本不享受契约加成。主动无限转生、进入或结束无限挑战会提前结束契约，不触发到期清算。普通挑战保留倒计时。';
+      const earlyEnd='加成包括 J、战力、法力（含吐纳、周天和探寻）、武道兑换、Token 和现实度。分形产出、超分形 G 进度、树构造点和 TREE 超构造进度均按契约倍率提升，可与在线双倍收益相乘。免消耗兑换只补足加成后的上限。文明重演副本不享受契约加成。主动无限转生、进入或结束无限挑战会提前结束契约，不触发到期清算。普通挑战保留倒计时。';
       const expiry='到期强制无限转生，重置全部体系的本轮进度。「一证永证」可保留体系挑战通关记录、文明重演有效成绩和快照。符合普通条件时正常发点并计次，未达条件仍重置，不发点、不计次、不提前解锁无限强化。离线到期后，剩余离线时间自动转为等时双倍在线收益。';
       const resetRules=[...earlyEnd.split('。'),...expiry.split('。')].filter(Boolean);
       const remaining=seconds=>seconds?'生效中 · 剩余 '+W.UI.Format.contractRemaining(seconds):'';
@@ -507,14 +507,14 @@
         const upgrade=best!==tier?'下次签约可用 '+terms(best):
           next?'下一档「'+C.achievements[next.achievement][0]+'」解锁 '+terms(next):'';
         return {title:'轮回之终末 · 契约条款',lead:terms(tier),refresh:true,
-          rows:[['签约消耗','1 Token'],remaining(seconds),'签约时确定期限和倍率，不可撤销、叠加或续期。',upgrade],
+          rows:[['签约消耗','1 Token'],remaining(seconds),'签约时确定期限和倍率。契约不可撤销，生效期间不能重复签约或续期。',upgrade],
           detailTitle:'加成与重置',detail:resetRules};
       },'查看契约的加成、期限与重置范围');
       const warning=$('science-contract-warning');
       const sign=button(contract.tools,'签订契约',()=>{
         const s=R.getState(),tier=S.unlockedContract(s);
         if(warning.open||locked()||!S.canPurchaseAt(s,'perform',['sign',true]))return;
-        if(!window.confirm('轮回之终末 · 契约条款\n'+terms(tier)+'。\n签约消耗 1 Token，不可撤销、叠加或续期。到期将强制无限转生。\n'+earlyEnd+'\n继续查看重置清单？'))return;
+        if(!window.confirm('轮回之终末 · 契约条款\n'+terms(tier)+'。\n签约消耗 1 Token。契约不可撤销，生效期间不能重复签约或续期。到期将强制无限转生。\n'+earlyEnd+'\n继续查看重置清单？'))return;
         const keep=W.Core.Reset.challengePlan(s,'infinity').systems;
         text($('science-contract-challenges'),keep
           ?'已获得「一证永证」，保留体系挑战通关记录、文明重演有效成绩和快照，仍会重置上述进度。'

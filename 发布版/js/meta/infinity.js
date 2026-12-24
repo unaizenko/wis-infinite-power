@@ -177,13 +177,17 @@
     const b=has(s,early?'B3-1':'B3-2')?C.softcapWeakening:0,e=tempoValue(s,C.softcapTempo,'E3-');return 1-(1-b)*(1-e);}
   function interpolate(softened,raw,w){if(w<=0)return softened;if(w>=1)return raw;if(B.lte(raw,0))return B.BN(0);if(B.lte(softened,0))return B.BN(0);
     return B.pow10(B.add(B.mul(B.log10(softened),1-w),B.mul(B.log10(raw),w)));}
-  // The contract multiplies the final income, after the cultivation exponent.
-  function finalBigGain(s,value){
-    const gain=WIS.Core.Penalties.cultivationGain(s,value),x=s.cultivation.systems.science;
-    if(!x?.remaining)return gain;
-    const science=WIS.Cultivation.Science;
-    return science.scaleGain(gain,science.contractMultiplier(x));
+  // Pre-science saves and runtimes need no contract reader.
+  function bigContractMultiplier(s){
+    const x=s.cultivation?.systems?.science;
+    return x?.remaining?WIS.Cultivation.Science.contractMultiplier(x):1;
   }
+  function applyBigContract(s,value){
+    const factor=bigContractMultiplier(s);
+    return factor===1?value:WIS.Cultivation.Science.scaleGain(value,factor);
+  }
+  // Fractals and construction points also have a cultivation exponent. G and TREE progress do not.
+  const finalBigGain=(s,value)=>applyBigContract(s,WIS.Core.Penalties.cultivationGain(s,value));
   function fractalGainMultiplier(s,order){const N=WIS.Meta.BigNumbers;
     const A=WIS.Core.Amount,F=WIS.Core.AmountFormulas,whole=A?.enabled();
     const factor=i=>B.add(1,B.pow(whole?F.logOnePlusRatio(N.quantity(s,i)):B.log10(B.add(N.amount(s,i),C.fractalLogOffset)),C.fractalPower));
@@ -243,7 +247,7 @@
     const afterRank=has(s,'D6')?B.max(C.gRankMinimum,B.sub(raw,exact()?projected(g):g)):raw;
     return gRequirementAfterRank(s,afterRank);
   }
-  function gSpeedMultiplier(s){
+  function gSpeedBeforeContract(s){
     const tempo=B.BN(lateTempoMultiplier(s,5)*2**WIS.Meta.Achievements.singleUniverseCount(s));
     if(!has(s,'D12'))return tempo;
     const N=WIS.Meta.BigNumbers,A=WIS.Core.Amount,F=WIS.Core.AmountFormulas,whole=A?.enabled();
@@ -255,6 +259,8 @@
       return B.mul(total,B.add(1,B.mul(weight,log)));
     },tempo);
   }
+  // The contract also accelerates Q itself. This factor applies to new G progress only.
+  const gSpeedMultiplier=s=>applyBigContract(s,gSpeedBeforeContract(s));
   const treeGainMultiplier=s=>B.mul(WIS.Cultivation.AdventurerModel?.big(s,true)??1,B.mul((s.cultivation.systems.science?.tech.E2&&WIS.Cultivation.Science.active(s)?1+.05*WIS.Cultivation.Science.victories(s):1),B.mul(has(s,'D2-2')?WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.power(WIS.Core.Amount.add(1,WIS.Core.Amount.divide(ranks().rankQuantity(ranks().get(s).gIndex),C.gTreeDivisor)),C.gTreePower):B.pow(B.add(1,B.div(exact()?projected(ranks().get(s).gIndex):ranks().get(s).gIndex,C.gTreeDivisor)),C.gTreePower):1,lateTempoMultiplier(s,6)*(rewardUnlocked(s,'trueTree3')?C.treeReward:1)*3**WIS.Meta.Achievements.singleUniverseCount(s))));
   function effects(s){return [
     {id:'infinityJ',name:'无限节奏',group:'无限',target:'joules',layer:'regionMultiplier',value:tempoMultiplier(s)},
@@ -424,5 +430,5 @@
     return next;
   }
   WIS.Meta.Infinity=Object.freeze({cultivationActionStatus,prepareCultivationAction,changeCultivation,fresh,normalize,get,quantity,investedQuantity,silverSeaQuantityRate,has,hasInfinityUpgrade:has,status,purchase,invested,previewRebirth,silverSeaRate,awardSilverSea,prepareRebirth,
-    prepareTerminal,commitRebirth,completed,rewardUnlocked,isInfinityChallenge,isChallengeActive,challengeEntryAllowed,recordChallengeReward,rapidChallengeStepSeconds,rapidPointMultiplier,tempoMultiplier,lateTempoMultiplier,dynamicTempo,softcapWeakening,interpolate,finalBigGain,fractalGainMultiplier,gDivisorFactor,gBaseRequirement,gRequirementBeforeRank,gRequirementDivisor,gRequirementAfterRank,gRankPolynomial,gRequirement,gSpeedMultiplier,treeGainMultiplier,effects});
+    prepareTerminal,commitRebirth,completed,rewardUnlocked,isInfinityChallenge,isChallengeActive,challengeEntryAllowed,recordChallengeReward,rapidChallengeStepSeconds,rapidPointMultiplier,tempoMultiplier,lateTempoMultiplier,dynamicTempo,softcapWeakening,interpolate,bigContractMultiplier,applyBigContract,finalBigGain,fractalGainMultiplier,gDivisorFactor,gBaseRequirement,gRequirementBeforeRank,gRequirementDivisor,gRequirementAfterRank,gRankPolynomial,gRequirement,gSpeedBeforeContract,gSpeedMultiplier,treeGainMultiplier,effects});
 }(window.WIS));

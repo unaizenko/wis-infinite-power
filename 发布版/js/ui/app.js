@@ -514,7 +514,7 @@
       ...[
         ['numbers-fractal','自动升级分形','D7-1','fractalAutomationEnabled','在线时依次购买满足条件的分形。'],
         ['numbers-tree-upgrades','自动升级树构造','D7-2','treeUpgradeAutomationEnabled','在线时按节点、分枝、标签、已解锁的超构造增幅顺序持续升级；普通构造时标签需达到当前衰减阈值。拥有D9后，超构造期间可按构造点升级标签，无需推进坏序列。'],
-        ['numbers-tree-super','自动进入超构造','D7-3','treeSuperAutomationEnabled','在线时满足超构造解锁条件，且当前进入倍率达到设定值时自动进入。拥有D8后超构造期间也产出树构造点。拥有D10时，此开关同时控制连续推进；关闭后完成当前TREE目标便停止，保留剩余进度。']
+        ['numbers-tree-super','自动进入超构造','D7-3','treeSuperAutomationEnabled','在线时满足超构造解锁条件，且进入倍率达到设定值时自动进入。判断时不计体系精通、轮回之终末和在线双倍的进度加成。拥有D8后超构造期间也产出树构造点。拥有D10时，此开关同时控制连续推进；关闭后完成当前TREE目标便停止，保留剩余进度。']
       ].map(([id,name,node,key,description])=>Object.freeze({id,name,group:'numbers',description,
         isUnlocked:()=>WIS.Meta.Infinity.has(state,node),isEnabled:()=>state[key]===true,
         isDisabled:()=>Boolean(getCatchUpStatus().locked),setEnabled: (value, onApplied) => savePreference(key, value, onApplied)
@@ -549,6 +549,56 @@
 
   function configureBuildControlledUI() {}
 
+  // A preference can be on while the next purchase is waiting. Report only
+  // provable blockers, never predict that an upcoming settlement will spend.
+  const automationBrief={
+    "scale-upgrades":"仅复购手动升过的强化",
+    "scale-fitness":"同价时先买强化",
+    "scale-rock":"同价时先买强化",
+    "immortal-abilities":"仅复购手动升过的能力",
+    "immortal-realms":"仅突破手动达成过的境界",
+    "cultivation-selection":"无限转生后生效，已保留时跳过",
+    "high-multiverse":"在线消耗无限点数，遵守科幻预留和停阶设置",
+    "numbers-fractal":"在线购买已满足条件的分形",
+    "numbers-tree-upgrades":"节点 → 分枝 → 标签 → 超构造增幅",
+    "numbers-tree-super":"达到设定倍率时进入。D10 同时控制连续推进",
+    "martial-abilities":"复购长生诀会清空内功和龙象修炼进度"
+  };
+  function automationWait(definition) {
+    const {id,group}=definition;
+    if(group==="scale"){
+      if(state.powerSystem.active!=="scale")return "等待量级体系生效";
+      if(id==="scale-upgrades")return Object.values(manualScaleUpgradeHistory()).some(Boolean)?"":"需先手动升级强化";
+      const fitness=id==="scale-fitness";
+      if(fitness&&!upgradesUnlocked())return "需先达到 1 战力";
+      if(!fitness&&!state.wallUnlocked)return "需先达到爆墙";
+      if(fitness?state.runningLevel>=fitnessLevelCap():state.rockLevel>=rockLevelCap())return "已达当前上限";
+      const cost=fitness?runningCost():rockCost();
+      return WIS.Core.Resources.canAfford("core.power",cost,state)?"":"等待 "+formatCost(cost)+" 战力";
+    }
+    if(group==="immortal"&&!immortalCultivationActive())return "需先启用仙道";
+    if(id==="martial-abilities"){
+      const M=WIS.Cultivation.Martial;
+      if(!M.active(state))return "需先启用武道";
+      if(!Object.values(M.get(state).history.unlockedAbilities).some(Boolean))return "需先手动解锁能力";
+    }
+    if(id==="high-multiverse"){
+      if(!WIS.Meta.Infinity.has(state,"C6"))return "需先获得 C6";
+      if(!WIS.Meta.HighMultiverse.eligible(state))return "等待升阶资格";
+    }
+    return "";
+  }
+  function automationReading(definition) {
+    const on=definition.isEnabled(), wait=on&&automationWait(definition);
+    const rows=[wait,definition.description];
+    if(definition.id==="high-multiverse"&&on&&!wait){
+      const v=WIS.Meta.HighMultiverse.preview(state);
+      rows.push(["下一阶费用",formatCost(v.cost)+" 无限点数"]);
+      if(!v.enoughCoefficient)rows.push("等待系数达标");
+      if(!v.enoughPoints)rows.push("无限点数不足");
+    }
+    return {title:definition.name,lead:on?"已开启":"已关闭",rows,refresh:true};
+  }
   function renderAutomationManager(force = false) {
     const groupsRoot = rawById("automation-groups");
     const emptyState = rawById("automation-empty");
@@ -2565,7 +2615,7 @@
   function achievementSummary(a) {
     const tip={
       systemMastery:"开放兼修，额外体系会降低收益指数。",
-      systemProficiency:"每个体系首次达到单体都可叠加。",
+      systemProficiency:"分形×4、G×2、构造点×3、超构造进度 ×1.2。",
       lightningFiveWhip:"可长按锻炼",
       powerOne:"开放强化",
       trainingUp:"开放统计"

@@ -4,7 +4,7 @@
     "scripts": "index.html",
     "buildId": "js/core/build-config.js:WIS_BUILD.id"
   },
-  "buildId": "release-0.5.0.0-20261224",
+  "buildId": "release-0.5.0.1-20261224",
   "scripts": [
     "js/core/build-config.js",
     "js/vendor/break_eternity.min.js",
@@ -71,6 +71,7 @@
     "js/cultivation/science-model.js",
     "js/cultivation/science.js",
     "js/cultivation/science-system.js",
+    "js/cultivation/adventurer-levels.js",
     "js/cultivation/adventurer-model.js",
     "js/cultivation/adventurer.js",
     "js/cultivation/adventurer-system.js",

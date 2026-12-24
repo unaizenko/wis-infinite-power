@@ -446,12 +446,21 @@
   }
   function treeTempoEntryMultiplier(state){
     const base=treeState(state).superEntryMultiplier,tempo=I.lateTempoMultiplier(state,7);
-    return tempo===1?base:B.mul(base,tempo);
+    const entry=tempo===1?base:B.mul(base,tempo);
+    const proficiency=WIS.Meta.Achievements.treeProficiencyMultiplier(state);
+    return I.applyBigContract(state,proficiency===1?entry:B.mul(entry,proficiency));
   }
-  function treeSuperSources(state) {
+  function treeSuperSources(state,{forAutoEntry=false}={}) {
     const t=treeState(state),sources=[{name:t.phase==="explicit"?"进入基础":"进入时锁定基础",multiplier:B.BN(t.phase==="explicit"?treeSuperMultiplier(state):t.superEntryMultiplier)}];
     const tempo=I.lateTempoMultiplier(state,7);
     if(tempo!==1)sources.push({name:'无限节奏',multiplier:B.BN(tempo)});
+    // Progress bonuses never change the locked base or the automatic entry threshold.
+    if(!forAutoEntry){
+      const proficiency=WIS.Meta.Achievements.treeProficiencyMultiplier(state);
+      if(proficiency!==1)sources.push({name:'体系精通',multiplier:B.BN(proficiency)});
+      const contract=I.bigContractMultiplier(state);
+      if(contract!==1)sources.push({name:'轮回之终末',multiplier:B.BN(contract)});
+    }
     if(I.has(state,'D11-1')){
       const A=WIS.Core.Amount,whole=A?.enabled(),elapsed=whole?Object.prototype.hasOwnProperty.call(t,'elapsedBudget')?A.fromParts(0,WIS.Core.AmountLedger.fromQ(WIS.Core.RankBudget.Q.read(t.elapsedBudget))):A.from(t.superElapsedSeconds):null;
       sources.push({name:'超构造停留时间',multiplier:B.add(1,whole?WIS.Core.AmountFormulas.powerRatio(elapsed,IC.treeTimeBoostSeconds,.5):B.pow(B.div(t.superElapsedSeconds,IC.treeTimeBoostSeconds),.5))});
@@ -460,7 +469,7 @@
     if(I.has(state,'D11-3')){const factor=treeRankFactor(state);sources.push({name:"TREE阶位",multiplier:factorValue(factor),...(rankSchema()?{factor}:{})});}
     return sources;
   }
-  const treeEffectiveSuperMultiplier = state => treeSuperSources(state).reduce((value,source)=>B.mul(value,source.multiplier),B.ONE);
+  const treeEffectiveSuperMultiplier = (state,options) => treeSuperSources(state,options).reduce((value,source)=>B.mul(value,source.multiplier),B.ONE);
   function normalizedTreeQuotient(factors,requirement,ordinary) {
     return WIS.Core.StableProductQuotient.requiresNormalization(factors,[requirement])
       ? WIS.Core.StableProductQuotient.evaluate(factors,[requirement]) : ordinary();
@@ -523,7 +532,7 @@
       count++;
     }
     if(upgrades)for(const key of Object.keys(TREE_UPGRADES))if(purchaseTreeUpgrade(state,key))count++;
-    if(enter && canEnterTreeSuper(state) && B.gte(treeEffectiveSuperMultiplier(state),state.treeSuperAutomationMultiplier))
+    if(enter && canEnterTreeSuper(state) && B.gte(treeEffectiveSuperMultiplier(state,{forAutoEntry:true}),state.treeSuperAutomationMultiplier))
       if(enterTreeSuper(state))count++;
     return count;
   }
@@ -667,7 +676,7 @@
           cost: treeUpgradeCost(state, key), canPurchase: canPurchaseTreeUpgrade(state, key) }])) };
   }
   // Only structural TREE changes invalidate predictors. Work/progress remains a fresh interval input.
-  const treeSignature = state => { const t = treeState(state); return [treeUnlocked(state), t.rank, t.phase, t.upgrades.node, t.upgrades.branch, t.upgrades.label, t.upgrades.amplify, t.superEntryMultiplier, I.lateTempoMultiplier(state,7), I.has(state,"D10")?state.treeSuperAutomationEnabled:null, I.has(state,"D11-1")?String(t.superElapsedSeconds):null]; };
+  const treeSignature = state => { const t = treeState(state); return [treeUnlocked(state), t.rank, t.phase, t.upgrades.node, t.upgrades.branch, t.upgrades.label, t.upgrades.amplify, t.superEntryMultiplier, I.lateTempoMultiplier(state,7), WIS.Meta.Achievements.treeProficiencyMultiplier(state), I.bigContractMultiplier(state), I.has(state,"D10")?state.treeSuperAutomationEnabled:null, I.has(state,"D11-1")?String(t.superElapsedSeconds):null]; };
 
   // Monotone Decimal search. Exponent bracketing handles e/ee counts in bounded
   // work; native-count callers keep the existing solver and payment ordering.
@@ -847,7 +856,7 @@
       const factor=options.productionFactor??1;
       // Compensated G64 crossings need the same priced search as other speed
       // changes. Only the actual remainder belongs to the new TREE phase.
-      const modified = factor!==1 || gModifiersActive(state) || I.lateTempoMultiplier(state,4)!==1;
+      const modified = factor!==1 || I.bigContractMultiplier(state)!==1 || gModifiersActive(state) || I.lateTempoMultiplier(state,4)!==1;
       const earlyTree=I.has(state,'D5') && rankCompare(oldIndex,1)>=0;
       const findCrossing=modified&&!earlyTree&&rankCompare(oldIndex,0)>0&&rankCompare(oldIndex,64)<0;
       let crossingSeconds=seconds,milestoneCrossings;

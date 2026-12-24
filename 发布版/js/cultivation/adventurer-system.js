@@ -59,7 +59,7 @@
   }
   // Same registered resource boundary as other cultivations. Signed Amount tails
   // are folded only after separating credits and debits, never via display values.
-  const D=W.Cultivation.ScienceEconomy;
+  const D=W.Cultivation.ScienceEconomy,N=W.Cultivation.AdventurerLevels;
   function currency(shortName,field){
     const integer=field==='balance',read=s=>A.get(s)?.[field]??'0';
     function combine(words,start='0'){
@@ -77,15 +77,15 @@
       const next=D.decimal(value);
       if(integer){
         if(!D.grade(next))throw Error('成长值必须为整数');
-        const n=Number(next),earned=x.growth+Math.max(0,n-x.balance);
-        if(!Number.isSafeInteger(earned))throw Error('成长值超出可结算范围');
-        x.growth=earned;x.balance=n;
+        const n=BigInt(next),delta=n-BigInt(x.balance),earned=BigInt(x.growth)+(delta>0n?delta:0n);
+        if(x.god!==4&&earned>BigInt(Number.MAX_SAFE_INTEGER))throw Error('成长值超出可结算范围');
+        x.growth=N.pack(earned);x.balance=N.pack(n);
       }else{
         const total=D.cmp(next,before)>0?D.add(x.total,D.sub(next,before)):x.total;
         if(!Number.isFinite(Number(total)))throw Error('神力超出可结算范围');
         x.total=total;x.mana=next;
       }
-      return B.BN(next);
+      return N.project(next);
     }
     const writable=s=>A.active(s)&&!A.get(s).heartRun&&(integer||!!A.stage(s));
     const quote=(s,price)=>writable(s)&&(!integer||D.grade(D.decimal(price)))&&D.cmp(read(s),price)>=0;
@@ -94,7 +94,7 @@
     W.Core.Registries.resources.register({
       id:'cultivation.adventurer.'+shortName,owner:'adventurer',kind:'cultivation',shortName,
       snapshot:false,exactFees:true,storage:'finite-decimal',
-      get:s=>B.BN(read(s)),getExact:s=>D.exact(String(read(s))),
+      get:s=>N.project(read(s)),getExact:s=>D.exact(String(read(s))),
       set:replace,setExact:(s,v)=>replace(s,exact(v)),add:(s,v,terms)=>replace(s,combine(terms||[v],read(s))),
       specialCanAfford:quote,specialSpend:spend,
       specialCanAffordExact:(s,v)=>quote(s,exact(v)),specialSpendExact:(s,v)=>spend(s,exact(v))
@@ -105,7 +105,7 @@
   W.Core.Sources.register('adventurer',sources,{highestPowerIndependent:true,descriptorContextIndependent:true});
   W.Cultivation.AdventurerSystem=W.Core.Registries.cultivationSystems.register({
     id:'adventurer',name:'职业者',resource:'growth',realms:[],realmLevel:s=>A.get(s)?.level||0,realmName:()=>'职业者',
-    getState:A.get,getResources:s=>({growth:B.BN(A.get(s)?.balance||0),divinity:B.BN(A.get(s)?.mana||0)}),
+    getState:A.get,getResources:s=>({growth:N.project(A.get(s)?.balance||0),divinity:B.BN(A.get(s)?.mana||0)}),
     getActions:()=>C.monsters,getAbilities:()=>[...C.skills.map(a=>a[0]),C.selfEvolution.name],getEffects:effects,
     highMultiverseEligible:high,highMultiverseVisible:high,highMultiverseInitialQuantity:s=>U.quantity(s,'multiverseCoefficient'),
     highMultiverseInitialCoefficient:s=>U.amount(s,'multiverseCoefficient'),highMultiverseRate:s=>high(s)?rates(s)[2]:B.ZERO,

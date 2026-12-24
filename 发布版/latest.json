@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.5.0.0",
-  "versionCode": 50000,
+  "version": "0.5.0.1",
+  "versionCode": 50001,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.5.0.0/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.5.0.1/wis.apk",
     "mirror": null,
-    "sha256": "36ecd609adf795ccc525973363e6eb6c9687ed21e93344509eeebcba84581a09",
-    "sizeBytes": 7399508
+    "sha256": "4c951c62596797bc13d9ecb298ffdc4e31fde0a75ab962d5765bf4da4983c301",
+    "sizeBytes": 7406579
   },
-  "notes": "新增职业者体系、体系精通与自动升阶，加强仙道和科幻，优化界面、游戏运行及存档读写。更新前建议先导出存档备份。",
-  "publishedAt": "2026-12-24T11:25:02Z"
+  "notes": "修复自动化管理、博学重复选择和职业者首次转生问题，创世神等级支持超大数值。轮回之终末加成超分形 G 和 TREE 超构造，体系精通每个体系使 TREE 进度获取乘以 1.2，均可与在线双倍收益叠加。更新前建议先导出存档备份。",
+  "publishedAt": "2026-12-24T14:35:13Z"
 }

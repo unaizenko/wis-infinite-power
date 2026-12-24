@@ -1,6 +1,6 @@
 (function defineAdventurerModel(W){
   'use strict';
-  const C=W.Cultivation.AdventurerConfig,B=W.Core.BigNum;
+  const C=W.Cultivation.AdventurerConfig,B=W.Core.BigNum,N=W.Cultivation.AdventurerLevels;
   const get=s=>s?.cultivation?.systems?.adventurer;
   const active=s=>!!get(s)&&W.Core.Registries.isCultivationActive(s,'adventurer');
   const stage=s=>active(s)&&!get(s).heartRun?get(s).god:0;
@@ -14,16 +14,23 @@
   }
   const rank=x=>threshold(C.evolution,1,x.growth);
   const kinds=x=>x.items.filter(Boolean).length;
-  const hist=x=>Math.max(x.best,x.high);
+  const hist=N.highest;
   const autoGrowth=(s,x=get(s))=>hist(x)>=C.selfEvolution.level&&!trial(s,4);
+  function rebirthStatus(s,x=get(s)){
+    const visible=!!x&&!x.god&&!x.heartRun&&hist(x)>=16&&!autoGrowth(s,x);
+    // Only a recorded milestone can stand in for unclaimed growth on the first rebirth.
+    const settledFirst=visible&&x.rebirths===0&&x.pending===0&&x.high===x.start&&x.claimed.includes(x.start);
+    const allowed=visible&&x.level>=16&&(settledFirst||(x.high>x.start&&x.pending>0));
+    return {visible,allowed,settledFirst};
+  }
   const omniRace=s=>has(s,23)&&!trial(s,1);
   const smartUnlocked=(s,x=get(s))=>x.rebirths>0||has(s,13)||autoGrowth(s,x);
   const careerUnlocked=x=>hist(x)>=C.jobs[0][1];
-  const maxLevel=x=>[x.cap,10000,30000,100000,Number.MAX_SAFE_INTEGER][x.god];
+  const maxLevel=N.cap;
   const count=x=>x.wins.length;
   const heartGrowth=level=>Math.min(.3,.1*Math.log10(1+level/100));
   const divineBonus=x=>x.god?Math.min(3,Math.log10(1+Number(x.total)/100000)):0;
-  const F=l=>Math.floor(Math.min(l,8000)**2/16);
+  const F=l=>Math.floor((N.wide(l)?8000:Math.min(l,8000))**2/16);
   const fresh=()=>({
     version:1,level:1,exp:0,high:1,best:1,start:1,growth:0,balance:0,pending:0,carry:0,
     race:0,races:[],sssRaces:[],jobs:[],enabled:[],skills:[],refund:0,special:[],features:[],freePair:[],prey:[],mimic:[],marked:0,
@@ -43,6 +50,8 @@
     const defaults=fresh();
     for(const k of Object.keys(defaults)){
       const v=x[k],t=defaults[k];
+      if(x.god===4&&['level','high','growth','balance','exp'].includes(k)&&
+        (N.validWide(v)||k==='exp'&&N.validRatio(v)))continue;
       if(typeof t==='number')check(Number.isFinite(v)&&v>=0&&
         (['exp','pending','carry','food','dragon','cooldown','mana','total','ascend','after','black'].includes(k)||Number.isSafeInteger(v)));
       if(typeof t==='boolean')check(typeof v==='boolean');
@@ -60,11 +69,11 @@
     check(x.enabled.every(i=>x.jobs.includes(i))&&x.freePair.length<=2&&x.mimic.length<=2&&x.prey.length<=2);
     check(x.claimed.every(i=>[1000,1500,3000,6000].includes(i))&&new Set(x.claimed).size===x.claimed.length);
     check(x.gates.every(id=>Object.prototype.hasOwnProperty.call(C.challengeMap,id))&&new Set(x.gates).size===x.gates.length);
-    check(x.level>=1&&x.level<=maxLevel(x)&&x.level<=x.high&&x.start<=x.high&&x.best>=1&&x.best<=8000);
+    check(x.level>=1&&(maxLevel(x)===null||x.level<=maxLevel(x))&&N.compare(x.level,x.high)<=0&&N.compare(x.start,x.high)<=0&&x.best>=1&&x.best<=8000);
     check(x.carry<1&&x.ascend<1&&x.cooldown<=1&&x.soloBest<=25);
     const D=W.Cultivation.ScienceEconomy;
     for(const v of [x.mana,x.total])check(typeof v==='string'&&v.length<1024&&/^\d+(?:\.\d+)?$/.test(v)&&Number.isFinite(Number(v))&&D.decimal(v)===v);
-    check(x.race<6&&x.god<=4&&x.role<3&&x.mode<4&&x.marked<25&&D.cmp(x.mana,x.total)<=0&&x.balance+x.refund<=x.growth);
+    check(x.race<6&&x.god<=4&&x.role<3&&x.mode<4&&x.marked<25&&D.cmp(x.mana,x.total)<=0&&N.compare(N.add(x.balance,x.refund),x.growth)<=0);
     check(x.god||x.total==='0');
     check([1000,1500,3000,4200,5000,6000,8000].includes(x.cap)&&x.fruit+x.paid<=55);
     check(!x.god?x.high<=x.cap&&!x.divine.length:x.cap===8000&&x.growth>=2250000&&x.special.includes(7)&&x.items.slice(0,16).filter(Boolean).length>=13&&x.kills[15]>=100);
@@ -101,7 +110,7 @@
     const exemptBlade=!x.god&&k(1)&&!j(10)&&free&&pair.includes(0)&&pair.includes(1);
     const b=Number(!x.god&&k(1)&&!j(10)&&!exemptBlade&&m>0);
     const p=Math.max(.05,.2-.02*has(s,3)-.05*k(41)-.05*has(s,11)-.03*win(5));
-    const L=x.level,need=Math.min((10*L)**((1+p)**m),10*L*4.8**b*(1+1.25*p)**(m-b));
+    const L=x.level,need=x.god?N.need(L):Math.min((10*L)**((1+p)**m),10*L*4.8**b*(1+1.25*p)**(m-b));
     const featureSlots=x.special.includes(0)&&!trial(s,8)?1+Number(is(0,3))+Number(j(25)):0;
     const feats=x.features.slice(0,featureSlots);
     const single=trial(s,2)||!smartUnlocked(s,x);
@@ -125,7 +134,7 @@
   const K=r=>r<=1?Math.sqrt(r):3-8/(4+Math.log10(r));
   function values(s,x,o){
     const {j,k,is,d,base,n,win,relic:t,feats,m,b,tiers,r}=o;
-    const L=x.level,l=Math.min(8000,L),back=L<Math.max(x.best,x.high),g=x.god,co=count(x);
+    const L=x.level,wide=N.wide(L),l=wide?8000:Math.min(8000,L),back=N.compare(L,hist(x))<0,g=x.god,co=count(x);
     const idx=threshold(C.levels,0,l),[a,v]=C.levels[idx],[z,w]=C.levels[idx+1]||[8001,v];
     const raw=Math.max(10*l,v*(w/v)**((l-a)/(z-a))/(1200*Math.max(1,l/140)**1.9));
     const q=1+.045*Math.max(0,l-1000)/7000;
@@ -143,10 +152,14 @@
       stock.B=stockValue(U.amount(s,'infiniteBoxCoefficient'));
       stock.H=stockValue(H.amount(s));
     }
-    const common=(1+Math.log10(1+x.growth))*factor(win(0),1.25)*hero*factor(j(17),1.3)*factor(j(33),1.35)*factor(j(34),n>=16?2:1.4)*
+    // Factor the uncapped level multiplier out of both local yields before
+    // projection. The equipment and job factors still fit the original range.
+    const levelFactor=wide?B.add(1,B.mul(B.div(B.sub(N.project(L),8000),1000),t(23))):1;
+    const growthLog=N.wide(x.growth)?B.toNumber(B.log10(B.add(1,N.project(x.growth)))):Math.log10(1+x.growth);
+    const common=(1+growthLog)*factor(win(0),1.25)*hero*factor(j(17),1.3)*factor(j(33),1.35)*factor(j(34),n>=16?2:1.4)*
       factor(k(20),1+.02*x.items.slice(0,17).filter(Boolean).length)*factor(k(3),is(0,6)?1.18:1.15)*factor(is(4,2),1.2)*
       t(6)*t(7)*t(9)*t(12)*t(15)*t(16)*
-      factor(g,10*(1+Math.max(0,L-8000)/1000*t(23))*(1+Math.log10(1+stock.B))*(1+.2*x.release));
+      factor(g,10*(wide?1:1+Math.max(0,L-8000)/1000*t(23))*(1+Math.log10(1+stock.B))*(1+.2*x.release));
     const J=common*(1+(has(s,5)?.05*x.sssRaces.length:0))*factor(base(0),1.2)*factor(base(5),1.3)*factor(is(4,5),3)*factor(j(3),1.8)*factor(j(15),2)*
       factor(j(21),2.5)*factor(j(30),3)*factor(k(17),1.5**Math.floor(n/10))*factor(g&&x.role===1,2);
     const physical=common*factor(j(0),1.65)*factor(j(4),1.5)*factor(j(8),1.4)*factor(j(10),1.4)*factor(j(12),1.5)*
@@ -157,7 +170,8 @@
     const magicShare=.10*j(21)+.10*j(24)+.20*j(33);
     const P=Math.max(physical,10*J*magicShare)*factor(win(6),1.5);
     const linkCap=g===4?6+.4*Math.min(10,x.release):6;
-    const pc=Math.min(linkCap,Math.log10(1+P)),jc=Math.min(linkCap,Math.log10(1+J));
+    const link=value=>Math.min(linkCap,wide?B.toNumber(B.log10(B.add(1,B.mul(value,levelFactor)))):Math.log10(1+value));
+    const pc=link(P),jc=link(J);
     const amp=win(8)?1.25:1,up=(i,f)=>d(i)?1+amp*f:1;
     const speed=t(2)*t(11)*factor(k(4),1.2)*factor(k(13),1.2)*factor(j(22),1.5)*factor(has(s,10),1.15)*factor(k(18),1.15)*
       factor(back&&j(26),1.25)*factor(g,(1+.05*pc)*t(22)*up(2,.5)*factor(x.role===2,1.25));
@@ -173,14 +187,16 @@
       factor(is(1,6),2)*factor(is(3,2),1.5)*factor(is(5,3),1.3)*factor(m&&win(5),1.5)*factor(feats.includes(2),1.25*factor(k(33),1.15))*
       factor(x.mode===1&&k(10),1+.03*n)*factor(d(9),1.5)*up(3,.5)*up(4,d(7)?.6:.35)*factor(g&&x.role===2,2);
     const gainBase=factor(back,25*factor(k(11)&&x.rebirths>0&&L<x.best,2));
-    return {X,stock,speed,drop,firstItem,catalog,gain,pc,jc,linkCap,up,joules:10*X*J*gainBase,power:X*P*gainBase*factor(trial(s,6),.5)};
+    const joules=10*X*J*gainBase,power=X*P*gainBase*factor(trial(s,6),.5);
+    return {X,stock,speed,drop,firstItem,catalog,gain,pc,jc,linkCap,up,
+      joules:wide?B.mul(joules,levelFactor):joules,power:wide?B.mul(power,levelFactor):power};
   }
   function view(s,x=get(s)){
     const o=profile(s,x),v=values(s,x,o);
     const {j,k,is,d,base,n,win,prey,feats,relic:t}=o,{stock,pc,jc,up}=v;
     const H=W.Meta.HighMultiverse,g=x.god,L=x.level,high=g>=3&&H.unlocked(s),D=g?2**(g-1):0;
     const open=g===4?25:high?24:g>=2?21:g?19:0,rows=[];
-    const farming=L>=maxLevel(x)&&L<8000||x.mode===2;
+    const farming=L<8000&&N.full(x)||x.mode===2;
     const mod=factor(feats.includes(0),.8)*factor(k(2),.7)*factor(is(4,1),.8);
     const width=factor(win(3),1.2)*factor(j(5),1.25)*factor(j(27),1.4)*factor(is(3,1),1.2)*
       factor(is(3,6),1.5)*factor(is(5,1),1.1)*factor(k(29),1+.15*feats.length);
@@ -189,8 +205,9 @@
       if(i<17?hist(x)<lv||i===16&&stock.P<1e100&&!x.items[i]&&!x.kills[i]:i>=open)continue;
       const ratio=stock[key]/(req*mod),r=k(0)&&ratio<1?Math.min(1,2*ratio):ratio;
       const half=(trial(s,3)&&i===2?100:w)*width;
-      const gap=Math.max(0,(L-full)/half-(is(5,4)?.5:0));
-      const retention=2**(-gap*gap*factor(k(8),.5)*factor(is(3,4),.5));
+      // Past the safe range every monster's Gaussian XP retention is already zero.
+      const gap=N.wide(L)?0:Math.max(0,(L-full)/half-(is(5,4)?.5:0));
+      const retention=N.wide(L)?0:2**(-gap*gap*factor(k(8),.5)*factor(is(3,4),.5));
       rows.push({i,name,item,req:req*mod,ratio,r,retention,e,div,unit:r<1&&k(26)?r**.4:K(r),cost:cost*2**x.items[i]});
     }
     const borrowed=g===4&&has(s,22)&&x.goddess?Math.max(0,...rows.filter(y=>dest.includes(y.i)&&x.items[y.i]).map(y=>y.unit)):-1;
@@ -234,11 +251,13 @@
       bestJ=Math.max(bestJ,elf);
       bestPower=Math.max(bestPower,elf*factor(k(32)&&y.ratio<.01,4)*factor(k(16)&&full,2));
     }
-    v.joules*=bestJ;v.power*=bestPower;
+    if(N.wide(L)){v.joules=B.mul(v.joules,bestJ);v.power=B.mul(v.power,bestPower);}
+    else {v.joules*=bestJ;v.power*=bestPower;}
     // Off-target predation uses base progress, not the active hunt's drop bonuses.
     const passiveProgress=k(25)?.05*Math.max(0,...selected.map(y=>y.q))*v.catalog:0;
     const flow=sum(y=>y.divinity);
-    const natural=D*(1+.25*Math.log10(1+x.growth/1e6)+.05*count(x));
+    const growthLog=N.wide(x.growth)?B.toNumber(B.log10(B.add(1,B.div(N.project(x.growth),1e6)))):Math.log10(1+x.growth/1e6);
+    const natural=D*(1+.25*growthLog+.05*count(x));
     const manaBoost=(1+.1*jc)*t(17)*up(0,.5)*factor(d(12),2)*factor(x.role===1,1.6);
     const auto=D/5*(1+Math.sqrt(x.total/1000))*t(20)*factor(x.role===1,1.35);
     return {...o,...v,rows,selected,smart,auto,passiveProgress,mana:(natural+flow)*manaBoost,manaBoost,high,
@@ -249,5 +268,5 @@
     const x=get(s),skill=profile(s).k(21);
     return tree?factor(skill,1.15)*(1+.1*divineBonus(x))*(1+.02*Math.min(3,Math.floor(kinds(x)/5))):factor(skill,1.25)*(1+.03*count(x));
   };
-  W.Cultivation.AdventurerModel=Object.freeze({active,stage,get,fresh,heartGrowth,divineBonus,validate,has,trial,hist,autoGrowth,omniRace,growthRate,smartUnlocked,careerUnlocked,rank,kinds,count,F,K,profile,view,maxLevel,validIndex,big});
+  W.Cultivation.AdventurerModel=Object.freeze({active,stage,get,fresh,heartGrowth,divineBonus,validate,has,trial,hist,autoGrowth,rebirthStatus,omniRace,growthRate,smartUnlocked,careerUnlocked,rank,kinds,count,F,K,profile,view,maxLevel,atLevelCap:N.full,experience:N.experience,validIndex,big});
 }(window.WIS));

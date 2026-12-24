@@ -13,7 +13,8 @@
     function grahamReading() {
       const v=M.view(state),target=M.rankAdd(v.gIndex,1),limit=M.maximumG(state);
       const complete=limit!==null&&M.rankCompare(v.gIndex,limit)>=0;
-      const rate=preview("graham",v.speed),extra=WIS.Meta.Infinity.gSpeedMultiplier(state);
+      const rate=preview("graham",v.speed),extra=WIS.Meta.Infinity.gSpeedBeforeContract(state);
+      const contract=WIS.Meta.Infinity.bigContractMultiplier(state);
       const missing=B.sub(v.requirement,v.progress), {amount:n,factor}=WIS.UI.Reading;
       const time=B.gt(rate,0)&&B.gt(missing,0)?B.div(missing,rate):null;
       const seconds=time&&B.toNumber(time,Infinity);
@@ -24,6 +25,8 @@
           !complete&&B.lt(missing,0)&&"累计进度已超过本阶需求，后续阶位按各自需求结算。"],
         detail:[["基础速度",M.BASE_SUPER_SPEED+"%/秒"],["G 里程碑","×"+factor(v.milestoneMultiplier)],
           ["超越分形","×"+factor(v.fractalMultiplier)],["其他进度加成","×"+factor(extra)],
+          contract!==1&&["轮回之终末","×"+factor(contract)],
+          WIS.Simulation.Compensation.eligibleAtEnqueue(state)&&["在线补偿","×2"],
           !B.eq(rate,v.speed)&&["双倍前",n(v.speed)+"%/秒"],["最终速度",n(rate)+"%/秒"],
           "G1 是 3↑↑↑↑3。再升一阶，两个 3 之间的箭头数等于上一阶的值。"],refresh:true};
     }

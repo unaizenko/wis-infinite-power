@@ -7,7 +7,7 @@ function installSharedEngine(){
 
   global.WIS_BUILD = Object.freeze({
     mode: "release",
-    id: "release-0.5.0.0-20261224",
+    id: "release-0.5.0.1-20261224",
     appUpdateManifestUrl: "https://wispower-3td729n.maozi.io/latest.json",
     enableSpeedControls: false,
     enableFormulaDetails: false
@@ -9350,13 +9350,17 @@ function installSharedEngine(){
     const b=has(s,early?'B3-1':'B3-2')?C.softcapWeakening:0,e=tempoValue(s,C.softcapTempo,'E3-');return 1-(1-b)*(1-e);}
   function interpolate(softened,raw,w){if(w<=0)return softened;if(w>=1)return raw;if(B.lte(raw,0))return B.BN(0);if(B.lte(softened,0))return B.BN(0);
     return B.pow10(B.add(B.mul(B.log10(softened),1-w),B.mul(B.log10(raw),w)));}
-  // The contract multiplies the final income, after the cultivation exponent.
-  function finalBigGain(s,value){
-    const gain=WIS.Core.Penalties.cultivationGain(s,value),x=s.cultivation.systems.science;
-    if(!x?.remaining)return gain;
-    const science=WIS.Cultivation.Science;
-    return science.scaleGain(gain,science.contractMultiplier(x));
+  // Pre-science saves and runtimes need no contract reader.
+  function bigContractMultiplier(s){
+    const x=s.cultivation?.systems?.science;
+    return x?.remaining?WIS.Cultivation.Science.contractMultiplier(x):1;
   }
+  function applyBigContract(s,value){
+    const factor=bigContractMultiplier(s);
+    return factor===1?value:WIS.Cultivation.Science.scaleGain(value,factor);
+  }
+  // Fractals and construction points also have a cultivation exponent. G and TREE progress do not.
+  const finalBigGain=(s,value)=>applyBigContract(s,WIS.Core.Penalties.cultivationGain(s,value));
   function fractalGainMultiplier(s,order){const N=WIS.Meta.BigNumbers;
     const A=WIS.Core.Amount,F=WIS.Core.AmountFormulas,whole=A?.enabled();
     const factor=i=>B.add(1,B.pow(whole?F.logOnePlusRatio(N.quantity(s,i)):B.log10(B.add(N.amount(s,i),C.fractalLogOffset)),C.fractalPower));
@@ -9416,7 +9420,7 @@ function installSharedEngine(){
     const afterRank=has(s,'D6')?B.max(C.gRankMinimum,B.sub(raw,exact()?projected(g):g)):raw;
     return gRequirementAfterRank(s,afterRank);
   }
-  function gSpeedMultiplier(s){
+  function gSpeedBeforeContract(s){
     const tempo=B.BN(lateTempoMultiplier(s,5)*2**WIS.Meta.Achievements.singleUniverseCount(s));
     if(!has(s,'D12'))return tempo;
     const N=WIS.Meta.BigNumbers,A=WIS.Core.Amount,F=WIS.Core.AmountFormulas,whole=A?.enabled();
@@ -9428,6 +9432,8 @@ function installSharedEngine(){
       return B.mul(total,B.add(1,B.mul(weight,log)));
     },tempo);
   }
+  // The contract also accelerates Q itself. This factor applies to new G progress only.
+  const gSpeedMultiplier=s=>applyBigContract(s,gSpeedBeforeContract(s));
   const treeGainMultiplier=s=>B.mul(WIS.Cultivation.AdventurerModel?.big(s,true)??1,B.mul((s.cultivation.systems.science?.tech.E2&&WIS.Cultivation.Science.active(s)?1+.05*WIS.Cultivation.Science.victories(s):1),B.mul(has(s,'D2-2')?WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.power(WIS.Core.Amount.add(1,WIS.Core.Amount.divide(ranks().rankQuantity(ranks().get(s).gIndex),C.gTreeDivisor)),C.gTreePower):B.pow(B.add(1,B.div(exact()?projected(ranks().get(s).gIndex):ranks().get(s).gIndex,C.gTreeDivisor)),C.gTreePower):1,lateTempoMultiplier(s,6)*(rewardUnlocked(s,'trueTree3')?C.treeReward:1)*3**WIS.Meta.Achievements.singleUniverseCount(s))));
   function effects(s){return [
     {id:'infinityJ',name:'无限节奏',group:'无限',target:'joules',layer:'regionMultiplier',value:tempoMultiplier(s)},
@@ -9597,7 +9603,7 @@ function installSharedEngine(){
     return next;
   }
   WIS.Meta.Infinity=Object.freeze({cultivationActionStatus,prepareCultivationAction,changeCultivation,fresh,normalize,get,quantity,investedQuantity,silverSeaQuantityRate,has,hasInfinityUpgrade:has,status,purchase,invested,previewRebirth,silverSeaRate,awardSilverSea,prepareRebirth,
-    prepareTerminal,commitRebirth,completed,rewardUnlocked,isInfinityChallenge,isChallengeActive,challengeEntryAllowed,recordChallengeReward,rapidChallengeStepSeconds,rapidPointMultiplier,tempoMultiplier,lateTempoMultiplier,dynamicTempo,softcapWeakening,interpolate,finalBigGain,fractalGainMultiplier,gDivisorFactor,gBaseRequirement,gRequirementBeforeRank,gRequirementDivisor,gRequirementAfterRank,gRankPolynomial,gRequirement,gSpeedMultiplier,treeGainMultiplier,effects});
+    prepareTerminal,commitRebirth,completed,rewardUnlocked,isInfinityChallenge,isChallengeActive,challengeEntryAllowed,recordChallengeReward,rapidChallengeStepSeconds,rapidPointMultiplier,tempoMultiplier,lateTempoMultiplier,dynamicTempo,softcapWeakening,interpolate,bigContractMultiplier,applyBigContract,finalBigGain,fractalGainMultiplier,gDivisorFactor,gBaseRequirement,gRequirementBeforeRank,gRequirementDivisor,gRequirementAfterRank,gRankPolynomial,gRequirement,gSpeedBeforeContract,gSpeedMultiplier,treeGainMultiplier,effects});
 }(window.WIS));
 
 
@@ -10489,7 +10495,7 @@ function installSharedEngine(){
   WIS.Core.Config = Object.freeze({
     // A simulation second advances the calendar by one game minute.
     calendar: Object.freeze({ secondsPerHour: 60, hoursPerDay: 24, secondsPerDay: 1440 }),
-    saveKey: "wis-infinite-power-save-v2", gameVersion: "0.5.0.0", saveVersion: 76,
+    saveKey: "wis-infinite-power-save-v2", gameVersion: "0.5.0.1", saveVersion: 76,
     closedBatchVersion: 2,
     costs, realms, scales, softcaps, challenges, scatterRetainedUpgradeTiers, reincarnationRoots, breathingRealms,
     rockBaseLevelCap: 10, minorTribulationBaseTriggerLoad: 150,
@@ -11144,12 +11150,21 @@ function installSharedEngine(){
   }
   function treeTempoEntryMultiplier(state){
     const base=treeState(state).superEntryMultiplier,tempo=I.lateTempoMultiplier(state,7);
-    return tempo===1?base:B.mul(base,tempo);
+    const entry=tempo===1?base:B.mul(base,tempo);
+    const proficiency=WIS.Meta.Achievements.treeProficiencyMultiplier(state);
+    return I.applyBigContract(state,proficiency===1?entry:B.mul(entry,proficiency));
   }
-  function treeSuperSources(state) {
+  function treeSuperSources(state,{forAutoEntry=false}={}) {
     const t=treeState(state),sources=[{name:t.phase==="explicit"?"进入基础":"进入时锁定基础",multiplier:B.BN(t.phase==="explicit"?treeSuperMultiplier(state):t.superEntryMultiplier)}];
     const tempo=I.lateTempoMultiplier(state,7);
     if(tempo!==1)sources.push({name:'无限节奏',multiplier:B.BN(tempo)});
+    // Progress bonuses never change the locked base or the automatic entry threshold.
+    if(!forAutoEntry){
+      const proficiency=WIS.Meta.Achievements.treeProficiencyMultiplier(state);
+      if(proficiency!==1)sources.push({name:'体系精通',multiplier:B.BN(proficiency)});
+      const contract=I.bigContractMultiplier(state);
+      if(contract!==1)sources.push({name:'轮回之终末',multiplier:B.BN(contract)});
+    }
     if(I.has(state,'D11-1')){
       const A=WIS.Core.Amount,whole=A?.enabled(),elapsed=whole?Object.prototype.hasOwnProperty.call(t,'elapsedBudget')?A.fromParts(0,WIS.Core.AmountLedger.fromQ(WIS.Core.RankBudget.Q.read(t.elapsedBudget))):A.from(t.superElapsedSeconds):null;
       sources.push({name:'超构造停留时间',multiplier:B.add(1,whole?WIS.Core.AmountFormulas.powerRatio(elapsed,IC.treeTimeBoostSeconds,.5):B.pow(B.div(t.superElapsedSeconds,IC.treeTimeBoostSeconds),.5))});
@@ -11158,7 +11173,7 @@ function installSharedEngine(){
     if(I.has(state,'D11-3')){const factor=treeRankFactor(state);sources.push({name:"TREE阶位",multiplier:factorValue(factor),...(rankSchema()?{factor}:{})});}
     return sources;
   }
-  const treeEffectiveSuperMultiplier = state => treeSuperSources(state).reduce((value,source)=>B.mul(value,source.multiplier),B.ONE);
+  const treeEffectiveSuperMultiplier = (state,options) => treeSuperSources(state,options).reduce((value,source)=>B.mul(value,source.multiplier),B.ONE);
   function normalizedTreeQuotient(factors,requirement,ordinary) {
     return WIS.Core.StableProductQuotient.requiresNormalization(factors,[requirement])
       ? WIS.Core.StableProductQuotient.evaluate(factors,[requirement]) : ordinary();
@@ -11221,7 +11236,7 @@ function installSharedEngine(){
       count++;
     }
     if(upgrades)for(const key of Object.keys(TREE_UPGRADES))if(purchaseTreeUpgrade(state,key))count++;
-    if(enter && canEnterTreeSuper(state) && B.gte(treeEffectiveSuperMultiplier(state),state.treeSuperAutomationMultiplier))
+    if(enter && canEnterTreeSuper(state) && B.gte(treeEffectiveSuperMultiplier(state,{forAutoEntry:true}),state.treeSuperAutomationMultiplier))
       if(enterTreeSuper(state))count++;
     return count;
   }
@@ -11365,7 +11380,7 @@ function installSharedEngine(){
           cost: treeUpgradeCost(state, key), canPurchase: canPurchaseTreeUpgrade(state, key) }])) };
   }
   // Only structural TREE changes invalidate predictors. Work/progress remains a fresh interval input.
-  const treeSignature = state => { const t = treeState(state); return [treeUnlocked(state), t.rank, t.phase, t.upgrades.node, t.upgrades.branch, t.upgrades.label, t.upgrades.amplify, t.superEntryMultiplier, I.lateTempoMultiplier(state,7), I.has(state,"D10")?state.treeSuperAutomationEnabled:null, I.has(state,"D11-1")?String(t.superElapsedSeconds):null]; };
+  const treeSignature = state => { const t = treeState(state); return [treeUnlocked(state), t.rank, t.phase, t.upgrades.node, t.upgrades.branch, t.upgrades.label, t.upgrades.amplify, t.superEntryMultiplier, I.lateTempoMultiplier(state,7), WIS.Meta.Achievements.treeProficiencyMultiplier(state), I.bigContractMultiplier(state), I.has(state,"D10")?state.treeSuperAutomationEnabled:null, I.has(state,"D11-1")?String(t.superElapsedSeconds):null]; };
 
   // Monotone Decimal search. Exponent bracketing handles e/ee counts in bounded
   // work; native-count callers keep the existing solver and payment ordering.
@@ -11545,7 +11560,7 @@ function installSharedEngine(){
       const factor=options.productionFactor??1;
       // Compensated G64 crossings need the same priced search as other speed
       // changes. Only the actual remainder belongs to the new TREE phase.
-      const modified = factor!==1 || gModifiersActive(state) || I.lateTempoMultiplier(state,4)!==1;
+      const modified = factor!==1 || I.bigContractMultiplier(state)!==1 || gModifiersActive(state) || I.lateTempoMultiplier(state,4)!==1;
       const earlyTree=I.has(state,'D5') && rankCompare(oldIndex,1)>=0;
       const findCrossing=modified&&!earlyTree&&rankCompare(oldIndex,0)>0&&rankCompare(oldIndex,64)<0;
       let crossingSeconds=seconds,milestoneCrossings;
@@ -35529,10 +35544,114 @@ function installSharedEngine(){
 }(window.WIS));
 
 
+// js/cultivation/adventurer-levels.js
+(function defineAdventurerLevels(W){
+  'use strict';
+  const B=W.Core.BigNum,D=W.Cultivation.ScienceEconomy;
+  // The wire format keeps ordinary integers unchanged. Beyond the safe range
+  // store all digits; BigInt is local to the arithmetic, never a JSON value.
+  const limit=BigInt(Number.MAX_SAFE_INTEGER);
+  const pack=n=>n<=limit?Number(n):String(n);
+  const wide=n=>typeof n==='string';
+  const validWide=n=>D.grade(n)&&D.comparePrice(n,String(limit))>0;
+  const compare=(a,b)=>!wide(a)&&!wide(b)?a-b:D.comparePrice(String(a),String(b));
+  const add=(a,b)=>!wide(a)&&Number.isSafeInteger(a+b)?a+b:pack(BigInt(a)+BigInt(b));
+  const project=n=>B.BN(D.project(n));
+  const caps=[null,10000,30000,100000,null];
+  const cap=x=>x.god?caps[x.god]:x.cap;
+  function full(x){
+    const max=cap(x);
+    return max!==null&&x.level>=max;
+  }
+  const highest=x=>wide(x.high)?x.high:Math.max(x.high,x.best);
+  function reached(x,level){
+    x.level=level;
+    if(compare(level,x.high)>0)x.high=level;
+  }
+
+  // God levels cost 10*level XP. Keep the exact fraction when automatic
+  // levels rescale existing XP. Project only for the two UI readouts.
+  function fraction(v){
+    if(typeof v==='object')return [BigInt(v.n),BigInt(v.d)];
+    if(wide(v)||Number.isInteger(v))return [BigInt(v),1n];
+    const [i,f='']=D.decimal(v).split('.');
+    return [BigInt(i+f),10n**BigInt(f.length)];
+  }
+  function gcd(a,b){
+    while(b){const r=a%b;a=b;b=r;}
+    return a;
+  }
+  function storeExp(n,d){
+    if(!n)return 0;
+    const g=gcd(n,d);
+    return d===g?pack(n/g):{n:String(n/g),d:String(d/g)};
+  }
+  const validRatio=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===2&&
+    D.grade(v.n)&&v.n!=='0'&&D.grade(v.d)&&v.d!=='0'&&v.d!=='1'&&gcd(BigInt(v.n),BigInt(v.d))===1n;
+  const experience=x=>typeof x.exp==='object'?B.div(project(x.exp.n),project(x.exp.d)):x.exp;
+  const need=level=>wide(level)||!Number.isSafeInteger(10*level)?String(level)+'0':10*level;
+
+  function gainExperience(x,gain,retrain){
+    if(!gain&&!x.exp)return;
+    let [n,d]=fraction(x.exp);
+    if(gain){
+      const [a,b]=fraction(gain);
+      n=n*b+a*d;d*=b;
+    }
+    let start=BigInt(x.level);
+    if(n<10n*start*d){if(gain)x.exp=storeExp(n,d);return;}
+    // Sum 10*(start+i) for a batch. Crossing the old best removes the
+    // re-training bonus from the excess exactly once, as in the scalar loop.
+    const cost=count=>5n*count*(2n*start+count-1n);
+    const gap=BigInt(highest(x))-start;
+    if(gap>0n&&cost(gap)*d<=n){
+      const [a,b]=fraction(retrain());
+      n=(n-cost(gap)*d)*b;d*=a;start+=gap;
+    }
+    const budget=n/d;
+    let lo=0n,hi=1n;
+    while(cost(hi)<=budget){lo=hi;hi*=2n;}
+    while(hi-lo>1n){
+      const mid=(lo+hi)/2n;
+      if(cost(mid)<=budget)lo=mid;else hi=mid;
+    }
+    x.exp=storeExp(n-cost(lo)*d,d);
+    reached(x,pack(start+lo));
+  }
+
+  function autoLevel(x,delta){
+    const max=cap(x),progress=x.ascend+delta;
+    const whole=Math.floor(progress);
+    // The next XP requirement can cross the safe range before the level does.
+    if(max!==null||!wide(x.level)&&typeof x.exp==='number'&&Number.isSafeInteger(10*(x.level+whole))){
+      const count=max===null?whole:Math.min(max-x.level,whole);
+      x.exp*=(x.level+count)/x.level;
+      reached(x,x.level+count);
+      x.ascend=progress-count;
+      if(full(x))x.exp=x.ascend=0;
+      return;
+    }
+    // Split before adding the carry so a huge single tick cannot swallow it.
+    const integer=Math.floor(delta),rest=x.ascend+(delta-integer);
+    const count=BigInt(integer)+BigInt(Math.floor(rest));
+    x.ascend=rest-Math.floor(rest);
+    if(!count)return;
+    const old=BigInt(x.level),next=old+count;
+    if(x.exp){
+      const [n,d]=fraction(x.exp);
+      x.exp=storeExp(n*next,d*old);
+    }
+    reached(x,pack(next));
+  }
+  W.Cultivation.AdventurerLevels=Object.freeze({pack,wide,validWide,compare,add,project,cap,full,highest,
+    validRatio,experience,need,gainExperience,autoLevel});
+}(window.WIS));
+
+
 // js/cultivation/adventurer-model.js
 (function defineAdventurerModel(W){
   'use strict';
-  const C=W.Cultivation.AdventurerConfig,B=W.Core.BigNum;
+  const C=W.Cultivation.AdventurerConfig,B=W.Core.BigNum,N=W.Cultivation.AdventurerLevels;
   const get=s=>s?.cultivation?.systems?.adventurer;
   const active=s=>!!get(s)&&W.Core.Registries.isCultivationActive(s,'adventurer');
   const stage=s=>active(s)&&!get(s).heartRun?get(s).god:0;
@@ -35546,16 +35665,23 @@ function installSharedEngine(){
   }
   const rank=x=>threshold(C.evolution,1,x.growth);
   const kinds=x=>x.items.filter(Boolean).length;
-  const hist=x=>Math.max(x.best,x.high);
+  const hist=N.highest;
   const autoGrowth=(s,x=get(s))=>hist(x)>=C.selfEvolution.level&&!trial(s,4);
+  function rebirthStatus(s,x=get(s)){
+    const visible=!!x&&!x.god&&!x.heartRun&&hist(x)>=16&&!autoGrowth(s,x);
+    // Only a recorded milestone can stand in for unclaimed growth on the first rebirth.
+    const settledFirst=visible&&x.rebirths===0&&x.pending===0&&x.high===x.start&&x.claimed.includes(x.start);
+    const allowed=visible&&x.level>=16&&(settledFirst||(x.high>x.start&&x.pending>0));
+    return {visible,allowed,settledFirst};
+  }
   const omniRace=s=>has(s,23)&&!trial(s,1);
   const smartUnlocked=(s,x=get(s))=>x.rebirths>0||has(s,13)||autoGrowth(s,x);
   const careerUnlocked=x=>hist(x)>=C.jobs[0][1];
-  const maxLevel=x=>[x.cap,10000,30000,100000,Number.MAX_SAFE_INTEGER][x.god];
+  const maxLevel=N.cap;
   const count=x=>x.wins.length;
   const heartGrowth=level=>Math.min(.3,.1*Math.log10(1+level/100));
   const divineBonus=x=>x.god?Math.min(3,Math.log10(1+Number(x.total)/100000)):0;
-  const F=l=>Math.floor(Math.min(l,8000)**2/16);
+  const F=l=>Math.floor((N.wide(l)?8000:Math.min(l,8000))**2/16);
   const fresh=()=>({
     version:1,level:1,exp:0,high:1,best:1,start:1,growth:0,balance:0,pending:0,carry:0,
     race:0,races:[],sssRaces:[],jobs:[],enabled:[],skills:[],refund:0,special:[],features:[],freePair:[],prey:[],mimic:[],marked:0,
@@ -35575,6 +35701,8 @@ function installSharedEngine(){
     const defaults=fresh();
     for(const k of Object.keys(defaults)){
       const v=x[k],t=defaults[k];
+      if(x.god===4&&['level','high','growth','balance','exp'].includes(k)&&
+        (N.validWide(v)||k==='exp'&&N.validRatio(v)))continue;
       if(typeof t==='number')check(Number.isFinite(v)&&v>=0&&
         (['exp','pending','carry','food','dragon','cooldown','mana','total','ascend','after','black'].includes(k)||Number.isSafeInteger(v)));
       if(typeof t==='boolean')check(typeof v==='boolean');
@@ -35592,11 +35720,11 @@ function installSharedEngine(){
     check(x.enabled.every(i=>x.jobs.includes(i))&&x.freePair.length<=2&&x.mimic.length<=2&&x.prey.length<=2);
     check(x.claimed.every(i=>[1000,1500,3000,6000].includes(i))&&new Set(x.claimed).size===x.claimed.length);
     check(x.gates.every(id=>Object.prototype.hasOwnProperty.call(C.challengeMap,id))&&new Set(x.gates).size===x.gates.length);
-    check(x.level>=1&&x.level<=maxLevel(x)&&x.level<=x.high&&x.start<=x.high&&x.best>=1&&x.best<=8000);
+    check(x.level>=1&&(maxLevel(x)===null||x.level<=maxLevel(x))&&N.compare(x.level,x.high)<=0&&N.compare(x.start,x.high)<=0&&x.best>=1&&x.best<=8000);
     check(x.carry<1&&x.ascend<1&&x.cooldown<=1&&x.soloBest<=25);
     const D=W.Cultivation.ScienceEconomy;
     for(const v of [x.mana,x.total])check(typeof v==='string'&&v.length<1024&&/^\d+(?:\.\d+)?$/.test(v)&&Number.isFinite(Number(v))&&D.decimal(v)===v);
-    check(x.race<6&&x.god<=4&&x.role<3&&x.mode<4&&x.marked<25&&D.cmp(x.mana,x.total)<=0&&x.balance+x.refund<=x.growth);
+    check(x.race<6&&x.god<=4&&x.role<3&&x.mode<4&&x.marked<25&&D.cmp(x.mana,x.total)<=0&&N.compare(N.add(x.balance,x.refund),x.growth)<=0);
     check(x.god||x.total==='0');
     check([1000,1500,3000,4200,5000,6000,8000].includes(x.cap)&&x.fruit+x.paid<=55);
     check(!x.god?x.high<=x.cap&&!x.divine.length:x.cap===8000&&x.growth>=2250000&&x.special.includes(7)&&x.items.slice(0,16).filter(Boolean).length>=13&&x.kills[15]>=100);
@@ -35633,7 +35761,7 @@ function installSharedEngine(){
     const exemptBlade=!x.god&&k(1)&&!j(10)&&free&&pair.includes(0)&&pair.includes(1);
     const b=Number(!x.god&&k(1)&&!j(10)&&!exemptBlade&&m>0);
     const p=Math.max(.05,.2-.02*has(s,3)-.05*k(41)-.05*has(s,11)-.03*win(5));
-    const L=x.level,need=Math.min((10*L)**((1+p)**m),10*L*4.8**b*(1+1.25*p)**(m-b));
+    const L=x.level,need=x.god?N.need(L):Math.min((10*L)**((1+p)**m),10*L*4.8**b*(1+1.25*p)**(m-b));
     const featureSlots=x.special.includes(0)&&!trial(s,8)?1+Number(is(0,3))+Number(j(25)):0;
     const feats=x.features.slice(0,featureSlots);
     const single=trial(s,2)||!smartUnlocked(s,x);
@@ -35657,7 +35785,7 @@ function installSharedEngine(){
   const K=r=>r<=1?Math.sqrt(r):3-8/(4+Math.log10(r));
   function values(s,x,o){
     const {j,k,is,d,base,n,win,relic:t,feats,m,b,tiers,r}=o;
-    const L=x.level,l=Math.min(8000,L),back=L<Math.max(x.best,x.high),g=x.god,co=count(x);
+    const L=x.level,wide=N.wide(L),l=wide?8000:Math.min(8000,L),back=N.compare(L,hist(x))<0,g=x.god,co=count(x);
     const idx=threshold(C.levels,0,l),[a,v]=C.levels[idx],[z,w]=C.levels[idx+1]||[8001,v];
     const raw=Math.max(10*l,v*(w/v)**((l-a)/(z-a))/(1200*Math.max(1,l/140)**1.9));
     const q=1+.045*Math.max(0,l-1000)/7000;
@@ -35675,10 +35803,14 @@ function installSharedEngine(){
       stock.B=stockValue(U.amount(s,'infiniteBoxCoefficient'));
       stock.H=stockValue(H.amount(s));
     }
-    const common=(1+Math.log10(1+x.growth))*factor(win(0),1.25)*hero*factor(j(17),1.3)*factor(j(33),1.35)*factor(j(34),n>=16?2:1.4)*
+    // Factor the uncapped level multiplier out of both local yields before
+    // projection. The equipment and job factors still fit the original range.
+    const levelFactor=wide?B.add(1,B.mul(B.div(B.sub(N.project(L),8000),1000),t(23))):1;
+    const growthLog=N.wide(x.growth)?B.toNumber(B.log10(B.add(1,N.project(x.growth)))):Math.log10(1+x.growth);
+    const common=(1+growthLog)*factor(win(0),1.25)*hero*factor(j(17),1.3)*factor(j(33),1.35)*factor(j(34),n>=16?2:1.4)*
       factor(k(20),1+.02*x.items.slice(0,17).filter(Boolean).length)*factor(k(3),is(0,6)?1.18:1.15)*factor(is(4,2),1.2)*
       t(6)*t(7)*t(9)*t(12)*t(15)*t(16)*
-      factor(g,10*(1+Math.max(0,L-8000)/1000*t(23))*(1+Math.log10(1+stock.B))*(1+.2*x.release));
+      factor(g,10*(wide?1:1+Math.max(0,L-8000)/1000*t(23))*(1+Math.log10(1+stock.B))*(1+.2*x.release));
     const J=common*(1+(has(s,5)?.05*x.sssRaces.length:0))*factor(base(0),1.2)*factor(base(5),1.3)*factor(is(4,5),3)*factor(j(3),1.8)*factor(j(15),2)*
       factor(j(21),2.5)*factor(j(30),3)*factor(k(17),1.5**Math.floor(n/10))*factor(g&&x.role===1,2);
     const physical=common*factor(j(0),1.65)*factor(j(4),1.5)*factor(j(8),1.4)*factor(j(10),1.4)*factor(j(12),1.5)*
@@ -35689,7 +35821,8 @@ function installSharedEngine(){
     const magicShare=.10*j(21)+.10*j(24)+.20*j(33);
     const P=Math.max(physical,10*J*magicShare)*factor(win(6),1.5);
     const linkCap=g===4?6+.4*Math.min(10,x.release):6;
-    const pc=Math.min(linkCap,Math.log10(1+P)),jc=Math.min(linkCap,Math.log10(1+J));
+    const link=value=>Math.min(linkCap,wide?B.toNumber(B.log10(B.add(1,B.mul(value,levelFactor)))):Math.log10(1+value));
+    const pc=link(P),jc=link(J);
     const amp=win(8)?1.25:1,up=(i,f)=>d(i)?1+amp*f:1;
     const speed=t(2)*t(11)*factor(k(4),1.2)*factor(k(13),1.2)*factor(j(22),1.5)*factor(has(s,10),1.15)*factor(k(18),1.15)*
       factor(back&&j(26),1.25)*factor(g,(1+.05*pc)*t(22)*up(2,.5)*factor(x.role===2,1.25));
@@ -35705,14 +35838,16 @@ function installSharedEngine(){
       factor(is(1,6),2)*factor(is(3,2),1.5)*factor(is(5,3),1.3)*factor(m&&win(5),1.5)*factor(feats.includes(2),1.25*factor(k(33),1.15))*
       factor(x.mode===1&&k(10),1+.03*n)*factor(d(9),1.5)*up(3,.5)*up(4,d(7)?.6:.35)*factor(g&&x.role===2,2);
     const gainBase=factor(back,25*factor(k(11)&&x.rebirths>0&&L<x.best,2));
-    return {X,stock,speed,drop,firstItem,catalog,gain,pc,jc,linkCap,up,joules:10*X*J*gainBase,power:X*P*gainBase*factor(trial(s,6),.5)};
+    const joules=10*X*J*gainBase,power=X*P*gainBase*factor(trial(s,6),.5);
+    return {X,stock,speed,drop,firstItem,catalog,gain,pc,jc,linkCap,up,
+      joules:wide?B.mul(joules,levelFactor):joules,power:wide?B.mul(power,levelFactor):power};
   }
   function view(s,x=get(s)){
     const o=profile(s,x),v=values(s,x,o);
     const {j,k,is,d,base,n,win,prey,feats,relic:t}=o,{stock,pc,jc,up}=v;
     const H=W.Meta.HighMultiverse,g=x.god,L=x.level,high=g>=3&&H.unlocked(s),D=g?2**(g-1):0;
     const open=g===4?25:high?24:g>=2?21:g?19:0,rows=[];
-    const farming=L>=maxLevel(x)&&L<8000||x.mode===2;
+    const farming=L<8000&&N.full(x)||x.mode===2;
     const mod=factor(feats.includes(0),.8)*factor(k(2),.7)*factor(is(4,1),.8);
     const width=factor(win(3),1.2)*factor(j(5),1.25)*factor(j(27),1.4)*factor(is(3,1),1.2)*
       factor(is(3,6),1.5)*factor(is(5,1),1.1)*factor(k(29),1+.15*feats.length);
@@ -35721,8 +35856,9 @@ function installSharedEngine(){
       if(i<17?hist(x)<lv||i===16&&stock.P<1e100&&!x.items[i]&&!x.kills[i]:i>=open)continue;
       const ratio=stock[key]/(req*mod),r=k(0)&&ratio<1?Math.min(1,2*ratio):ratio;
       const half=(trial(s,3)&&i===2?100:w)*width;
-      const gap=Math.max(0,(L-full)/half-(is(5,4)?.5:0));
-      const retention=2**(-gap*gap*factor(k(8),.5)*factor(is(3,4),.5));
+      // Past the safe range every monster's Gaussian XP retention is already zero.
+      const gap=N.wide(L)?0:Math.max(0,(L-full)/half-(is(5,4)?.5:0));
+      const retention=N.wide(L)?0:2**(-gap*gap*factor(k(8),.5)*factor(is(3,4),.5));
       rows.push({i,name,item,req:req*mod,ratio,r,retention,e,div,unit:r<1&&k(26)?r**.4:K(r),cost:cost*2**x.items[i]});
     }
     const borrowed=g===4&&has(s,22)&&x.goddess?Math.max(0,...rows.filter(y=>dest.includes(y.i)&&x.items[y.i]).map(y=>y.unit)):-1;
@@ -35766,11 +35902,13 @@ function installSharedEngine(){
       bestJ=Math.max(bestJ,elf);
       bestPower=Math.max(bestPower,elf*factor(k(32)&&y.ratio<.01,4)*factor(k(16)&&full,2));
     }
-    v.joules*=bestJ;v.power*=bestPower;
+    if(N.wide(L)){v.joules=B.mul(v.joules,bestJ);v.power=B.mul(v.power,bestPower);}
+    else {v.joules*=bestJ;v.power*=bestPower;}
     // Off-target predation uses base progress, not the active hunt's drop bonuses.
     const passiveProgress=k(25)?.05*Math.max(0,...selected.map(y=>y.q))*v.catalog:0;
     const flow=sum(y=>y.divinity);
-    const natural=D*(1+.25*Math.log10(1+x.growth/1e6)+.05*count(x));
+    const growthLog=N.wide(x.growth)?B.toNumber(B.log10(B.add(1,B.div(N.project(x.growth),1e6)))):Math.log10(1+x.growth/1e6);
+    const natural=D*(1+.25*growthLog+.05*count(x));
     const manaBoost=(1+.1*jc)*t(17)*up(0,.5)*factor(d(12),2)*factor(x.role===1,1.6);
     const auto=D/5*(1+Math.sqrt(x.total/1000))*t(20)*factor(x.role===1,1.35);
     return {...o,...v,rows,selected,smart,auto,passiveProgress,mana:(natural+flow)*manaBoost,manaBoost,high,
@@ -35781,14 +35919,14 @@ function installSharedEngine(){
     const x=get(s),skill=profile(s).k(21);
     return tree?factor(skill,1.15)*(1+.1*divineBonus(x))*(1+.02*Math.min(3,Math.floor(kinds(x)/5))):factor(skill,1.25)*(1+.03*count(x));
   };
-  W.Cultivation.AdventurerModel=Object.freeze({active,stage,get,fresh,heartGrowth,divineBonus,validate,has,trial,hist,autoGrowth,omniRace,growthRate,smartUnlocked,careerUnlocked,rank,kinds,count,F,K,profile,view,maxLevel,validIndex,big});
+  W.Cultivation.AdventurerModel=Object.freeze({active,stage,get,fresh,heartGrowth,divineBonus,validate,has,trial,hist,autoGrowth,rebirthStatus,omniRace,growthRate,smartUnlocked,careerUnlocked,rank,kinds,count,F,K,profile,view,maxLevel,atLevelCap:N.full,experience:N.experience,validIndex,big});
 }(window.WIS));
 
 
 // js/cultivation/adventurer.js
 (function defineAdventurer(W){
   'use strict';
-  const M=W.Cultivation.AdventurerModel,C=W.Cultivation.AdventurerConfig;
+  const M=W.Cultivation.AdventurerModel,C=W.Cultivation.AdventurerConfig,N=W.Cultivation.AdventurerLevels;
   const {active,get,fresh,has,trial,hist,autoGrowth,omniRace,growthRate,smartUnlocked,kinds,rank,view,profile,validIndex,F,maxLevel}=M;
   const {BigNum:B,Runtime:R,Effects:E}=W.Core;
   // Reuse the finite decimal ledger for spendable divinity. Project only for rates.
@@ -35823,7 +35961,8 @@ function installSharedEngine(){
     }
     if(id==='challenge'&&source&&quest!=='advQuest4'){
       const i=inheritance(source)-13;
-      x.balance=x.growth=Math.min([0,100,2000,20000,100000,300000][i],Math.floor(old.growth*[0,.05,.1,.2,.3,.4][i]));
+      const max=[0,100,2000,20000,100000,300000][i];
+      x.balance=x.growth=N.wide(old.growth)?max:Math.min(max,Math.floor(old.growth*[0,.05,.1,.2,.3,.4][i]));
     }
     if(quest==='advQuest1')x.race=2;
     if(quest==='advQuest8')x.soloBest=0;
@@ -35865,8 +36004,10 @@ function installSharedEngine(){
     check(s,x);
   }
   function credit(x,n){
-    if(!Number.isSafeInteger(n)||n<0||!Number.isSafeInteger(x.growth+n))throw Error('成长值超出可结算范围');
-    x.growth+=n;x.balance+=n;
+    if(!Number.isSafeInteger(n)||n<0)throw Error('成长值超出可结算范围');
+    const earned=N.add(x.growth,n);
+    if(x.god!==4&&N.wide(earned))throw Error('成长值超出可结算范围');
+    x.growth=earned;x.balance=N.add(x.balance,n);
   }
   function accrue(x,amount){
     x.carry+=amount;
@@ -35881,9 +36022,9 @@ function installSharedEngine(){
     x.pending=0;x.start=x.high;x.best=Math.max(x.best,x.high);
   }
   function rebirth(s,current,race){
+    const status=M.rebirthStatus(s,current);
+    if(!status.allowed||trial(s,1)&&race!==2||omniRace(s)&&race!==current.race)return false;
     const x=copy(current);
-    if(x.god||autoGrowth(s,x)||x.level<16||x.high<=x.start||x.pending<=0||
-      trial(s,1)&&race!==2||omniRace(s)&&race!==x.race)return false;
     const king=profile(s,x).j(22);
     const entry=(omniRace(s)?'全能种族':C.races[x.race][0])+' · Lv.'+x.high+' · '+
       (x.enabled.map(i=>C.jobs[i][2]).join('、')||'无职业')+' · 战力 '+s.power;
@@ -35894,7 +36035,7 @@ function installSharedEngine(){
     if(!smartUnlocked(s,x)){
       x.smart=true;x.targets=[];
     }
-    claim(x);
+    if(!status.settledFirst)claim(x);
     const pct=trial(s,4)?0:[0,.05,.1,.2,.3,.4][inheritance(s)-13];
     x.high=x.level=x.start=Math.max(1,Math.floor(h*pct));x.exp=0;x.rebirths++;changeRace(x,race);
     // Route the power reset through the same rebirth transaction used by cultivation.
@@ -35949,14 +36090,14 @@ function installSharedEngine(){
         if(id===57&&!x.prey.length&&x.items[0])x.prey.push(0);
       }
     }
-    x.exp*=profile(s,x).need/o.need;
+    if(!x.god)x.exp*=profile(s,x).need/o.need;
     return true;
   }
   function autoBuy(s,x){
     if(!x.queue.length||!M.careerUnlocked(x))return;
     for(const id of x.queue)if(!(id<35?x.jobs:id<77?x.skills:x.divine).includes(id<35?id:id<77?id-35:id-77))buy(s,x,id);
   }
-  const sealFunds=x=>x.balance+Math.floor(x.pending);
+  const sealFunds=x=>N.add(x.balance,Math.floor(x.pending));
   function sealPrerequisites(s,x,o=profile(s,x)){
     return !x.god&&x.level===8000&&o.r===6&&o.tiers[10]>0&&x.kills[15]>=100&&
       x.items.slice(0,16).filter(Boolean).length>=13&&W.Meta.Infinity.has(s,'C1');
@@ -35983,7 +36124,8 @@ function installSharedEngine(){
     else if(i===2){x.balance+=x.refund;x.refund=0;x.jobs=[];x.enabled=[];x.skills=[];x.freePair=[];x.queue=[];}
     else{
       x.special.push(i);
-      if(i===0)x.features.push(1);
+      // A guild plan can restore ordered choices before this unlock.
+      if(i===0&&!x.features.length)x.features.push(1);
       if(i===7){x.god=1;x.divine=[0,1,2];x.balance-=1e6;}
     }
     return true;
@@ -36007,19 +36149,21 @@ function installSharedEngine(){
     const [,next,need]=C.fruit.find(([start])=>x.cap===start);
     if(x.high>=x.cap&&x.fruit>=need&&!(trial(s,8)&&x.cap===6000)){x.fruit-=need;x.paid+=need;x.cap=next;}
   }
+  const retrainFactor=o=>25*o.relic(3)*(o.is(0,2)?1.5:1)*(o.is(1,2)?1.3:1)*(o.j(13)?2:1);
   function levelUp(s,x,o,exp){
     const cap=maxLevel(x);
-    if(x.level>=cap)return;
+    if(N.full(x))return;
+    if(cap===null&&(N.wide(o.need)||typeof x.exp!=='number'||!Number.isSafeInteger(Math.floor(x.exp+exp))))
+      return N.gainExperience(x,exp,()=>retrainFactor(o));
     x.exp+=exp;
     let need=o.need;
-    while(x.level<cap&&x.exp>=need){
+    while((cap===null||x.level<cap)&&x.exp>=need){
       x.exp-=need;
       const l=++x.level;
       if(l===100&&o.win(0))x.exp/=1.5;
       if(l===hist(x)){
         // Only the part above the old record loses the re-training bonuses.
-        const retrain=25*o.relic(3)*(o.is(0,2)?1.5:1)*(o.is(1,2)?1.3:1)*(o.j(13)?2:1);
-        x.exp/=retrain;
+        x.exp/=retrainFactor(o);
       }
       if(l>x.high){
         if(!x.god){
@@ -36033,10 +36177,10 @@ function installSharedEngine(){
       }
       need=x.god?10*l:profile(s,x).need;
     }
-    if(x.level>=cap)x.exp=x.ascend=0;
+    if(N.full(x))x.exp=x.ascend=0;
   }
   function tick(s,x,v,dt){
-    const cap=maxLevel(x),post=x.god>0;
+    const post=x.god>0;
     const black=x.god===4&&reached(s,'meta.universe.infiniteBoxCoefficient',10)&&
       W.Core.Amount.compare(W.Meta.UniverseCoefficients.quantity(s,'infiniteBoxCoefficient'),10)>0&&[17,19,21,24].every(i=>x.items[i]);
     for(const row of v.selected){
@@ -36056,12 +36200,7 @@ function installSharedEngine(){
     if(settling)claim(x,true);
     accrue(x,income);
     if(automatic&&(settling||income>0)&&v.j(22)&&!has(s,10))record(s,10);
-    if(post&&x.godAuto&&x.level<cap){
-      x.ascend+=dt*v.auto;
-      const add=Math.min(cap-x.level,Math.floor(x.ascend));
-      x.exp*=(x.level+add)/x.level;x.level+=add;x.high=Math.max(x.high,x.level);x.ascend-=add;
-      if(x.level===cap)x.exp=x.ascend=0;
-    }
+    if(post&&x.godAuto&&!N.full(x))N.autoLevel(x,dt*v.auto);
     if(post){
       const gain=v.mana*dt;
       x.total=D.add(x.total,gain);x.mana=D.add(x.mana,gain);
@@ -36185,7 +36324,7 @@ function installSharedEngine(){
         if(!validIndex(i,9))return false;
         const {id,gate:[lv,fee]}=C.challenges[i];
         if(x.level<lv||x.gates.includes(id)||s.activeChallenge)return false;
-        x.level-=fee;x.exp=0;x.gates.push(id);break;
+        x.level=N.add(x.level,-fee);x.exp=0;x.gates.push(id);break;
       }
       case 'promote':if(!promote(s,x))return false;break;
       case 'role':if(!x.god||!validIndex(i,3))return false;x.role=i;break;
@@ -36200,7 +36339,7 @@ function installSharedEngine(){
         x.heartRun={seconds:0};break;
       default:return false;
     }
-    if(x.level===level)x.exp*=profile(s,x).need/before;
+    if(!x.god&&x.level===level)x.exp*=profile(s,x).need/before;
     check(s,x);E.invalidate();return true;
   }
   const removes=(s,stage)=>active(s)&&C.monsters.slice(2,15).some(([name,l,,req])=>hist(get(s))>=l&&B.eq(stage.threshold,req));
@@ -36271,7 +36410,7 @@ function installSharedEngine(){
   }
   // Same registered resource boundary as other cultivations. Signed Amount tails
   // are folded only after separating credits and debits, never via display values.
-  const D=W.Cultivation.ScienceEconomy;
+  const D=W.Cultivation.ScienceEconomy,N=W.Cultivation.AdventurerLevels;
   function currency(shortName,field){
     const integer=field==='balance',read=s=>A.get(s)?.[field]??'0';
     function combine(words,start='0'){
@@ -36289,15 +36428,15 @@ function installSharedEngine(){
       const next=D.decimal(value);
       if(integer){
         if(!D.grade(next))throw Error('成长值必须为整数');
-        const n=Number(next),earned=x.growth+Math.max(0,n-x.balance);
-        if(!Number.isSafeInteger(earned))throw Error('成长值超出可结算范围');
-        x.growth=earned;x.balance=n;
+        const n=BigInt(next),delta=n-BigInt(x.balance),earned=BigInt(x.growth)+(delta>0n?delta:0n);
+        if(x.god!==4&&earned>BigInt(Number.MAX_SAFE_INTEGER))throw Error('成长值超出可结算范围');
+        x.growth=N.pack(earned);x.balance=N.pack(n);
       }else{
         const total=D.cmp(next,before)>0?D.add(x.total,D.sub(next,before)):x.total;
         if(!Number.isFinite(Number(total)))throw Error('神力超出可结算范围');
         x.total=total;x.mana=next;
       }
-      return B.BN(next);
+      return N.project(next);
     }
     const writable=s=>A.active(s)&&!A.get(s).heartRun&&(integer||!!A.stage(s));
     const quote=(s,price)=>writable(s)&&(!integer||D.grade(D.decimal(price)))&&D.cmp(read(s),price)>=0;
@@ -36306,7 +36445,7 @@ function installSharedEngine(){
     W.Core.Registries.resources.register({
       id:'cultivation.adventurer.'+shortName,owner:'adventurer',kind:'cultivation',shortName,
       snapshot:false,exactFees:true,storage:'finite-decimal',
-      get:s=>B.BN(read(s)),getExact:s=>D.exact(String(read(s))),
+      get:s=>N.project(read(s)),getExact:s=>D.exact(String(read(s))),
       set:replace,setExact:(s,v)=>replace(s,exact(v)),add:(s,v,terms)=>replace(s,combine(terms||[v],read(s))),
       specialCanAfford:quote,specialSpend:spend,
       specialCanAffordExact:(s,v)=>quote(s,exact(v)),specialSpendExact:(s,v)=>spend(s,exact(v))
@@ -36317,7 +36456,7 @@ function installSharedEngine(){
   W.Core.Sources.register('adventurer',sources,{highestPowerIndependent:true,descriptorContextIndependent:true});
   W.Cultivation.AdventurerSystem=W.Core.Registries.cultivationSystems.register({
     id:'adventurer',name:'职业者',resource:'growth',realms:[],realmLevel:s=>A.get(s)?.level||0,realmName:()=>'职业者',
-    getState:A.get,getResources:s=>({growth:B.BN(A.get(s)?.balance||0),divinity:B.BN(A.get(s)?.mana||0)}),
+    getState:A.get,getResources:s=>({growth:N.project(A.get(s)?.balance||0),divinity:B.BN(A.get(s)?.mana||0)}),
     getActions:()=>C.monsters,getAbilities:()=>[...C.skills.map(a=>a[0]),C.selfEvolution.name],getEffects:effects,
     highMultiverseEligible:high,highMultiverseVisible:high,highMultiverseInitialQuantity:s=>U.quantity(s,'multiverseCoefficient'),
     highMultiverseInitialCoefficient:s=>U.amount(s,'multiverseCoefficient'),highMultiverseRate:s=>high(s)?rates(s)[2]:B.ZERO,
@@ -36362,6 +36501,12 @@ function installSharedEngine(){
           systems?.martial?.history?.unlockedAbilities?.fiveRealms===true)
       + Number(a.sci14===true || systems?.science?.universe>0)
       + Number(adventurerUniverse(s));
+  }
+
+  function treeProficiencyMultiplier(s) {
+    const paths = singleUniverseCount(s);
+    // 1.2 per path. Divide once so three paths also display as 1.728.
+    return 6**paths / 5**paths;
   }
 
   function restoreSystemProficiency(s) {
@@ -36477,7 +36622,7 @@ function installSharedEngine(){
     const paths = singleUniverseCount(state);
     const definitions = [
       { key:"systemProficiency", name:"体系精通", description:"任一体系首次抵达单体宇宙量级。",
-        reward:includeDetails ? `每个曾抵达单体的体系分别提供分形 1～5 倍率 ×4、超分形进度 ×2、TREE 树构造点获取 ×3。同一体系只计一次。当前 ${paths} 个体系，合计 ×${4**paths}、×${2**paths}、×${3**paths}。` : '',
+        reward:includeDetails ? `每个体系首次抵达单体后，分形 1～5 产量 ×4、超分形 G 进度 ×2、树构造点获取 ×3、TREE 超构造进度 ×1.2。当前 ${paths} 个体系，合计 ×${4**paths}、×${2**paths}、×${3**paths}、×${treeProficiencyMultiplier(state)}。` : '',
         completed:completedAchievement("systemProficiency",paths>0) },
       { key:"infiniteMultiverse", name:"无限多元", description:"抵达N³。", reward:includeDetails ? '无限点数获取×当前N的阶位；当前 ×'+format(multiverseAchievementMultiplier(state,"infiniteMultiverse"),2) : '', completed:completedAchievement("infiniteMultiverse",BigInt(WIS.Meta.HighMultiverse.highest(state).order)>=3n) },
       { key:"silverSea", name:"银海", description:"抵达N^99。", reward:"当前达到单体宇宙且TREE≥3时，每秒自动获得当前无限转生收益的1%。", completed:completedAchievement("silverSea",BigInt(WIS.Meta.HighMultiverse.highest(state).order)>=99n) },
@@ -36695,7 +36840,7 @@ function installSharedEngine(){
   }
 
   WIS.Meta.Achievements = Object.freeze({
-    singleUniverseCount, restoreSystemProficiency, greatHeavenlyVenerableMultiplier, ordinaryTreasureRequirementDivisor, multiverseAchievementMultiplier, otherShoreMultiplier, infiniteBoxExponent, applyInfiniteBoxReward,
+    singleUniverseCount, treeProficiencyMultiplier, restoreSystemProficiency, greatHeavenlyVenerableMultiplier, ordinaryTreasureRequirementDivisor, multiverseAchievementMultiplier, otherShoreMultiplier, infiniteBoxExponent, applyInfiniteBoxReward,
     has(state, key) {
       return state.meta.achievements?.[key] === true;
     },
@@ -46395,12 +46540,12 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
 }(window.WIS));
 
 }
- const bundle={"build":"release-0.5.0.0-20261224","sha256":"41e62497b08af1b340f4472fcddb3d0bb0162d94de0a43423adb36eeeffe9b00","scripts":["js/core/build-config.js","js/vendor/break_eternity.min.js","js/core/namespace.js","js/core/bignum.js","js/core/closed-form-batch.js","js/core/stable-product-quotient.js","js/core/finite-progress.js","js/core/signed-ledger.js","js/core/rank.js","js/core/rank-math.js","js/core/rank-certified-math.js","js/core/rank-projection.js","js/core/rank-exact.js","js/core/rank-g-cost.js","js/core/rank-budget.js","js/core/rank-basis.js","js/meta/rank-settlement.js","js/core/amount-products.js","js/core/amount-ledger.js","js/core/amount.js","js/core/amount-formulas.js","js/meta/treasure-rules.js","js/meta/infinity-config.js","js/meta/infinity.js","js/cultivation/martial-config.js","js/cultivation/reality-config.js","js/cultivation/science-config.js","js/cultivation/adventurer-config.js","js/core/config.js","js/meta/big-numbers.js","js/meta/closed-rank-cost.js","js/meta/closed-rank-settlement.js","js/core/registry.js","js/core/formulas.js","js/core/penalties.js","js/core/integration.js","js/core/runtime.js","js/cultivation/xiuzhen.js","js/core/probability.js","js/simulation/settlement-clock.js","js/simulation/compensation.js","js/cultivation/martial-amount.js","js/cultivation/martial.js","js/meta/high-multiverse.js","js/core/amount-migration.js","js/core/state.js","js/core/save.js","js/core/resources.js","js/cultivation/resources.js","js/meta/big-number-resources.js","js/core/effects.js","js/core/sources.js","js/core/reset.js","js/power/scale-logic.js","js/power/scale.js","js/cultivation/immortal-logic.js","js/cultivation/immortal.js","js/cultivation/martial-system.js","js/cultivation/science-economy.js","js/cultivation/reality-model.js","js/cultivation/reality.js","js/cultivation/science-replay.js","js/cultivation/science-model.js","js/cultivation/science.js","js/cultivation/science-system.js","js/cultivation/adventurer-model.js","js/cultivation/adventurer.js","js/cultivation/adventurer-system.js","js/meta/achievements.js","js/simulation/fast-forward.js","js/meta/treasure-ledger.js","js/meta/treasures.js","js/meta/closed-treasures.js","js/cultivation/exploration-progress.js","js/cultivation/closed-natural.js","js/core/closed-batch-migration.js","js/meta/challenges.js","js/simulation/automation.js","js/simulation/profiler.js","js/simulation/production-window.js","js/simulation/resource-groups.js","js/simulation/fixed-sources.js","js/simulation/predictor-groups.js","js/simulation/strong-feedback-checkpoint.js","js/simulation/legacy-settlement-checkpoints.js","js/simulation/checkpoint-strategy.js","js/simulation/fixed-segment.js","js/simulation/settlement-limit.js","js/simulation/discard-effects.js","js/simulation/step.js","js/simulation/offline.js","js/simulation/worker-protocol.js","js/ui/format.js","js/simulation/offline-headless.js","js/simulation/offline-worker-entry.js"]};
- const prelude="'use strict'; self.window=self; self.document=Object.freeze({hidden:false});\n",suffix="\n\n// js/ui/format.js\n(function defineUIFormat(WIS) {\r\n  \"use strict\";\r\n  const { BN:legacyBN, abs: absBN, div: divBN, gt, gte, isFiniteBN, isNaNBN, toNumber } = WIS.Core.BigNum;\r\n  // Presentation is the only generic projection boundary for complete values.\r\n  const displayValue=value=>WIS.Core.Amount?.isAmount(value)?WIS.Core.Amount.project(value):value;\r\n  const BN=value=>legacyBN(displayValue(value));\r\n  function formatCompact(value, divisor, suffix) {\r\n    const scaled = toNumber(divBN(displayValue(value), displayValue(divisor)));\r\n    const rounded = Math.abs(scaled) >= 999.995\r\n      ? Math.sign(scaled) * 999.99\r\n      : Number(scaled.toFixed(2));\r\n    return `${rounded}${suffix}`;\r\n  }\r\n\r\n  function trimFixed(value, fractionDigits = 2) {\r\n    return value.toFixed(fractionDigits).replace(/\\.?0+$/, \"\");\r\n  }\r\n\r\n  // Display policy only: nine-digit scientific exponents use existing ee notation.\r\n  const SCIENTIFIC_EXPONENT_DISPLAY_LIMIT = 1e8;\r\n  function formatScientificParts(mantissa, exponent, sign = 1, fractionDigits = 2) {\r\n    const scale = Math.pow(10, fractionDigits);\r\n    let roundedMantissa = Math.round((mantissa + 1e-12) * scale) / scale;\r\n    let adjustedExponent = Math.trunc(exponent);\r\n    if (roundedMantissa >= 10) {\r\n      roundedMantissa = 1;\r\n      adjustedExponent += 1;\r\n    }\r\n    if (adjustedExponent >= SCIENTIFIC_EXPONENT_DISPLAY_LIMIT) {\r\n      const magnitude = Math.log10(exponent + Math.log10(mantissa));\r\n      return `${sign < 0 ? \"-\" : \"\"}ee${formatLayerMagnitude(magnitude)}`;\r\n    }\r\n    if (adjustedExponent <= -SCIENTIFIC_EXPONENT_DISPLAY_LIMIT) {\r\n      const magnitude = Math.log10(-(exponent + Math.log10(mantissa)));\r\n      return `${sign < 0 ? \"-\" : \"\"}e-e${formatLayerMagnitude(magnitude)}`;\r\n    }\r\n    return `${sign < 0 ? \"-\" : \"\"}${trimFixed(roundedMantissa, fractionDigits)}e${adjustedExponent}`;\r\n  }\r\n\r\n  function formatLayerMagnitude(magnitude) {\r\n    if (!Number.isFinite(magnitude)) return \"0\";\r\n    const sign = Math.sign(magnitude) || 1;\r\n    const absolute = Math.abs(magnitude);\r\n    if (absolute < 1e9) return `${sign < 0 ? \"-\" : \"\"}${trimFixed(absolute)}`;\r\n    const exponent = Math.floor(Math.log10(absolute));\r\n    return formatScientificParts(absolute / Math.pow(10, exponent), exponent, sign);\r\n  }\r\n\r\n  function formatLargeDecimal(decimal) {\r\n    const sign = decimal.sign;\r\n    const layer = Math.trunc(decimal.layer);\r\n    const magnitude = decimal.mag;\r\n    if (!Number.isFinite(sign) || !Number.isFinite(layer) || !Number.isFinite(magnitude)) return \"0\";\r\n    if (layer <= 1) {\r\n      const exponent = layer === 0\r\n        ? Math.floor(Math.log10(magnitude))\r\n        : Math.floor(magnitude);\r\n      const mantissa = layer === 0\r\n        ? magnitude / Math.pow(10, exponent)\r\n        : Math.pow(10, magnitude - exponent);\r\n      return formatScientificParts(mantissa, exponent, sign);\r\n    }\r\n    if (magnitude < 0) {\r\n      const exponentLayer = layer - 1;\r\n      const prefix = exponentLayer <= 5 ? \"e\".repeat(exponentLayer) : `(e^${exponentLayer})`;\r\n      return `${sign < 0 ? \"-\" : \"\"}e-${prefix}${formatLayerMagnitude(-magnitude)}`;\r\n    }\r\n    const layerPrefix = layer <= 5 ? \"e\".repeat(layer) : `(e^${layer})`;\r\n    return `${sign < 0 ? \"-\" : \"\"}${layerPrefix}${formatLayerMagnitude(magnitude)}`;\r\n  }\r\n\r\n  // Reuse locale rules across paints, without retaining any balances.\r\n  const fractionalFormats=new Map();\r\n  function formatNumber(value, maximumFractionDigits = 2) {\r\n    const decimal = BN(value);\r\n    if (!isFiniteBN(decimal) || isNaNBN(decimal)) return \"0\";\r\n    if (decimal.layer > 0 && decimal.mag < 0) return formatLargeDecimal(decimal);\r\n    if (gte(absBN(decimal), 1e9)) return formatLargeDecimal(decimal);\r\n    const number = decimal.toNumber();\r\n    const absolute = Math.abs(number);\r\n    if (absolute >= 1e6) return formatCompact(number, 1e6, \"M\");\r\n    if (absolute >= 1e3) return formatCompact(number, 1e3, \"k\");\r\n    if (maximumFractionDigits === 0 || Number.isInteger(number)) {\r\n      // Below 1000 the original zh-CN integer has no grouping. Preserve\r\n      // negative zero, and let locale formatting handle the 999.5 carry.\r\n      const rounded = Math.round(number);\r\n      if (Math.abs(rounded) < 1000) return Object.is(rounded, -0) ? \"-0\" : String(rounded);\r\n      return rounded.toLocaleString(\"zh-CN\");\r\n    }\r\n    if(!Number.isInteger(maximumFractionDigits)||maximumFractionDigits<0||maximumFractionDigits>20||\r\n       typeof Intl===\"undefined\"||!Intl.NumberFormat){\r\n      return number.toLocaleString(\"zh-CN\",{minimumFractionDigits:0,maximumFractionDigits});\r\n    }\r\n    // A short decimal already within precision needs no locale rounding.\r\n    // Exponential notation and every rounding case keep the same formatter.\r\n    if (absolute >= 1e-6) {\r\n      const text = String(number);\r\n      const dot = text.indexOf(\".\");\r\n      if (dot >= 0 && text.length - dot - 1 <= maximumFractionDigits) return text;\r\n    }\r\n    let formatter=fractionalFormats.get(maximumFractionDigits);\r\n    if(!formatter){\r\n      formatter=new Intl.NumberFormat(\"zh-CN\",{minimumFractionDigits:0,maximumFractionDigits});\r\n      fractionalFormats.set(maximumFractionDigits,formatter);\r\n    }\r\n    return formatter.format(number);\r\n  }\r\n\r\n  // Use the card's notation for both sides of a link. Keep signed amounts\r\n  // visible when the chosen precision would print a non-zero value as zero.\r\n  function formatReadout(value, show = formatNumber) {\r\n    const text = show(value);\r\n    if (text !== \"0\" && text !== \"-0\") return text;\r\n    const n = BN(value);\r\n    if (!isFiniteBN(n) || !n.sign) return \"0\";\r\n    return (n.sign < 0 ? \"-\" : \"\") + scientificMultiplier(absBN(n));\r\n  }\r\n\r\n  // Whole-unit targets and refunds keep the same suffixes without moving\r\n  // the boundary. For example, the A-tier target must stay at exactly 15.625k.\r\n  function formatCount(value) {\r\n    if (Number.isSafeInteger(value) && value >= 1e3 && value < 1e9)\r\n      return value < 1e6 ? (value / 1e3) + \"k\" : (value / 1e6) + \"M\";\r\n    return formatReadout(value);\r\n  }\r\n\r\n  // Individual martial and device cards use three fractional places.\r\n  const systemNumber = value => formatNumber(value, 3);\r\n  const systemValue = value => formatReadout(value, systemNumber);\r\n\r\n  function formatSmallMultiplier(value, maximumFractionDigits = 5) {\r\n    const decimal = BN(value);\r\n    if (!isFiniteBN(decimal) || isNaNBN(decimal)) return \"0\";\r\n    const absolute = absBN(decimal);\r\n    if (!gt(absolute, 0)) return \"0\";\r\n    return gte(absolute, \"1e-4\")\r\n      ? formatNumber(decimal, maximumFractionDigits)\r\n      : formatLargeDecimal(decimal);\r\n  }\r\n\r\n  // Multiplier-only display; ordinary resources and costs keep k/M.\r\n  function scientificMultiplier(value) {\r\n    const decimal = WIS.Core.BigNum.parseFinite(displayValue(value));\r\n    if (!decimal || decimal.lt(0)) return \"—\";\r\n    if (decimal.eq(0) || decimal.eq(1)) return decimal.toString();\r\n    if (decimal.layer >= 2 && decimal.mag < 0) return formatLargeDecimal(decimal);\r\n    if (decimal.layer >= 2) {\r\n      const prefix = decimal.layer <= 5 ? \"e\".repeat(decimal.layer) : `(e^${decimal.layer})`;\r\n      return prefix + formatLayerMagnitude(decimal.mag);\r\n    }\r\n    let exponent = decimal.layer === 0 ? Math.floor(Math.log10(decimal.mag)) : Math.floor(decimal.mag);\r\n    const mantissa = decimal.layer === 0 ? decimal.mag / Math.pow(10, exponent) : Math.pow(10, decimal.mag - exponent);\r\n    return formatScientificParts(mantissa, exponent, 1, 3);\r\n  }\r\n\r\n  function formatContractRemaining(seconds) {\r\n    const left=Math.max(0,Math.ceil(seconds)), hours=Math.floor(left/3600), minutes=Math.floor(left%3600/60);\r\n    return (hours?hours+'小时':'')+(hours||minutes?minutes+'分':'')+left%60+'秒（现实时间）';\r\n  }\r\n  function formatGameRemaining(seconds) {\r\n    const {secondsPerDay,secondsPerHour}=WIS.Core.Config.calendar;\r\n    const left=Math.max(0, Math.ceil(seconds));\r\n    const days=Math.floor(left/secondsPerDay), hours=Math.floor(left%secondsPerDay/secondsPerHour);\r\n    return (days?days+'天':'')+(hours||days?hours+'小时':'')+left%secondsPerHour+'分钟（游戏时间）';\r\n  }\r\n  function formatGameCalendar(totalSeconds) {\r\n    const {hoursPerDay,secondsPerHour}=WIS.Core.Config.calendar;\r\n    const totalMinutes = Math.max(0, Math.floor(totalSeconds));\r\n    let totalHours = Math.floor(totalMinutes / secondsPerHour);\r\n    const hoursPerMonth = hoursPerDay * 30;\r\n    const hoursPerYear = hoursPerMonth * 12;\r\n    const years = Math.floor(totalHours / hoursPerYear);\r\n    totalHours %= hoursPerYear;\r\n    const months = Math.floor(totalHours / hoursPerMonth);\r\n    totalHours %= hoursPerMonth;\r\n    const days = Math.floor(totalHours / hoursPerDay);\r\n    const hours = totalHours % hoursPerDay;\r\n    const parts = [];\r\n    if (years > 0) parts.push(`${formatNumber(years, 0)}年`);\r\n    if (months > 0 || years > 0) parts.push(`${months}月`);\r\n    if (days > 0 || months > 0 || years > 0) parts.push(`${days}日`);\r\n    if (hours > 0 || parts.length > 0) parts.push(`${hours}小时`);\r\n    parts.push(`${totalMinutes % 60}分钟`);\r\n    return parts.join(\"\");\r\n  }\r\n\r\n  function formatElapsedTime(totalSeconds) {\r\n    const seconds = Math.max(0, Math.floor(totalSeconds));\r\n    const days = Math.floor(seconds / 86400);\r\n    const hours = Math.floor(seconds % 86400 / 3600);\r\n    const minutes = Math.floor(seconds % 3600 / 60);\r\n    const remainingSeconds = seconds % 60;\r\n    if (days > 0) return `${days}天${hours}小时`;\r\n    if (hours > 0) return `${hours}小时${minutes}分钟`;\r\n    if (minutes > 0) return `${minutes}分钟${remainingSeconds}秒`;\r\n    return `${remainingSeconds}秒`;\r\n  }\r\n\r\n  function formatMultiplierGroups(groups, multiplierEffectValue) {\r\n    return Object.entries(groups).map(([groupName, effects]) => `${groupName}：${effects.map((effect, index) => {\r\n      const effectName = typeof effect === \"object\" && effect !== null ? effect.name : `乘区${index + 1}`;\r\n      return `${effectName} ×${formatNumber(multiplierEffectValue(effect), 2)}`;\r\n    }).join(\"、\")}`).join(\"；\");\r\n  }\r\n\r\n  function progressPercentage(n) {\r\n    const percent = n * 100;\r\n    if (percent > 0 && percent < .1) return \"小于0.1%\";\r\n    if (percent < 100 && Number(percent.toFixed(1)) === 100) return \"大于99.9%\";\r\n    return percent.toFixed(1) + \"%\";\r\n  }\r\n\r\n  // Rank presentation shares scientific notation across G and TREE; residual words remain visible.\r\n  function formatRankNumber(value){\r\n    return gte(absBN(BN(value)),1000)?scientificMultiplier(value):formatNumber(value,0);\r\n  }\r\n  function formatRank(value){\r\n    const R=WIS.Core.Rank,L=WIS.Core.SignedLedger;\r\n    if(!R)return formatRankNumber(value);\r\n    const rank=R.read(value);if(typeof rank==='number')return formatRankNumber(rank);\r\n    const words=R.difference(rank,0);if(!words.length)return '0';\r\n    return words.map((word,index)=>{\r\n      const negative=word.startsWith('-'),raw=negative?word.slice(1):word,m=/^(.*)\\*([1-9]\\d*)$/.exec(raw),decimal=/^(\\d+)e([+-]?\\d+)$/.exec(raw);\r\n      let text;if(m)text=formatRankNumber(L.project(m[2]))+' × '+formatRankNumber(L.project(m[1]));\r\n      else if(decimal&&decimal[1]!=='1'&&L.project(raw).eq(L.project('1e'+decimal[2])))text=formatRankNumber(L.project(decimal[1]))+' × '+formatRankNumber(L.project('1e'+decimal[2]));\r\n      else text=formatRankNumber(L.project(raw));\r\n      return (index?negative?' − ':' + ':negative?'−':'')+text;\r\n    }).join('');\r\n  }\r\n\r\n  // A positive stock must not disappear when precision switches at a threshold.\r\n  // Presentation only: no rounding is written back to the quantity or save.\r\n  function formatQuantity(value, digits = 2) {\r\n    const n=BN(value),magnitude=absBN(n);\r\n    return gt(magnitude,0)&&!gte(magnitude,BN('1e-'+digits))\r\n      ? scientificMultiplier(n) : formatNumber(n,digits);\r\n  }\r\n  const formatCost = (value) => formatNumber(WIS.Core.Amount?.enabled()?WIS.Core.Amount.project(WIS.Core.Amount.price(value)):value, 0);\r\n  WIS.UI.Format = Object.freeze({\r\n    elapsedTime: formatElapsedTime, gameCalendar: formatGameCalendar, gameRemaining: formatGameRemaining, contractRemaining: formatContractRemaining, multiplierGroups: formatMultiplierGroups, progressPercentage,\r\n    compact: formatCompact,\r\n    number: formatNumber, readout: formatReadout, count: formatCount, systemValue, quantity: formatQuantity, rank: formatRank,\r\n    cost: formatCost,\r\n    scientificMultiplier, smallMultiplier: formatSmallMultiplier\r\n  });\r\n\r\n}(window.WIS));\r\n\n\n// js/simulation/offline-headless.js\n(function defineOfflineHeadless(WIS) {\r\n  'use strict';\r\n  // Host adapter only: all math, events and queue accounting stay in the same\r\n  // production Step/Offline modules used by game.js and deterministic references.\r\n  // A session checkpoint stores a full domain and bypasses the file loader's defaults.\r\n  function restoreCheckpointDomain(domain) {\r\n    const restored = WIS.Core.State.cloneForSimulation(domain);\r\n    const infinity = restored.meta.infinity;\r\n    if (infinity.daluoPath === undefined) infinity.daluoPath = null;\r\n    if (infinity.daluoVictories === undefined) infinity.daluoVictories = [];\r\n    restored.askOfflineReward = restored.askOfflineReward === true;\r\n    restored.buttonConfirmationEnabled = restored.buttonConfirmationEnabled === true;\r\n    restored.challengeConfirmationEnabled = restored.challengeConfirmationEnabled !== false;\r\n    restored.disableAutoOnCultivationReset = restored.disableAutoOnCultivationReset !== false;\r\n    // Older IndexedDB checkpoints predate these filters. The session\r\n    // accepts only existing boolean preferences, unlike JSON migration.\r\n    restored.hideUnlockedImmortalRealms = restored.hideUnlockedImmortalRealms === true;\r\n    restored.hideMaxedMartialAbilities = restored.hideMaxedMartialAbilities === true;\r\n    if(restored.meta.achievements.rapidUniverseStructure===true||restored.meta.challenges.challengeCompletions.infinityFast>0){\r\n      infinity.challengeRewards={...infinity.challengeRewards,infinityFast:true};\r\n      delete restored.meta.achievements.rapidUniverseStructure;\r\n    }\r\n    if(restored.cultivation.systems.martial.history?.unlockedAbilities?.shatterVoid===true)\r\n      restored.meta.martialQualifications.shatterVoid=true;\r\n    const prefs=restored.core.preferences;\r\n    Object.assign(prefs,WIS.Core.State.fixedOfflinePreferences);\r\n    delete prefs.onlineOverloadDiscardEnabled;\r\n    WIS.Cultivation.Xiuzhen.restoreCheckpointResources(restored);\r\n    // Older active slots bypass JSON imports. Upgrade only this private copy.\r\n    const science=restored.cultivation.systems.science;\r\n    if(science&&(science.contractClock!==2||science.milestoneLevel===undefined||science.version===1||!science.rebuild||!science.stats||!science.learned||\r\n        science.replay||science.trial||science.archive?.ceiling!==undefined||(science.archive&&science.archive.contractClock!==2))){\r\n      WIS.Cultivation.Science.validate(science,restored);\r\n      WIS.Cultivation.Science.restoreMilestones(restored,science);\r\n      if(science.universe)restored.meta.achievements.universe=restored.meta.achievements.sci14=true;\r\n    }\r\n    if(science)WIS.Cultivation.ScienceReplay.validateMembership(restored);\r\n    if(WIS.Meta.ClosedTreasures?.reconcilePaidStock(restored))\r\n      WIS.Meta.ClosedTreasures.validate(restored);\r\n    WIS.Meta.Achievements.restoreSystemProficiency(restored);\r\n    return restored;\r\n  }\r\n  function create(initial,host={}) {\r\n    const S=WIS.Core.State,R=WIS.Core.Runtime,I=WIS.Cultivation.ImmortalLogic,A=WIS.Meta.Achievements,Scale=WIS.Power.ScaleLogic;\r\n    // restore(initial) installs the first private copy before any simulation runs.\r\n    let state,offline;\r\n    const noop=()=>{},setState=next=>{state=next;WIS.Core.Effects.invalidate();};\r\n    const statistics=()=>S.updateLifetimeStatistics(R.getState(),I.cultivationRealmLevel());\r\n    const resetTransient=()=>{WIS.Power.Scale.resetTransient();WIS.Cultivation.Immortal.resetTransient();};\r\n    R.bind({state:()=>state,setState,save:()=>host.checkpoint(),render:noop,renderImmediately:noop,switchPage:noop,showNotice:noop,\r\n      showScaleNotice:noop,showAchievementNotice:noop,notifyNewAchievements:noop,resetCultivationPage:noop,\r\n      achievementStates:A.states,cultivationUnlocked:A.cultivationUnlocked,treasuresUnlocked:A.treasuresUnlocked,\r\n      updateScaleProgress:Scale.updateScaleProgress,upgradesUnlocked:A.upgradesUnlocked,format:WIS.UI.Format.number,freshState:S.fresh,updateLifetimeStatistics:statistics,\r\n      checkActiveChallengeCompletion:WIS.Meta.Challenges.checkActiveChallengeCompletion,resetTransientAccumulators:resetTransient,\r\n      cultivationRealmLevel:I.cultivationRealmLevel,minorTribulationPowerExponent:I.minorTribulationPowerExponent,\r\n      celestialDeclineExponent:I.celestialDeclineExponent,grantThreeDeficienciesResetReward:I.grantThreeDeficienciesResetReward,\r\n      ...Object.fromEntries(['applyResourceSoftcap','applyResourceSoftcapRate','applyResourceSoftcapEffectiveRate','applyResourceSoftcapOverTime',\r\n        'applyResourceSoftcapDynamicRateOverTime','applyResourceSoftcapProgressive','resourceSoftcapExponent'].map(k=>[k,Scale[k]]))});\r\n    WIS.Core.Resources.bind(()=>state);resetTransient();\r\n    function restore(snapshot) {\r\n      setState(restoreCheckpointDomain(snapshot.domain));\r\n      WIS.Core.Registries.getActivePower(state)?.restoreTreasureTransient?.(snapshot.powerTransient);\r\n      WIS.Core.Registries.getSettlementCultivation(state)?.restoreTreasureTransient?.(snapshot.cultivationTransient);\r\n    }\r\n    function snapshot({borrow=false}={}) {\r\n      return {domain:borrow?{core:state.core,powerSystem:state.powerSystem,cultivation:state.cultivation,meta:state.meta}:S.toSerializable(state),\r\n        powerTransient:WIS.Core.Registries.getActivePower(state)?.snapshotTreasureTransient?.(),\r\n        cultivationTransient:WIS.Core.Registries.getSettlementCultivation(state)?.snapshotTreasureTransient?.()};\r\n    }\r\n    restore(initial);\r\n    const automation=WIS.Simulation.Automation.create({autoBreakthroughImmortalRealms:I.autoBreakthroughImmortalRealms,\r\n      autoUpgradeImmortalAbilities:I.autoUpgradeImmortalAbilities,autoUpgradeEnhancements:Scale.autoUpgradeEnhancements});\r\n    const common={getState:()=>state,epsilon:1e-10,simulationStepSeconds:WIS.Core.Config.fixedSettlement.discreteCadenceSeconds,boundaryBisections:16};\r\n    const step=WIS.Simulation.Step.create({...common,onlineProofOwner:host.onlineProofOwner,persistStateNow:()=>host.checkpoint(),updateLifetimeStatistics:statistics,\r\n      recordCurrentAchievements:A.recordCurrent,markAchievementsDirty:noop,markCostGroupsDirty:noop,\r\n      checkActiveChallengeCompletion:WIS.Meta.Challenges.checkActiveChallengeCompletion,autoBreakthroughImmortalRealms:I.autoBreakthroughImmortalRealms,\r\n      runAchievementAutomations:automation.runAchievementAutomations,showScaleNotice:noop,scaleRequirement:Scale.scaleRequirement});\r\n    offline=WIS.Simulation.Offline.create({...common,...step,useWorker:false,\r\n      getRateIdentity:host.getRateIdentity,onCommittedRecovery:host.onCommittedRecovery,\r\n      recoveryBudgetMs:host.recoveryBudgetMs,candidateTimeoutMs:host.candidateTimeoutMs,\r\n      onlineWatchdogNow:host.onlineWatchdogNow,\r\n      achievementStates:A.states,recordCurrentAchievements:A.recordCurrent,\r\n      notifyNewAchievements:noop,markAchievementsDirty:noop,showNotice:noop,requestRender:noop,\r\n      formatElapsedTime:WIS.UI.Format.elapsedTime,format:WIS.UI.Format.number,resetOnlineAccumulators:noop,\r\n      checkpoint:()=>host.checkpoint(),checkpointIntervalMs:100,yieldToHost:privateCandidate=>host.yield(privateCandidate),snapshotState:snapshot,restoreState:restore,\r\n      snapshotTransient:()=>({power:WIS.Power.Scale.snapshotTreasureTransient(),cultivation:WIS.Cultivation.Immortal.snapshotTreasureTransient()}),\r\n      restoreTransient:p=>{WIS.Power.Scale.restoreTreasureTransient(p.power);WIS.Cultivation.Immortal.restoreTreasureTransient(p.cultivation);},\r\n      setLastTickAt(now){const ledger=state.core.runtime.timeLedger;if(ledger.awaySince===null)state.core.runtime.timeLedger={...ledger,boundaryAt:Math.max(ledger.boundaryAt,now)};},\r\n      ...Object.fromEntries(['fitnessMembershipCardCount','superLollipopCount','skyCrystalCount','fiveSpiritStoneCount','cosmicFiberCount','cosmicWillCount'].map(k=>[k,Scale[k]])),\r\n      ...Object.fromEntries(['tianNiPearlCount','baLingChiCount','phantomHeavenMirrorCount','mysticHeavenSacredTreeCount','mysticHeavenSpiritSlayingSwordCount'].map(k=>[k,I[k]]))});\r\n    return Object.freeze({getState:()=>state,installState:setState,snapshot,offline,step});\r\n  }\r\n  WIS.Simulation.OfflineHeadless=Object.freeze({create,restoreCheckpointDomain});\r\n}(window.WIS));\r\n\n\n// js/simulation/offline-worker-entry.js\n(function startOfflineWorker(WIS) {\n  'use strict';\n  const P=WIS.Simulation.WorkerProtocol;\n  let running=false,stamp=null,engine=null,dirty=false,ack=null,lastStatus=null,retryCount=0,startingDebt=0;\n  const post=(type,extra={})=>self.postMessage({type,...stamp,...extra});\n  const hostYield=()=>new Promise(resolve=>setTimeout(resolve,0));\n  const clockNow=()=>self.performance?.now()??Date.now();\n  let ackBlockedMs=0;\n  const onlineWatchdogNow=()=>(ack?ack.startedAt:clockNow())-ackBlockedMs;\n  async function flush() {\n    if(!dirty)return;\n    dirty=false;\n    const snapshot=engine.snapshot(),recovery=engine.offline.getPersistenceSnapshot();\n    const state=WIS.Core.State.cloneForSimulation(snapshot.domain);state.lastUpdateAt=Date.now();\n    const status=engine.offline.getCatchUpStatus();lastStatus=status;\n    const checkpoint={protocol:1,snapshot,recovery,status,rates:{...WIS.tmp.rates},tick:WIS.tmp.tick,\n      confirmed:WIS.Simulation.FixedSegment.confirmed(),onlineConfirmed:engine.step.onlineMetrics()};\n    if(status.pendingGameSeconds<startingDebt-1e-10)retryCount=0;\n    if(recovery)recovery.workerRecovery={version:1,retries:retryCount,sequence:stamp.sequence+1};\n    checkpoint.saveText=WIS.Core.Save.storageText(WIS.Core.Save.checkedText(WIS.Core.Save.envelope(state,false,{offlineRecoveryOverride:recovery})));\n    const payload=P.encode(checkpoint);\n    await new Promise(resolve=>{ack={resolve,startedAt:clockNow()};post('checkpoint',{sequence:stamp.sequence+1,payload});});\n  }\n  setInterval(()=>{if(running)post('heartbeat',{calculation:engine?.offline.getCalculationProgress?.()||null});},250);\n  self.onmessage=event=>{\n    const message=event.data;\n    // A large cold mirror goes through the same private migration, ledger\n    // proofs and archive organization as a sliced read on the host.\n    if(message?.type==='prepare-mirror'&&!running&&!engine){\n      self.postMessage(P.prepareMirror(message));\n      return;\n    }\n    // Dedicated read-only instance. No simulation, slot access or ACK authority.\n    if(message?.type==='confirmed-mirror'&&!running&&!engine){\n      let phase='decode';\n      try{\n        if(message.build!==WIS.Core.Build.buildId)throw Error('Worker build mismatch');\n        const wire=typeof message.wire==='string'?message.wire:JSON.stringify(message.wire);\n        const checkpoint=P.decodeFileCheckpoint(wire),state=checkpoint.snapshot.domain;\n        state.lastUpdateAt=checkpoint.now;\n        phase='envelope';\n        const file=WIS.Core.Save.envelope(state,false,{\n          offlineRecoveryOverride:checkpoint.recovery,pendingTrainingCombo:checkpoint.pendingTrainingCombo,\n          trainingComboPrefix:checkpoint.trainingComboPrefix\n        });\n        if(checkpoint.loop?.lastOnlineFailure)file.lastOnlineFailure=checkpoint.loop.lastOnlineFailure;\n        phase='readback';\n        const text=WIS.Core.Save.checkedText(file,undefined,null,{periodic:true,storage:true});\n        self.postMessage({id:message.id,text});\n      }catch(error){\n        self.postMessage({id:message.id,phase,code:WIS.Core.Save.diagnosticCode(error),message:String(error.message||error).slice(0,500)});\n      }\n      return;\n    }\n    if(message?.type==='ack') {\n      if(stamp&&message.jobId===stamp.jobId&&message.generation===stamp.generation&&\n        message.sequence===stamp.sequence+1&&message.baseStateVersion===stamp.baseStateVersion+1&&ack){\n        stamp.sequence++;stamp.baseStateVersion++;\n        ackBlockedMs+=clockNow()-ack.startedAt;\n        const {resolve}=ack;ack=null;resolve();\n      }\n      return;\n    }\n    if(message?.type!=='start'||running)return;\n    stamp={jobId:message.jobId,generation:message.generation,sequence:message.sequence,baseStateVersion:message.baseStateVersion};\n    void(async()=>{\n      if(message.protocol!==1||message.build!==WIS.Core.Build.buildId)throw Error('离线线程版本不匹配');\n      const initial=P.decode(message.payload);\n      engine=WIS.Simulation.OfflineHeadless.create(initial.snapshot,{onlineWatchdogNow,checkpoint(){dirty=true;},async yield(){await flush();await hostYield();}});\n      if(initial.confirmed)WIS.Simulation.FixedSegment.restoreConfirmed(initial.confirmed);\n      if(initial.onlineConfirmed)engine.step.restoreOnlineMetrics(initial.onlineConfirmed);\n      if(initial.tick!=null)WIS.tmp.tick=initial.tick;\n      const recovery=initial.recovery;\n      if(!recovery)throw Error('离线线程缺少剩余时间');\n      retryCount=message.retries||0;startingDebt=recovery.tasks.reduce((sum,t)=>sum+t.gameSeconds,0);\n      if(!engine.offline.restorePersistenceSnapshot({...recovery,paused:false,pauseReason:null,awaitingStart:false,awaySuspended:false},0,{checkpoint:false}))throw Error('离线线程恢复失败');\n      running=true;post('heartbeat');\n      await engine.offline.simulateOfflineProgress(0,0);\n      dirty=true;await flush();\n      running=false;post('done',{report:lastStatus?.report||''});\n    })().catch(error=>{running=false;post('error',{message:String(error.message||error),code:error.code||null});});\n  };\n}(self.WIS));\n";
+ const bundle={"build":"release-0.5.0.1-20261224","sha256":"b9967ebc1941b686e3c6f69fc293ab2612f74a03b80205aa19f988df80b7c703","scripts":["js/core/build-config.js","js/vendor/break_eternity.min.js","js/core/namespace.js","js/core/bignum.js","js/core/closed-form-batch.js","js/core/stable-product-quotient.js","js/core/finite-progress.js","js/core/signed-ledger.js","js/core/rank.js","js/core/rank-math.js","js/core/rank-certified-math.js","js/core/rank-projection.js","js/core/rank-exact.js","js/core/rank-g-cost.js","js/core/rank-budget.js","js/core/rank-basis.js","js/meta/rank-settlement.js","js/core/amount-products.js","js/core/amount-ledger.js","js/core/amount.js","js/core/amount-formulas.js","js/meta/treasure-rules.js","js/meta/infinity-config.js","js/meta/infinity.js","js/cultivation/martial-config.js","js/cultivation/reality-config.js","js/cultivation/science-config.js","js/cultivation/adventurer-config.js","js/core/config.js","js/meta/big-numbers.js","js/meta/closed-rank-cost.js","js/meta/closed-rank-settlement.js","js/core/registry.js","js/core/formulas.js","js/core/penalties.js","js/core/integration.js","js/core/runtime.js","js/cultivation/xiuzhen.js","js/core/probability.js","js/simulation/settlement-clock.js","js/simulation/compensation.js","js/cultivation/martial-amount.js","js/cultivation/martial.js","js/meta/high-multiverse.js","js/core/amount-migration.js","js/core/state.js","js/core/save.js","js/core/resources.js","js/cultivation/resources.js","js/meta/big-number-resources.js","js/core/effects.js","js/core/sources.js","js/core/reset.js","js/power/scale-logic.js","js/power/scale.js","js/cultivation/immortal-logic.js","js/cultivation/immortal.js","js/cultivation/martial-system.js","js/cultivation/science-economy.js","js/cultivation/reality-model.js","js/cultivation/reality.js","js/cultivation/science-replay.js","js/cultivation/science-model.js","js/cultivation/science.js","js/cultivation/science-system.js","js/cultivation/adventurer-levels.js","js/cultivation/adventurer-model.js","js/cultivation/adventurer.js","js/cultivation/adventurer-system.js","js/meta/achievements.js","js/simulation/fast-forward.js","js/meta/treasure-ledger.js","js/meta/treasures.js","js/meta/closed-treasures.js","js/cultivation/exploration-progress.js","js/cultivation/closed-natural.js","js/core/closed-batch-migration.js","js/meta/challenges.js","js/simulation/automation.js","js/simulation/profiler.js","js/simulation/production-window.js","js/simulation/resource-groups.js","js/simulation/fixed-sources.js","js/simulation/predictor-groups.js","js/simulation/strong-feedback-checkpoint.js","js/simulation/legacy-settlement-checkpoints.js","js/simulation/checkpoint-strategy.js","js/simulation/fixed-segment.js","js/simulation/settlement-limit.js","js/simulation/discard-effects.js","js/simulation/step.js","js/simulation/offline.js","js/simulation/worker-protocol.js","js/ui/format.js","js/simulation/offline-headless.js","js/simulation/offline-worker-entry.js"]};
+ const prelude="'use strict'; self.window=self; self.document=Object.freeze({hidden:false});\n",suffix="\n\n// js/ui/format.js\n(function defineUIFormat(WIS) {\r\n  \"use strict\";\r\n  const { BN:legacyBN, abs: absBN, div: divBN, gt, gte, isFiniteBN, isNaNBN, toNumber } = WIS.Core.BigNum;\r\n  // Presentation is the only generic projection boundary for complete values.\r\n  const displayValue=value=>WIS.Core.Amount?.isAmount(value)?WIS.Core.Amount.project(value):value;\r\n  const BN=value=>legacyBN(displayValue(value));\r\n  function formatCompact(value, divisor, suffix) {\r\n    const scaled = toNumber(divBN(displayValue(value), displayValue(divisor)));\r\n    const rounded = Math.abs(scaled) >= 999.995\r\n      ? Math.sign(scaled) * 999.99\r\n      : Number(scaled.toFixed(2));\r\n    return `${rounded}${suffix}`;\r\n  }\r\n\r\n  function trimFixed(value, fractionDigits = 2) {\r\n    return value.toFixed(fractionDigits).replace(/\\.?0+$/, \"\");\r\n  }\r\n\r\n  // Display policy only: nine-digit scientific exponents use existing ee notation.\r\n  const SCIENTIFIC_EXPONENT_DISPLAY_LIMIT = 1e8;\r\n  function formatScientificParts(mantissa, exponent, sign = 1, fractionDigits = 2) {\r\n    const scale = Math.pow(10, fractionDigits);\r\n    let roundedMantissa = Math.round((mantissa + 1e-12) * scale) / scale;\r\n    let adjustedExponent = Math.trunc(exponent);\r\n    if (roundedMantissa >= 10) {\r\n      roundedMantissa = 1;\r\n      adjustedExponent += 1;\r\n    }\r\n    if (adjustedExponent >= SCIENTIFIC_EXPONENT_DISPLAY_LIMIT) {\r\n      const magnitude = Math.log10(exponent + Math.log10(mantissa));\r\n      return `${sign < 0 ? \"-\" : \"\"}ee${formatLayerMagnitude(magnitude)}`;\r\n    }\r\n    if (adjustedExponent <= -SCIENTIFIC_EXPONENT_DISPLAY_LIMIT) {\r\n      const magnitude = Math.log10(-(exponent + Math.log10(mantissa)));\r\n      return `${sign < 0 ? \"-\" : \"\"}e-e${formatLayerMagnitude(magnitude)}`;\r\n    }\r\n    return `${sign < 0 ? \"-\" : \"\"}${trimFixed(roundedMantissa, fractionDigits)}e${adjustedExponent}`;\r\n  }\r\n\r\n  function formatLayerMagnitude(magnitude) {\r\n    if (!Number.isFinite(magnitude)) return \"0\";\r\n    const sign = Math.sign(magnitude) || 1;\r\n    const absolute = Math.abs(magnitude);\r\n    if (absolute < 1e9) return `${sign < 0 ? \"-\" : \"\"}${trimFixed(absolute)}`;\r\n    const exponent = Math.floor(Math.log10(absolute));\r\n    return formatScientificParts(absolute / Math.pow(10, exponent), exponent, sign);\r\n  }\r\n\r\n  function formatLargeDecimal(decimal) {\r\n    const sign = decimal.sign;\r\n    const layer = Math.trunc(decimal.layer);\r\n    const magnitude = decimal.mag;\r\n    if (!Number.isFinite(sign) || !Number.isFinite(layer) || !Number.isFinite(magnitude)) return \"0\";\r\n    if (layer <= 1) {\r\n      const exponent = layer === 0\r\n        ? Math.floor(Math.log10(magnitude))\r\n        : Math.floor(magnitude);\r\n      const mantissa = layer === 0\r\n        ? magnitude / Math.pow(10, exponent)\r\n        : Math.pow(10, magnitude - exponent);\r\n      return formatScientificParts(mantissa, exponent, sign);\r\n    }\r\n    if (magnitude < 0) {\r\n      const exponentLayer = layer - 1;\r\n      const prefix = exponentLayer <= 5 ? \"e\".repeat(exponentLayer) : `(e^${exponentLayer})`;\r\n      return `${sign < 0 ? \"-\" : \"\"}e-${prefix}${formatLayerMagnitude(-magnitude)}`;\r\n    }\r\n    const layerPrefix = layer <= 5 ? \"e\".repeat(layer) : `(e^${layer})`;\r\n    return `${sign < 0 ? \"-\" : \"\"}${layerPrefix}${formatLayerMagnitude(magnitude)}`;\r\n  }\r\n\r\n  // Reuse locale rules across paints, without retaining any balances.\r\n  const fractionalFormats=new Map();\r\n  function formatNumber(value, maximumFractionDigits = 2) {\r\n    const decimal = BN(value);\r\n    if (!isFiniteBN(decimal) || isNaNBN(decimal)) return \"0\";\r\n    if (decimal.layer > 0 && decimal.mag < 0) return formatLargeDecimal(decimal);\r\n    if (gte(absBN(decimal), 1e9)) return formatLargeDecimal(decimal);\r\n    const number = decimal.toNumber();\r\n    const absolute = Math.abs(number);\r\n    if (absolute >= 1e6) return formatCompact(number, 1e6, \"M\");\r\n    if (absolute >= 1e3) return formatCompact(number, 1e3, \"k\");\r\n    if (maximumFractionDigits === 0 || Number.isInteger(number)) {\r\n      // Below 1000 the original zh-CN integer has no grouping. Preserve\r\n      // negative zero, and let locale formatting handle the 999.5 carry.\r\n      const rounded = Math.round(number);\r\n      if (Math.abs(rounded) < 1000) return Object.is(rounded, -0) ? \"-0\" : String(rounded);\r\n      return rounded.toLocaleString(\"zh-CN\");\r\n    }\r\n    if(!Number.isInteger(maximumFractionDigits)||maximumFractionDigits<0||maximumFractionDigits>20||\r\n       typeof Intl===\"undefined\"||!Intl.NumberFormat){\r\n      return number.toLocaleString(\"zh-CN\",{minimumFractionDigits:0,maximumFractionDigits});\r\n    }\r\n    // A short decimal already within precision needs no locale rounding.\r\n    // Exponential notation and every rounding case keep the same formatter.\r\n    if (absolute >= 1e-6) {\r\n      const text = String(number);\r\n      const dot = text.indexOf(\".\");\r\n      if (dot >= 0 && text.length - dot - 1 <= maximumFractionDigits) return text;\r\n    }\r\n    let formatter=fractionalFormats.get(maximumFractionDigits);\r\n    if(!formatter){\r\n      formatter=new Intl.NumberFormat(\"zh-CN\",{minimumFractionDigits:0,maximumFractionDigits});\r\n      fractionalFormats.set(maximumFractionDigits,formatter);\r\n    }\r\n    return formatter.format(number);\r\n  }\r\n\r\n  // Use the card's notation for both sides of a link. Keep signed amounts\r\n  // visible when the chosen precision would print a non-zero value as zero.\r\n  function formatReadout(value, show = formatNumber) {\r\n    const text = show(value);\r\n    if (text !== \"0\" && text !== \"-0\") return text;\r\n    const n = BN(value);\r\n    if (!isFiniteBN(n) || !n.sign) return \"0\";\r\n    return (n.sign < 0 ? \"-\" : \"\") + scientificMultiplier(absBN(n));\r\n  }\r\n\r\n  // Whole-unit targets and refunds keep the same suffixes without moving\r\n  // the boundary. For example, the A-tier target must stay at exactly 15.625k.\r\n  function formatCount(value) {\r\n    if (Number.isSafeInteger(value) && value >= 1e3 && value < 1e9)\r\n      return value < 1e6 ? (value / 1e3) + \"k\" : (value / 1e6) + \"M\";\r\n    return formatReadout(value);\r\n  }\r\n\r\n  // Individual martial and device cards use three fractional places.\r\n  const systemNumber = value => formatNumber(value, 3);\r\n  const systemValue = value => formatReadout(value, systemNumber);\r\n\r\n  function formatSmallMultiplier(value, maximumFractionDigits = 5) {\r\n    const decimal = BN(value);\r\n    if (!isFiniteBN(decimal) || isNaNBN(decimal)) return \"0\";\r\n    const absolute = absBN(decimal);\r\n    if (!gt(absolute, 0)) return \"0\";\r\n    return gte(absolute, \"1e-4\")\r\n      ? formatNumber(decimal, maximumFractionDigits)\r\n      : formatLargeDecimal(decimal);\r\n  }\r\n\r\n  // Multiplier-only display; ordinary resources and costs keep k/M.\r\n  function scientificMultiplier(value) {\r\n    const decimal = WIS.Core.BigNum.parseFinite(displayValue(value));\r\n    if (!decimal || decimal.lt(0)) return \"—\";\r\n    if (decimal.eq(0) || decimal.eq(1)) return decimal.toString();\r\n    if (decimal.layer >= 2 && decimal.mag < 0) return formatLargeDecimal(decimal);\r\n    if (decimal.layer >= 2) {\r\n      const prefix = decimal.layer <= 5 ? \"e\".repeat(decimal.layer) : `(e^${decimal.layer})`;\r\n      return prefix + formatLayerMagnitude(decimal.mag);\r\n    }\r\n    let exponent = decimal.layer === 0 ? Math.floor(Math.log10(decimal.mag)) : Math.floor(decimal.mag);\r\n    const mantissa = decimal.layer === 0 ? decimal.mag / Math.pow(10, exponent) : Math.pow(10, decimal.mag - exponent);\r\n    return formatScientificParts(mantissa, exponent, 1, 3);\r\n  }\r\n\r\n  function formatContractRemaining(seconds) {\r\n    const left=Math.max(0,Math.ceil(seconds)), hours=Math.floor(left/3600), minutes=Math.floor(left%3600/60);\r\n    return (hours?hours+'小时':'')+(hours||minutes?minutes+'分':'')+left%60+'秒（现实时间）';\r\n  }\r\n  function formatGameRemaining(seconds) {\r\n    const {secondsPerDay,secondsPerHour}=WIS.Core.Config.calendar;\r\n    const left=Math.max(0, Math.ceil(seconds));\r\n    const days=Math.floor(left/secondsPerDay), hours=Math.floor(left%secondsPerDay/secondsPerHour);\r\n    return (days?days+'天':'')+(hours||days?hours+'小时':'')+left%secondsPerHour+'分钟（游戏时间）';\r\n  }\r\n  function formatGameCalendar(totalSeconds) {\r\n    const {hoursPerDay,secondsPerHour}=WIS.Core.Config.calendar;\r\n    const totalMinutes = Math.max(0, Math.floor(totalSeconds));\r\n    let totalHours = Math.floor(totalMinutes / secondsPerHour);\r\n    const hoursPerMonth = hoursPerDay * 30;\r\n    const hoursPerYear = hoursPerMonth * 12;\r\n    const years = Math.floor(totalHours / hoursPerYear);\r\n    totalHours %= hoursPerYear;\r\n    const months = Math.floor(totalHours / hoursPerMonth);\r\n    totalHours %= hoursPerMonth;\r\n    const days = Math.floor(totalHours / hoursPerDay);\r\n    const hours = totalHours % hoursPerDay;\r\n    const parts = [];\r\n    if (years > 0) parts.push(`${formatNumber(years, 0)}年`);\r\n    if (months > 0 || years > 0) parts.push(`${months}月`);\r\n    if (days > 0 || months > 0 || years > 0) parts.push(`${days}日`);\r\n    if (hours > 0 || parts.length > 0) parts.push(`${hours}小时`);\r\n    parts.push(`${totalMinutes % 60}分钟`);\r\n    return parts.join(\"\");\r\n  }\r\n\r\n  function formatElapsedTime(totalSeconds) {\r\n    const seconds = Math.max(0, Math.floor(totalSeconds));\r\n    const days = Math.floor(seconds / 86400);\r\n    const hours = Math.floor(seconds % 86400 / 3600);\r\n    const minutes = Math.floor(seconds % 3600 / 60);\r\n    const remainingSeconds = seconds % 60;\r\n    if (days > 0) return `${days}天${hours}小时`;\r\n    if (hours > 0) return `${hours}小时${minutes}分钟`;\r\n    if (minutes > 0) return `${minutes}分钟${remainingSeconds}秒`;\r\n    return `${remainingSeconds}秒`;\r\n  }\r\n\r\n  function formatMultiplierGroups(groups, multiplierEffectValue) {\r\n    return Object.entries(groups).map(([groupName, effects]) => `${groupName}：${effects.map((effect, index) => {\r\n      const effectName = typeof effect === \"object\" && effect !== null ? effect.name : `乘区${index + 1}`;\r\n      return `${effectName} ×${formatNumber(multiplierEffectValue(effect), 2)}`;\r\n    }).join(\"、\")}`).join(\"；\");\r\n  }\r\n\r\n  function progressPercentage(n) {\r\n    const percent = n * 100;\r\n    if (percent > 0 && percent < .1) return \"小于0.1%\";\r\n    if (percent < 100 && Number(percent.toFixed(1)) === 100) return \"大于99.9%\";\r\n    return percent.toFixed(1) + \"%\";\r\n  }\r\n\r\n  // Rank presentation shares scientific notation across G and TREE; residual words remain visible.\r\n  function formatRankNumber(value){\r\n    return gte(absBN(BN(value)),1000)?scientificMultiplier(value):formatNumber(value,0);\r\n  }\r\n  function formatRank(value){\r\n    const R=WIS.Core.Rank,L=WIS.Core.SignedLedger;\r\n    if(!R)return formatRankNumber(value);\r\n    const rank=R.read(value);if(typeof rank==='number')return formatRankNumber(rank);\r\n    const words=R.difference(rank,0);if(!words.length)return '0';\r\n    return words.map((word,index)=>{\r\n      const negative=word.startsWith('-'),raw=negative?word.slice(1):word,m=/^(.*)\\*([1-9]\\d*)$/.exec(raw),decimal=/^(\\d+)e([+-]?\\d+)$/.exec(raw);\r\n      let text;if(m)text=formatRankNumber(L.project(m[2]))+' × '+formatRankNumber(L.project(m[1]));\r\n      else if(decimal&&decimal[1]!=='1'&&L.project(raw).eq(L.project('1e'+decimal[2])))text=formatRankNumber(L.project(decimal[1]))+' × '+formatRankNumber(L.project('1e'+decimal[2]));\r\n      else text=formatRankNumber(L.project(raw));\r\n      return (index?negative?' − ':' + ':negative?'−':'')+text;\r\n    }).join('');\r\n  }\r\n\r\n  // A positive stock must not disappear when precision switches at a threshold.\r\n  // Presentation only: no rounding is written back to the quantity or save.\r\n  function formatQuantity(value, digits = 2) {\r\n    const n=BN(value),magnitude=absBN(n);\r\n    return gt(magnitude,0)&&!gte(magnitude,BN('1e-'+digits))\r\n      ? scientificMultiplier(n) : formatNumber(n,digits);\r\n  }\r\n  const formatCost = (value) => formatNumber(WIS.Core.Amount?.enabled()?WIS.Core.Amount.project(WIS.Core.Amount.price(value)):value, 0);\r\n  WIS.UI.Format = Object.freeze({\r\n    elapsedTime: formatElapsedTime, gameCalendar: formatGameCalendar, gameRemaining: formatGameRemaining, contractRemaining: formatContractRemaining, multiplierGroups: formatMultiplierGroups, progressPercentage,\r\n    compact: formatCompact,\r\n    number: formatNumber, readout: formatReadout, count: formatCount, systemValue, quantity: formatQuantity, rank: formatRank,\r\n    cost: formatCost,\r\n    scientificMultiplier, smallMultiplier: formatSmallMultiplier\r\n  });\r\n\r\n}(window.WIS));\r\n\n\n// js/simulation/offline-headless.js\n(function defineOfflineHeadless(WIS) {\r\n  'use strict';\r\n  // Host adapter only: all math, events and queue accounting stay in the same\r\n  // production Step/Offline modules used by game.js and deterministic references.\r\n  // A session checkpoint stores a full domain and bypasses the file loader's defaults.\r\n  function restoreCheckpointDomain(domain) {\r\n    const restored = WIS.Core.State.cloneForSimulation(domain);\r\n    const infinity = restored.meta.infinity;\r\n    if (infinity.daluoPath === undefined) infinity.daluoPath = null;\r\n    if (infinity.daluoVictories === undefined) infinity.daluoVictories = [];\r\n    restored.askOfflineReward = restored.askOfflineReward === true;\r\n    restored.buttonConfirmationEnabled = restored.buttonConfirmationEnabled === true;\r\n    restored.challengeConfirmationEnabled = restored.challengeConfirmationEnabled !== false;\r\n    restored.disableAutoOnCultivationReset = restored.disableAutoOnCultivationReset !== false;\r\n    // Older IndexedDB checkpoints predate these filters. The session\r\n    // accepts only existing boolean preferences, unlike JSON migration.\r\n    restored.hideUnlockedImmortalRealms = restored.hideUnlockedImmortalRealms === true;\r\n    restored.hideMaxedMartialAbilities = restored.hideMaxedMartialAbilities === true;\r\n    if(restored.meta.achievements.rapidUniverseStructure===true||restored.meta.challenges.challengeCompletions.infinityFast>0){\r\n      infinity.challengeRewards={...infinity.challengeRewards,infinityFast:true};\r\n      delete restored.meta.achievements.rapidUniverseStructure;\r\n    }\r\n    if(restored.cultivation.systems.martial.history?.unlockedAbilities?.shatterVoid===true)\r\n      restored.meta.martialQualifications.shatterVoid=true;\r\n    const prefs=restored.core.preferences;\r\n    Object.assign(prefs,WIS.Core.State.fixedOfflinePreferences);\r\n    delete prefs.onlineOverloadDiscardEnabled;\r\n    WIS.Cultivation.Xiuzhen.restoreCheckpointResources(restored);\r\n    // Older active slots bypass JSON imports. Upgrade only this private copy.\r\n    const systems=restored.cultivation.systems;\n    if(systems.adventurer!==undefined)systems.adventurer=WIS.Cultivation.Adventurer.validate(systems.adventurer);\n    const science=systems.science;\r\n    if(science&&(science.contractClock!==2||science.milestoneLevel===undefined||science.version===1||!science.rebuild||!science.stats||!science.learned||\r\n        science.replay||science.trial||science.archive?.ceiling!==undefined||(science.archive&&science.archive.contractClock!==2))){\r\n      WIS.Cultivation.Science.validate(science,restored);\r\n      WIS.Cultivation.Science.restoreMilestones(restored,science);\r\n      if(science.universe)restored.meta.achievements.universe=restored.meta.achievements.sci14=true;\r\n    }\r\n    if(science)WIS.Cultivation.ScienceReplay.validateMembership(restored);\r\n    if(WIS.Meta.ClosedTreasures?.reconcilePaidStock(restored))\r\n      WIS.Meta.ClosedTreasures.validate(restored);\r\n    WIS.Meta.Achievements.restoreSystemProficiency(restored);\r\n    return restored;\r\n  }\r\n  function create(initial,host={}) {\r\n    const S=WIS.Core.State,R=WIS.Core.Runtime,I=WIS.Cultivation.ImmortalLogic,A=WIS.Meta.Achievements,Scale=WIS.Power.ScaleLogic;\r\n    // restore(initial) installs the first private copy before any simulation runs.\r\n    let state,offline;\r\n    const noop=()=>{},setState=next=>{state=next;WIS.Core.Effects.invalidate();};\r\n    const statistics=()=>S.updateLifetimeStatistics(R.getState(),I.cultivationRealmLevel());\r\n    const resetTransient=()=>{WIS.Power.Scale.resetTransient();WIS.Cultivation.Immortal.resetTransient();};\r\n    R.bind({state:()=>state,setState,save:()=>host.checkpoint(),render:noop,renderImmediately:noop,switchPage:noop,showNotice:noop,\r\n      showScaleNotice:noop,showAchievementNotice:noop,notifyNewAchievements:noop,resetCultivationPage:noop,\r\n      achievementStates:A.states,cultivationUnlocked:A.cultivationUnlocked,treasuresUnlocked:A.treasuresUnlocked,\r\n      updateScaleProgress:Scale.updateScaleProgress,upgradesUnlocked:A.upgradesUnlocked,format:WIS.UI.Format.number,freshState:S.fresh,updateLifetimeStatistics:statistics,\r\n      checkActiveChallengeCompletion:WIS.Meta.Challenges.checkActiveChallengeCompletion,resetTransientAccumulators:resetTransient,\r\n      cultivationRealmLevel:I.cultivationRealmLevel,minorTribulationPowerExponent:I.minorTribulationPowerExponent,\r\n      celestialDeclineExponent:I.celestialDeclineExponent,grantThreeDeficienciesResetReward:I.grantThreeDeficienciesResetReward,\r\n      ...Object.fromEntries(['applyResourceSoftcap','applyResourceSoftcapRate','applyResourceSoftcapEffectiveRate','applyResourceSoftcapOverTime',\r\n        'applyResourceSoftcapDynamicRateOverTime','applyResourceSoftcapProgressive','resourceSoftcapExponent'].map(k=>[k,Scale[k]]))});\r\n    WIS.Core.Resources.bind(()=>state);resetTransient();\r\n    function restore(snapshot) {\r\n      setState(restoreCheckpointDomain(snapshot.domain));\r\n      WIS.Core.Registries.getActivePower(state)?.restoreTreasureTransient?.(snapshot.powerTransient);\r\n      WIS.Core.Registries.getSettlementCultivation(state)?.restoreTreasureTransient?.(snapshot.cultivationTransient);\r\n    }\r\n    function snapshot({borrow=false}={}) {\r\n      return {domain:borrow?{core:state.core,powerSystem:state.powerSystem,cultivation:state.cultivation,meta:state.meta}:S.toSerializable(state),\r\n        powerTransient:WIS.Core.Registries.getActivePower(state)?.snapshotTreasureTransient?.(),\r\n        cultivationTransient:WIS.Core.Registries.getSettlementCultivation(state)?.snapshotTreasureTransient?.()};\r\n    }\r\n    restore(initial);\r\n    const automation=WIS.Simulation.Automation.create({autoBreakthroughImmortalRealms:I.autoBreakthroughImmortalRealms,\r\n      autoUpgradeImmortalAbilities:I.autoUpgradeImmortalAbilities,autoUpgradeEnhancements:Scale.autoUpgradeEnhancements});\r\n    const common={getState:()=>state,epsilon:1e-10,simulationStepSeconds:WIS.Core.Config.fixedSettlement.discreteCadenceSeconds,boundaryBisections:16};\r\n    const step=WIS.Simulation.Step.create({...common,onlineProofOwner:host.onlineProofOwner,persistStateNow:()=>host.checkpoint(),updateLifetimeStatistics:statistics,\r\n      recordCurrentAchievements:A.recordCurrent,markAchievementsDirty:noop,markCostGroupsDirty:noop,\r\n      checkActiveChallengeCompletion:WIS.Meta.Challenges.checkActiveChallengeCompletion,autoBreakthroughImmortalRealms:I.autoBreakthroughImmortalRealms,\r\n      runAchievementAutomations:automation.runAchievementAutomations,showScaleNotice:noop,scaleRequirement:Scale.scaleRequirement});\r\n    offline=WIS.Simulation.Offline.create({...common,...step,useWorker:false,\r\n      getRateIdentity:host.getRateIdentity,onCommittedRecovery:host.onCommittedRecovery,\r\n      recoveryBudgetMs:host.recoveryBudgetMs,candidateTimeoutMs:host.candidateTimeoutMs,\r\n      onlineWatchdogNow:host.onlineWatchdogNow,\r\n      achievementStates:A.states,recordCurrentAchievements:A.recordCurrent,\r\n      notifyNewAchievements:noop,markAchievementsDirty:noop,showNotice:noop,requestRender:noop,\r\n      formatElapsedTime:WIS.UI.Format.elapsedTime,format:WIS.UI.Format.number,resetOnlineAccumulators:noop,\r\n      checkpoint:()=>host.checkpoint(),checkpointIntervalMs:100,yieldToHost:privateCandidate=>host.yield(privateCandidate),snapshotState:snapshot,restoreState:restore,\r\n      snapshotTransient:()=>({power:WIS.Power.Scale.snapshotTreasureTransient(),cultivation:WIS.Cultivation.Immortal.snapshotTreasureTransient()}),\r\n      restoreTransient:p=>{WIS.Power.Scale.restoreTreasureTransient(p.power);WIS.Cultivation.Immortal.restoreTreasureTransient(p.cultivation);},\r\n      setLastTickAt(now){const ledger=state.core.runtime.timeLedger;if(ledger.awaySince===null)state.core.runtime.timeLedger={...ledger,boundaryAt:Math.max(ledger.boundaryAt,now)};},\r\n      ...Object.fromEntries(['fitnessMembershipCardCount','superLollipopCount','skyCrystalCount','fiveSpiritStoneCount','cosmicFiberCount','cosmicWillCount'].map(k=>[k,Scale[k]])),\r\n      ...Object.fromEntries(['tianNiPearlCount','baLingChiCount','phantomHeavenMirrorCount','mysticHeavenSacredTreeCount','mysticHeavenSpiritSlayingSwordCount'].map(k=>[k,I[k]]))});\r\n    return Object.freeze({getState:()=>state,installState:setState,snapshot,offline,step});\r\n  }\r\n  WIS.Simulation.OfflineHeadless=Object.freeze({create,restoreCheckpointDomain});\r\n}(window.WIS));\r\n\n\n// js/simulation/offline-worker-entry.js\n(function startOfflineWorker(WIS) {\n  'use strict';\n  const P=WIS.Simulation.WorkerProtocol;\n  let running=false,stamp=null,engine=null,dirty=false,ack=null,lastStatus=null,retryCount=0,startingDebt=0;\n  const post=(type,extra={})=>self.postMessage({type,...stamp,...extra});\n  const hostYield=()=>new Promise(resolve=>setTimeout(resolve,0));\n  const clockNow=()=>self.performance?.now()??Date.now();\n  let ackBlockedMs=0;\n  const onlineWatchdogNow=()=>(ack?ack.startedAt:clockNow())-ackBlockedMs;\n  async function flush() {\n    if(!dirty)return;\n    dirty=false;\n    const snapshot=engine.snapshot(),recovery=engine.offline.getPersistenceSnapshot();\n    const state=WIS.Core.State.cloneForSimulation(snapshot.domain);state.lastUpdateAt=Date.now();\n    const status=engine.offline.getCatchUpStatus();lastStatus=status;\n    const checkpoint={protocol:1,snapshot,recovery,status,rates:{...WIS.tmp.rates},tick:WIS.tmp.tick,\n      confirmed:WIS.Simulation.FixedSegment.confirmed(),onlineConfirmed:engine.step.onlineMetrics()};\n    if(status.pendingGameSeconds<startingDebt-1e-10)retryCount=0;\n    if(recovery)recovery.workerRecovery={version:1,retries:retryCount,sequence:stamp.sequence+1};\n    checkpoint.saveText=WIS.Core.Save.storageText(WIS.Core.Save.checkedText(WIS.Core.Save.envelope(state,false,{offlineRecoveryOverride:recovery})));\n    const payload=P.encode(checkpoint);\n    await new Promise(resolve=>{ack={resolve,startedAt:clockNow()};post('checkpoint',{sequence:stamp.sequence+1,payload});});\n  }\n  setInterval(()=>{if(running)post('heartbeat',{calculation:engine?.offline.getCalculationProgress?.()||null});},250);\n  self.onmessage=event=>{\n    const message=event.data;\n    // A large cold mirror goes through the same private migration, ledger\n    // proofs and archive organization as a sliced read on the host.\n    if(message?.type==='prepare-mirror'&&!running&&!engine){\n      self.postMessage(P.prepareMirror(message));\n      return;\n    }\n    // Dedicated read-only instance. No simulation, slot access or ACK authority.\n    if(message?.type==='confirmed-mirror'&&!running&&!engine){\n      let phase='decode';\n      try{\n        if(message.build!==WIS.Core.Build.buildId)throw Error('Worker build mismatch');\n        const wire=typeof message.wire==='string'?message.wire:JSON.stringify(message.wire);\n        const checkpoint=P.decodeFileCheckpoint(wire),state=checkpoint.snapshot.domain;\n        state.lastUpdateAt=checkpoint.now;\n        phase='envelope';\n        const file=WIS.Core.Save.envelope(state,false,{\n          offlineRecoveryOverride:checkpoint.recovery,pendingTrainingCombo:checkpoint.pendingTrainingCombo,\n          trainingComboPrefix:checkpoint.trainingComboPrefix\n        });\n        if(checkpoint.loop?.lastOnlineFailure)file.lastOnlineFailure=checkpoint.loop.lastOnlineFailure;\n        phase='readback';\n        const text=WIS.Core.Save.checkedText(file,undefined,null,{periodic:true,storage:true});\n        self.postMessage({id:message.id,text});\n      }catch(error){\n        self.postMessage({id:message.id,phase,code:WIS.Core.Save.diagnosticCode(error),message:String(error.message||error).slice(0,500)});\n      }\n      return;\n    }\n    if(message?.type==='ack') {\n      if(stamp&&message.jobId===stamp.jobId&&message.generation===stamp.generation&&\n        message.sequence===stamp.sequence+1&&message.baseStateVersion===stamp.baseStateVersion+1&&ack){\n        stamp.sequence++;stamp.baseStateVersion++;\n        ackBlockedMs+=clockNow()-ack.startedAt;\n        const {resolve}=ack;ack=null;resolve();\n      }\n      return;\n    }\n    if(message?.type!=='start'||running)return;\n    stamp={jobId:message.jobId,generation:message.generation,sequence:message.sequence,baseStateVersion:message.baseStateVersion};\n    void(async()=>{\n      if(message.protocol!==1||message.build!==WIS.Core.Build.buildId)throw Error('离线线程版本不匹配');\n      const initial=P.decode(message.payload);\n      engine=WIS.Simulation.OfflineHeadless.create(initial.snapshot,{onlineWatchdogNow,checkpoint(){dirty=true;},async yield(){await flush();await hostYield();}});\n      if(initial.confirmed)WIS.Simulation.FixedSegment.restoreConfirmed(initial.confirmed);\n      if(initial.onlineConfirmed)engine.step.restoreOnlineMetrics(initial.onlineConfirmed);\n      if(initial.tick!=null)WIS.tmp.tick=initial.tick;\n      const recovery=initial.recovery;\n      if(!recovery)throw Error('离线线程缺少剩余时间');\n      retryCount=message.retries||0;startingDebt=recovery.tasks.reduce((sum,t)=>sum+t.gameSeconds,0);\n      if(!engine.offline.restorePersistenceSnapshot({...recovery,paused:false,pauseReason:null,awaitingStart:false,awaySuspended:false},0,{checkpoint:false}))throw Error('离线线程恢复失败');\n      running=true;post('heartbeat');\n      await engine.offline.simulateOfflineProgress(0,0);\n      dirty=true;await flush();\n      running=false;post('done',{report:lastStatus?.report||''});\n    })().catch(error=>{running=false;post('error',{message:String(error.message||error),code:error.code||null});});\n  };\n}(self.WIS));\n";
  function sharedText(){
   let code=Function.prototype.toString.call(installSharedEngine).slice(31,-1);
-  if(code.length!==2898136)code=code.replace(/\r\n/g,"\n");
-  if(code.length!==2898136)throw Error("共享脚本不完整，请重新加载");
+  if(code.length!==2905586)code=code.replace(/\r\n/g,"\n");
+  if(code.length!==2905586)throw Error("共享脚本不完整，请重新加载");
   return code.slice(0,-1);
  }
  Object.defineProperties(bundle,{
@@ -46409,7 +46554,7 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
  });
  const script=global.document?.currentScript;
  if(script?.hasAttribute?.("data-wis-engine")){
-  global.WIS_BOOT.checkEngine(bundle.build,bundle.scripts,92);
+  global.WIS_BOOT.checkEngine(bundle.build,bundle.scripts,93);
   installSharedEngine.call(global);
  }
  global.WIS.Simulation.OfflineWorkerBundle=Object.freeze(bundle);

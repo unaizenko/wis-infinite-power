@@ -1,6 +1,6 @@
 (function defineAdventurer(W){
   'use strict';
-  const M=W.Cultivation.AdventurerModel,C=W.Cultivation.AdventurerConfig;
+  const M=W.Cultivation.AdventurerModel,C=W.Cultivation.AdventurerConfig,N=W.Cultivation.AdventurerLevels;
   const {active,get,fresh,has,trial,hist,autoGrowth,omniRace,growthRate,smartUnlocked,kinds,rank,view,profile,validIndex,F,maxLevel}=M;
   const {BigNum:B,Runtime:R,Effects:E}=W.Core;
   // Reuse the finite decimal ledger for spendable divinity. Project only for rates.
@@ -35,7 +35,8 @@
     }
     if(id==='challenge'&&source&&quest!=='advQuest4'){
       const i=inheritance(source)-13;
-      x.balance=x.growth=Math.min([0,100,2000,20000,100000,300000][i],Math.floor(old.growth*[0,.05,.1,.2,.3,.4][i]));
+      const max=[0,100,2000,20000,100000,300000][i];
+      x.balance=x.growth=N.wide(old.growth)?max:Math.min(max,Math.floor(old.growth*[0,.05,.1,.2,.3,.4][i]));
     }
     if(quest==='advQuest1')x.race=2;
     if(quest==='advQuest8')x.soloBest=0;
@@ -77,8 +78,10 @@
     check(s,x);
   }
   function credit(x,n){
-    if(!Number.isSafeInteger(n)||n<0||!Number.isSafeInteger(x.growth+n))throw Error('成长值超出可结算范围');
-    x.growth+=n;x.balance+=n;
+    if(!Number.isSafeInteger(n)||n<0)throw Error('成长值超出可结算范围');
+    const earned=N.add(x.growth,n);
+    if(x.god!==4&&N.wide(earned))throw Error('成长值超出可结算范围');
+    x.growth=earned;x.balance=N.add(x.balance,n);
   }
   function accrue(x,amount){
     x.carry+=amount;
@@ -93,9 +96,9 @@
     x.pending=0;x.start=x.high;x.best=Math.max(x.best,x.high);
   }
   function rebirth(s,current,race){
+    const status=M.rebirthStatus(s,current);
+    if(!status.allowed||trial(s,1)&&race!==2||omniRace(s)&&race!==current.race)return false;
     const x=copy(current);
-    if(x.god||autoGrowth(s,x)||x.level<16||x.high<=x.start||x.pending<=0||
-      trial(s,1)&&race!==2||omniRace(s)&&race!==x.race)return false;
     const king=profile(s,x).j(22);
     const entry=(omniRace(s)?'全能种族':C.races[x.race][0])+' · Lv.'+x.high+' · '+
       (x.enabled.map(i=>C.jobs[i][2]).join('、')||'无职业')+' · 战力 '+s.power;
@@ -106,7 +109,7 @@
     if(!smartUnlocked(s,x)){
       x.smart=true;x.targets=[];
     }
-    claim(x);
+    if(!status.settledFirst)claim(x);
     const pct=trial(s,4)?0:[0,.05,.1,.2,.3,.4][inheritance(s)-13];
     x.high=x.level=x.start=Math.max(1,Math.floor(h*pct));x.exp=0;x.rebirths++;changeRace(x,race);
     // Route the power reset through the same rebirth transaction used by cultivation.
@@ -161,14 +164,14 @@
         if(id===57&&!x.prey.length&&x.items[0])x.prey.push(0);
       }
     }
-    x.exp*=profile(s,x).need/o.need;
+    if(!x.god)x.exp*=profile(s,x).need/o.need;
     return true;
   }
   function autoBuy(s,x){
     if(!x.queue.length||!M.careerUnlocked(x))return;
     for(const id of x.queue)if(!(id<35?x.jobs:id<77?x.skills:x.divine).includes(id<35?id:id<77?id-35:id-77))buy(s,x,id);
   }
-  const sealFunds=x=>x.balance+Math.floor(x.pending);
+  const sealFunds=x=>N.add(x.balance,Math.floor(x.pending));
   function sealPrerequisites(s,x,o=profile(s,x)){
     return !x.god&&x.level===8000&&o.r===6&&o.tiers[10]>0&&x.kills[15]>=100&&
       x.items.slice(0,16).filter(Boolean).length>=13&&W.Meta.Infinity.has(s,'C1');
@@ -195,7 +198,8 @@
     else if(i===2){x.balance+=x.refund;x.refund=0;x.jobs=[];x.enabled=[];x.skills=[];x.freePair=[];x.queue=[];}
     else{
       x.special.push(i);
-      if(i===0)x.features.push(1);
+      // A guild plan can restore ordered choices before this unlock.
+      if(i===0&&!x.features.length)x.features.push(1);
       if(i===7){x.god=1;x.divine=[0,1,2];x.balance-=1e6;}
     }
     return true;
@@ -219,19 +223,21 @@
     const [,next,need]=C.fruit.find(([start])=>x.cap===start);
     if(x.high>=x.cap&&x.fruit>=need&&!(trial(s,8)&&x.cap===6000)){x.fruit-=need;x.paid+=need;x.cap=next;}
   }
+  const retrainFactor=o=>25*o.relic(3)*(o.is(0,2)?1.5:1)*(o.is(1,2)?1.3:1)*(o.j(13)?2:1);
   function levelUp(s,x,o,exp){
     const cap=maxLevel(x);
-    if(x.level>=cap)return;
+    if(N.full(x))return;
+    if(cap===null&&(N.wide(o.need)||typeof x.exp!=='number'||!Number.isSafeInteger(Math.floor(x.exp+exp))))
+      return N.gainExperience(x,exp,()=>retrainFactor(o));
     x.exp+=exp;
     let need=o.need;
-    while(x.level<cap&&x.exp>=need){
+    while((cap===null||x.level<cap)&&x.exp>=need){
       x.exp-=need;
       const l=++x.level;
       if(l===100&&o.win(0))x.exp/=1.5;
       if(l===hist(x)){
         // Only the part above the old record loses the re-training bonuses.
-        const retrain=25*o.relic(3)*(o.is(0,2)?1.5:1)*(o.is(1,2)?1.3:1)*(o.j(13)?2:1);
-        x.exp/=retrain;
+        x.exp/=retrainFactor(o);
       }
       if(l>x.high){
         if(!x.god){
@@ -245,10 +251,10 @@
       }
       need=x.god?10*l:profile(s,x).need;
     }
-    if(x.level>=cap)x.exp=x.ascend=0;
+    if(N.full(x))x.exp=x.ascend=0;
   }
   function tick(s,x,v,dt){
-    const cap=maxLevel(x),post=x.god>0;
+    const post=x.god>0;
     const black=x.god===4&&reached(s,'meta.universe.infiniteBoxCoefficient',10)&&
       W.Core.Amount.compare(W.Meta.UniverseCoefficients.quantity(s,'infiniteBoxCoefficient'),10)>0&&[17,19,21,24].every(i=>x.items[i]);
     for(const row of v.selected){
@@ -268,12 +274,7 @@
     if(settling)claim(x,true);
     accrue(x,income);
     if(automatic&&(settling||income>0)&&v.j(22)&&!has(s,10))record(s,10);
-    if(post&&x.godAuto&&x.level<cap){
-      x.ascend+=dt*v.auto;
-      const add=Math.min(cap-x.level,Math.floor(x.ascend));
-      x.exp*=(x.level+add)/x.level;x.level+=add;x.high=Math.max(x.high,x.level);x.ascend-=add;
-      if(x.level===cap)x.exp=x.ascend=0;
-    }
+    if(post&&x.godAuto&&!N.full(x))N.autoLevel(x,dt*v.auto);
     if(post){
       const gain=v.mana*dt;
       x.total=D.add(x.total,gain);x.mana=D.add(x.mana,gain);
@@ -397,7 +398,7 @@
         if(!validIndex(i,9))return false;
         const {id,gate:[lv,fee]}=C.challenges[i];
         if(x.level<lv||x.gates.includes(id)||s.activeChallenge)return false;
-        x.level-=fee;x.exp=0;x.gates.push(id);break;
+        x.level=N.add(x.level,-fee);x.exp=0;x.gates.push(id);break;
       }
       case 'promote':if(!promote(s,x))return false;break;
       case 'role':if(!x.god||!validIndex(i,3))return false;x.role=i;break;
@@ -412,7 +413,7 @@
         x.heartRun={seconds:0};break;
       default:return false;
     }
-    if(x.level===level)x.exp*=profile(s,x).need/before;
+    if(!x.god&&x.level===level)x.exp*=profile(s,x).need/before;
     check(s,x);E.invalidate();return true;
   }
   const removes=(s,stage)=>active(s)&&C.monsters.slice(2,15).some(([name,l,,req])=>hist(get(s))>=l&&B.eq(stage.threshold,req));
