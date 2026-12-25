@@ -446,6 +446,7 @@
       Object.freeze({ key: "scale", label: "量级" }),
       Object.freeze({ key: "immortal", label: "仙道" }),
       Object.freeze({ key: "martial", label: "武道" }),
+      Object.freeze({ key: "adventurer", label: "职业者" }),
       Object.freeze({ key: "numbers", label: "大数" }),
       Object.freeze({ key: "challenge", label: "挑战" }),
       Object.freeze({ key: "other", label: "其他" })
@@ -527,6 +528,16 @@
         unlockAchievement: "martialHighEra",
         stateKey: "martialAbilityAutomationEnabled"
       }),
+      ...[
+        ["autoLearn","自动重修职业与技能","消耗成长值或神力，按当前价格优先购买便宜的已学项目。就职后会启用职业。"],
+        ["autoSpecial","自动重修特殊能力","扣除等级、清空本级经验，只重新开启曾购买的专长、委托、果树、神话位阶和伊甸园。"]
+      ].map(([key,name,description])=>Object.freeze({
+        id:"adventurer-"+key,name,group:"adventurer",description,
+        isUnlocked:()=>hasAchievement("adv24")&&WIS.Cultivation.Adventurer.active(state),
+        isEnabled:()=>!!WIS.Cultivation.Adventurer.get(state)?.[key],
+        isDisabled:()=>!!getCatchUpStatus().locked||!!WIS.Cultivation.Adventurer.get(state)?.heartRun,
+        setEnabled:value=>advPage.setAutomation(key,value)
+      })),
       ...["qi", "body", "heart", "soul"].map((key, index) => Object.freeze({
         id: "martial-" + key,
         name: ["自动凝气", "自动锻体", "自动炼心", "自动神魂"][index],
@@ -577,6 +588,11 @@
       return WIS.Core.Resources.canAfford("core.power",cost,state)?"":"等待 "+formatCost(cost)+" 战力";
     }
     if(group==="immortal"&&!immortalCultivationActive())return "需先启用仙道";
+    if(group==="adventurer"){
+      const x=WIS.Cultivation.Adventurer.get(state);
+      if(id==="adventurer-autoSpecial"&&x?.god)return "登神后暂停";
+      if(!x?.learned.some(i=>(i>=90)===(id==="adventurer-autoSpecial")))return "需先手动解锁";
+    }
     if(id==="martial-abilities"){
       const M=WIS.Cultivation.Martial;
       if(!M.active(state))return "需先启用武道";

@@ -9,18 +9,27 @@
     return ['joules','power'].map(target=>({id:'adventurer'+target,name:'职业者等级',group:'职业者',target,
       sourceKind:'normal',value:B.BN(o[target]),dynamicResources:[],dynamic:false}));
   }
-  function worldLawExponent(s){
-    if(!high(s)||!H.unlocked(s))return 1;
+  function lawPoints(s){
+    if(!high(s)||!H.unlocked(s))return 0;
     const order=BigInt(H.get(s).order);
-    return order>=100n?2:(100+Number(order))/100;
+    return order>=100n?100:Number(order);
+  }
+  const worldLawExponent=s=>(100+lawPoints(s))/100;
+  function gainExponents(s){
+    const rank=A.stage(s);
+    if(!rank)return {joules:1,power:1};
+    const base=100+lawPoints(s),roles=A.godRoles(A.get(s)),b=C.godScale(rank);
+    return {joules:(base+(roles.includes(1)?b.joulePoints:0))/100,
+      power:(base+(roles.includes(0)?b.powerPoints:0))/100};
   }
   function effects(s){
-    const x=A.get(s),result=[];
-    if(A.stage(s)<2)return result;
-    const law=worldLawExponent(s);
+    const x=A.get(s),result=[],rank=A.stage(s);
+    if(!rank)return result;
+    const exponents=gainExponents(s),law=lawPoints(s)>0;
     for(const target of ['joules','power']){
-      result.push({id:'adventurerMagic'+target,name:'神圣魔法',group:'职业者',target,layer:'regionMultiplier',value:1+Math.log10(1+Number(x.total))**2});
-      if(law>1)result.push({id:'adventurerLaw'+target,name:'世界法则',group:'职业者',target,layer:'regionExponent',value:law});
+      if(rank>=2)result.push({id:'adventurerMagic'+target,name:'神圣魔法',group:'职业者',target,layer:'regionMultiplier',value:1+Math.log10(1+Number(x.total))**2});
+      const name=(law?'世界法则与':'')+(target==='joules'?'魔神':'战神');
+      if(exponents[target]>1)result.push({id:'adventurerLaw'+target,name,group:'职业者',target,layer:'regionExponent',value:exponents[target]});
     }
     return result;
   }
@@ -30,13 +39,13 @@
     // The public purchase of N³ opens supply. Becoming a greater god alone does not.
     const top=x.god===4?3:o.high?2:Math.min(1,x.god-1);
     const last=o.rows[o.rows.length-1]?.i,storm=d(6)&&o.selected.some(y=>y.i===last)?.6:.4;
-    const stormBoost=o.up(1,storm),war=x.role===0;
+    const stormBoost=o.up(1,storm),war=o.war?o.bless.rate:1;
     function highRate(value){
       const order=H.get(s).order,highest=top===2;
       const baseStorm=highest?o.up(1,.4):1,raw=value*baseStorm;
       let rate=H.weaken(raw,order);
-      if(highest&&war)rate=B.max(H.weaken(raw*1.35,order),B.mul(rate,1.2));
-      // Only the sword's marginal gain and the stone bypass high-order weakening.
+      if(highest)rate=B.mul(rate,war);
+      // The top-tier job multiplier is applied once, after the shared weakening.
       if(highest&&stormBoost!==baseStorm)rate=B.mul(rate,stormBoost/baseStorm);
       return B.mul(rate,t(21));
     }
@@ -47,7 +56,7 @@
       2.1*base*Math.log10(1+stock.U/1000)*t(24)*(1+.15*x.world)];
     return raw.map((value,i)=>{
       if(i>top)return B.ZERO;
-      const source=i===2?highRate(value):i===top?value*(stormBoost*(war?1.35:1)):value;
+      const source=i===2?highRate(value):i===top?value*(stormBoost*war):value;
       const amount=i===2?H.amount(s):U.amount(s,U.keys[i===3?2:i]);
       const decay=B.pow(B.add(1,B.div(amount,i===2?10:1000)),.5);
       return B.div(B.mul(source,o.mw*(d(11)&&i===top?1.25:1)),decay);
@@ -109,7 +118,7 @@
     getActions:()=>C.monsters,getAbilities:()=>[...C.skills.map(a=>a[0]),C.selfEvolution.name],getEffects:effects,
     highMultiverseEligible:high,highMultiverseVisible:high,highMultiverseInitialQuantity:s=>U.quantity(s,'multiverseCoefficient'),
     highMultiverseInitialCoefficient:s=>U.amount(s,'multiverseCoefficient'),highMultiverseRate:s=>high(s)?rates(s)[2]:B.ZERO,
-    rates,contribute,worldLawExponent,planAutomaticGain:()=>({}),commitAutomaticGain:U.commitAutomaticGain,getManaPerSecond:()=>B.ZERO,
+    rates,contribute,worldLawExponent,gainExponents,planAutomaticGain:()=>({}),commitAutomaticGain:U.commitAutomaticGain,getManaPerSecond:()=>B.ZERO,
     performAction:(...args)=>A.perform(W.Core.Runtime.getState(),...args),autoUpgrade:()=>0,autoBreakthrough:()=>0,update:()=>false,
     reset:id=>W.Core.Reset.describe(id),resetTransient:()=>{},snapshotTreasureTransient:()=>({}),restoreTreasureTransient:()=>{}
   });

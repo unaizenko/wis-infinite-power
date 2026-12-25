@@ -28,7 +28,10 @@
     WIS.Cultivation.Xiuzhen.restoreCheckpointResources(restored);
     // Older active slots bypass JSON imports. Upgrade only this private copy.
     const systems=restored.cultivation.systems;
-    if(systems.adventurer!==undefined)systems.adventurer=WIS.Cultivation.Adventurer.validate(systems.adventurer);
+    if(systems.adventurer!==undefined){
+      systems.adventurer=WIS.Cultivation.Adventurer.validate(systems.adventurer,restored);
+      WIS.Cultivation.Adventurer.restoreMilestones(restored);
+    }
     const science=systems.science;
     if(science&&(science.contractClock!==2||science.milestoneLevel===undefined||science.version===1||!science.rebuild||!science.stats||!science.learned||
         science.replay||science.trial||science.archive?.ceiling!==undefined||(science.archive&&science.archive.contractClock!==2))){

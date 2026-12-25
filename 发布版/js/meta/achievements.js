@@ -23,14 +23,22 @@
     const a=s.meta.achievements||{};
     return a.adv19===true || a.adv20===true || a.adv21===true || s.cultivation?.systems?.adventurer?.god>0;
   }
-  function singleUniverseCount(s) {
+  function proficiencyMask(s) {
     const a=s.meta.achievements||{}, systems=s.cultivation?.systems;
     const realm=systems?.immortal?.xiuzhen;
-    return Number(!!realm && WIS.Cultivation.Xiuzhen.lifetimeRealmLevel(realm)>=7)
-      + Number(a.martialSingleUniverse===true || systems?.martial?.abilities?.fiveRealms>0 ||
-          systems?.martial?.history?.unlockedAbilities?.fiveRealms===true)
-      + Number(a.sci14===true || systems?.science?.universe>0)
-      + Number(adventurerUniverse(s));
+    return (realm && WIS.Cultivation.Xiuzhen.lifetimeRealmLevel(realm)>=7 ? 1 : 0)
+      | (a.martialSingleUniverse===true || systems?.martial?.abilities?.fiveRealms>0 ||
+          systems?.martial?.history?.unlockedAbilities?.fiveRealms===true ? 2 : 0)
+      | (a.sci14===true || systems?.science?.universe>0 ? 4 : 0)
+      | (adventurerUniverse(s) ? 8 : 0);
+  }
+  function singleUniverseCount(s) {
+    const mask=proficiencyMask(s);
+    return (mask&1)+((mask>>1)&1)+((mask>>2)&1)+(mask>>3);
+  }
+  function proficiencyNames(s) {
+    const mask=proficiencyMask(s);
+    return ['仙道','武道','科幻','职业者'].filter((name,i)=>mask&(1<<i));
   }
 
   function treeProficiencyMultiplier(s) {
@@ -370,7 +378,7 @@
   }
 
   WIS.Meta.Achievements = Object.freeze({
-    singleUniverseCount, treeProficiencyMultiplier, restoreSystemProficiency, greatHeavenlyVenerableMultiplier, ordinaryTreasureRequirementDivisor, multiverseAchievementMultiplier, otherShoreMultiplier, infiniteBoxExponent, applyInfiniteBoxReward,
+    singleUniverseCount, proficiencyNames, treeProficiencyMultiplier, restoreSystemProficiency, greatHeavenlyVenerableMultiplier, ordinaryTreasureRequirementDivisor, multiverseAchievementMultiplier, otherShoreMultiplier, infiniteBoxExponent, applyInfiniteBoxReward,
     has(state, key) {
       return state.meta.achievements?.[key] === true;
     },

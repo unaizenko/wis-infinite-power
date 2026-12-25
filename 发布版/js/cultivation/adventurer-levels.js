@@ -72,11 +72,34 @@
     reached(x,pack(start+lo));
   }
 
+  // L^(4/5) is shared by the two goddess incomes. A wide level may not fit
+  // in a Number. Take the integer fifth root with 18 fractional digits.
+  function goddessRates(level,gm){
+    if(!wide(level)){
+      const power=level**.8;
+      return {goddessLevel:.01*power,goddessGrowth:.1*power*gm};
+    }
+    const n=BigInt(level)**4n*10n**90n;
+    let root=1n<<BigInt(Math.ceil(n.toString(2).length/5));
+    for(;;){
+      const next=(4n*root+n/(root**4n))/5n;
+      if(next>=root)break;
+      root=next;
+    }
+    return {goddessLevel:D.mul(root,'1e-20'),goddessGrowth:D.mul(D.mul(root,'1e-19'),gm)};
+  }
+  const sumRates=(base,bonus)=>wide(bonus)?D.add(base,bonus):base+bonus;
+  const scaleRate=(rate,seconds)=>wide(rate)?D.mul(rate,seconds):rate*seconds;
+  function splitWide(delta,carry){
+    const [integer,fraction='0']=D.add(delta,carry).split('.');
+    // A value just below one must not round up to an invalid saved carry.
+    return {whole:pack(BigInt(integer)),carry:Math.min(Number('0.'+fraction),1-Number.EPSILON/2)};
+  }
   function autoLevel(x,delta){
-    const max=cap(x),progress=x.ascend+delta;
+    const max=cap(x),progress=wide(delta)?0:x.ascend+delta;
     const whole=Math.floor(progress);
     // The next XP requirement can cross the safe range before the level does.
-    if(max!==null||!wide(x.level)&&typeof x.exp==='number'&&Number.isSafeInteger(10*(x.level+whole))){
+    if(!wide(delta)&&(max!==null||!wide(x.level)&&typeof x.exp==='number'&&Number.isSafeInteger(10*(x.level+whole)))){
       const count=max===null?whole:Math.min(max-x.level,whole);
       x.exp*=(x.level+count)/x.level;
       reached(x,x.level+count);
@@ -85,9 +108,15 @@
       return;
     }
     // Split before adding the carry so a huge single tick cannot swallow it.
-    const integer=Math.floor(delta),rest=x.ascend+(delta-integer);
-    const count=BigInt(integer)+BigInt(Math.floor(rest));
-    x.ascend=rest-Math.floor(rest);
+    let count;
+    if(wide(delta)){
+      const split=splitWide(delta,x.ascend);
+      count=BigInt(split.whole);x.ascend=split.carry;
+    }else{
+      const integer=Math.floor(delta),rest=x.ascend+(delta-integer);
+      count=BigInt(integer)+BigInt(Math.floor(rest));
+      x.ascend=rest-Math.floor(rest);
+    }
     if(!count)return;
     const old=BigInt(x.level),next=old+count;
     if(x.exp){
@@ -97,5 +126,5 @@
     reached(x,pack(next));
   }
   W.Cultivation.AdventurerLevels=Object.freeze({pack,wide,validWide,compare,add,project,cap,full,highest,
-    validRatio,experience,need,gainExperience,autoLevel});
+    validRatio,experience,need,gainExperience,autoLevel,goddessRates,sumRates,scaleRate,splitWide});
 }(window.WIS));

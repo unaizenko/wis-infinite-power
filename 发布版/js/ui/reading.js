@@ -159,6 +159,9 @@
     $("reading-refresh").hidden = !spec.refresh;
     if (spec.lead) el(content, "strong", spec.lead, "reading-lead");
     lines(content, spec.rows);
+    for (const [title,rows] of spec.sections || []) {
+      if (rows?.length) lines(section(content,title),rows);
+    }
     if (spec.detail?.length) lines(section(content, spec.detailTitle || "计算过程"), spec.detail);
     if (spec.sources?.length) {
       const box = section(content, spec.sourceTitle || "产出计算");
@@ -458,7 +461,7 @@
     graham:"百分比表示本阶进度。跨阶后下一阶的需求会改变。",
     "adventurer-growth":"转生或阶段结算后可使用成长值。习得自我进化后自动结算。学习技能和就职会消耗可用余额。",
     "adventurer-level":"升级需求随职业和兼职变化。经验来自当前讨伐目标。",
-    "adventurer-fruit":"讨伐提供养分，积累养分可获得金苹果。",
+    "adventurer-fruit":"在特殊页种树后，讨伐低级怪物损失的基础经验转为养分。成熟收获金苹果，满级时自动消耗并突破上限。",
     "adventurer-divinity":"当前神力可用于学习，累计获得不会因消费减少。"
   };
   function sources(key,s) {

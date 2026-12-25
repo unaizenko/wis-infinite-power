@@ -18,6 +18,7 @@
       x.freeRace=true;
     }
   }
+  const known=x=>[...new Set([...(x.learned||[]),...M.purchased(x)])];
   const inheritance=s=>[18,17,16,15,14].find(i=>has(s,i))||13;
   function reset(old,id,keep=false,disable=false,source,quest){
     const x=fresh();x.freeRace=true;
@@ -25,6 +26,8 @@
     const ordinary=id==='challenge'||id==='cultivation';
     for(const k of ['items','gates','plans','history','lockedRecord'])x[k]=copy(old[k]);
     x.sssRaces=(old.sssRaces||[]).slice();
+    x.learned=known(old);x.hideOwned=!!old.hideOwned;
+    if(!disable){x.autoLearn=!!old.autoLearn;x.autoSpecial=!!old.autoSpecial;}
     if(id==='infinity'&&!disable)x.smart=old.smart;
     if(ordinary||keep)x.wins=old.wins.slice();
     if(ordinary||keep||id==='infinity'&&old.carryHeart)x.heart=old.heart;
@@ -47,7 +50,18 @@
     const target=get(next)||fresh();
     for(const k of ['items','progress','gates','plans','wins','history','lockedRecord','races'])target[k]=copy(saved[k]);
     for(const race of saved.sssRaces||[])add(target.sssRaces,race);
+    target.learned=[...new Set([...known(target),...known(saved)])];
     next.cultivation.systems.adventurer=target;
+  }
+  function restoreMilestones(s){
+    const x=get(s),flags=s.meta.achievements;
+    if(!x)return;
+    // adv8 records the same 1000-level milestone across resets, including older saves.
+    if(has(s,8)||hist(x)>=1000)flags.adv24=true;
+    else if(flags.adv24){
+      delete flags.adv24;
+      x.autoLearn=x.autoSpecial=false;
+    }
   }
   function check(s,x){
     const h=hist(x),n=kinds(x),c=wins(x);
@@ -65,6 +79,8 @@
       reached(s,'core.power',3e68)&&c>=7,x.god>0,x.god>0&&B.gt(W.Meta.UniverseCoefficients.amount(s,'universeCoefficient'),0),
       x.god===4,x.black>=1];
     tests.forEach((yes,i)=>{if(yes&&!has(s,i))record(s,i);});
+    if(x.god&&!W.Meta.Achievements.has(s,'systemProficiency'))W.Meta.Achievements.record(s,'systemProficiency');
+    if(!has(s,24)&&(h>=1000||has(s,8)))record(s,24);
   }
   function goal(s,id){
     const x=get(s),L=x?.level||0;
@@ -78,12 +94,18 @@
     check(s,x);
   }
   function credit(x,n){
-    if(!Number.isSafeInteger(n)||n<0)throw Error('成长值超出可结算范围');
+    if(N.wide(n)?x.god!==4||!N.validWide(n):!Number.isSafeInteger(n)||n<0)throw Error('成长值超出可结算范围');
     const earned=N.add(x.growth,n);
     if(x.god!==4&&N.wide(earned))throw Error('成长值超出可结算范围');
     x.growth=earned;x.balance=N.add(x.balance,n);
   }
   function accrue(x,amount){
+    if(N.wide(amount)){
+      const split=N.splitWide(amount,x.carry);
+      if(split.whole)credit(x,split.whole);
+      x.carry=split.carry;
+      return;
+    }
     x.carry+=amount;
     const whole=Math.floor(x.carry);
     x.carry-=whole;
@@ -94,6 +116,12 @@
     credit(x,whole);
     if(automatic)accrue(x,x.pending-whole);
     x.pending=0;x.start=x.high;x.best=Math.max(x.best,x.high);
+  }
+  function clearCareer(x){
+    x.learned=known(x);
+    x.balance+=x.refund;x.refund=0;
+    x.jobs=[];x.enabled=[];x.skills=[];x.freePair=[];x.queue=[];
+    x.prey=[];x.mimic=[];x.marked=0;
   }
   function rebirth(s,current,race){
     const status=M.rebirthStatus(s,current);
@@ -110,6 +138,7 @@
       x.smart=true;x.targets=[];
     }
     if(!status.settledFirst)claim(x);
+    clearCareer(x);
     const pct=trial(s,4)?0:[0,.05,.1,.2,.3,.4][inheritance(s)-13];
     x.high=x.level=x.start=Math.max(1,Math.floor(h*pct));x.exp=0;x.rebirths++;changeRace(x,race);
     // Route the power reset through the same rebirth transaction used by cultivation.
@@ -164,12 +193,29 @@
         if(id===57&&!x.prey.length&&x.items[0])x.prey.push(0);
       }
     }
+    add(x.learned,id);
     if(!x.god)x.exp*=profile(s,x).need/o.need;
     return true;
   }
   function autoBuy(s,x){
-    if(!x.queue.length||!M.careerUnlocked(x))return;
-    for(const id of x.queue)if(!(id<35?x.jobs:id<77?x.skills:x.divine).includes(id<35?id:id<77?id-35:id-77))buy(s,x,id);
+    if(M.careerUnlocked(x))for(const id of x.queue)if(!M.owns(x,id))buy(s,x,id);
+    if(!(x.autoLearn||x.autoSpecial)||!has(s,24))return;
+    // Relearn one eligible, affordable purchase per settlement. First-time choices stay manual.
+    let choice=null,lowest=Infinity,o;
+    for(const id of x.learned){
+      if(M.owns(x,id))continue;
+      if(id>=90){
+        const i=id-90;
+        if(!x.autoSpecial||x.god||!M.repeatableUnlock(i)||x.level<C.special[i][1])continue;
+        if(special(s,x,i))return;
+      }else if(x.autoLearn&&!!x.god===(id>=77)){
+        const fee=cost(s,x,id,o||(o=profile(s,x)));
+        if(fee!==null&&fee<lowest&&(x.god?D.cmp(x.mana,fee)>=0:x.balance>=fee)){
+          lowest=fee;choice=id;
+        }
+      }
+    }
+    if(choice!==null)buy(s,x,choice);
   }
   const sealFunds=x=>N.add(x.balance,Math.floor(x.pending));
   function sealPrerequisites(s,x,o=profile(s,x)){
@@ -185,41 +231,44 @@
     else if(x.god===2&&I('C6')&&reached(s,'meta.universe.multiverseCoefficient',10)&&D.cmp(x.total,5000)>=0){/* no payment */}
     else if(x.god===3&&I('C8')&&BigInt(H.get(s).order)>=99n&&reached(s,'meta.multiverse.highMultiverseCoefficient',10)&&D.cmp(x.mana,100000)>=0)x.mana=D.sub(x.mana,100000);
     else return false;
-    x.god++;return true;
+    x.god++;x.secondRole=null;return true;
   }
-  const feeFor=(x,i,s)=>i===1&&(x.freeRace||s&&has(s,5))?0:Math.ceil(C.special[i][2]*((x.race===0||s&&omniRace(s))&&rank(x)>=5&&[0,1,2,3,5].includes(i)?.9:1));
+  const feeFor=(x,i,s)=>i===1?0:Math.ceil(C.special[i][2]*((x.race===0||s&&omniRace(s))&&rank(x)>=5&&[0,1,2,3,5].includes(i)?.9:1));
   function special(s,x,i,race){
     const paid=feeFor(x,i,s);
     if(x.god||x.level<Math.max(paid+1,paid?C.special[i][1]:1)||x.special.includes(i)||i===7&&!seal(s,x)||
       i===1&&(!validIndex(race,6)||race===x.race||trial(s,1)||omniRace(s)))return false;
+    if(i===1&&!x.freeRace&&M.resetOnRaceChange(s,x)&&x.level<C.special[1][1])return false;
     if(i===7)claim(x,autoGrowth(s,x));
     if(paid){x.level-=paid;x.exp=0;}
-    if(i===1){x.freeRace=false;changeRace(x,race);}
-    else if(i===2){x.balance+=x.refund;x.refund=0;x.jobs=[];x.enabled=[];x.skills=[];x.freePair=[];x.queue=[];}
+    if(i===1){
+      if(M.resetOnRaceChange(s,x)){x.level=1;x.exp=0;}
+      x.freeRace=false;changeRace(x,race);
+    }else if(i===2){clearCareer(x);x.autoLearn=false;}
     else{
       x.special.push(i);
-      // A guild plan can restore ordered choices before this unlock.
+      if(M.repeatableUnlock(i))add(x.learned,90+i);
       if(i===0&&!x.features.length)x.features.push(1);
       if(i===7){x.god=1;x.divine=[0,1,2];x.balance-=1e6;}
     }
     return true;
   }
-  function drop(x,i,n,gift,firstMultiplier=1){
+  function drop(x,i,n,firstMultiplier=1){
     x.progress[i]+=n;
     let need=C.monsters[i][10]*2**x.items[i];
     while(x.progress[i]>=need){
       x.progress[i]-=need;
-      // The excess belongs to later copies, even if the scout gifted a second item.
+      // Undo only the one-time tracking multiplier on excess progress.
       if(!x.items[i]&&firstMultiplier>1)x.progress[i]/=firstMultiplier;
-      x.items[i]+=!x.items[i]&&gift?2:1;
+      x.items[i]++;
       need=C.monsters[i][10]*2**x.items[i];
     }
   }
   function orchard(s,x,o){
     if(!x.special.includes(4)||x.cap===8000)return;
-    const size=o.is(5,6)&&!trial(s,7)?70000:100000;
+    const {size,yield:fruitYield}=M.fruitRules(s,o);
     const batches=Math.floor(x.food/size);
-    if(batches){x.food-=size*batches;x.fruit=Math.min(55-x.paid,x.fruit+batches*(x.special.includes(6)&&!trial(s,7)?2:1));}
+    if(batches){x.food-=size*batches;x.fruit=Math.min(55-x.paid,x.fruit+batches*fruitYield);}
     const [,next,need]=C.fruit.find(([start])=>x.cap===start);
     if(x.high>=x.cap&&x.fruit>=need&&!(trial(s,8)&&x.cap===6000)){x.fruit-=need;x.paid+=need;x.cap=next;}
   }
@@ -256,15 +305,15 @@
   function tick(s,x,v,dt){
     const post=x.god>0;
     const black=x.god===4&&reached(s,'meta.universe.infiniteBoxCoefficient',10)&&
-      W.Core.Amount.compare(W.Meta.UniverseCoefficients.quantity(s,'infiniteBoxCoefficient'),10)>0&&[17,19,21,24].every(i=>x.items[i]);
+      W.Core.Amount.compare(W.Meta.UniverseCoefficients.quantity(s,'infiniteBoxCoefficient'),10)>0&&C.goddessRelics.every(i=>x.items[i]);
     for(const row of v.selected){
       const {i,q,progress}=row;
       x.kills[i]+=q*dt;
       if(i===15&&v.m>=2)x.dragon+=q*dt;
       if(i===24&&black)x.black+=q*dt;
-      drop(x,i,progress*dt,v.j(7),row.firstMultiplier);
+      drop(x,i,progress*dt,row.firstMultiplier);
     }
-    if(v.k(25))for(const i of v.prey)if(!v.selected.some(y=>y.i===i))drop(x,i,v.passiveProgress*dt,v.j(7));
+    if(v.k(25))for(const i of v.prey)if(!v.selected.some(y=>y.i===i))drop(x,i,v.passiveProgress*dt);
     if(post)x.after+=v.kills*dt;
     x.food+=v.food*dt;
     levelUp(s,x,v,v.exp*dt);
@@ -274,7 +323,7 @@
     if(settling)claim(x,true);
     accrue(x,income);
     if(automatic&&(settling||income>0)&&v.j(22)&&!has(s,10))record(s,10);
-    if(post&&x.godAuto&&!N.full(x))N.autoLevel(x,dt*v.auto);
+    if(post&&x.godAuto&&!N.full(x))N.autoLevel(x,N.scaleRate(v.auto,dt));
     if(post){
       const gain=v.mana*dt;
       x.total=D.add(x.total,gain);x.mana=D.add(x.mana,gain);
@@ -309,6 +358,13 @@
     else return toggle(x.targets,i,v.slots);
     return true;
   }
+  function heartBlock(s){
+    if(!active(s)||!has(s,20))return '需先取得「神化」';
+    if(s.activeChallenge||s.meta.infinity.daluoPath||s.meta.infinity.ringChallengeActive||
+       W.Cultivation.ScienceReplay.isolated(s))return '请先结束其他挑战';
+    if(s.cultivation.systems.science?.remaining)return '请先结束科幻契约';
+    return '';
+  }
   function perform(s,op,i,arg){
     if(!active(s)||W.Cultivation.ScienceReplay.isolated(s))return false;
     R.assertMutable();
@@ -323,6 +379,11 @@
     }
     switch(op){
       case 'toggle':
+        if(i==='hideOwned'){x.hideOwned=!x.hideOwned;return true;}
+        if(i==='autoLearn'||i==='autoSpecial'){
+          if(!has(s,24))return false;
+          x[i]=!x[i];return true;
+        }
         if(i==='smart'){
           if(!smartUnlocked(s,x)||trial(s,2))return false;
           // Freeze the currently active set when handing control to the player.
@@ -374,26 +435,22 @@
         break;
       }
       case 'pair':
-        if(!x.special.includes(5)||!o.j(i)||x.god||!toggle(x.freePair,i,2))return false;break;
+        if(!x.special.includes(5)||x.god||!validIndex(i,35))return false;
+        if(x.freePair.includes(i))toggle(x.freePair,i,2);
+        else{
+          if(!o.j(i))return false;
+          if(x.freePair.length===2||x.freePair.some(n=>!o.j(n)))x.freePair=[];
+          if(x.freePair.length&&!profile(s,{...x,freePair:[x.freePair[0],i]}).free)return false;
+          x.freePair.push(i);
+        }
+        break;
       case 'prey':
         if(!o.k(22)||!validIndex(i,25)||!x.items[i]||!toggle(x.prey,i,o.is(2,4)?2:1))return false;break;
       case 'mimic':
         if(!o.k(24)||!validIndex(i,6)||i===x.race||!toggle(x.mimic,i,o.is(2,6)?2:1))return false;break;
       case 'mark':
         if(!o.k(6)||!validIndex(i,25))return false;x.marked=i;break;
-      case 'savePlan':case 'loadPlan':{
-        if(!M.careerUnlocked(x)||!validIndex(i,4)||trial(s,2))return false;
-        if(op==='savePlan'){
-          const {queue,targets,mode,orders,enabled,features,freePair}=x;
-          x.plans[i]=copy({queue,targets,mode,orders,enabled,features,freePair});
-        }else{
-          if(!x.plans[i])return false;
-          const p=copy(x.plans[i]);
-          x.queue=p.queue;x.targets=p.targets;x.mode=p.mode;x.orders=p.orders;
-          if(!x.god){x.enabled=p.enabled.filter(n=>x.jobs.includes(n));x.freePair=p.freePair;x.features=p.features;}
-        }
-        break;
-      }
+
       case 'gate':{
         if(!validIndex(i,9))return false;
         const {id,gate:[lv,fee]}=C.challenges[i];
@@ -401,7 +458,14 @@
         x.level=N.add(x.level,-fee);x.exp=0;x.gates.push(id);break;
       }
       case 'promote':if(!promote(s,x))return false;break;
-      case 'role':if(!x.god||!validIndex(i,3))return false;x.role=i;break;
+      case 'role':{
+        if(!x.god||x.god>=3||!validIndex(i,3)||o.roles.includes(i))return false;
+        const leaving=arg===undefined?x.role:arg;
+        if(!o.roles.includes(leaving))return false;
+        if(x.god===2)x.secondRole=leaving===x.role?o.roles[1]:i;
+        if(leaving===x.role)x.role=i;
+        break;
+      }
       case 'repeat':{
         if(x.god!==4||!['world','release'].includes(i))return false;
         const fee=repeatCost(x,i);
@@ -409,14 +473,15 @@
         x.mana=D.sub(x.mana,fee);x[i]++;break;
       }
       case 'heart':
-        if(!has(s,20)||!x.god||s.activeChallenge||s.meta.infinity.daluoPath||s.meta.infinity.ringChallengeActive||s.cultivation.systems.science?.remaining)return false;
+        if(heartBlock(s))return false;
         x.heartRun={seconds:0};break;
       default:return false;
     }
     if(!x.god&&x.level===level)x.exp*=profile(s,x).need/before;
     check(s,x);E.invalidate();return true;
   }
-  const removes=(s,stage)=>active(s)&&C.monsters.slice(2,15).some(([name,l,,req])=>hist(get(s))>=l&&B.eq(stage.threshold,req));
+  const unlockLevel=stage=>C.monsters.slice(2,15).find(row=>B.eq(stage.threshold,row[3]))?.[1];
+  const removes=(s,stage)=>active(s)&&hist(get(s))>=unlockLevel(stage);
   W.Cultivation.Adventurer=Object.freeze({...M,select,reset,restore,goal,complete,perform,settle,advanceHeart,heartLevel,heartTime,
-    cost,jobPrice,seal,sealPrerequisites,sealFunds,feeFor,removes,check,repeatCost});
+    cost,jobPrice,seal,sealPrerequisites,sealFunds,feeFor,removes,unlockLevel,heartBlock,check,restoreMilestones,repeatCost});
 }(window.WIS));

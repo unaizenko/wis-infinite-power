@@ -194,6 +194,8 @@
           else add("成就","达成爆砖后，每项 +0.1 J/秒");
         }else if(id==="fitness"){
           const level=S.effectiveFitnessLevel();
+          add("健身实际等级",state.runningLevel);
+          if(state.humanGhostTransformationPurchased)add("人鬼化","打岩 ",state.rockLevel," 级折算后 +",level-state.runningLevel);
           add("有效等级",level," × 2 = ",level*2);
           const life=S.longevityFitnessMultiplier(),base=E.product("fitness","baseMultiplier",state);
           const carbon=S.carbonLimitFitnessBonus(),card=S.fitnessMembershipCardFitnessBonus();
@@ -201,7 +203,12 @@
             add("健身倍率",life," × ",base," + ",carbon," + ",card);
           effect("fitness");factor("健身来源指数",S.fitnessSourceExponent(),"^");
         }else if(id==="rock"){
-          const n=S.effectiveRockLevel();
+          const {level:n,original,ghost,split}=S.rockLevelDetails();
+          add("打岩实际等级",state.rockLevel);
+          if(original!==state.rockLevel)add("爆国成就","⌊",state.rockLevel," × 1.2⌋ = ",original);
+          if(ghost)add("鬼人化","健身 ",state.runningLevel," 级折算后 +",ghost);
+          if(split)add("大陆分裂",state.rockLevel,"^1.8 折算后 +",split);
+          if(ghost||split)add("合计后向下取整","⌊",original," + ",ghost," + ",split,"⌋ = ",n);
           // A bonus level alone does not start the rock source.
           if(state.rockLevel<=0){
             add("开启条件","打岩升到 1 级后开始产出");

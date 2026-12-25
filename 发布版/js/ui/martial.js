@@ -678,12 +678,25 @@
       return [["内功名额", M.slotUsed(s)+" / "+M.slots(s)], names.length && ["已占用", names.join("、")],
         s.activeChallenge==="martialMeridians" && "任督二脉挑战中，内功名额限制为 1 个。"];
     }
+    const qualificationChallenges = Object.freeze({
+      stealHeaven:"盗天机", innerHarmony:"三合", innate:"任督二脉",
+      shatterVoid:WIS.Core.Config.challenges.martialSunMoon.name, emperorTribulation:"大帝劫"
+    });
+    // A challenge can stay unlocked after the ability resets. Only the
+    // ownership level from abilityView determines prices and the level cap.
+    function abilitySummary(s, v) {
+      const challenge = qualificationChallenges[v.key];
+      if (challenge) {
+        if (!v.level && !s.meta?.martialQualifications?.[v.key]) return ["解锁后", "获得"+challenge+"挑战资格"];
+        return [v.level ? "当前效果" : "本轮未解锁", challenge+"挑战资格已获得"];
+      }
+      return [v.level ? "当前效果" : "解锁后", abilityEffect(s,v.key,v.level || 1)];
+    }
     function abilityReading(key) {
       const s=R.getState(), v=M.abilityView(s,key);
-      const fee=v.costResource, canGrow=v.level<v.maxLevel, preview=!v.level && !s.meta?.martialQualifications?.[key];
-      const next=canGrow && (preview || v.level), needs=positiveEntries(v.requirements);
+      const fee=v.costResource, next=v.level<v.maxLevel, needs=positiveEntries(v.requirements);
       const training=key==="longXiang" && v.level;
-      const visibleCost=next && !training, n=preview?1:v.level;
+      const visibleCost=next && !training, n=v.level || 1;
       const detail=[
         key==="jiuYang" && M.abilityEnabled(s,key) && s.activeChallenge!=="martialIntentQi" &&
           ["气提供的 J 倍率","2^"+n+" = ×"+f(M.abilityMultiplier(s,key,n))],
@@ -697,27 +710,19 @@
       ].filter(Boolean);
       return {title:v.name, lead:v.effectText?.replace('心、魂','心、神魂'),rows:[
         ["等级",v.level+" / "+v.maxLevel],
-        !preview && ["当前效果",abilityEffect(s,key,v.level)],
-        next && [preview?"解锁后":training?"修炼后":"下一级",abilityEffect(s,key,v.level+1)]],
+        abilitySummary(s,v),
+        next && v.level>0 && [training?"修炼后":"下一级",abilityEffect(s,key,v.level+1)]],
         detailTitle:"效果与条件",detail,
         resources:visibleCost?[...new Set([fee,...needs.map(([k])=>k)])].map(k=>"martial-summary-"+k):[],
         sources:key==="jiuYang" && v.level?["martialQiJ"]:null,refresh:true};
     }
     function abilityEffect(s, key, level) {
       const running = s.meta?.challenges?.activeChallenge ?? s.activeChallenge;
-      const qualification = { stealHeaven: "盗天机挑战", innerHarmony: "三合挑战", innate: "任督二脉挑战", emperorTribulation: "大帝劫挑战" }[key];
-      if (qualification) {
-        const earned = level || s.meta?.martialQualifications?.[key] || (key === "emperorTribulation" && s.challengeCompletions?.martialEmperor);
-        return qualification + "资格" + (earned ? "已获得" : "未获得");
-      }
-      if (WIS.Cultivation.Martial.essenceKeys.includes(key))
-        return level ? "永久解锁烙印·"+(key==='dragonEssence'?'龙元':'凤元') : "未解锁";
-      if (!level) return "未解锁";
+      if (M.essenceKeys.includes(key)) return "永久解锁烙印·"+(key==='dragonEssence'?'龙元':'凤元');
       if(!M.abilityEnabled(s,key))return "化龙挑战期间禁用";
       const tier = C.huntianForms.findIndex(([id]) => id === key) + 1;
       if (tier) return "对应强化收益增加 " + f(100 * (M.huntianFactor(s,tier,true) - 1)) + "%";
       if (key === "wind" || key === "cloud") return "额外"+(key === "wind" ? "气" : "体")+"的衰减前比例 "+f(B.mul(100,M.windCloudRatio(s)))+"%";
-      if(key==='shatterVoid')return '解锁挑战·眀还日月，暗反虚空';
       if(key==='fistIntent')return '战力区域指数 ×'+f(M.abilityMultiplier(s,key,level));
       if(key==='myriadForms')return '体获取指数 ×1.10';
       if(key==='dragonTransform')return "打岩来源倍率 ×"+f(M.abilityMultiplier(s,key,level));
@@ -827,12 +832,12 @@
           setText(toggle, "全部自动升级\n" + (enabled ? "已开启" : "已关闭"));
         }
         const v = M.abilityView(s, key);
-        const permanent = !!s.meta?.martialQualifications?.[v.key];
-        const preview = !v.level && !permanent;
-        const maxedOut = v.level>=v.maxLevel || permanent;
+        const preview = !v.level;
+        const maxedOut = v.level >= v.maxLevel;
+        const [label,effect] = abilitySummary(s,v);
         setText(row.level, v.level+"/"+v.maxLevel+" 级");
         row.level.hidden = !v.level || v.maxLevel===1 || row.definition.branch==="shengong";
-        setText(row.effect, (preview ? "解锁后 · " : "") + abilityEffect(s,key,preview?1:v.level));
+        setText(row.effect, preview ? label+" · "+effect : effect);
         row.nextEffect.hidden = preview || maxedOut || row.definition.branch==="shengong";
         setText(row.nextEffect, row.nextEffect.hidden ? "" : (key==="longXiang"?"修炼后 · ":"下级 · ")+abilityEffect(s,key,v.level+1));
         const requirements = positiveEntries(v.requirements).map(([k,value])=>(labels[k]||k)+" ≥ "+f(value));
@@ -851,7 +856,7 @@
         setText(row.reason,reason);
         row.reason.hidden=!reason;
         setText(row.buy, maxedOut ? "已满级" : bulk ? caption : v.level ? "升级" : "解锁");
-        row.article.classList.toggle("at-cap", v.level >= v.maxLevel);
+        row.article.classList.toggle("at-cap", maxedOut);
         row.buy.disabled = locked() || !v.allowed; row.article.classList.toggle("purchased", v.level > 0);
       }
       for (const group of abilityGroups) {

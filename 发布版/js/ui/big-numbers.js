@@ -10,6 +10,10 @@
     const quantity = (value, order) => `${f(value, 2)} ${M.SYMBOLS[order]}`;
     const rows = [], milestones = [], treeRows = [];
     const preview=(key,value)=>WIS.Simulation.Compensation.preview(state,key,value);
+    function proficiency(base) {
+      const names=WIS.Meta.Achievements.proficiencyNames(state);
+      return names.length>0&&["体系精通","×"+base**names.length+"（"+names.join("、")+"）"];
+    }
     function grahamReading() {
       const v=M.view(state),target=M.rankAdd(v.gIndex,1),limit=M.maximumG(state);
       const complete=limit!==null&&M.rankCompare(v.gIndex,limit)>=0;
@@ -19,12 +23,12 @@
       const time=B.gt(rate,0)&&B.gt(missing,0)?B.div(missing,rate):null;
       const seconds=time&&B.toNumber(time,Infinity);
       return {title:"超分形",lead:"G"+rankText(v.gIndex)+(complete?" · 本阶段完成":" → G"+rankText(target)),
-        rows:[["当前进度",n(v.progress)],!complete&&["本阶需求",n(v.requirement)],
+        rows:[["当前进度",n(v.progress)],proficiency(2),!complete&&["本阶需求",n(v.requirement)],
           !complete&&B.gt(missing,0)&&["还差",n(missing)],
           !complete&&time&&["按当前速度",seconds>=1e8?n(time)+" 游戏秒":seconds<1?"不足 1 游戏秒":WIS.UI.Format.elapsedTime(Math.ceil(seconds))],
           !complete&&B.lt(missing,0)&&"累计进度已超过本阶需求，后续阶位按各自需求结算。"],
         detail:[["基础速度",M.BASE_SUPER_SPEED+"%/秒"],["G 里程碑","×"+factor(v.milestoneMultiplier)],
-          ["超越分形","×"+factor(v.fractalMultiplier)],["其他进度加成","×"+factor(extra)],
+          ["超越分形","×"+factor(v.fractalMultiplier)],["其他进度加成","×"+factor(B.div(extra,2**WIS.Meta.Achievements.singleUniverseCount(state)))],
           contract!==1&&["轮回之终末","×"+factor(contract)],
           WIS.Simulation.Compensation.eligibleAtEnqueue(state)&&["在线补偿","×2"],
           !B.eq(rate,v.speed)&&["双倍前",n(v.speed)+"%/秒"],["最终速度",n(rate)+"%/秒"],
@@ -33,7 +37,7 @@
     function treeReading() {
       const v=M.treeView(state);
       return {title:"树构造点",lead:context.format(v.construction,4)+" 构造点",
-        rows:[["当前目标","TREE("+rankText(v.target)+")"],["实际衰减阈值","T"+context.format(v.decayIndex,0)],
+        rows:[["当前目标","TREE("+rankText(v.target)+")"],proficiency(3),["实际衰减阈值","T"+context.format(v.decayIndex,0)],
           ["预计获得","+"+WIS.UI.Reading.amount(preview("construction",v.constructionRate))+" /秒"]],
         detailTitle:"构造说明",detail:[$("tree-construction-source").textContent,
           "第 i 棵树最多拥有 i 个节点，且任何更早的树不得嵌入后续树。",
@@ -188,8 +192,8 @@
         reading.link(effect,()=>{
           const v=M.view(state),after=M.rankCompare(v.fractalLevel,i)>0;
           return {title:title.textContent,lead:quantity(v.amounts[i],i),
-            rows:[effect.title, !after&&status.textContent],detail:[
-              ["现有产出",quantity(v.rates[i],i)+"/秒"],["分形来源倍率","×"+f(WIS.Meta.Infinity.fractalGainMultiplier(state,i))],
+            rows:[effect.title,proficiency(4), !after&&status.textContent],detail:[
+              ["现有产出",quantity(v.rates[i],i)+"/秒"],["分形来源倍率","×"+f(WIS.Meta.Infinity.fractalGainMultiplier(state,i))+(WIS.Meta.Achievements.singleUniverseCount(state)?"（含体系精通）":"")],
               ["最终获取",quantity(preview("fractal"+(i+1),v.rates[i]),i)+"/秒"],
               !after&&effect.textContent.split("\n")[1]],refresh:true};
         });

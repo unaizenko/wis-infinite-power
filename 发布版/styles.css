@@ -2132,18 +2132,24 @@ dialog.wis-dialog-fallback[open] { display:block; position:fixed; top:50%; left:
 #adventurer-progress .adv-career .sci-tools,
 #adventurer-progress .sci-note:empty { display:none; }
 #adventurer-progress .adv-purchase .sci-note { font-size:13px; }
+#adventurer-progress [data-adv-slots], #adventurer-actions [data-adv-slots] {
+  display:inline-flex; align-items:center; min-height:var(--action-height); max-width:100%; overflow-wrap:anywhere;
+}
+#adventurer-progress [data-adv-slots] + span { display:inline-block; white-space:pre; }
 #adventurer-progress .adv-purchase .sci-tools button:disabled { opacity:1; color:var(--muted); background:var(--subtle); }
-#adventurer-progress .adv-plan {
-  display:grid; grid-template-columns:minmax(0,1fr); row-gap:4px; padding:10px var(--action-inset); min-height:0;
+#adventurer-progress .adv-options {
+  display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px; margin:0 0 8px;
 }
-#adventurer-progress .adv-plan .sci-tools {
-  display:grid; grid-template-columns:repeat(2,var(--action-width)); justify-content:end; gap:4px 6px; margin:0;
+#adventurer-progress .adv-options button,
+#adventurer-progress .adv-learning button {
+  width:auto; min-height:var(--action-height); padding:6px 10px; font-size:14px;
 }
-#adventurer-progress .adv-plan .sci-tools button { height:var(--action-height); }
+#adventurer-progress .adv-learning { display:grid; gap:8px; padding:10px var(--action-inset); min-height:0; }
+#adventurer-progress .adv-learning .sci-tools { display:flex; flex-wrap:wrap; gap:6px; margin:0; }
+#adventurer-progress .adv-learning [aria-pressed="true"],
+#adventurer-progress .adv-options [aria-pressed="true"],
+#adventurer-progress .adv-purchase [aria-pressed="true"] { border-color:currentColor; font-weight:700; }
 #martial-ability-automation,#adventurer-progress .adv-purchase .sci-tools button { font-size:13px; }
-@media(min-width:700px) {
-  #adventurer-progress .adv-plan { grid-template-columns:minmax(0,1fr) auto; align-items:center; }
-}
 #adventurer-actions .item-row.sci-row {
   display:grid; grid-template-columns:minmax(0,1fr); min-height:0;
   padding:10px var(--action-inset); align-items:center; gap:6px 9px;

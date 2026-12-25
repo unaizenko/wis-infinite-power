@@ -1557,7 +1557,10 @@
     WIS.Meta.UniverseCoefficients.bindLegacyView(domain);
     domain.cultivation.systems.martial = (yield ()=>(WIS.Cultivation.Martial.normalize(source.cultivation?.systems?.martial)));
     const adventurer=source.cultivation?.systems?.adventurer;
-    if(adventurer!==undefined)domain.cultivation.systems.adventurer=WIS.Cultivation.Adventurer.validate(clone(adventurer));
+    if(adventurer!==undefined){
+      domain.cultivation.systems.adventurer=WIS.Cultivation.Adventurer.validate(clone(adventurer),domain);
+      WIS.Cultivation.Adventurer.restoreMilestones(domain);
+    }
     else if(domain.cultivation.active==='adventurer'||source.cultivation?.additional?.includes('adventurer')||source.cultivation?.paused?.includes('adventurer'))throw Error('缺少职业者体系数据');
     const science=source.cultivation?.systems?.science;
     if(science!==undefined){
