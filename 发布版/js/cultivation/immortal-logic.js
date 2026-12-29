@@ -9,11 +9,10 @@
   const {
     BN, ZERO, ONE, add, sub, mul, div, pow, pow10, sqrt, log10, abs,
     max: maxBN, min: minBN, gt, gte, lt, lte, eq,
-    isFiniteBN, isNaNBN, sum: sumBN, product: productBN, toNumber
+    isFiniteBN, isNaNBN, product: productBN, toNumber
   } = WIS.Core.BigNum;
   const {
     decayingChance, multipliedChance, formatPercent,
-    geometricAttemptsUntilSuccess,
     rollRewardAttempts
   } = WIS.Core.Probability;
   const legacyApplyGoogolPenalty=WIS.Core.Penalties.applyGoogolPenalty;
@@ -395,7 +394,10 @@
   }
 
   function manaJRawBonus() {
-    return state.qiRefiningUnlocked ? mul(10,ratioPower(stockValue('mana'),1,0.85)) : ZERO;
+    if(!state.qiRefiningUnlocked)return ZERO;
+    const mana=stockValue('mana'),batch=WIS.Core.Effects.rateBatch(state);
+    const calculate=()=>mul(10,ratioPower(mana,1,0.85));
+    return batch?batch.derive('manaJ',[mana],calculate):calculate();
   }
 
   function manaJBonus() {
@@ -422,13 +424,15 @@
   function magicTreasureManaCurve(mana = stockValue('mana')) {
     const currentMana = quantityValue(mana)?mana:maxBN(ZERO,mana);
     const earlyExponent = magicTreasureManaExponent();
-    return smoothPowerSoftcap(
+    const batch=WIS.Core.Effects.rateBatch(state);
+    const curve=()=>smoothPowerSoftcap(
       currentMana,
       MAGIC_TREASURE_MANA_CURVE_CONFIG.scale,
       earlyExponent,
       Math.min(earlyExponent, MAGIC_TREASURE_MANA_CURVE_CONFIG.lateExponent),
       MAGIC_TREASURE_MANA_CURVE_CONFIG.sharpness
     );
+    return batch?batch.derive('magicTreasure',[currentMana,earlyExponent],curve):curve();
   }
 
   function materialControlMultiplier() {
@@ -1663,6 +1667,11 @@
   // Model75 retains the existing low-realm averaging/segment law. Only its
   // balances, linear fractions and unspent action quota change representation.
   let manualQuantityPreparation=null,manualQuantitySequence=0n;
+  function withManualQuantityPreparation(preparation,callback){
+    const previous=manualQuantityPreparation;
+    manualQuantityPreparation=preparation;
+    try{return callback();}finally{manualQuantityPreparation=previous;}
+  }
   // One readonly sampled action retains the same segment checkpoints as its
   // formal counterpart. The owner never escapes an evaluation callback.
   function createManaPreviewScope(snapshot) {
@@ -1671,8 +1680,7 @@
     return Object.freeze({run(callback){
       if(closed)throw Error('Mana preview scope cancelled');
       if(runtime.getState()!==snapshot||!runtime.isEvaluating())throw Error('Mana preview requires its readonly snapshot');
-      const previous=manualQuantityPreparation;manualQuantityPreparation=preparation;
-      try{return callback();}finally{manualQuantityPreparation=previous;}
+      return withManualQuantityPreparation(preparation,callback);
     },cancel(){closed=true;preparation.checkpoint=null;preparation.effects?.cancel();preparation.effects=null;}});
   }
   function manualPreparationTask(key,factory){
@@ -2401,7 +2409,7 @@
     let immortalPowerActiveSeconds = 0;
     let currentExplorationLoad = state.minorTribulationExplorationLoad;
 
-    const incomeFactor = WIS.Simulation.Compensation.factor();
+    const incomeFactor = WIS.Simulation.Compensation.incomeFactor(state);
     let rateEvaluations = 0;
     const evaluate = (currentMana, currentImmortalPower, explorationLoad) => {
       rateEvaluations += 1;
@@ -2726,10 +2734,12 @@
   function immortalPowerQuantityPerSecond(){const A=WIS.Core.Amount;if(!immortalPowerUnlocked())return A.from(0);let value=WIS.Core.Formulas.regionQuantity([immortalPowerBasePerSecond()],{multipliers:[immortalPowerMultiplier()],exponents:[immortalPowerRegionExponent()]});
     value=quantityExponent(value,daoTimeLawExponent());if(A.compare(value,1)>0)value=quantityExponent(value,WIS.Cultivation.Xiuzhen.daoWuYaExponent(state));return applyGoogolPenalty('immortalPower',stockValue('immortalPower'),cultivationGain(value),state);
   }
-  function fixedAutomaticSources(factor = WIS.Simulation.Compensation.factor(),income=null) {
+  function fixedAutomaticSources(factor = WIS.Simulation.Compensation.incomeFactor(state),income=null) {
     if(WIS.Core.Amount?.enabled()){
       const A=WIS.Core.Amount,scope=WIS.Core.Effects.continuationMemo?.(state),once=(key,compute)=>{if(!scope)return compute();key='immortal-fixed-quantity|'+factor+'|'+key;if(scope.has(key))return scope.get(key);const value=compute();scope.set(key,value);return value;},quote=(key,fn)=>once(key,()=>income?income(key,fn):fn()),context=once('context',()=>automaticExplorationContext({cache:false})),passiveMana=quote('passiveMana',()=>WIS.Simulation.Compensation.scale('passiveMana',applyGoogolPenalty('mana',stockValue('mana'),A.scale(finalManaQuantityFromSources(automaticBaseManaSources()),1),state),factor)),explorationMana=quote('explorationMana',()=>A.scale(fixedAutomaticExplorationManaRate(context,1),factor)),immortalPower=quote('immortalPower',()=>A.scale(immortalPowerQuantityPerSecond(),factor)),mana=A.add(passiveMana,explorationMana),quantities={mana,passiveMana,explorationMana,immortalPower};
-      return {...Object.fromEntries(Object.entries(quantities).map(([key,value])=>[key,A.project(value)])),quantities,explorationAmount:context?.explorationAmountPerSecond||ZERO,circulation:gt(circulationManaPerSecond(),ZERO)};
+      return {mana:A.project(mana),passiveMana:A.project(passiveMana),explorationMana:A.project(explorationMana),
+        immortalPower:A.project(immortalPower),quantities,explorationAmount:context?.explorationAmountPerSecond||ZERO,
+        circulation:gt(circulationManaPerSecond(),ZERO)};
     }
     const context = automaticExplorationContext({ cache: false });
     const passiveMana = WIS.Simulation.Compensation.scale('passiveMana',
@@ -2745,14 +2755,14 @@
   // qualifications still belong to the one start-of-tick FixedSources query.
   function foregroundAutomaticGains(seconds) {
     if(WIS.Core.Amount?.enabled()){
-      const A=WIS.Core.Amount,context=automaticExplorationContext({cache:false}),factor=WIS.Simulation.Compensation.factor(),mana=stockValue('mana'),ip=stockValue('immortalPower'),integrate=WIS.Power.ScaleLogic.applyResourceSoftcapDynamicRateOverTime;
+      const A=WIS.Core.Amount,context=automaticExplorationContext({cache:false}),factor=WIS.Simulation.Compensation.incomeFactor(state),mana=stockValue('mana'),ip=stockValue('immortalPower'),integrate=WIS.Power.ScaleLogic.applyResourceSoftcapDynamicRateOverTime;
       const quantities={
         mana:integrate(amount=>withCoupledResourceState(amount,ip,()=>A.add(WIS.Simulation.Compensation.scale('passiveMana',applyGoogolPenalty('mana',amount,A.scale(finalManaQuantityFromSources(automaticBaseManaSources(amount),amount),1),state),factor),A.scale(fixedAutomaticExplorationManaRate(context,1),factor))),mana,seconds,x=>x,{foreground:true,googolResource:'mana'}),
         immortalPower:integrate(amount=>withCoupledResourceState(mana,amount,()=>A.scale(immortalPowerQuantityPerSecond(),factor)),ip,seconds,x=>x,{foreground:true,googolResource:'immortalPower'})};
       return {...Object.fromEntries(Object.entries(quantities).map(([k,v])=>[k,A.project(v)])),quantities};
     }
     const context = automaticExplorationContext({ cache: false });
-    const factor = WIS.Simulation.Compensation.factor();
+    const factor = WIS.Simulation.Compensation.incomeFactor(state);
     const mana = state.mana, immortalPower = state.immortalPower;
     const integrate = WIS.Power.ScaleLogic.applyResourceSoftcapDynamicRateOverTime;
     return {
@@ -3494,6 +3504,7 @@
   }
 
   function cultivationSelectionStatus(current,id) {
+    if(WIS.Cultivation.Mystic?.frozen(current))return "challenge";
     if (!WIS.Meta.Achievements.has(current,"scale2")) return "locked";
     if (WIS.Core.Registries.isCultivationActive(current,id)) return "selected";
     const path=current.meta.infinity?.daluoPath;
@@ -3510,11 +3521,12 @@
 
   function applyCultivationSelection(current,systemName) {
     if(WIS.Cultivation.ScienceReplay?.isolated(current))return null;
-    const id = systemName === "仙道" ? "immortal" : systemName === "武道" ? "martial" : systemName==="科幻"?"science":systemName==="职业者"?"adventurer":null;
+    const id = systemName === "仙道" ? "immortal" : systemName === "武道" ? "martial" : systemName==="科幻"?"science":systemName==="职业者"?"adventurer":systemName==="神秘学"?"mystic":null;
     if (!id || cultivationSelectionStatus(current,id) !== "ready") return null;
     runtime.assertMutable();
     const cultivation = {...current.cultivation};
     const resuming = cultivation.paused?.includes(id);
+    const proof=id==='mystic'&&!resuming&&cultivation.active?WIS.Cultivation.Mystic.proofOffer(current):null;
     if (cultivation.active) cultivation.additional = [...(cultivation.additional || []), id];
     else cultivation.active = id;
     if (resuming) {
@@ -3524,16 +3536,25 @@
     current.cultivation = cultivation;
     if(id==='science')WIS.Cultivation.Science.select(current);
     if(id==='adventurer')WIS.Cultivation.Adventurer.select(current);
+    if(id==='mystic'){
+      WIS.Cultivation.Mystic.select(current,proof);
+      if(resuming)WIS.Cultivation.Mystic.promoted(current);
+    }
     if(current.meta.infinity?.daluoPath==="pending")current.meta.infinity.daluoPath=id;
     if(cultivation.additional?.length)WIS.Meta.Achievements.record(current,"dualCultivation");
     let granted=false;
-    if(systemName==="仙道" && !resuming) { current.immortalSelectionCount+=1; granted=grantMahayanaReincarnationEffects(current); }
+    if(id==="immortal"){
+      if(!resuming)current.immortalSelectionCount+=1;
+      granted=resuming?reconcileMahayanaReincarnationEffects(current):grantMahayanaReincarnationEffects(current);
+    }
     WIS.Core.Effects.invalidate();
     return {grantedMahayana:granted};
   }
 
   function canStopCultivation(current,id) {
     if(WIS.Cultivation.ScienceReplay?.isolated(current))return false;
+    if(WIS.Cultivation.Mystic?.frozen(current))return false;
+    if(id==='adventurer'&&WIS.Cultivation.Adventurer?.inHeart(current))return false;
     return Boolean(current.cultivation.additional?.length &&
       WIS.Core.Registries.isCultivationActive(current,id) && !current.meta.infinity?.daluoPath &&
       WIS.Core.Config.challenges[current.activeChallenge]?.system !== id);
@@ -3542,18 +3563,22 @@
   function stopAdditionalCultivation(current,id) {
     if (!canStopCultivation(current,id)) return false;
     runtime.assertMutable();
+    if(current.cultivation.systems.mystic)WIS.Cultivation.Mystic.recordOther(current);
     const [active,...additional] = WIS.Core.Registries.activeCultivationIds(current).filter(other => other !== id);
     const cultivation = {...current.cultivation,active,additional,
       paused:[...(current.cultivation.paused || []),id]};
     if (!cultivation.additional.length) delete cultivation.additional;
     current.cultivation = cultivation;
+    if(cultivation.systems.mystic?.proof){
+      if(id==='mystic'||!WIS.Cultivation.Mystic.proofActive(current))cultivation.systems.mystic.proof.expired=true;
+    }
     WIS.Core.Effects.invalidate();
     return true;
   }
 
   function chooseCultivation(systemName,mode="choose") {
     if (mode==="stop") {
-      const id = systemName==="仙道" ? "immortal" : systemName==="武道" ? "martial" : systemName==="科幻"?"science":systemName==="职业者"?"adventurer":null;
+      const id = systemName==="仙道" ? "immortal" : systemName==="武道" ? "martial" : systemName==="科幻"?"science":systemName==="职业者"?"adventurer":systemName==="神秘学"?"mystic":null;
       if (!stopAdditionalCultivation(state,id)) return;
       runtime.call("resetCultivationPage");saveState();render();
       showNotice(`已停止兼修${systemName}，进度已保留`);
@@ -3562,23 +3587,31 @@
     const selected=applyCultivationSelection(state,systemName);
     if(!selected)return;
     runtime.call("resetCultivationPage");saveState();render();
-    showNotice(selected.grantedMahayana ? "已选择仙道体系；大乘奖励：自动获得3次转世重修效果" : `已选择${systemName}体系`);
+    showNotice(selected.grantedMahayana ? "仙道已生效，「大乘」已补齐 3 层转世重修效果" : `已选择${systemName}体系`);
+  }
+
+  // Selection, breakthroughs and restore all use the same four fields.
+  // Private reset/load candidates do not invalidate the live lookup cache.
+  function applyMahayanaLevels(current) {
+    if (!WIS.Core.Registries.isCultivationActive(current,"immortal")) return false;
+    if (!WIS.Meta.Achievements.has(current,"mahayana") &&
+        !(current.advancedRealmLevel >= MAHAYANA_ADVANCED_REALM_LEVEL)) return false;
+    if (current.reincarnationLevel >= 3 && current.permanentRootLevel >= 3 &&
+        current.reincarnationEffectLevel >= 3 && current.reincarnationManaJRewardLevel >= 3) return false;
+    current.reincarnationLevel = current.permanentRootLevel = 3;
+    current.reincarnationEffectLevel = current.reincarnationManaJRewardLevel = 3;
+    return true;
   }
 
   function grantMahayanaReincarnationEffects(current = state) {
-    if (!WIS.Meta.Achievements.has(current,"mahayana") && !(WIS.Core.Registries.isCultivationActive(current,"immortal") && current.advancedRealmLevel >= MAHAYANA_ADVANCED_REALM_LEVEL)) return false;
-    const changed = current.reincarnationLevel < 3 || current.permanentRootLevel < 3 ||
-      current.reincarnationEffectLevel < 3 || current.reincarnationManaJRewardLevel < 3;
-    current.reincarnationLevel = Math.max(current.reincarnationLevel, 3);
-    current.permanentRootLevel = Math.max(current.permanentRootLevel, 3);
-    current.reincarnationEffectLevel = Math.max(current.reincarnationEffectLevel, 3);
-    current.reincarnationManaJRewardLevel = Math.max(current.reincarnationManaJRewardLevel, 3);
+    const changed = applyMahayanaLevels(current);
     if (changed) WIS.Core.Effects.invalidate();
     return changed;
   }
 
-  function reconcileMahayanaReincarnationEffects() {
-    return hasReachedMahayanaThisRun() && grantMahayanaReincarnationEffects();
+  function reconcileMahayanaReincarnationEffects(current = state) {
+    if (WIS.Core.Reset.legacyMahayanaReplay()) return false;
+    return current===state ? grantMahayanaReincarnationEffects() : applyMahayanaLevels(current);
   }
 
   function applyAdvancedRealmBreakthrough(index) {
@@ -3627,12 +3660,34 @@
     if (!state.qiRefiningUnlocked) return;
     if (WIS.Core.Amount?.enabled()?WIS.Core.Amount.compare(stockValue('joules'),3000)<0:lt(state.joules,3000)) return;
     if (!gt(manualPreparationTask('breathing-eligibility',function*(){return yield ()=>breathingManaGain();}), ZERO)) return;
+    // A sliced action may resume from an already credited segment. Compare
+    // against the original stock, not the start of the final slice.
+    let before=null,opening;
+    if(WIS.Core.ResourcePrecision?.active()){
+      const work=manualQuantityPreparation;
+      before=work?.initialMana;
+      if(before==null){
+        before=stockValue('mana');
+        const pool=state.cultivation.systems.immortal.resources.incomePool;
+        if(pool)opening=Object.fromEntries(Object.entries(pool).map(([k,v])=>[k,Array.from(v)]));
+        if(work){work.initialMana=before;work.initialPool=opening;}
+      }else opening=work.initialPool;
+    }
     const gained = breathingManaAction(true);
+    if(before&&WIS.Core.Amount.compare(stockValue('mana'),before)<=0&&
+       state.heavenlyTreasureLevel<2&&!(hasAchievement('daoFoundation')&&treasuresUnlocked())){
+      // A rejected exchange pays no J, so it must not fund a future credit.
+      const resources=state.cultivation.systems.immortal.resources;
+      if(opening)resources.incomePool=opening;
+      else delete resources.incomePool;
+      return false;
+    }
+    const posted=before?WIS.Core.Amount.postedDelta(stockValue('mana'),before):gained;
     const complete = () => {
     if (quantityValue(gained)?WIS.Core.Amount.compare(gained,0)<=0:!gt(gained,ZERO)) return false;
-    WIS.Core.Resources.set("joules", 0);
-    WIS.Core.State.addStatistic(state,'lifetimeTotalMana',gained);
-    WIS.Core.State.addStatistic(state,'currentRebirthTotalMana',gained);
+    WIS.Core.Resources.consumeJoules(state);
+    WIS.Core.State.addStatistic(state,'lifetimeTotalMana',posted);
+    WIS.Core.State.addStatistic(state,'currentRebirthTotalMana',posted);
     tryTianNiPearl();
     rollBaLingChiAttempts(1);
     updateLifetimeStatistics();
@@ -4062,11 +4117,18 @@
     render();
   }
 
+  function finishImmortalRebirth() {
+    if (WIS.Core.Reset.legacyRewardReplay()) return grantThreeDeficienciesResetReward();
+    const initial = WIS.Core.Reset.threeDeficienciesPower(state);
+    if (initial) runtime.call("updateScaleProgress", false);
+    return initial;
+  }
+
   function grantThreeDeficienciesResetReward() {
-    if (!hasAchievement("threeDeficiencies")) return 0;
-    const A=WIS.Core.Amount,gained=applyResourceSoftcapProgressive(1000,A?.enabled()?stockValue('power'):state.power);
-    if(A?.enabled())WIS.Core.Resources.creditExact('core.power',gained,state);else WIS.Core.Resources.add('power',gained);
-    for(const key of ['totalPower','lifetimeTotalPower','currentRebirthTotalPower'])WIS.Core.State.addStatistic(state,key,gained);
+    const gained = WIS.Core.Reset.grantThreeDeficienciesPower(state, {
+      settle: base => applyResourceSoftcapProgressive(base, stockValue("power"))
+    });
+    if (gained === 0) return 0;
     runtime.call("updateScaleProgress", false);
     return WIS.Core.Amount?.isAmount(gained)?WIS.Core.Amount.project(gained):gained;
   }
@@ -4135,7 +4197,7 @@
       if(cancelled||!isCurrent())throw Error('动作完成候选失效');
       if(finished)return {done:true};
       if(!work)work=C.createWork(()=>{
-        const draft=S.createDraft(candidate),power=WIS.Power.Scale.snapshotTreasureTransient(),cultivation=WIS.Cultivation.Immortal.snapshotTreasureTransient();
+        const draft=S.createDraft(candidate),restore=R.captureManualTreasures();
         try{return R.withState(draft.state,()=>{
           // Only the pre-award read uses an immutable scope. Reward writes and
           // later rewards retain their original order and fresh stage inputs.
@@ -4143,7 +4205,7 @@
           try{const value=next.value();return {candidate:draft.finish(),value};}
           finally{manualRewardGainPreparation=previous;}
         });}
-        finally{WIS.Power.Scale.restoreTreasureTransient(power);WIS.Cultivation.Immortal.restoreTreasureTransient(cultivation);}
+        finally{restore();}
       },{isCurrent});
       const result=work.advance({deadline,maximumOperations:256,minimumOperations:Math.min(16,options.maximumOperations??256),...options});if(!result.done)return result;
       const accepted=work.result();candidate=accepted.candidate;work.cancel();work=null;releaseGains();next=iterator.next(accepted.value);
@@ -4151,93 +4213,89 @@
     },result(){return finished;},cancel(){cancelled=true;work?.cancel();work=null;releaseGains();candidate=null;finished=null;iterator.return();}};
   }
 
-  function createQuantityManualManaActionWork(original, perform, label) {
-    const R=runtime,S=WIS.Core.State,C=WIS.Core.CertifiedRankMath;
+  function createManualManaActionWork(original,perform,label) {
+    const exact=WIS.Core.Amount?.enabled();
+    const R=exact?runtime:WIS.Core.Runtime,S=WIS.Core.State;
     const scope=WIS.Power.ScaleLogic.createDeferredDynamicRateScope();
-    const inputKey=s=>{const value=S.toSerializable(s);delete value.core.runtime.timeLedger;delete value.core.preferences;return JSON.stringify(value);};
-    const inputsCurrent=manualInputCheck(original,inputKey),preparation={id:String(++manualQuantitySequence),checkpoint:null,dirty:false,prefixPaid:false,effects:null};let status='pending',prepared=null,completion=null,draft=S.createDraft(original);
-    const valid=()=>status!=='cancelled'&&status!=='failed'&&R.getState()===original;
-    const check=()=>{if(!valid()||!inputsCurrent())throw Error(label+'候选输入改变，旧候选失效');};
-    const math=C.createWork(()=>{
-      if(preparation.dirty){preparation.effects?.cancel();preparation.effects=null;draft=S.createDraft(preparation.checkpoint?.state||original);preparation.dirty=false;preparation.prefixPaid=!!preparation.checkpoint;}
-      const candidate=draft.state;
-      const power=WIS.Power.Scale.snapshotTreasureTransient(),cultivation=WIS.Cultivation.Immortal.snapshotTreasureTransient();
-      try {
-        const previousPreparation=manualQuantityPreparation;manualQuantityPreparation=preparation;
-        let attempt;try{attempt=scope.attempt(()=>R.withState(candidate,()=>perform(true)));}finally{manualQuantityPreparation=previousPreparation;}
+    let prepared=null,completion=null;
+    const action=R.createManualAction(original,label,{inputCheck:manualInputCheck,prepare,install,release});
+    const valid=action.valid;
+
+    // Old Decimal actions prepare one clone. Exact amounts can resume at
+    // a private paid prefix, then finish reward stages in separate slices.
+    const preparation=exact?{id:String(++manualQuantitySequence),checkpoint:null,dirty:false,prefixPaid:false,effects:null}:null;
+    let draft=exact?S.createDraft(original):null;
+    function prepareExact(){
+      if(preparation.dirty){
+        preparation.effects?.cancel();
+        preparation.effects=null;
+        draft=S.createDraft(preparation.checkpoint?.state||original);
+        preparation.dirty=false;
+        preparation.prefixPaid=!!preparation.checkpoint;
+      }
+      const restore=R.captureManualTreasures();
+      try{
+        const attempt=withManualQuantityPreparation(preparation,()=>
+          scope.attempt(()=>R.withState(draft.state,()=>perform(true))));
         if(!attempt.done)throw Error(label+'数学候选未完成');
         return {candidate:draft.finish(),complete:attempt.value};
-      } finally {WIS.Power.Scale.restoreTreasureTransient(power);WIS.Cultivation.Immortal.restoreTreasureTransient(cultivation);}
-    },{isCurrent:valid});
-    const release=()=>{completion?.cancel();completion=null;prepared=null;draft=null;preparation.checkpoint=null;preparation.effects?.cancel();preparation.effects=null;math.cancel();scope.cancel();};
-    return Object.freeze({advance(deadline=Infinity,options={}){
-      if(status!=='pending')return {done:status==='ready'};
-      try{
+      }finally{restore();}
+    }
+    const math=exact?WIS.Core.CertifiedRankMath.createWork(prepareExact,{isCurrent:valid}):null;
+    function advanceExact(deadline,options,check){
+      if(!prepared){
+        const next=math.advance({deadline,maximumOperations:256,
+          minimumOperations:Math.min(16,options.maximumOperations??256),...options});
+        if(!next.done)return next;
         check();
-        if(!prepared){const next=math.advance({deadline,maximumOperations:256,minimumOperations:Math.min(16,options.maximumOperations??256),...options});if(!next.done)return next;check();prepared=math.result();
-          if(typeof prepared.complete?.prepareSteps==='function'){completion=createManualCompletionWork(prepared,valid);return {done:false};}}
-        if(completion){const next=completion.advance(deadline,options);if(!next.done)return next;prepared=completion.result();}
-        check();status='ready';return {done:true};
+        prepared=math.result();
+        if(typeof prepared.complete?.prepareSteps==='function'){
+          completion=createManualCompletionWork(prepared,valid);
+          return {done:false};
+        }
       }
-      catch(error){status='failed';release();throw error;}
-    },commit(){
-      if(status!=='ready')throw Error(label+'候选尚未完成或已提交/取消');
-      check();const commitDraft=S.createDraft(prepared.candidate),candidate=commitDraft.state,latest=S.cloneForSimulation(original);
+      if(completion){
+        const next=completion.advance(deadline,options);
+        if(!next.done)return next;
+        prepared=completion.result();
+      }
+      return {done:true};
+    }
+    function advanceLegacy(deadline,options,check){
+      if(!scope.advance(deadline,options).done)return {done:false};
+      check();
+      const candidate=S.cloneForSimulation(original),restore=R.captureManualTreasures();
+      try{
+        const attempt=scope.attempt(()=>R.withState(candidate,()=>perform(true)));
+        if(attempt.done)prepared={candidate,complete:attempt.value};
+        return {done:attempt.done};
+      }finally{restore();}
+    }
+    function release(){
+      completion?.cancel();
+      completion=prepared=draft=null;
+      if(preparation){
+        preparation.checkpoint=null;
+        preparation.effects?.cancel();
+        preparation.effects=null;
+      }
+      math?.cancel();
+      scope.cancel();
+    }
+    function prepare(deadline,options,check){
+      check();
+      return exact?advanceExact(deadline,options,check):advanceLegacy(deadline,options,check);
+    }
+    function install(){
+      const commitDraft=S.createDraft(prepared.candidate),candidate=commitDraft.state;
+      const latest=S.cloneForSimulation(original);
       candidate.core.runtime.timeLedger=latest.core.runtime.timeLedger;
       candidate.core.preferences=latest.core.preferences;
-      const power=WIS.Power.Scale.snapshotTreasureTransient(),cultivation=WIS.Cultivation.Immortal.snapshotTreasureTransient();
-      try{const value=R.atomic(()=>{const result=R.withState(candidate,()=>typeof prepared.complete==='function'?prepared.complete():prepared.complete);R.setState(commitDraft.finish());return result;});status='committed';release();return value;}
-      catch(error){R.setState(original);WIS.Power.Scale.restoreTreasureTransient(power);WIS.Cultivation.Immortal.restoreTreasureTransient(cultivation);WIS.Core.Effects.invalidate();status='failed';release();throw error;}
-    },cancel(){if(status==='committed')return;status='cancelled';release();},valid});
-  }
-
-  function createManualManaActionWork(original, perform, label) {
-    // Complete quantities retain preparation and scalar integration in the same
-    // private certified work, including stocks above the googol threshold.
-    if(WIS.Core.Amount?.enabled())return createQuantityManualManaActionWork(original,perform,label);
-    const R=WIS.Core.Runtime,S=WIS.Core.State,scope=WIS.Power.ScaleLogic.createDeferredDynamicRateScope();
-    let status='pending',prepared=null;
-    // The owner may enqueue time while this action is private. Nothing else
-    // may change gameplay inputs; the latest ledger is copied at final commit.
-    const inputKey=s=>{const value=S.toSerializable(s);delete value.core.runtime.timeLedger;delete value.core.preferences;return JSON.stringify(value);};
-    const inputUnchanged=manualInputCheck(original,inputKey);
-    function valid(){return status!=='cancelled'&&status!=='failed'&&R.getState()===original;}
-    const inputsCurrent=()=>valid()&&inputUnchanged();
-    const release=()=>{prepared=null;scope.cancel();};
-    return Object.freeze({
-      advance(deadline=Infinity,options={}){
-        if(status!=='pending')return {done:status==='ready'};
-        try {
-          if(!inputsCurrent())throw Error(label+'候选输入改变，旧候选失效');
-          const stepped=scope.advance(deadline,options);if(!stepped.done)return {done:false};
-          if(!inputsCurrent())throw Error(label+'候选输入改变，旧候选失效');
-          const candidate=S.cloneForSimulation(original);
-          const power=WIS.Power.Scale.snapshotTreasureTransient(),cultivation=WIS.Cultivation.Immortal.snapshotTreasureTransient();
-          try {
-            const attempt=scope.attempt(()=>R.withState(candidate,()=>perform(true)));
-            if(attempt.done){prepared={candidate,complete:attempt.value};status='ready';}
-            return {done:attempt.done};
-          } finally {WIS.Power.Scale.restoreTreasureTransient(power);WIS.Cultivation.Immortal.restoreTreasureTransient(cultivation);}
-        }catch(error){status='failed';release();throw error;}
-      },
-      commit(){
-        if(status!=='ready')throw Error(label+'候选尚未完成或已提交/取消');
-        if(!inputsCurrent()){status='failed';release();throw Error(label+'候选输入改变，旧候选失效');}
-        const commitDraft=S.createDraft(prepared.candidate),candidate=commitDraft.state,latest=S.cloneForSimulation(original);
-        candidate.core.runtime.timeLedger=latest.core.runtime.timeLedger;
-        candidate.core.preferences=latest.core.preferences;
-        const power=WIS.Power.Scale.snapshotTreasureTransient(),cultivation=WIS.Cultivation.Immortal.snapshotTreasureTransient();
-        try {
-          const value=R.atomic(()=>{
-            const result=R.withState(candidate,()=>typeof prepared.complete==='function'?prepared.complete():prepared.complete);
-            R.setState(commitDraft.finish());return result;
-          });
-          status='committed';release();return value;
-        }catch(error){R.setState(original);WIS.Power.Scale.restoreTreasureTransient(power);WIS.Cultivation.Immortal.restoreTreasureTransient(cultivation);WIS.Core.Effects.invalidate();status='failed';release();throw error;}
-      },
-      cancel(){if(status==='committed')return;status='cancelled';release();},
-      valid
-    });
+      const result=R.withState(candidate,()=>typeof prepared.complete==='function'?prepared.complete():prepared.complete);
+      R.setState(commitDraft.finish());
+      return result;
+    }
+    return action;
   }
 
   function performExploration(prepareOnly = false) {
@@ -4252,7 +4310,9 @@
       if (lt(previewGain, ONE)) return;
       const explorationAccounting = yield ()=>prepareExplorationProgress(explorationAmount);
       const previousAchievements = yield ()=>achievementStates();
-      return {powerCost,explorationAmount,tribulationPreview,explorationAccounting,previousAchievements};
+      // Keep the opening wallet across suspended, already credited segments.
+      const beforeMana=WIS.Core.ResourcePrecision?.active()?yield ()=>stockValue('mana'):null;
+      return {powerCost,explorationAmount,tribulationPreview,explorationAccounting,previousAchievements,beforeMana};
     });
     if(!prefix)return;
     const {powerCost,explorationAmount,tribulationPreview,explorationAccounting,previousAchievements}=prefix;
@@ -4262,9 +4322,10 @@
     if(manualQuantityPreparation){manualQuantityPreparation.prefixPaid=true;manualQuantityPreparation.dirty=false;manualQuantityPreparation.effects?.cancel();manualQuantityPreparation.effects=null;}
     }
     const gained = explorationManaAction(powerCost, explorationAmount, tribulationPreview.manaExponent, true);
+    const posted=prefix.beforeMana?WIS.Core.Amount.postedDelta(stockValue('mana'),prefix.beforeMana):gained;
     const prepareSteps=function*(){
-      yield ()=>WIS.Core.State.addStatistic(state,'lifetimeTotalMana',gained);
-      yield ()=>WIS.Core.State.addStatistic(state,'currentRebirthTotalMana',gained);
+      yield ()=>WIS.Core.State.addStatistic(state,'lifetimeTotalMana',posted);
+      yield ()=>WIS.Core.State.addStatistic(state,'currentRebirthTotalMana',posted);
       const attempts=yield ()=>commitExplorationProgress(explorationAccounting);
       const rewards=yield* explorationJudgementSteps(attempts,explorationAmount);
       const tribulationTriggered=yield ()=>registerSuccessfulExploration(explorationAmount,tribulationPreview);
@@ -4320,7 +4381,7 @@
     }));
     runtime.call("resetTransientAccumulators");
     runtime.call("resetCultivationPage");
-    const resetReward = grantThreeDeficienciesResetReward();
+    const resetReward = finishImmortalRebirth();
     saveState();
     render();
     showNotice(`散功重修完成：${state.scatterRebuildLevel} / 3${gt(resetReward, ZERO) ? `；三缺奖励 +${format(resetReward, 0)} 战力` : ""}`);
@@ -4350,7 +4411,7 @@
     } }));
     runtime.call("resetTransientAccumulators");
     runtime.call("resetCultivationPage");
-    const resetReward = grantThreeDeficienciesResetReward();
+    const resetReward = finishImmortalRebirth();
     saveState();
     render();
     showNotice(`转世重修完成：${rootChangeText}，自带${nextLevel}级散功重修效果${resetReward > 0 ? `；三缺奖励 +${format(resetReward, 0)} 战力` : ""}`, 3200);
@@ -4495,5 +4556,5 @@
   WIS.Cultivation.ImmortalLogic = api;
   // The provider constructs descriptors without reading collection context;
   // every descriptor's valueAt still receives its original dynamic context.
-  WIS.Core.Sources.register("immortal", externalSources, { highestPowerIndependent: true, descriptorContextIndependent: true });
+  WIS.Core.Sources.register("immortal", externalSources, { highestPowerIndependent: true, descriptorContextIndependent: true, stableTargets: true });
 }(window.WIS));

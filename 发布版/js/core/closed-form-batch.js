@@ -8,15 +8,30 @@
  // scientific JSON text can round those values, so preserve their native text
  // locally without changing the global Decimal serialization contract.
  function decimalJSON(){return this.layer===0?String(this.sign*this.mag):this.toString();}
+ const decimalDescriptor=Object.freeze({value:decimalJSON});
  const decimal=(value,label='value')=>{let n=B.parseFinite(value);if(!n)error('Invalid '+label);
   const native=typeof value==='string'&&n.layer===0?Number(value):NaN;
   if(Number.isFinite(native))n=B.BN(native);
   const result=B.Decimal.fromComponents(n.sign,n.layer,n.mag);
-  if(result.layer===0)Object.defineProperty(result,'toJSON',{value:decimalJSON});
+  if(result.layer===0)Object.defineProperty(result,'toJSON',decimalDescriptor);
   return result;
  };
  const positive=(value,label)=>{const n=decimal(value,label);if(n.lt(0))error('Negative '+label);return n;};
- function copy(value){if(B.isDecimal(value))return decimal(value);if(Array.isArray(value))return value.map(copy);if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,copy(v)]));return value;}
+ function copy(value){
+  if(!value||typeof value!=='object')return value;
+  if(B.isDecimal(value))return decimal(value);
+  if(Array.isArray(value))return value.map(copy);
+  // Snapshot own enumerable string fields before descending. A spread
+  // creates data properties (including "__proto__"). Exclude symbols
+  // before reading any getters, exactly as entries() did.
+  const result=Object.getOwnPropertySymbols(value).length?Object.fromEntries(Object.entries(value)):{...value};
+  for(const key in result){
+   if(!Object.prototype.hasOwnProperty.call(result,key))continue;
+   const item=result[key];
+   if(item&&typeof item==='object')result[key]=copy(item);
+  }
+  return result;
+ }
  // Store the exact Decimal coordinate used by the quote. Scientific display
  // strings and the rounded inventory are both lossy at large magnitudes.
  function encodePaid(m){return m.layer+'|'+m.mag;}
@@ -168,7 +183,16 @@
   }
   r.acc=decimal(acc);return receipt();
  }
- function log1p(x){x=decimal(x);if(x.lte(-1))error('log1p domain');if(x.abs().lt('1e-5'))return x.mul(B.ONE.sub(x.div(2)).add(x.pow(2).div(3)).sub(x.pow(3).div(4)).add(x.pow(4).div(5)));return x.add(1).ln();}
+ function log1p(x){
+  x=decimal(x);
+  if(x.lte(-1))error('log1p domain');
+  // For a normalized |x| <= 1e-20 every correction in the small-x
+  // polynomial is over 17 decimal orders below 1. Each ordered Decimal
+  // add/sub therefore returns 1, and x * 1 keeps its signed coordinate.
+  if(x.layer>=1&&x.mag<=-20)return x;
+  if(x.abs().lt('1e-5'))return x.mul(B.ONE.sub(x.div(2)).add(x.pow(2).div(3)).sub(x.pow(3).div(4)).add(x.pow(4).div(5)));
+  return x.add(1).ln();
+ }
  function expm1(x){x=decimal(x);if(x.abs().lt('1e-5'))return x.mul(B.ONE.add(x.div(2)).add(x.pow(2).div(6)).add(x.pow(3).div(24)).add(x.pow(4).div(120)));return x.exp().sub(1);}
  function geometric(first,logStep){
   first=positive(first,'first cost');logStep=positive(logStep,'log ratio');
@@ -364,13 +388,40 @@
  }
  // Both bounds must be checked against the same post-credit signed purse.
  // Reuse only its decoder and directed bounds, never the pre-credit order.
- const probeKey=(m,c)=>[m.sign,m.layer,m.mag,c.sign,c.layer,c.mag].join('|');
+ const probeKey=(m,c)=>m.sign+'|'+m.layer+'|'+m.mag+'|'+c.sign+'|'+c.layer+'|'+c.mag;
  function samePriceInterval(words,model,batches,spent,nextCost){
   return proveInterval(words,model,batches,spent,nextCost,null);
  }
- function proveInterval(words,model,batches,spent,nextCost,probes){
-  const next=batches.add(1);
-  if(!next.gt(batches))return false;
+ // m+1 can be indistinguishable from m. Accept only immediate
+ // successors on BOTH grids, with the same forward and inverse maps as
+ // solveImpl. Reprice both endpoints and compare the signed purse below.
+ // No continuation, mutable balance or coordinate survives the posting.
+ const successorBits=new DataView(new ArrayBuffer(8));
+ function nextCoordinate(x){
+  successorBits.setFloat64(0,x.mag);
+  successorBits.setBigUint64(0,successorBits.getBigUint64(0)+1n);
+  return B.Decimal.fromComponents(1,1,successorBits.getFloat64(0));
+ }
+ function priceSuccessor(record,options,model,m,spent,nextCost){
+  const count=options?.previous;
+  if(!options?.allowNearSeed||options.limit!=null||model.withFunding||model.quoteWords||
+     record.context.type!=='exponential'||record.version!==2||record.paidBatches!==encodePaid(m)||
+     m.sign!==1||m.layer!==1||m.mag<24||m.mag>=1024||count?.layer!==1||count.sign!==1||
+     !(model.logStep?.gt(0)&&nextCost.gt(spent))||record.funding.gt(nextCost))return null;
+  const award=B.BN(record.context.award);
+  if(!(award.eq(1)||award.eq(2))||!published(record,m).eq(count))return null;
+  const next=nextCoordinate(m),stock=nextCoordinate(count);
+  if(!next.gt(m)||!stock.gt(count)||!published(record,next).eq(stock)||
+     !stock.sub(record.n0).div(award).ceil().eq(next))return null;
+  return model.cost(m).eq(spent)&&model.cost(next).eq(nextCost)?next:null;
+ }
+ function proveInterval(words,model,batches,spent,nextCost,probes,record,options){
+  let next=batches.add(1);
+  if(!next.gt(batches)){
+   if(!record||words.length>=32)return false;
+   next=priceSuccessor(record,options,model,batches,spent,nextCost);
+   if(!next)return false;
+  }
   const prepared=priceOrder(words);
   const tower=spent.layer===2||nextCost.layer===2?W.Core.AmountProducts?.prepareTowerPrice(words):null;
   function covers(m,c){
@@ -403,7 +454,7 @@
   // One private credit owns this curve and purse. A failed interval test
   // has already proved one or both prices needed by the ensuing search.
   const purse=options.fullFunds;
-  solveCurrent.samePriceInterval=(m,c,next)=>proveInterval(purse,model,m,c,next,probes);
+  solveCurrent.samePriceInterval=(m,c,next)=>proveInterval(purse,model,m,c,next,probes,record,options);
   return solveCurrent;
  }
  function solveImpl(record,model,options,probes){
@@ -425,7 +476,21 @@
    prices.set(key,value);
    return value;
   }
-  const guess=estimate(record,model,{...options,checkLedger:true},price);
+  // This is the very first scalar exit of solveSteps, using this
+  // invocation's validated paid coordinate and price table. It supplies
+  // only a seed. Both ledger comparisons below are still mandatory,
+  // even when adding one batch does not change the projected inventory.
+  let guess;
+  if(options.checkOpeningPrice&&!cap&&record.context.type==='exponential'&&
+     !W.Core.State?.loadNormalizationId?.()&&model.logStep?.gt(0)){
+   const paid=price(old),successor=old.add(1),first=price(successor);
+   if(first.gt(0)&&(model.compareFunds??compareFunds)(record,first)<0){
+    guess=estimateResult(record,prev,old,prev,paid,{
+     costCalls:successor.eq(old)?1:2,newton:0,binary:0,correction:0,fallback:false});
+    guess.nextCost=first;
+   }
+  }
+  if(!guess)guess=estimate(record,model,{...options,checkLedger:true},price);
   // A resumed archive search replays earlier probes. Bind each completed
   // comparison to its immutable purse, price curve and exact Decimal inputs.
   const replay=W.Core.State?.loadNormalizationId?.()&&Object.isFrozen(words)&&Object.isFrozen(model);
@@ -456,16 +521,74 @@
   const at=m=>m.eq(guess.batches)?guess.spent:m.eq(old)?paid:
    guess.nextCost&&m.eq(old.add(1))?guess.nextCost:price(m);
   const fits=m=>m.eq(old)||((!cap||m.lte(cap))&&affordable(m,at(m)));
-  const result=(m,nextCost)=>{
+  const result=(m,nextCost,upper)=>{
    const spent=at(m),count=m.eq(old)?prev:origin.add(a.mul(m)).floor();
-   return {...guess,batches:m,count,gained:count.sub(prev),spent,
+   const result={...guess,batches:m,count,gained:count.sub(prev),spent,
     balance:B.max(0,record.funding.sub(spent)),nextCost:m.eq(old)?nextCost:undefined};
+   // Keep a post-purchase upper endpoint only when this solve actually
+   // priced the immediate successor on both the batch and stock grids.
+   // It is private to a single-row live posting, never a save field.
+   if(options.keepOpening&&upper&&nextCost&&!cap&&m.gt(old)&&nextCost.gt(spent)&&!model.withFunding&&!model.quoteWords){
+    if(m.layer===0&&count.layer===0&&a.layer===0&&Number.isSafeInteger(m.mag+1)&&
+       Number.isSafeInteger(count.mag+a.mag)&&upper.eq(m.add(1))&&published(record,upper).eq(count.add(a)))
+     result.openingCost=nextCost;
+    else if(m.layer===1&&count.layer===1&&m.mag>=24&&m.mag<1024&&
+       record.context.type==='exponential'&&(a.eq(1)||a.eq(2))&&upper.eq(nextCoordinate(m))){
+     const stock=nextCoordinate(count);
+     if(stock.gt(count)&&published(record,upper).eq(stock)&&stock.sub(origin).div(a).ceil().eq(upper))
+      result.openingCost=nextCost;
+    }
+   }
+   return result;
   };
+  // The purse may have set a high bound already, or the inverse may
+  // have been recomputed from the full signed words. Only probe inside
+  // this solve. A failed local proof must leave the old bracket intact.
+  function tryNearSeed(seed,knownUpper){
+   if(cap||inherited||replay||record.context.type!=='exponential'||!model.logStep?.gt(0)||
+      !(a.eq(1)||a.eq(2))||seed.sign!==1||seed.layer!==1||!(seed.mag>0&&seed.mag<1024)||
+      !seed.gt(lo)||!seed.floor().eq(seed))return null;
+   const bits=new DataView(new ArrayBuffer(8));
+   function neighbour(x,up){
+    bits.setFloat64(0,x.mag);
+    bits.setBigUint64(0,bits.getBigUint64(0)+(up?1n:-1n));
+    const mag=bits.getFloat64(0),m=B.Decimal.fromComponents(1,1,mag);
+    return m.layer===1&&m.mag===mag&&m.floor().eq(m)&&(up?m.gt(x):m.lt(x))?m:null;
+   }
+   try{
+    const up=!knownUpper&&fits(seed);
+    let last=seed;
+    for(let i=0;i<4;i++){
+     const probe=neighbour(last,up);
+     if(!probe||probe.lt(lo)||probe.lte(old)||probe.mag>=1024)return null;
+     if(fits(probe)===up){last=probe;continue;}
+     const lower=up?last:probe,upper=up?probe:last;
+     const stock=m=>origin.add(a.mul(m)).floor();
+     const left=stock(lower),right=stock(upper);
+     if(left.layer!==1||right.layer!==1||!left.gt(prev)||!neighbour(left,true)?.eq(right)||
+        !left.sub(origin).div(a).ceil().eq(lower)||!right.sub(origin).div(a).ceil().eq(upper))return null;
+     // Both sides must be unambiguous. In particular a different paid
+     // coordinate can publish the same inventory and even the same price.
+     const before=neighbour(lower,false),after=neighbour(upper,true);
+     if(!before||!after||!stock(before).lt(left)||!stock(after).gt(right))return null;
+     return {lower,upper};
+    }
+   }catch(error){
+    // An optional extra quote may straddle a geometric price bound.
+    // Suspension, invalid payments and other failures must propagate.
+    if(error.code!=='amount-unresolved'||error.capacityReason!=='geometric-proof')throw error;
+   }
+   return null;
+  }
   let lo=guess.batches,hi=null;
   if(!fits(lo)){
    hi=lo;lo=old;
    const prior=represent(hi.sub(1));
-   if(prior.gt(lo)&&prior.lt(hi)&&fits(prior))return result(prior,at(hi));
+   if(prior.gt(lo)&&prior.lt(hi)&&fits(prior))return result(prior,at(hi),hi);
+   if(options.allowNearSeed&&hi.layer===1){
+    const nearby=tryNearSeed(hi,true);
+    if(nearby)return result(nearby.lower,at(nearby.upper),nearby.upper);
+   }
   }
   // Keep the established search unchanged whenever it certifies a result.
   // With a poor seed, repeated doubling can spend all 128 probes merely
@@ -492,9 +615,9 @@
     });
    }
    if(cap&&next.gt(cap))return result(lo);
-   if(hi&&next.gte(hi))return result(lo,cap&&hi.gt(cap)?undefined:at(hi));
+   if(hi&&next.gte(hi))return result(lo,cap&&hi.gt(cap)?undefined:at(hi),hi);
    if(!hi){
-    if(!fits(next))return result(lo,at(next));
+    if(!fits(next))return result(lo,at(next),next);
     lo=next;
     if(cap&&lo.gte(cap))return result(lo);
     // A head and signed carry can cancel even when the full ledger pays
@@ -504,7 +627,7 @@
     // one. Check its successor before doubling into a very distant bracket.
     if(i===0&&lo.layer===0&&lo.mag>1e8&&lo.mag<9e15-1&&Number.isSafeInteger(lo.mag+1)&&model.quoteBounds){
      const adjacent=represent(lo.add(1));
-     if(adjacent.gt(lo)&&(!cap||adjacent.lte(cap))&&!fits(adjacent))return result(lo,at(adjacent));
+     if(adjacent.gt(lo)&&(!cap||adjacent.lte(cap))&&!fits(adjacent))return result(lo,at(adjacent),adjacent);
     }
     let target=B.max(lo.add(1),lo.mul(2));
     if(i===0 && model.seed){
@@ -530,7 +653,7 @@
          const mid=B.BN(good.mag+Math.floor((bad.mag-good.mag)/2));
          if(fits(mid))good=mid;else bad=mid;
         }
-        return result(good,at(bad));
+        return result(good,at(bad),bad);
        }
       }
       // For high exponential imprints the scalar inverse of the complete
@@ -556,11 +679,15 @@
          const left=origin.add(a.mul(lower)).floor(),right=origin.add(a.mul(upper)).floor();
          if(left.gt(prev)&&left.layer===1&&right.layer===1&&adjacent(left,1n).eq(right)&&
             left.sub(origin).div(a).ceil().eq(lower)&&right.sub(origin).div(a).ceil().eq(upper))
-          return result(lower,at(upper));
+          return result(lower,at(upper),upper);
          break;
         }
         prior=probe;
        }
+      }
+      if(options.allowNearSeed&&seed.layer===1&&seed.mag<=36){
+       const nearby=tryNearSeed(seed,false);
+       if(nearby)return result(nearby.lower,at(nearby.upper),nearby.upper);
       }
       // In region two, the ten-level anchor can be smaller than one ULP.
       // Trust neither the inverse nor its rounded cost. Only return after
@@ -572,7 +699,7 @@
        const offset=d=>{view.setBigUint64(0,bits+d);return B.Decimal.fromComponents(1,1,view.getFloat64(0));};
        const covered=fits(seed),lower=covered?seed:offset(-1n),upper=covered?offset(1n):seed;
        if(lower.gte(lo)&&(!cap||upper.lte(cap))&&origin.add(lower).eq(lower)&&origin.add(upper).eq(upper)&&
-          upper.sub(origin).ceil().eq(upper)&&(covered?!fits(upper):fits(lower)))return result(lower,at(upper));
+          upper.sub(origin).ceil().eq(upper)&&(covered?!fits(upper):fits(lower)))return result(lower,at(upper),upper);
       }
       target=B.max(target,seed);
      }
@@ -617,7 +744,7 @@
    }
    const mid=represent(middle);
    if(mid.lte(lo)||mid.gte(hi)){
-    if(!fits(next))return result(lo,at(next));
+    if(!fits(next))return result(lo,at(next),next);
     lo=next;
    }else if(fits(mid))lo=mid;else hi=mid;
   }
@@ -625,6 +752,20 @@
    code:'amount-unresolved',capacityReason:'batch-proof-budget',
    search:{lower:String(lo),upper:hi&&String(hi),previous:String(prev),probes:normalProbes+coordinateProbes}
   });
+ }
+ // Scalar estimates can also establish a paid/unpaid pair before
+ // returning. Do not extend public estimate receipts or durable records.
+ const scalarOpenings=new WeakMap();
+ function openingCost(result){return result?.nextCost||result?.openingCost||scalarOpenings.get(result);}
+ function estimateResult(record,prev,batches,count,spent,diagnostics){
+  const {costCalls,newton,binary,correction,fallback}=diagnostics;
+  solveDiagnostics.calls++;
+  solveDiagnostics.costCalls+=costCalls;
+  solveDiagnostics.maxCostCalls=Math.max(solveDiagnostics.maxCostCalls,costCalls);
+  solveDiagnostics.newton+=newton;solveDiagnostics.binary+=binary;solveDiagnostics.correction+=correction;
+  if(fallback)solveDiagnostics.fallbacks=(solveDiagnostics.fallbacks||0)+1;
+  return {record,batches,count,gained:count.sub(prev),spent,
+   balance:B.max(0,record.funding.sub(spent)),acc:record.acc,diagnostics};
  }
  function estimate(record,model,options={},price=null){
   const r=price?record:read(record),previous=options.previous??r.n0,limit=options.limit??null;
@@ -656,8 +797,8 @@
    }
    return {count,m};
   };
-  function output(candidate,spent){solveDiagnostics.calls++;solveDiagnostics.costCalls+=calls;solveDiagnostics.maxCostCalls=Math.max(solveDiagnostics.maxCostCalls,calls);solveDiagnostics.newton+=newton;solveDiagnostics.binary+=binary;solveDiagnostics.correction+=correction;if(fallback)solveDiagnostics.fallbacks=(solveDiagnostics.fallbacks||0)+1;
-   return {record:r,batches:candidate.m,count:candidate.count,gained:candidate.count.sub(prev),spent,balance:B.max(0,funds.sub(spent)),acc:r.acc,diagnostics:{costCalls:calls,newton,binary,correction,fallback}};
+  function output(candidate,spent){
+   return estimateResult(r,prev,candidate.m,candidate.count,spent,{costCalls:calls,newton,binary,correction,fallback});
   }
   const original={count:prev,m:old};if(cap!==null&&cap.lte(old))return output(original,paid);
   const first=yield* cost(old.add(1));
@@ -695,13 +836,24 @@
    correction++;candidate=representation(B.max(old,adjacent(candidate.count,false).sub(origin).div(a).floor()));spent=yield* cost(candidate.m);
   }
   if(comparePrice(r,spent)>=0&&(cap===null||candidate.m.lte(cap))){
+   let unpaid;
    for(let j=0;j<2&&remaining();j++){
     const next=candidate.m.add(1);if(next.eq(candidate.m)||cap!==null&&next.gt(cap))break;
     const proposed=representation(next);if(proposed.count.eq(candidate.count)||cap!==null&&proposed.m.gt(cap))break;
-    const nc=yield* cost(proposed.m);if(nc.eq(spent)||comparePrice(r,nc)<0)break;
+    const nc=yield* cost(proposed.m);
+    if(nc.eq(spent))break;
+    if(comparePrice(r,nc)<0){
+     if(!checkLedger&&converged&&!cap&&r.context.type==='power'&&candidate.m.layer===0&&
+        candidate.count.layer===0&&proposed.m.eq(next)&&nc.gt(spent))unpaid=nc;
+     break;
+    }
     correction++;candidate=proposed;spent=nc;
    }
-   if(converged)return output(candidate,spent);
+   if(converged){
+    const value=output(candidate,spent);
+    if(unpaid)scalarOpenings.set(value,unpaid);
+    return value;
+   }
    lo=B.max(lo,candidate.m);
   }else if(converged)return output(original,paid);
   fallback=true;
@@ -740,13 +892,13 @@
  function fundingWords(r){return W.Core.AmountLedger.add([String(r.funding),String(r.acc)],r.fundingTail||[]);}
  function packFunding(r,words){
   const L=W.Core.AmountLedger;
-  const correction=L.subtract(words,[String(r.funding)]);
+  const correction=L.subtractView(words,[String(r.funding)]);
   let acc;
   try{acc=L.value(correction);}catch(error){
    if(error.capacity!==true)throw error;
    // The scalar error term is optional. Keep the complete signed correction
    // when its scalar projection needs an unavailable tower logarithm.
-   return withTail(create({...r,acc:0}),correction);
+   return withTail(create({...r,acc:0}),W.Core.AmountProducts.copyPrepared(correction));
   }
   return withTail(create({...r,acc}),L.subtract(correction,[String(acc)]));
  }
@@ -755,7 +907,8 @@
   const projected=A?.isAmount(input)?A.project(input):B.BN(input);
   const next=credit(r,projected).record;
   if(!exactCredit&&!r.fundingTail?.length&&(!A?.isAmount(input)||!input.tail.length))return next;
-  return packFunding(next,L.add(fundingWords(r),A.words(A.from(input))));
+  const balance=L.addView([String(r.funding),String(r.acc)],r.fundingTail||[]);
+  return packFunding(next,L.addView(balance,A.wordView(input)));
  }
  // Run only on a committed funding candidate, after the full purse has
  // paid its cumulative quote. Keep both coordinates and the price anchor.
@@ -811,5 +964,5 @@
   return packFunding(create({n0:result.count,context,funding:result.balance}),result.change);
  }
  function reanchor(record,result,context=record.context){const r=read(record);if(result.batches.eq(0))return r;if(!result.gained.gte(0)||(result.gained.eq(0)?!coversPublished(r,result.spent):compareFunds(r,result.spent)<0))error('Invalid reanchor');return create({n0:result.count,context,funding:B.max(0,r.funding.sub(result.spent)),acc:r.acc});}
- W.Core.ClosedFormBatch=Object.freeze({diagnostics:()=>({...creditDiagnostics,discardedCoordinate:String(creditDiagnostics.discardedCoordinate),solve:{...solveDiagnostics}}),create,read,paidCount,paidProjection,restorePayment,recordPayment,credit,solve,prepareSolve,reanchor,readFunding,withTail,fundingWords,packFunding,creditFunding,archiveFunding,settleLedger,rebase,geometricBounds,prepareGeometricBounds,quoteWords,coversLedger,ledgerOrder,samePriceInterval,coversPublished,compareFunds,belowThreshold,coordinateSignificance,twoSum,log1p,expm1,geometric});
+ W.Core.ClosedFormBatch=Object.freeze({openingCost,diagnostics:()=>({...creditDiagnostics,discardedCoordinate:String(creditDiagnostics.discardedCoordinate),solve:{...solveDiagnostics}}),create,read,paidCount,paidProjection,restorePayment,recordPayment,credit,solve,prepareSolve,reanchor,readFunding,withTail,fundingWords,packFunding,creditFunding,archiveFunding,settleLedger,rebase,geometricBounds,prepareGeometricBounds,quoteWords,coversLedger,ledgerOrder,samePriceInterval,coversPublished,compareFunds,belowThreshold,coordinateSignificance,twoSum,log1p,expm1,geometric});
 }(window.WIS));

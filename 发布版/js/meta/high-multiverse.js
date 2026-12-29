@@ -23,6 +23,7 @@
     const n={version:1,order:integerOrder(raw.order),owner:raw.owner??null,
       amount:nonnegative(raw.amount),total:nonnegative(raw.total),peak:nonnegative(raw.peak)};
     if(WIS.Core.Amount?.enabled())for(const field of ['amount','total','peak','spent'])Object.assign(n,WIS.Core.Amount[field==='spent'||field==='amount'?'fieldParts':'boundedFieldParts'](WIS.Core.Amount.field(raw,field),field));
+    WIS.Core.IncomePool?.transfer(raw,n);
     if(n.order==='0'?(n.owner!==null||B.gt(n.amount,0)||B.gt(n.total,0)||B.gt(n.peak,0)):
       (typeof n.owner!=='string'||!WIS.Core.Registries.cultivationSystems.get(n.owner)))throw Error('高阶多元所属体系无效');
     if(raw.highest!=null){
@@ -48,24 +49,25 @@
     if(primary?.highMultiverseEligible?.(s))return primary;
     const martial=WIS.Cultivation.MartialSystem;
     return martial?.highMultiverseEligible(s)?martial:
-      WIS.Cultivation.ScienceSystem?.highMultiverseEligible(s)?WIS.Cultivation.ScienceSystem:WIS.Cultivation.AdventurerSystem?.highMultiverseEligible(s)?WIS.Cultivation.AdventurerSystem:primary;
+      WIS.Cultivation.ScienceSystem?.highMultiverseEligible(s)?WIS.Cultivation.ScienceSystem:WIS.Cultivation.AdventurerSystem?.highMultiverseEligible(s)?WIS.Cultivation.AdventurerSystem:
+      WIS.Cultivation.MysticSystem?.highMultiverseEligible(s)?WIS.Cultivation.MysticSystem:primary;
   }
   const eligible=s=>producer(s)?.highMultiverseEligible?.(s)===true;
   function visible(s){
-    const n=get(s);if(!unlocked(s))return false;
+    if(!unlocked(s))return false;
     return producer(s)?.highMultiverseVisible?.(s)===true;
   }
   function active(s){return visible(s)&&eligible(s);}
   function highestVisible(s){
     if(visible(s))return key;
-    if(WIS.Cultivation.ScienceUniverse?.stage(s)>=2||WIS.Cultivation.Adventurer?.stage(s)>=2||WIS.Meta.UniverseCoefficients.martialMultiverse(s))return 'multiverseCoefficient';
+    if(WIS.Cultivation.ScienceUniverse?.stage(s)>=2||WIS.Cultivation.Adventurer?.stage(s)>=2||WIS.Cultivation.Mystic?.stage(s)>=2||WIS.Meta.UniverseCoefficients.martialMultiverse(s))return 'multiverseCoefficient';
     const X=WIS.Cultivation.Xiuzhen;
     if(WIS.Core.Registries.isCultivationActive(s,"immortal") && X.available(s)){
       const realm=X.get(s).realm;
       if(realm>=11)return 'multiverseCoefficient';
       if(realm>=7)return 'universeCoefficient';
     }
-    return WIS.Cultivation.ScienceUniverse?.stage(s)>=1||WIS.Cultivation.Adventurer?.stage(s)>=1||WIS.Meta.UniverseCoefficients.martialSingleUniverse(s) ? 'universeCoefficient' : null;
+    return WIS.Cultivation.ScienceUniverse?.stage(s)>=1||WIS.Cultivation.Adventurer?.stage(s)>=1||WIS.Cultivation.Mystic?.stage(s)>=1||WIS.Meta.UniverseCoefficients.martialSingleUniverse(s) ? 'universeCoefficient' : null;
   }
   function currentOrder(s){
     const resource=highestVisible(s);
@@ -169,12 +171,12 @@
   const automaticEnabled=s=>WIS.Meta.Infinity.has(s,'B7')&&s.highMultiverseAutomationEnabled!==false;
   function automate(s){
     // Science runs the shared promotion inside its own reserve and stop checks.
-    if(!automaticEnabled(s)||!WIS.Meta.Infinity.has(s,'C6')||WIS.Cultivation.ScienceUniverse?.high(s))return false;
+    if(WIS.Cultivation.Mystic?.autoStop(s)||!automaticEnabled(s)||!WIS.Meta.Infinity.has(s,'C6')||WIS.Cultivation.ScienceUniverse?.high(s))return false;
     if(!eligible(s))return false;
     return promote(s);
   }
   function promote(s){
-    WIS.Core.Runtime.assertMutable();if(WIS.Cultivation.ScienceReplay?.isolated(s))return false;const v=preview(s);if(!v.allowed)return false;
+    WIS.Core.Runtime.assertMutable();if(WIS.Cultivation.Mystic?.frozen(s)||WIS.Cultivation.ScienceReplay?.isolated(s))return false;const v=preview(s);if(!v.allowed)return false;
     const n={version:1,order:v.nextOrder,owner:v.first?producer(s).id:get(s).owner,
       amount:v.nextAmount,total:v.nextAmount,peak:v.nextAmount,
       highest:highest(s)};
@@ -184,6 +186,7 @@
     const infinity={...WIS.Meta.Infinity.get(s),...(A?.enabled()?A.fieldParts(A.subtract(WIS.Meta.Infinity.quantity(s),v.costQuantity),'points'):{points:nonnegative(B.sub(WIS.Meta.Infinity.get(s).points,v.cost))})};
     // One publication: do not debit N/N2 or put consumable promotion costs in the upgrade refund ledger.
     s.meta={...s.meta,infinity,highMultiverse:n};
+    if(s.cultivation.systems.mystic)WIS.Cultivation.Mystic.promoted(s,true);
     if(WIS.Cultivation.ScienceUniverse?.high(s))WIS.Cultivation.Reality.promoted(s,s.cultivation.systems.science);
     WIS.Core.Effects.invalidate();return true;
   }
@@ -202,31 +205,52 @@
     const result=B.lt(x,'1e-5')?B.mul(x,B.add(B.add(1,B.div(x,2)),B.div(B.mul(x,x),6))):B.sub(B.BN(x).exp(),1);
     return nonnegative(result);
   }
-  function rate(s,beforeFeedback=false,sciencePreview=null){
+  function rate(s,beforeFeedback=false,sciencePreview=null,parts){
     if(!active(s))return B.ZERO;
     // Owner base is weakened exactly once. Its optional final multiplier is
     // applied afterwards so higher orders do not erase the ability's benefit.
     const system=producer(s),M=WIS.Cultivation.Martial;
-    if(WIS.Cultivation.ScienceUniverse?.high(s)||WIS.Cultivation.Adventurer?.stage(s)>=3){
+    const mystic=WIS.Cultivation.Mystic,history=s.cultivation?.systems?.mystic?.unity>=540000;
+    const boost=(id,v)=>history?mystic.rebuild(s,id,get(s).order,v):v;
+    if(WIS.Cultivation.ScienceUniverse?.high(s)||WIS.Cultivation.Adventurer?.stage(s)>=3||mystic?.stage(s)>=3){
       const X=WIS.Cultivation.Xiuzhen,divisor=B.pow(B.add(1,B.div(amount(s),10)),.5);
-      let raw=B.add(WIS.Cultivation.ScienceUniverse.base(s,2,sciencePreview),WIS.Cultivation.AdventurerSystem?.highMultiverseRate(s)??B.ZERO);
-      if(X.fifthStepActive(s))raw=B.add(raw,B.div(B.mul(weaken(X.highMultiverseRawRate(s),get(s).order),X.abilityMultiplier(s,'originMultiverse')),divisor));
-      if(M.level(s,'roadEnd'))raw=B.add(raw,B.div(B.mul(weaken(M.highMultiverseRawRate(s),get(s).order),M.coefficientBoost(s,key)),divisor));
+      const science=boost('science',WIS.Cultivation.ScienceUniverse.base(s,2,sciencePreview));
+      const adventurer=boost('adventurer',WIS.Cultivation.AdventurerSystem?.highMultiverseRate(s)??B.ZERO);
+      let raw=B.add(science,adventurer);
+      if(X.fifthStepActive(s)){
+        const immortal=boost('immortal',B.div(B.mul(weaken(X.highMultiverseRawRate(s),get(s).order),X.abilityMultiplier(s,'originMultiverse')),divisor));
+        raw=B.add(raw,immortal);
+        if(parts)parts.immortal=immortal;
+      }
+      if(M.level(s,'roadEnd')){
+        const martial=boost('martial',B.div(B.mul(weaken(M.highMultiverseRawRate(s),get(s).order),M.coefficientBoost(s,key)),divisor));
+        raw=B.add(raw,martial);
+        if(parts)parts.martial=martial;
+      }
+      if(mystic?.stage(s)>=3){
+        const rate=mystic.worldRates(s)[2];raw=B.add(raw,rate);
+        if(parts)parts.mystic=rate;
+      }
+      if(parts)Object.assign(parts,{science,adventurer,raw});
       if(beforeFeedback===true)return raw;
       const A=WIS.Meta.Achievements;
       return WIS.Core.Penalties.cultivationGain(s,A.applyInfiniteBoxReward(raw,A.infiniteBoxExponent(s)));
     }
-    let gain=weaken(system?.highMultiverseRate?.(s)??B.ZERO,get(s).order);
+    let gain=boost(system.id,weaken(system?.highMultiverseRate?.(s)??B.ZERO,get(s).order));
+    if(parts)parts[system.id]=gain;
     let multiplier=nonnegative(system?.highMultiverseMultiplier?.(s)??B.ONE);
     if(M.level(s,'roadEnd')){
       if(system.id!=='martial'){
         // Each cultivation has its own base, but they share one order and stock decay.
-        gain=B.add(B.mul(gain,multiplier),weaken(M.highMultiverseRawRate(s),get(s).order));
+        const primary=B.mul(gain,multiplier),martial=boost('martial',weaken(M.highMultiverseRawRate(s),get(s).order));
+        gain=B.add(primary,martial);
+        if(parts)Object.assign(parts,{[system.id]:primary,martial});
       }
       multiplier=M.coefficientBoost(s,key);
     }
     const decay=WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.powerRatio(WIS.Core.Amount.add(WIS.Core.Amount.field(get(s)),10),10,.5):B.pow(B.add(1,B.div(amount(s),10)),.5);
     const rate=WIS.Core.StableProductQuotient.evaluate([gain,multiplier],[decay]);
+    if(parts)Object.assign(parts,{raw:gain,multiplier,decay});
     const achievements=WIS.Meta.Achievements;
     return WIS.Core.Penalties.cultivationGain(s,achievements.applyInfiniteBoxReward(rate,achievements.infiniteBoxExponent(s)));
   }
@@ -267,7 +291,7 @@
   function registerResource(){
     WIS.Core.Registries.resources.register({id:'meta.multiverse.'+key,kind:'meta',owner:'multiverse',shortName:key,snapshot:false,
       get:amount,getExact:s=>WIS.Core.Amount.field(get(s)),
-      setExact(s,value){const A=WIS.Core.Amount,v=A.from(value);if(!unlocked(s)&&A.compare(v,0)>0)throw Error('未解锁高阶多元库存');const n=normalize(get(s));Object.assign(n,A.boundedFieldParts(v));if(A.compare(v,A.field(n,'peak'))>0)Object.assign(n,A.boundedFieldParts(v,'peak'));n.highest=record(n);s.meta={...s.meta,highMultiverse:n};return v;},
+      setExact(s,value,exact=false){const A=WIS.Core.Amount,v=A.from(value);if(!unlocked(s)&&A.compare(v,0)>0)throw Error('未解锁高阶多元库存');const n=normalize(get(s));Object.assign(n,exact?A.fieldParts(v):A.boundedFieldParts(v));WIS.Core.IncomePool?.clear(n,"amount");if(A.compare(v,A.field(n,'peak'))>0)Object.assign(n,A.boundedFieldParts(v,'peak'));n.highest=record(n);s.meta={...s.meta,highMultiverse:n};return v;},
       set(s,value){const next=nonnegative(value);if(!unlocked(s)&&B.gt(next,0))throw Error('未解锁高阶多元库存');s.meta={...s.meta,highMultiverse:{...get(s),amount:next,highest:bestRecord(highest(s),{order:get(s).order,coefficient:next})}};return next;},
       add:adjust});
   }
@@ -296,23 +320,31 @@
       get:()=>entry(s,key),set:value=>{s.meta.universeCoefficients[key]=value;}});
     return s;
   }
-  const quantity=(s,key)=>WIS.Core.Amount.field(key===WIS.Meta.HighMultiverse.key?WIS.Meta.HighMultiverse.get(s):entry(s,key));
+  const quantity=(s,key)=>WIS.Core.Effects.productionStock(s,key===WIS.Meta.HighMultiverse.key?WIS.Meta.HighMultiverse.get(s):entry(s,key));
   const amount=(s,key)=>key===WIS.Meta.HighMultiverse.key?WIS.Meta.HighMultiverse.amount(s):WIS.Core.BigNum.BN(entry(s,key).amount);
   const martialSingleUniverse = s => (WIS.Cultivation.Martial?.level(s,'fiveRealms') ?? 0) > 0;
   const martialMultiverse=s=>!!WIS.Cultivation.Martial?.level(s,'daoAncestor');
-  const multiverseActive=s=>WIS.Cultivation.ScienceUniverse?.stage(s)>=2||WIS.Cultivation.Adventurer?.stage(s)>=2||martialMultiverse(s)||WIS.Cultivation.Xiuzhen.fourthStepActive(s);
-  const infiniteBoxActive=s=>WIS.Cultivation.ScienceUniverse?.stage(s)===3||WIS.Cultivation.Adventurer?.stage(s)===4||!!WIS.Cultivation.Martial?.level(s,'beyondDao')||WIS.Cultivation.Xiuzhen.tenthStepActive(s);
-  const singleUniverseActive = s => WIS.Cultivation.ScienceUniverse?.stage(s)>=1||WIS.Cultivation.Adventurer?.stage(s)>=1||WIS.Cultivation.Xiuzhen.thirdStepActive(s) || martialSingleUniverse(s);
-  function rates(s,income=null,production=null,beforeFeedback=false) {
-    const merge=!!(WIS.Cultivation.ScienceUniverse?.stage(s)||WIS.Cultivation.Adventurer?.stage(s));
+  const multiverseActive=s=>WIS.Cultivation.ScienceUniverse?.stage(s)>=2||WIS.Cultivation.Adventurer?.stage(s)>=2||WIS.Cultivation.Mystic?.stage(s)>=2||martialMultiverse(s)||WIS.Cultivation.Xiuzhen.fourthStepActive(s);
+  const infiniteBoxActive=s=>WIS.Cultivation.ScienceUniverse?.stage(s)===3||WIS.Cultivation.Adventurer?.stage(s)===4||WIS.Cultivation.Mystic?.stage(s)===4||!!WIS.Cultivation.Martial?.level(s,'beyondDao')||WIS.Cultivation.Xiuzhen.tenthStepActive(s);
+  const singleUniverseActive = s => WIS.Cultivation.ScienceUniverse?.stage(s)>=1||WIS.Cultivation.Adventurer?.stage(s)>=1||WIS.Cultivation.Mystic?.stage(s)>=1||WIS.Cultivation.Xiuzhen.thirdStepActive(s) || martialSingleUniverse(s);
+  // A detail query may collect one coefficient's inputs without subtracting
+  // rounded running totals. Normal settlement never constructs these rows.
+  function rates(s,income=null,production=null,beforeFeedback=false,parts=null) {
+    const mystic=WIS.Cultivation.Mystic,legacy=s.cultivation?.systems?.mystic?.unity>=540000;
+    const merge=!!(WIS.Cultivation.ScienceUniverse?.stage(s)||WIS.Cultivation.Adventurer?.stage(s)||mystic?.stage(s)||
+      legacy&&['immortal','martial'].some(id=>mystic.legacy(s,id,1)>1));
     const X=WIS.Cultivation.Xiuzhen;
     const immortal=WIS.Core.Registries.isCultivationActive(s,"immortal");
     const result=immortal?X.rates(s,income,merge):Object.fromEntries(X.resourceKeys.map(k=>[k,WIS.Core.BigNum.ZERO]));
+    if(legacy&&immortal)for(let j=0;j<2;j++)result[keys[j]]=mystic.rebuild(s,'immortal',j+1,result[keys[j]]);
+    if(parts)Object.assign(parts,{merge,immortal:result[parts.key]});
     const M=WIS.Cultivation.Martial,B=WIS.Core.BigNum;
     if(M.active(s)){
       const add=(key,ability,rate)=>{
         if(!M.level(s,ability))return;
-        const gain=income?income(ability,()=>rate(s,production,merge),()=>B.ZERO):rate(s,production,merge);
+        let gain=income?income(ability,()=>rate(s,production,merge),()=>B.ZERO):rate(s,production,merge);
+        if(legacy&&key!==keys[2])gain=mystic.rebuild(s,'martial',key===keys[0]?1:2,gain);
+        if(parts&&key===parts.key)parts.martial=gain;
         result[key]=B.add(result[key],gain);
       };
       add('universeCoefficient','fiveRealms',M.fiveRealmsRate);
@@ -321,8 +353,10 @@
     }
     if(merge){
       const A=WIS.Meta.Achievements,exp=A.infiniteBoxExponent(s);
-      WIS.Cultivation.ScienceUniverse.contribute(s,result);
-      WIS.Cultivation.AdventurerSystem?.contribute(s,result);
+      WIS.Cultivation.ScienceUniverse.contribute(s,result,parts);
+      WIS.Cultivation.AdventurerSystem?.contribute(s,result,parts);
+      if(s.cultivation.systems.mystic)mystic.contribute(s,result,parts);
+      if(parts)parts.raw=result[parts.key];
       // Per-source decay precedes the common box feedback and cultivation penalty.
       if(!beforeFeedback)for(const key of keys){
         const sum=result[key];

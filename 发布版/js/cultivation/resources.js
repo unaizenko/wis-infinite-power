@@ -14,7 +14,7 @@
             s.cultivation.systems.immortal.xiuzhen.manaDebitResidual = [];
           return result;
         },
-        setExact(s,value,exactBalance=false){const result=base.setExact(s,value,exactBalance);if(s.cultivation.systems.immortal.xiuzhen)s.cultivation.systems.immortal.xiuzhen.manaDebitResidual=[];return result;},
+        setExact(s,value,exactBalance=false,mode){const result=base.setExact(s,value,exactBalance,mode);if(s.cultivation.systems.immortal.xiuzhen)s.cultivation.systems.immortal.xiuzhen.manaDebitResidual=[];return result;},
         specialCanAffordExact:(s,cost)=>WIS.Cultivation.Xiuzhen.canSpend(s,'mana',cost),
         specialSpendExact:(s,cost)=>WIS.Cultivation.Xiuzhen.spendMana(s,cost),
         specialCanAfford: (s, cost) => usesDebit(s) ? WIS.Cultivation.Xiuzhen.canSpend(s, "mana", cost) : null,
@@ -36,7 +36,7 @@
       snapshot: false,
       get: s => entry(s)?.amount,
       getExact:s=>WIS.Core.Amount.field(requireEntry(s)),
-      setExact(s,value){const A=WIS.Core.Amount,e=requireEntry(s);Object.assign(e,A.boundedFieldParts(value));if(A.compare(value,A.field(e,'peak'))>0)Object.assign(e,A.boundedFieldParts(value,'peak'));return value;},
+      setExact(s,value,exact=false){const A=WIS.Core.Amount,e=requireEntry(s);Object.assign(e,exact?A.fieldParts(value):A.boundedFieldParts(value));WIS.Core.IncomePool?.clear(e,'amount');if(A.compare(value,A.field(e,'peak'))>0)Object.assign(e,A.boundedFieldParts(value,'peak'));return value;},
       set(s, value) { const e = requireEntry(s); e.amount = value; e.residual = []; return value; },
       add(s, delta, terms) {
         const e = requireEntry(s);

@@ -8,7 +8,7 @@
   function committedRateIdentity(state,owner){
     // Ring and Daluo can run alongside a normal challenge. Daluo also locks a specific cultivation path.
     const systems=state.cultivation?.systems,science=systems?.science;
-    return [owner,!!science?.replay,!!science?.trial,!!systems?.adventurer?.heartRun,state.powerSystem.active,...WIS.Core.Registries.activeCultivationIds(state),state.activeChallenge,
+    return [owner,!!science?.replay,!!science?.trial,!!systems?.adventurer?.heartRun,!!systems?.mystic?.reading,systems?.mystic?.trial,state.powerSystem.active,...WIS.Core.Registries.activeCultivationIds(state),state.activeChallenge,
       WIS.Meta.Infinity.isChallengeActive(state,'infinityRing'),WIS.Meta.Infinity.get(state).daluoPath];
   }
   // Old worker payloads had no reason tag. Only use the legacy label for those.
@@ -46,6 +46,10 @@
     }
     let insideActionBoundary=false;
     let onlineWork=null,onlineFailure=null,publishedSinceRender=false;
+    // Session-only allowance for real foreground pulses while a restored
+    // imprint posting owns the first candidate. Never synthesize time or
+    // reclassify a discard. The regular FIFO owns every admitted second.
+    let imprintWait=null,imprintWaitIssued=false;
     // Session-only counters. Registration counts new arrivals, never replayed
     // rows. A parked discard is already counted and must not be counted twice.
     const timing={registeredClock:0,committedClock:0,discardedClock:0,lateStarts:0,
@@ -89,7 +93,7 @@
     const copyInterval=p=>({...p,source:p.source||'online'});
     let onlineIntervals=(getState().core.runtime.timeLedger.pendingContinuousTime||[]).map(copyInterval);
     onlineAccumulator=onlineIntervals.reduce((n,p)=>clockMath.add(n,p.source==='online'?p.clock:0),0);
-    const stepSeconds=context.simulationStepSeconds||WIS.Core.Config.fixedSettlement.discreteCadenceSeconds;
+    const phaseSeconds=context.simulationStepSeconds||WIS.Core.Config.fixedSettlement.discreteCadenceSeconds;
     const maxSteps=context.maxOnlineStepsPerFrame||8;
     const requestedBudget=Number(context.onlineSliceBudgetMs);
     const onlineSliceBudgetMs=Number.isFinite(requestedBudget)&&requestedBudget>0?requestedBudget:12;
@@ -103,7 +107,23 @@
     const sameRateIdentity=(a,b)=>a.length===b.length&&a.every((v,i)=>v===b[i]);
     const highOrder=()=>String(getState().meta?.highMultiverse?.order??3);
     const grahamOrder=()=>String(getState().meta?.bigNumbers?.gIndex??0);
-    const extraRateKeys=['token','fractal1','fractal2','fractal3','fractal4','fractal5','graham','construction'];
+    const extraRateKeys=['token','fractal1','fractal2','fractal3','fractal4','fractal5','graham','construction',
+      'hm','trialN','trialB','trialH','growth','divinity','silverSea','infinityPoints',
+      ...Array.from({length:8},(_,i)=>['mystic'+i,'mysticPrivate'+i]).flat()];
+    // The persisted phase can cover five payments. Only merge fragments of
+    // a single payment, including a cut restored from a session checkpoint.
+    function partialIncome(remaining){
+      if(!(remaining>epsilon))return false;
+      const rt=getState().core.runtime;
+      return !clockMath.liveIncome(rt)||
+        clockMath.incomeRemaining(remaining,rt)+epsilon<WIS.Core.Config.fixedSettlement.discreteCadenceSeconds;
+    }
+    function sealedChanges(row){
+      if(!row)return undefined;
+      const copy={};
+      for(const [key,words] of Object.entries(row))copy[key]=Object.freeze(words.slice());
+      return Object.freeze(copy);
+    }
     function publishCommittedRates(result,identity,source) {
       if(!sameRateIdentity(identity,rateIdentity())){committedRates=null;return;}
       if(!(result?.processedSeconds>0)||!result.resourceGains)return;
@@ -111,9 +131,13 @@
       // Compensation and other boundaries can commit multiple pieces of the
       // same beat. Sum amounts and time, never average the displayed rates.
       const previous=committedRates;
-      const partial=previous?.partial&&previous.source===source&&sameRateIdentity(previous.identity,identity)&&
-        previous.order===order&&previous.graham===graham?previous.partial:null;
+      // An automatic rank change affects its own unit only. The other
+      // resources and fees still belong to the entire split payment.
+      const partial=previous?.partial&&previous.source===source&&sameRateIdentity(previous.identity,identity)
+        ?previous.partial:null;
       let seconds=result.processedSeconds,gains=result.resourceGains,spent=result.flow?.spent;
+      let withCarry=result.flow?.withCarry,beforeCarry=result.flow?.beforeCarry;
+      let uncredited=result.flow?.uncredited,changes=result.flow?.changes,changeTerms=result.flow?.changeTerms;
       function combined(a,b){
         if(!a)return b;
         if(!b)return a;
@@ -126,29 +150,71 @@
         gains=combined(gains,result.flow?.added);
         if(partial){
           seconds=clockMath.add(partial.seconds,seconds);
+          if(partial.changes||changes){
+            const delta=(net,income,fees,key)=>net?.[key]??B.sub(income[key]??0,fees?.[key]??0);
+            const merged={};
+            for(const key of Object.keys({...partial.changes,...changes}))
+              merged[key]=B.add(delta(partial.changes,partial.gains,partial.spent,key),delta(changes,gains,spent,key));
+            changes=merged;
+          }
+          if(partial.changeTerms||changeTerms){
+            if(!changes)changes={};
+            changeTerms=WIS.Simulation.RateReceipts.joinChanges(partial,{gains,spent,changeTerms},changes);
+          }
           gains=combined(partial.gains,gains);
           spent=combined(partial.spent,spent);
+          uncredited=combined(partial.uncredited,uncredited);
+          withCarry=combined(partial.withCarry,withCarry);
+          beforeCarry=combined(partial.beforeCarry,beforeCarry);
+        }
+        const changed=result.changedRateUnits||(partial&&previous.order!==order?['highMultiverseCoefficient']:null);
+        if(changed){
+          const keepCurrent=row=>{
+            if(!row)return row;
+            const next={...row};
+            for(const key of changed)delete next[key];
+            return next;
+          };
+          gains=keepCurrent(gains);spent=keepCurrent(spent);
+          withCarry=keepCurrent(withCarry);beforeCarry=keepCurrent(beforeCarry);
+          uncredited=keepCurrent(uncredited);changes=keepCurrent(changes);changeTerms=keepCurrent(changeTerms);
         }
       }catch(_){committedRates=null;return;}
       for(const [key,gain] of Object.entries(gains))try{
         const value=B.div(gain,seconds);
         if(B.isFiniteBN(value)&&B.gte(value,0))rates[key+'PerSecond']=value;
       }catch(_){}
+      let theoretical;
+      if(uncredited||withCarry){
+        theoretical={};
+        for(const key of Object.keys({...uncredited,...withCarry})){
+          const field=key+'PerSecond';
+          let total=gains[key]??B.ZERO;
+          if(withCarry?.[key]!=null){
+            const other=B.max(B.ZERO,B.sub(total,withCarry[key]));
+            total=B.add(other,beforeCarry?.[key]??B.ZERO);
+          }
+          if(uncredited?.[key]!=null)total=B.add(total,uncredited[key]);
+          const rate=B.div(total,seconds);
+          if(B.isFiniteBN(rate)&&B.gte(rate,0)&&!B.eq(rate,rates[field]??B.ZERO))theoretical[field]=rate;
+        }
+        Object.freeze(theoretical);
+      }
       let consumed,net;
       if(spent){
         consumed={};net={};
         for(const key of Object.keys(spent))try{
           const field=key+'PerSecond',cost=B.div(spent[key],seconds);
           if(!B.isFiniteBN(cost)||!B.gt(cost,0))continue;
-          const delta=B.div(B.sub(gains[key]??B.ZERO,spent[key]),seconds);
+          const delta=B.div(changes?.[key]??B.sub(gains[key]??B.ZERO,spent[key]),seconds);
           if(!B.isFiniteBN(delta))continue;
           if(rates[field]==null)rates[field]=B.ZERO;
           consumed[field]=cost;net[field]=delta;
         }catch(_){}
         Object.freeze(consumed);Object.freeze(net);
       }
-      committedRates={identity,source,rates:Object.freeze(rates),consumed,net,order,graham,at:monotonicNow(),
-        partial:source==='online'&&result.logicalTickRemaining>epsilon?{gains,spent,seconds}:null};
+      committedRates={identity,source,rates:Object.freeze(rates),consumed,net,theoretical,order,graham,at:monotonicNow(),
+        partial:source==='online'&&partialIncome(result.logicalTickRemaining)?{gains,spent,uncredited,withCarry,beforeCarry,changes,changeTerms:sealedChanges(changeTerms),seconds}:null};
     }
     function markActionRatesHistorical() {
       if(!committedRates)return;
@@ -157,7 +223,7 @@
       committedRates.partial=null;
       // Promotion changes a unit, not the owner of the other balances.
       function invalidate(field){
-        for(const key of ['rates','consumed','net'])if(committedRates[key]?.[field]!=null){
+        for(const key of ['rates','consumed','net','theoretical'])if(committedRates[key]?.[field]!=null){
           const copy={...committedRates[key]};delete copy[field];committedRates[key]=Object.freeze(copy);
         }
       }
@@ -168,6 +234,8 @@
       const current=committedRates&&sameRateIdentity(committedRates.identity,rateIdentity());
       return {rates:current?committedRates.rates:null,
         ...(current&&committedRates.partial?{partialSeconds:committedRates.partial.seconds}:{}),
+        ...(current&&committedRates.partial?.changeTerms?{partialChangeTerms:committedRates.partial.changeTerms}:{}),
+        ...(current&&committedRates.theoretical?{theoretical:committedRates.theoretical}:{}),
         ...(current&&committedRates.consumed?{consumed:committedRates.consumed,net:committedRates.net}:{}),source:current?committedRates.source:null,
         stale:!!current&&monotonicNow()-committedRates.at>2000,
         stopped:!!onlineFailure||!!discardFailure};
@@ -219,7 +287,7 @@
       // apparent failure before its confirmed time is debited below.
       try{unsubscribe?.();}catch(_){}
     }
-    function cancelOnlineWork(abort=false){const owner=onlineWork;onlineWork=null;detachOnlineReady(owner);if(abort&&owner?.job.abort)owner.job.abort();else owner?.job.close?.();}
+    function cancelOnlineWork(abort=false){imprintWait=null;const owner=onlineWork;onlineWork=null;detachOnlineReady(owner);if(abort&&owner?.job.abort)owner.job.abort();else owner?.job.close?.();}
     function watchOnlineReady(owner){
       if(typeof owner.job.onReady!=='function')return;
       const unsubscribe=owner.job.onReady(()=>{
@@ -387,7 +455,7 @@
       });
     }
     function extendOnline(head,next){
-      if(head?.source!=='online'||next?.source!=='online'||head.speed!==next.speed||head.legacyPricing!==next.legacyPricing||
+      if(head?.source!=='online'||next?.source!=='online'||head.speed!==next.speed||head.legacyPricing!==next.legacyPricing||head.halfSecondPricing!==next.halfSecondPricing||
           head.compensationEligible!==next.compensationEligible)return false;
       head.clock=clockMath.add(head.clock,next.clock);
       return true;
@@ -406,7 +474,7 @@
         const head=onlineIntervals[0];
         if(!pending.cadencePreference||onlineWork||trainingPrefix!==null||
             head!==pending.barrier||head.source!=='online'||
-            clockMath.multiply(head.clock,head.speed)+epsilon>=currentCadence())return;
+            clockMath.multiply(head.clock,head.speed)+epsilon>=currentIncome())return;
         // An intervening heartbeat may have appended an identical successor
         // while this command held its barrier. Remove only that artificial cut.
         if(joinOnline(0))syncPendingLedger();
@@ -471,13 +539,13 @@
       const source = view.source === undefined ? 'online' : view.source;
       if (source !== 'online' && source !== 'offline') return null;
       const rates = {}, B = WIS.Core.BigNum;
-      let consumed,net;
+      let consumed,net,theoretical;
       // Preserve the published field order for the checkpoint codec. Only
       // known currencies may enter a resumed display sample.
       const allowed=new Set([...WIS.Simulation.ResourceGroups.keys,...extraRateKeys].map(key=>key+'PerSecond'));
       const seconds=view.partialSeconds;
-      const partial=source==='online'&&Number.isFinite(seconds)&&seconds>0&&remaining>epsilon&&
-        seconds+remaining<=stepSeconds+epsilon?{seconds,gains:{},spent:null}:null;
+      const partial=source==='online'&&Number.isFinite(seconds)&&seconds>0&&partialIncome(remaining)&&
+        seconds+remaining<=phaseSeconds+epsilon?{seconds,gains:{},spent:null}:null;
       for(const field of Object.keys(view.rates)){
         if(!allowed.has(field))continue;
         const key=field.slice(0,-'PerSecond'.length);
@@ -485,23 +553,51 @@
         if (value==null || !B.gte(value,0))continue;
         rates[field]=value;
         if(partial)partial.gains[key]=B.mul(value,seconds);
+        const words=view.partialChangeTerms?.[key];
+        if(partial&&words&&WIS.Simulation.RateReceipts?.validChange(words)){
+          if(!partial.changeTerms)partial.changeTerms={};
+          partial.changeTerms[key]=words.slice();
+        }
+        if(view.theoretical?.[field]!=null){
+          const quote=B.parseFinite(view.theoretical[field]);
+          if(quote&&B.gte(quote,0)&&!B.eq(quote,value)){
+            if(theoretical==null)theoretical={};
+            theoretical[field]=quote;
+            if(partial&&B.gt(quote,value)){
+              if(partial.uncredited==null)partial.uncredited={};
+              partial.uncredited[key]=B.mul(B.sub(quote,value),seconds);
+            }else if(partial){
+              if(!partial.withCarry){partial.withCarry={};partial.beforeCarry={};}
+              partial.withCarry[key]=partial.gains[key];
+              partial.beforeCarry[key]=B.mul(quote,seconds);
+            }
+          }
+        }
         if(view.consumed?.[field]!=null){
           const cost=B.parseFinite(view.consumed[field]);
           if(cost&&B.gt(cost,0)){
             if(!consumed){consumed={};net={};}
             consumed[field]=cost;
-            net[field]=B.sub(value,cost);
+            const published=view.net?.[field]==null?null:B.parseFinite(view.net[field]);
+            const within=published!=null&&B.gte(value,published)&&B.gte(published,B.sub(0,cost));
+            net[field]=within?published:B.sub(value,cost);
             if(partial){
               if(!partial.spent)partial.spent={};
               partial.spent[key]=B.mul(cost,seconds);
+              if(within){
+                if(partial.changes==null)partial.changes={};
+                partial.changes[key]=B.mul(published,seconds);
+              }
             }
           }
         }
       }
       if (!Object.keys(rates).length) return null;
       // A restarted Worker has a new monotonic clock. The saved sample is historical.
+      if(partial?.changeTerms)partial.changeTerms=sealedChanges(partial.changeTerms);
       return {identity:rateIdentity(),source,partial,rates:Object.freeze(rates),order:highOrder(),graham:grahamOrder(),
-        consumed:consumed&&Object.freeze(consumed),net:net&&Object.freeze(net),at:-Infinity};
+        consumed:consumed&&Object.freeze(consumed),net:net&&Object.freeze(net),
+        theoretical:theoretical&&Object.freeze(theoretical),at:-Infinity};
     }
     function restore(snapshot,actionLedger=null,publishedRates=null){
       committedRates=checkpointRates(publishedRates,snapshot.tickRemaining);
@@ -537,59 +633,87 @@
       handoffPendingRecovery();
       inheritedLargeQueue=false;
     }
-    // Only newly captured time is subject to the admission limit. Existing FIFO
-    // entries, including a protected action prefix, retain their original claim.
+    // Queue limits are wall time. The saved phase aligns old pricing and
+    // partial transactions; it must not shorten the idle allowance after
+    // a full rule-7 income tick. Queued fractions still consume that limit.
+    function liveUnitQueue(){
+      return clockMath.liveIncome(getState().core.runtime)&&onlineIntervals.every(
+        p=>p.source==='online'&&p.speed===1&&!p.legacyPricing&&!p.halfSecondPricing);
+    }
+    function busyAllowance(seconds,ordinaryPulse){
+      const reserved=clockMath.divide(onlineWork.seconds,onlineWork.part.speed);
+      if(!ordinaryPulse||onlineWork.part!==onlineIntervals[0])return reserved;
+      if(!ledger().pendingDiscard&&liveUnitQueue())return Math.max(reserved,phaseSeconds);
+
+      // An overload marker can split a phase. Preserve its position and
+      // admit through the next boundary only if this arrival funds it.
+      if(onlineIntervals[1]?.source!=='discard'||!onlineIntervals.every(p=>p.speed===1&&!p.legacyPricing&&
+          (p.source==='online'||p.source==='discard'&&p.reason==='online-overload')))return reserved;
+      const phase=currentCadence();
+      return reserved+epsilon<phase&&phase<=phaseSeconds&&
+        clockMath.add(onlineAccumulator,seconds)>=clockMath.add(phase,limit.waitingClock)?phase:reserved;
+    }
+    function allowanceBeforeDiscard(){
+      const [head,marker]=onlineIntervals;
+      return onlineIntervals.length===2&&!ledger().pendingDiscard&&currentCadence()===phaseSeconds&&
+        head.source==='online'&&head.clock===phaseSeconds&&
+        marker.source==='discard'&&marker.reason==='online-overload'&&
+        onlineIntervals.every(p=>p.speed===1&&!p.legacyPricing) ? phaseSeconds : 0;
+    }
+    function idleAllowance(seconds,speed,heartbeat,ordinaryPulse){
+      if(hasDiscardBarrier())return ordinaryPulse?allowanceBeforeDiscard():0;
+      const tick=WIS.Core.Config.fixedSettlement?.discreteCadenceSeconds??phaseSeconds;
+      if(ordinaryPulse&&onlineAccumulator<tick&&liveUnitQueue()&&currentIncome()===tick)
+        return clockMath.add(phaseSeconds,phaseSeconds);
+
+      // Keep the original allowance for mixed rates, legacy pricing,
+      // a transaction cut, catch-up already due or non-heartbeat input.
+      let remainingGame=currentCadence(),reserved=0;
+      for(const part of onlineIntervals){
+        const game=Math.min(remainingGame,clockMath.multiply(part.clock,part.speed));
+        reserved=clockMath.add(reserved,clockMath.divide(game,part.speed));
+        remainingGame=clockMath.subtract(remainingGame,game);
+        if(remainingGame===0)break;
+      }
+      reserved=clockMath.add(reserved,Math.min(seconds,clockMath.divide(remainingGame,speed)));
+      if(heartbeat&&(ordinaryPulse||seconds*speed<=phaseSeconds*1.5+epsilon)&&
+         onlineIntervals.every(p=>p.source==='online'&&p.speed===speed&&(!ordinaryPulse||!p.legacyPricing)))
+        reserved=clockMath.add(reserved,clockMath.divide(phaseSeconds,speed));
+      return reserved;
+    }
+    // Only newly captured time is subject to the admission limit. Existing
+    // FIFO entries, including a protected action prefix, keep their claim.
     function admittedForegroundClock(seconds,speed,reserveFirst,heartbeat){
+      const ordinaryPulse=heartbeat&&reserveFirst&&speed===1&&limit.waitingClock===phaseSeconds;
       let reservedClock=0;
-      if(onlineWork){
-        reservedClock=clockMath.divide(onlineWork.seconds,onlineWork.part.speed);
-        // A discard can split one cadence into two reservations. Repeating
-        // the short reservation + a full waiting period puts every following
-        // discard at the same interior point. Admit through the next complete
-        // boundary only when this real heartbeat already funds it. No marker
-        // moves and the total stays within one cadence plus one waiting period.
-        if(heartbeat&&reserveFirst&&speed===1&&limit.waitingClock===stepSeconds&&
-           onlineIntervals[1]?.source==='discard'&&onlineWork.part===onlineIntervals[0]&&
-           onlineIntervals.every(p=>p.speed===1&&!p.legacyPricing&&
-             (p.source==='online'||p.source==='discard'&&p.reason==='online-overload'))){
-          const cadence=currentCadence();
-          if(reservedClock+epsilon<cadence&&cadence<=stepSeconds&&
-             clockMath.add(onlineAccumulator,seconds)>=clockMath.add(cadence,limit.waitingClock))
-            reservedClock=cadence;
-        }
+      if(onlineWork)reservedClock=busyAllowance(seconds,ordinaryPulse);
+      else if(reserveFirst&&typeof context.prepareOnlineWork==='function')
+        reservedClock=idleAllowance(seconds,speed,heartbeat,ordinaryPulse);
+      const capacity=clockMath.add(reservedClock,limit.waitingClock);
+      const free=Math.max(0,clockMath.subtract(capacity,onlineAccumulator));
+      const regular=seconds-free<=epsilon?seconds:free<=epsilon?0:free;
+      // With ten ticks per second an entire burst can drain before the
+      // next heartbeat is delivered. Only a fresh arrival proves that the
+      // queue and that not-yet-registered time both fit the normal cap.
+      if(imprintWait&&imprintWait.drain!==null&&heartbeat&&
+         clockMath.add(onlineAccumulator,seconds)<=limit.waitingClock+epsilon)imprintWait=null;
+      if(regular===seconds||!ordinaryPulse||
+         ledger().pendingDiscard||!onlineIntervals.every(p=>p.source==='online'&&p.speed===1&&!p.legacyPricing))return regular;
+      if(!imprintWait){
+        if(imprintWaitIssued||firstOnlineSettlementNotified||!onlineWork||onlineWork.part!==onlineIntervals[0]||
+           !onlineWork.job.replayingImprints?.())return regular;
+        // Cancellation retires this opportunity. A restored reservation
+        // may already include earlier arrivals above the usual limit.
+        imprintWaitIssued=true;
+        const prior=Math.max(0,clockMath.subtract(onlineAccumulator,capacity));
+        imprintWait={remaining:Math.max(0,clockMath.subtract(30,prior)),drain:null};
       }
-      else if(heartbeat&&reserveFirst&&typeof context.prepareOnlineWork==='function'&&
-              speed===1&&limit.waitingClock===stepSeconds&&currentCadence()===stepSeconds&&
-              !ledger().pendingDiscard&&onlineIntervals.length===2&&
-              onlineIntervals[0].source==='online'&&onlineIntervals[0].clock===stepSeconds&&
-              onlineIntervals[1].source==='discard'&&onlineIntervals[1].reason==='online-overload'&&
-              onlineIntervals.every(p=>p.speed===1&&!p.legacyPricing)){
-        // A complete first job is already funded before the loss marker.
-        // Reserve only that job. New time stays AFTER the marker and can
-        // use the regular waiting allowance, never the extra idle slot.
-        reservedClock=stepSeconds;
-      }
-      else if(reserveFirst&&typeof context.prepareOnlineWork==='function'&&!hasDiscardBarrier()){
-        // A single logical cadence may span several rates or compensation intervals.
-        let remainingGame=currentCadence();
-        for(const part of onlineIntervals){
-          const game=Math.min(remainingGame,clockMath.multiply(part.clock,part.speed));
-          reservedClock=clockMath.add(reservedClock,clockMath.divide(game,part.speed));
-          remainingGame=clockMath.subtract(remainingGame,game);
-          if(remainingGame===0)break;
-        }
-        reservedClock=clockMath.add(reservedClock,Math.min(seconds,clockMath.divide(remainingGame,speed)));
-        // Cap the total queue, not the gap between callbacks. At normal
-        // speed a clean idle pulse can fund the current cadence plus two
-        // waiting cadences. Never grant the extra slot to a busy owner.
-        const regular=speed===1&&limit.waitingClock===stepSeconds;
-        if(heartbeat&&(regular||seconds*speed<=stepSeconds*1.5+epsilon)&&
-           onlineIntervals.every(part=>part.source==='online'&&part.speed===speed&&(!regular||!part.legacyPricing))){
-          reservedClock=clockMath.add(reservedClock,clockMath.divide(stepSeconds,speed));
-        }
-      }
-      const free=Math.max(0,clockMath.subtract(clockMath.add(reservedClock,limit.waitingClock),onlineAccumulator));
-      return seconds-free<=epsilon?seconds:free<=epsilon?0:free;
+      // The same finite allowance covers arrivals while the first queue
+      // drains. No pulse or replacement job can replenish it.
+      const required=clockMath.subtract(seconds,regular);
+      const extra=Math.min(imprintWait.remaining,required);
+      imprintWait.remaining=clockMath.subtract(imprintWait.remaining,extra);
+      return extra===required?seconds:clockMath.add(regular,extra);
     }
     function enqueueForegroundAt(now,{leaving=false,heartbeat=false}={}){
       migrateLargeQueue();
@@ -616,13 +740,13 @@
       // During the final two half-steps, recovery still owns the engine.
       // Hold a single additional pulse behind it without starting a job.
       const handoff=bounded&&heartbeat&&recovering&&unblocked&&!onlineWork&&speed===1&&
-        limit.waitingClock===stepSeconds&&status.phase==='running'&&
-        status.pendingGameSeconds>0&&status.pendingGameSeconds<=2*stepSeconds&&
+        limit.waitingClock===phaseSeconds&&status.phase==='running'&&
+        status.pendingGameSeconds>0&&status.pendingGameSeconds<=2*phaseSeconds&&
         !hasDiscardBarrier()&&onlineIntervals.every(p=>p.speed===1&&!p.legacyPricing);
       // Explicit captures seal ordinary input at its boundary. Their compensated
       // prefix retains the strict limit. Record loss before any ordinary suffix.
       const limited=heartbeat?seconds:covered;
-      const admitted=handoff?Math.min(limited,Math.max(0,clockMath.subtract(2*stepSeconds,onlineAccumulator))):
+      const admitted=handoff?Math.min(limited,Math.max(0,clockMath.subtract(2*phaseSeconds,onlineAccumulator))):
         bounded&&limited>0?admittedForegroundClock(limited,speed,reserveFirst,heartbeat):limited;
       const paid=Math.min(covered,admitted),lost=clockMath.subtract(limited,admitted);
       if(startupAt===null)startupAt=monotonicNow();
@@ -637,7 +761,7 @@
       function appendOnline(clock,compensationEligible){
         if(!(clock>0))return;
         const tail=onlineIntervals[onlineIntervals.length-1];
-        if(tail&&onlineIntervals.length!==trainingPrefix&&tail!==queuedAction?.barrier&&!tail.legacyPricing&&tail.source==='online'&&tail.speed===speed&&tail.compensationEligible===compensationEligible)tail.clock=clockMath.add(tail.clock,clock);
+        if(tail&&onlineIntervals.length!==trainingPrefix&&tail!==queuedAction?.barrier&&!tail.legacyPricing&&!tail.halfSecondPricing&&tail.source==='online'&&tail.speed===speed&&tail.compensationEligible===compensationEligible)tail.clock=clockMath.add(tail.clock,clock);
         else onlineIntervals.push({source:'online',clock,speed,compensationEligible});
         onlineAccumulator=clockMath.add(onlineAccumulator,clock);
       }
@@ -672,7 +796,12 @@
     }
     function currentCadence(){
       return tickRemaining>epsilon?tickRemaining:
-        (getState().core.runtime.onlineCadenceRemaining>epsilon?getState().core.runtime.onlineCadenceRemaining:stepSeconds);
+        (getState().core.runtime.onlineCadenceRemaining>epsilon?getState().core.runtime.onlineCadenceRemaining:phaseSeconds);
+    }
+    // The stored phase anchors income and automation. Waiting limits remain
+    // in wall seconds, independent of how many live ticks fit in a phase.
+    function currentIncome(){
+      return clockMath.incomeRemaining(currentCadence(),getState().core.runtime,onlineIntervals[0]);
     }
     function hasRunnableOnlineWork(flush=false){
       if(queuedAction?.waitForHistory||importHold||isHidden()||!isInitialLoadComplete())return false;
@@ -688,7 +817,7 @@
       const offlineIndex=onlineIntervals.findIndex(p=>p.source!=='online');
       const prefix=offlineIndex<0?onlineIntervals:onlineIntervals.slice(0,offlineIndex);
       const availableGame=prefix.reduce((sum,part)=>clockMath.add(sum,clockMath.multiply(part.clock,part.speed)),0);
-      if(availableGame+epsilon>=currentCadence())return true;
+      if(availableGame+epsilon>=currentIncome())return true;
       if(offlineIndex>=0&&availableGame>epsilon)return true;
       return (flush||queuedAction||trainingPrefix>0||(bounded&&ledger().pendingDiscard))&&availableGame>epsilon;
     }
@@ -745,14 +874,14 @@
           const offlineIndex=onlineIntervals.findIndex(p=>p.source!=='online');
           const prefix=offlineIndex<0?onlineIntervals:onlineIntervals.slice(0,offlineIndex);
           const availableGame=prefix.reduce((sum,part)=>clockMath.add(sum,clockMath.multiply(part.clock,part.speed)),0);
-          const cadence=currentCadence();
+          const phase=currentCadence(),cadence=currentIncome();
           if(availableGame+epsilon<cadence&&!flush&&!queuedAction&&!(trainingPrefix>0)&&offlineIndex<0&&!(bounded&&ledger().pendingDiscard))break;
           const part=onlineIntervals[0],available=clockMath.multiply(part.clock,part.speed);
           // Include only whole logical steps from this same source/ratio. Keep
           // the same reserved duration while more clock arrives during a job.
-          const batchLimit=Number(context.onlineBatchSeconds)||0;
-          const wholeSpan=clockMath.add(cadence,clockMath.multiply(stepSeconds,Math.floor((Math.min(available,batchLimit)-cadence+epsilon)/stepSeconds)));
-          const batch=typeof context.prepareOnlineWork==='function'&&wholeSpan>=cadence+stepSeconds-epsilon;
+          const batchLimit=clockMath.liveIncome(getState().core.runtime,part)&&phaseSeconds>cadence+epsilon?0:Number(context.onlineBatchSeconds)||0;
+          const wholeSpan=clockMath.add(cadence,clockMath.multiply(phaseSeconds,Math.floor((Math.min(available,batchLimit)-cadence+epsilon)/phaseSeconds)));
+          const batch=typeof context.prepareOnlineWork==='function'&&wholeSpan>=cadence+phaseSeconds-epsilon;
 
           const boundary=flush||!!queuedAction||trainingPrefix>0||offlineIndex>=0||!!(bounded&&ledger().pendingDiscard)||prefix.length>1;
           const seconds=onlineWork?.seconds??clockMath.nextWindow(available,batch?wholeSpan:cadence,boundary);
@@ -767,7 +896,7 @@
             if(onlineWork?.job.waiting?.()===true)break;
             if(onlineWork&&!onlineWork.job.checksInputOnAdvance&&onlineWork.job.valid?.()===false){cancelOnlineWork();break;}
             try {
-              if(!onlineWork){onlineWork={part,generation:schedulerGeneration,seconds,startedAt:onlineWatchdogNow(),job:context.prepareOnlineWork(seconds,{source:'online',...(part.legacyPricing?{legacyPricing:true}:{}),compensationEligible:part.compensationEligible,clockRatio:1/part.speed,logicalTickRemaining:cadence,atomicCadence:!batch,...(batch?{sampleScaleRates:true}:{})})};watchOnlineReady(onlineWork);break;}
+              if(!onlineWork){onlineWork={part,generation:schedulerGeneration,seconds,startedAt:onlineWatchdogNow(),job:context.prepareOnlineWork(seconds,{source:'online',...(part.legacyPricing?{legacyPricing:true}:{}),...(part.halfSecondPricing?{halfSecondPricing:true}:{}),compensationEligible:part.compensationEligible,clockRatio:1/part.speed,logicalTickRemaining:phase,atomicCadence:!batch,...(batch?{sampleScaleRates:true}:{})})};watchOnlineReady(onlineWork);break;}
               // One resume per candidate and host task; give the browser a turn before retrying.
               const owner=onlineWork;
               if(!owner.dispatched){
@@ -817,9 +946,14 @@
           sampleStartup();
           part.clock=Math.max(0,clockMath.subtract(part.clock,clock));
           onlineAccumulator=Math.max(0,clockMath.subtract(onlineAccumulator,clock));
+          if(imprintWait){
+            imprintWait.drain=imprintWait.drain===null?onlineAccumulator:clockMath.subtract(imprintWait.drain,clock);
+            if(!clockMath.liveIncome(getState().core.runtime,part)&&
+               (onlineAccumulator<=limit.waitingClock+epsilon||imprintWait.drain<=epsilon))imprintWait=null;
+          }
           if(part.clock<=epsilon)takeHead();
-          tickRemaining=result?.clockCommitted===true?Math.max(0,Number(result.logicalTickRemaining)||0):Math.max(0,clockMath.subtract(cadence,processed));
-          getState().core.runtime.onlineCadenceRemaining=tickRemaining||stepSeconds;
+          tickRemaining=result?.clockCommitted===true?Math.max(0,Number(result.logicalTickRemaining)||0):Math.max(0,clockMath.subtract(phase,processed));
+          getState().core.runtime.onlineCadenceRemaining=tickRemaining||phaseSeconds;
           if(result?.clockCommitted!==true)getState().totalElapsedSeconds+=clock;
           syncPendingLedger();
           if(!onlineIntervals.length||onlineIntervals[0].source==='discard')flushDiscardEffects();
@@ -894,6 +1028,22 @@
         else if(continuationHandle===null)closeContinuationChannel();
       });
       return true;
+    }
+    // Recovery may release an already full foreground queue with a discard
+    // behind it. Waiting for the next clock would drop that new pulse before
+    // working the old prefix. Wake the normal scheduler without adding time.
+    if(bounded&&typeof offline?.subscribeCatchUpStatus==='function'){
+      let phase;
+      offline.subscribeCatchUpStatus(status=>{
+        const finished=phase==='running'&&status.phase==='completed';
+        const acknowledged=phase==='completed'&&status.phase==='idle';
+        phase=status.phase;
+        if(!(finished||acknowledged)||onlineAccumulator<=limit.waitingClock||
+           onlineWork||queuedAction||deferredAction||manualQi||context.hasDeferredQi?.()||trainingPrefix!==null||
+           onlineFailure||discardFailure||status.awaySuspended||ledger().awaySince!==null||
+           !hasDiscardBarrier()||onlineIntervals.some(p=>p.source==='offline'))return;
+        scheduleOnlineContinuation();
+      });
     }
     function processOnline(flush=false,clockAt=null){
       const result=drainOnlineSlice(flush,false,clockAt);
@@ -1138,7 +1288,7 @@
             offline.appendCatchUpTask(clockMath.multiply(part.clock,part.speed),part.clock,{source,
               compensationEligible:source==='online'&&part.compensationEligible===true,
               randomMode:'state',speed:part.speed,sealed:true,
-              ...(part.legacyPricing?{legacyPricing:true}:{}),
+              ...(part.legacyPricing?{legacyPricing:true}:{}),...(part.halfSecondPricing?{halfSecondPricing:true}:{}),
               ...(historicalOnline&&source==='online'?{historicalOnline:true}:{}),
               presentation:source==='offline'?'blocking':'quiet',external:true});
           }
@@ -1160,7 +1310,7 @@
       let alignmentTimer=null;
       const scheduledTick=()=>{if(alignmentTimer!==null){clearTimeout(alignmentTimer);alignmentTimer=null;}runMainTick();
         if(!bounded||importHold||isHidden()||!ready()||onlineBlocked()||onlineWork||deferredAction||queuedAction||manualQi||hasDiscardBarrier()||onlineIntervals.some(p=>p.source==='offline'))return;
-        const available=onlineIntervals.reduce((n,p)=>n+p.clock*p.speed,0),missing=currentCadence()-available;
+        const available=onlineIntervals.reduce((n,p)=>n+p.clock*p.speed,0),missing=currentIncome()-available;
         if(!(available>epsilon&&missing>epsilon))return;
         const speed=gameSpeed();if(!(speed>0))return;const generation=schedulerGeneration;
         alignmentTimer=setTimeout(()=>{alignmentTimer=null;if(generation===schedulerGeneration&&!isHidden()&&!importHold)scheduledTick();},Math.max(1,Math.ceil((missing-epsilon)/speed*1000)));

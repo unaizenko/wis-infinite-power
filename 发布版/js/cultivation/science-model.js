@@ -3,7 +3,7 @@
   const C=W.Cultivation.ScienceConfig,D=W.Cultivation.ScienceEconomy,B=W.Core.BigNum;
   const Replay=W.Cultivation.ScienceReplay;
   const RM=W.Cultivation.RealityModel;
-  const {BN,add,mul,div,pow,log10,gte}=B;
+  const {add,mul,div,pow,log10,gte}=B;
   const get=s=>s.cultivation?.systems?.science;
   const active=s=>W.Core.Registries.isCultivationActive(s,'science');
   const has=(s,i)=>s.meta.achievements['sci'+i]===true;
@@ -78,7 +78,8 @@
     if(blocked(s,n))return false;
     if(level(x)>=n)return true;
     if(retained(s,x,n))return n!==D.retain||atSurface(s,x);
-    return (n===5n||n===6n||n===10n)&&(!!x.replaying||Replay.active(s,x));
+    // Challenge automation still requires its own milestones.
+    return (n===5n||n===6n||n===10n)&&(!!x.replaying||!Replay.locked(s)&&Replay.active(s,x));
   }
   function expansionRetention(s,x,target){
     return {generators:target>=D.keepToken||retained(s,x,D.keepToken),
@@ -94,8 +95,9 @@
   function earned(x,key,gain,balance){
     const peak=key==='token'?'peakToken':'peakHm';
     for(const row of [x.stats.total,x.stats.current]){
-      row[key]=D.add(row[key],gain);
-      if(D.cmp(balance,row[peak])>0)row[peak]=balance;
+      row[key]=D.income(row[key],gain);
+      const high=D.ordinary(balance);
+      if(D.cmp(high,row[peak])>0)row[peak]=high;
     }
   }
   function remember(x,id){
@@ -103,7 +105,7 @@
   }
   const known=(x,id)=>!!x.tech[id]||x.learned.includes(id);
   function fresh(){
-    return {version:2,milestoneLevel:0,surfaceReached:false,rebuild:Replay.initial('0'),token:'0',reserved:'0',funds:{},limit:'0',acc:'1',joules:'1',power:'1',
+    return {version:3,milestoneLevel:0,surfaceReached:false,rebuild:Replay.initial('0'),token:'0',reserved:'0',funds:{},limit:'0',acc:'1',joules:'1',power:'1',
       old:{acc:'1',joules:'1',power:'1'},tech:{},seeds:0,seedProgress:0,replanted:0,locks:0,skill:0,age:0,lastTrain:-61,
       stock:make(0),progress:make('0'),copies:make(0),early:[false,false,false],fed:'0',signal:'0',
       trained:false,foil:false,ignite:false,drive:0,overclock:false,focus:-1,universe:0,claimed:false,
@@ -128,6 +130,7 @@
     }
     // Preserve the fraction remaining at the signed tier. Legacy days had
     // 86400 seconds, then 1440 game seconds. Version 2 uses wall seconds.
+    if(x.version===3&&x.contractClock!==2)fail();
     if(x.contractClock===undefined||x.contractClock===1){
       const oldScale=x.contractClock===1 ? .5 : 30;
       if(x.remaining>signedContract(x).seconds*oldScale)fail();
@@ -138,7 +141,7 @@
     if(x.contractRounding!==undefined&&(!x.remaining||!Number.isFinite(x.contractRounding)||Math.abs(x.contractRounding)>1e-10))fail();
     // Legacy paid seeds are already included in seeds. Never credit past expansions.
     if(x.seedProgress===undefined)x.seedProgress=0;
-    if(![x.old,x.tech,x.prefs,x.prefs?.auto,x.funds,x.history].every(record)||![1,2].includes(x.version)||!money(x.token)||!money(x.reserved)||D.cmp(x.reserved,x.token)>0||
+    if(![x.old,x.tech,x.prefs,x.prefs?.auto,x.funds,x.history].every(record)||![1,2,3].includes(x.version)||!money(x.token)||!money(x.reserved)||D.cmp(x.reserved,x.token)>0||
        !range(x.locks,4)||!range(x.skill,5)||!range(x.seeds,20)||!range(x.replanted,Math.min(x.seeds,10))||
        !range(x.seedProgress,x.tech.G02&&x.seeds<20?1:0)||
        !range(x.universe,3)||!range(x.focus,10,-2)||!range(x.drive,x.tech.M13||0)||
@@ -159,6 +162,9 @@
     if(x.elapsed<0||x.age>x.elapsed+Math.max(1,x.elapsed*1e-6)||x.lastTrain>x.age||x.focus>=0&&!x.tech[C.relics[x.focus][1]])fail();
     if(x.universe&&!x.tech.E3||x.locks&&!x.tech.G06||x.skill&&!x.tech.P03)fail();
     if(!D.grade(x.limit))fail();
+    const tail=x.growthRemainderExact;
+    if(tail!==undefined&&(!D.money(tail)||tail.length>326||!tail.startsWith('0.0')||
+       D.growthView(tail)!==x.growthRemainder||D.decimal(x.growthRemainder)===tail))fail();
     if(x.growthRemainder!==undefined&&(!Number.isFinite(x.growthRemainder)||x.growthRemainder<0||x.growthRemainder>=1||level(x)<D.selfGrowth))fail();
     if(x.capacity!=null&&(!D.grade(x.capacity)||D.integer(x.capacity)<10n||D.integer(x.capacity)>D.maxCapacity(D.integer(x.limit))))fail();
     for(const k of devices){
@@ -171,7 +177,7 @@
     for(const key of ['joules','power'])if(BigInt(x[key])>BigInt(x.acc)&&
       (level(x)===0n||level(x)<30n&&(x.milestoneLevel<30||s&&!has(s,32))||level(x)>=D.retain||x[key]!==x.old[key]))fail();
     for(const [id,n] of Object.entries(x.tech)){
-      if(!valid(id)||x.version===2&&id[0]==='U'||!range(n,C.byId[id][3],1)||C.byId[id][2].some(k=>!x.tech[k]))fail();
+      if(!valid(id)||x.version!==1&&id[0]==='U'||!range(n,C.byId[id][3],1)||C.byId[id][2].some(k=>!x.tech[k]))fail();
     }
     const p=x.prefs;
     for(const ids of [p.selected,p.priority])if(!Array.isArray(ids)||!ids.every(valid)||new Set(ids).size!==ids.length)fail();
@@ -189,6 +195,7 @@
     if(x.empire!==undefined&&!arr(x.empire,11,v=>typeof v==='string'&&B.parseFinite(v)&&B.gte(v,0)))fail();
     if(x.discovery!==undefined&&!range(x.discovery,10,-1))fail();
     RM.migrate(x,s);RM.validate(x,s);
+    x.version=3;
     if(x.learned===undefined)x.learned=[];
     if(!Array.isArray(x.learned)||new Set(x.learned).size!==x.learned.length||
        x.learned.some(id=>typeof id!=='string'||!(valid(id)&&id[0]!=='U'||Object.prototype.hasOwnProperty.call(W.Cultivation.RealityConfig.byId,id))))fail();
@@ -203,6 +210,13 @@
   }
   function reset(old,kind,off=false){
     const x=fresh();
+    if(old)x.prefs=JSON.parse(JSON.stringify(old.prefs));
+    // A C7 switch can create the first science branch. Apply the same choice
+    // to fresh defaults and to inherited preferences, including locked devices.
+    if(off){
+      for(const k in x.prefs.auto)x.prefs.auto[k]=false;
+      if(x.prefs.reality)Object.assign(x.prefs.reality,{upgrade:false,ascend:false,auto:false,box:false,sim:[]});
+    }
     if(!old)return x;
     x.learned=[...new Set([...(old.learned||[]),...Object.keys(old.tech),...(old.reality?.owned||[])])];
     if(old.stats){
@@ -213,22 +227,22 @@
     Replay.reset(x,old,kind);
     x.history={...old.history};x.elapsed=old.elapsed;
     if(kind!=='infinity'&&kind!=='outer')copyContract(x,old);
-    x.prefs=JSON.parse(JSON.stringify(old.prefs));
     if(old.discovery!==undefined)x.discovery=old.discovery;
-    if(off)for(const k in x.prefs.auto)x.prefs.auto[k]=false;
     if(kind!=='outer'){
       x.stock=old.stock.slice();
       if(old.reality||old.spaceStock)x.spaceStock=(old.reality?.stock||old.spaceStock).slice();
       if(old.wins&&kind!=='infinity')x.wins=old.wins.slice();
     }
-    if(off&&x.prefs.reality)Object.assign(x.prefs.reality,{upgrade:false,ascend:false,auto:false,box:false,sim:[]});
     if(!['outer','infinity'].includes(kind))x.claimed=old.claimed;
     return x;
   }
   function select(s){
     const x=get(s)||fresh();
     if(!get(s))restoreMilestones(s,x);
-    if(!x.claimed&&has(s,12)){x.token=D.add(x.token,'1000');earned(x,'token','1000',x.token);}
+    if(!x.claimed&&has(s,12)){
+      const payment=W.Core.IncomePool.decimalPayment(x,'token',x.token,'1000');
+      x.token=payment.balance;earned(x,'token',payment.received,x.token);
+    }
     x.claimed=true;s.cultivation.systems.science=x;
   }
   const gates=['3','18','42','550','18000','550000','3.5e6','1.2e8','5e10','6e13','1e17','2e18','2e20'].map(D.integer);
@@ -273,18 +287,23 @@
     const single=(key,base,id,i)=>{
       const exp=t.G05?Math.min(k,Number(x[key])-1):0;
       const level=D.project(x[key]),limit=l>=4n?D.project(x.limit):1,dedicated=t[id]?2:1,expression=extra?.base||1.003;
-      let raw=mul(mul(level,limit),base*genes*dedicated*expression**exp);
-      const step=steps&&(steps[i-6]={level,limit,base,genes,dedicated,expression,exp,exponent});
-      if(!engineering&&exp===k&&t.G20){
-        const more=extraExpressions(x,key,k);
-        if(B.gt(more,0)){
+      const more=!engineering&&exp===k&&t.G20?extraExpressions(x,key,k):null;
+      const boost=common*(1+(t.P13?.12:.06)*D.effective(x,i));
+      const calculate=()=>{
+        let raw=mul(mul(level,limit),base*genes*dedicated*expression**exp);
+        const step=steps&&(steps[i-6]={level,limit,base,genes,dedicated,expression,exp,exponent});
+        if(more!==null&&B.gt(more,0)){
           raw=mul(raw,pow(expression,more));
           if(step)step.more=more;
         }
-      }
-      const powered=pow(raw,exponent),boost=common*(1+(t.P13?.12:.06)*D.effective(x,i));
-      if(step)Object.assign(step,{raw,powered,boost});
-      return mul(powered,boost);
+        const powered=pow(raw,exponent);
+        if(step)Object.assign(step,{raw,powered,boost});
+        return mul(powered,boost);
+      };
+      // The two generator cores are independent. Never cache their transfer,
+      // the share of total production or the income credited to fed.
+      const batch=!preview&&!steps&&W.Core.Effects.rateBatch(s);
+      return batch?batch.derive('generator:'+key,[level,limit,base,genes,dedicated,expression,exp,more,exponent,boost],calculate):calculate();
     };
     const jBase=single('joules',100*(1+(t.G07||0))+5*x.stock[0],'G03',6);
     const jFactor=(x.ignite?1-.3/(1+.2*x.stock[4]):1)*(1-.1*x.drive);
@@ -343,8 +362,11 @@
     }
     const acc=D.project(x.acc),limit=l>=2n?D.project(x.limit):1;
     let raw=mul(mul(acc,limit),10*factor);
-    if(available(s,x,1000000000000n)){
-      const feed=add(1,mul(.004,log10(add(1,x.fed))));
+    const bidirectional=1000000000000n;
+    if(available(s,x,bidirectional)){
+      const batch=!steps&&W.Core.Effects.rateBatch(s);
+      const feedback=()=>add(1,mul(.004,log10(add(1,x.fed))));
+      const feed=batch?batch.derive('scienceFeedback',[x.fed],feedback):feedback();
       raw=mul(raw,feed);
       if(steps)steps.feed=feed;
     }
@@ -378,8 +400,12 @@
     const bonus=baseOnly?1:Replay.boost(s,x);
     const collection=won(s,2)?1+.01*D.kinds(x):1;
     const capped=penalize(s,'token',x.token,rate),contract=contractMultiplier(x);
-    const result=mul(capped,bonus*contract*collection);
-    return steps?Object.assign(steps,{acc,limit,machines,raw,final,output,reality,rate,capped,bonus,contract,collection,result}):result;
+    const combined=bonus*contract*collection;
+    // Use the current limiter, even when bidirectional supply was retained from a previous run.
+    const midgame=l>=D.proportional&&l<bidirectional&&!x.replaying&&!x.trial&&!x.replay&&!Replay.locked(s)?2:1;
+    const boosted=mul(capped,Number.isFinite(combined)?combined:mul(mul(bonus,contract),collection));
+    const result=midgame===1?boosted:mul(boosted,midgame);
+    return steps?Object.assign(steps,{acc,limit,machines,raw,final,output,reality,rate,capped,bonus,contract,collection,midgame,result}):result;
   }
   function penalize(s,key,stock,rate){
     if(stock.split('.')[0].length<101)return rate;

@@ -7,10 +7,12 @@
   } = WIS.Core.BigNum;
 
   const operationTypes=Object.freeze(['additive','multiplicative','exponent','softcap','threshold','branch','denominator']);
-  function descriptor(row,{kind='effect',refresh=null,provider=null}={}) {
+  function descriptor(row,{kind='effect',refresh=null,provider=null,fixed=false}={}) {
     const dynamicResources=[...(row.dynamicResources||[])];
     const operationType=row.operationType||(kind==='source'||/additive/i.test(row.layer)?'additive':/exponent/i.test(row.layer)?'exponent':/softcap/i.test(row.layer)?'softcap':/cap|limit|threshold/i.test(row.layer)?'threshold':'multiplicative');
     if(!row.id||!row.target||!operationTypes.includes(operationType))throw Error('公式 metadata 无效');
+    // Fixed sources consume only the validated id and the exact quantity.
+    if(fixed&&kind==='source')return row;
     const requiresProviderRefresh=dynamicResources.length>0&&typeof row.valueAt!=='function'&&typeof row.value!=='function';
     const valueAt=row.valueAt||(typeof row.value==='function'?row.value:requiresProviderRefresh&&refresh?refresh:()=>row.value);
     // Effects can prefix provider metadata in this one fresh descriptor. The
@@ -117,7 +119,7 @@
 
   function quantityModel(){if(!WIS.Core.Amount?.enabled())throw Object.assign(Error('Exact formula model disabled'),{code:'amount-model-disabled'});return WIS.Core.Amount;}
   function quantityFactor(raw){const A=quantityModel();if(A.isAmount(raw))return A.from(raw);const value=raw&&typeof raw==='object'&&!isDecimal(raw)?raw.value:raw,n=WIS.Core.BigNum.parseFinite(value);if(!n||n.lt(0))throw Object.assign(Error('Quantity formula factor invalid'),{code:'formula-representation'});return A.from(value);}
-  function quantitySum(values,clampEach){const A=quantityModel(),L=WIS.Core.AmountLedger,words=[];for(const raw of values){if(A.isAmount(raw)){words.push(...A.words(raw));continue;}const n=WIS.Core.BigNum.parseFinite(raw);if(!n)throw Object.assign(Error('Quantity formula addend invalid'),{code:'formula-representation'});if(clampEach&&n.lt(0))continue;L.validate(String(raw));words.push(String(raw));}return L.sign(words)<=0?A.from(0):A.fromParts(0,words);}
+  function quantitySum(values,clampEach){const A=quantityModel(),L=WIS.Core.AmountLedger,words=[];for(const raw of values){if(A.isAmount(raw)){words.push(...A.wordView(raw));continue;}const n=WIS.Core.BigNum.parseFinite(raw);if(!n)throw Object.assign(Error('Quantity formula addend invalid'),{code:'formula-representation'});if(clampEach&&n.lt(0))continue;L.validate(String(raw));words.push(String(raw));}return L.sign(words)<=0?A.from(0):A.fromParts(0,words);}
   function* quantityStageSteps(value,{multipliers=[],exponents=[],softcaps=[]}={}){
     const A=quantityModel(),factors=[];let exponent=ONE;
     for(const raw of multipliers)factors.push(yield ()=>quantityFactor(raw));
@@ -125,7 +127,7 @@
       if(q.tail.length)throw Object.assign(Error('Quantity exponent requires an explicit rational adapter'),{code:'amount-formula-unresolved'});
       exponent=yield ()=>mul(exponent,A.project(q));
     }
-    const separated=yield ()=>!exponent.eq(1)&&factors.length&&WIS.Core.AmountProducts.separatedPositiveProduct([value,...factors].map(A.words));
+    const separated=yield ()=>!exponent.eq(1)&&factors.length&&WIS.Core.AmountProducts.separatedPositiveProduct([value,...factors].map(A.wordView));
     if(separated)value=yield ()=>A.from(WIS.Core.AmountFormulas.productPower([value,...factors],exponent));
     else{
       for(const factor of factors)value=yield ()=>A.multiply(value,factor);
@@ -148,7 +150,7 @@
   function sourceQuantity(options={}){return drainQuantitySteps(sourceQuantitySteps(options));}
   function regionQuantity(values,stages={}){return drainQuantitySteps(regionQuantitySteps(values,stages));}
   function quantitySmoothPowerSoftcap(value,scale,early,late,sharpness){const A=quantityModel(),F=WIS.Core.AmountFormulas;value=A.from(value);
-    if(A.words(value).length<=1&&!value.tail.length)return smoothPowerSoftcap(A.project(value),scale,early,late,sharpness);
+    if(A.wordView(value).length<=1&&!value.tail.length)return smoothPowerSoftcap(A.project(value),scale,early,late,sharpness);
     early=Number(early);late=Number(late);sharpness=Number(sharpness);if(!isFiniteBN(scale)||lte(scale,0)||![early,late,sharpness].every(Number.isFinite)||early<0||late<0||sharpness<=0)throw Object.assign(Error('Smooth quantity curve input invalid'),{code:'formula-representation'});
     if(A.compare(value,0)===0)return ZERO;const difference=early-late,above=A.compare(value,scale)>=0,ratio=above?F.powerRatio(scale,value,sharpness):F.powerRatio(value,scale,sharpness),transition=A.add(1,ratio),p=difference/sharpness;
     const correction=p>=0?F.powerRatio(1,transition,p):F.power(transition,-p),first=F.power(value,above?late:early);

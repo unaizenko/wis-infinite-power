@@ -62,7 +62,14 @@
   }
   function* expand(values,depth=0) {
     if(depth>32)throw new LedgerError('账本压缩页嵌套超过输入安全容量');
-    for(const raw of values){const item=counted(raw),children=page(item.term);
+    for(const raw of values){
+      // A short literal cannot exceed the repetition-count limit. Only
+      // archive pages need their count multiplied into child terms.
+      if(typeof raw==='string'&&raw.length<=MAX_DIGITS&&!raw.startsWith('@sum:',raw[0]==='-'?1:0)){
+        yield raw;
+        continue;
+      }
+      const item=counted(raw),children=page(item.term);
       if(children){for(const word of expand(children,depth+1)){
         const w=counted(word);yield w.term+(w.count*item.count===1n?'':'*'+String(w.count*item.count));
       }}else yield String(raw);
@@ -188,8 +195,11 @@
     if(m) {
       const digits=(m[2]+(m[3]||"")).replace(/^0+/, "");
       if(!digits) return ZERO;
-      const exponent=BigInt(m[4]||0)-BigInt((m[3]||"").length)+BigInt(digits.length-1);
-      if (String(exponent).replace('-', '').length > 300) {
+      // Adjust only the exponent. All significand digits are copied below.
+      const offset=digits.length-1-(m[3]||"").length,rawExponent=m[4]||"0";
+      const short=rawExponent.length<=15;
+      const exponent=short?Number(rawExponent)+offset:BigInt(rawExponent)+BigInt(offset);
+      if (!short && String(exponent).replace('-', '').length > 300) {
         const result=Decimal.pow(10,project(String(exponent))).mul(new Decimal(`${m[1]}${digits[0]}.${digits.slice(1)||'0'}`));
         if(!result.isFinite()||result.isNan())throw new LedgerError('账本层级投影无效');
         return result;
@@ -227,13 +237,77 @@
     // Successive Number increments stop changing the exponent at 2^53.
     return { c, e: zeros ? Math.min(2 ** 53, e + zeros) : e };
   }
+  let settlementDepth=0;
+  function withSettlement(fn){
+    settlementDepth++;
+    try{return fn();}finally{settlementDepth--;}
+  }
+  // These are the same coefficients as exactWord, with exponents small
+  // enough to align using an exact integer index. Keep the input scale.
+  const ordinaryText=/^-?\d+(?:\.\d*)?(?:e[+-]?\d{1,12})?$/i;
+  const ordinaryWord=/^-?[1-9]\d*e(?:0|-?[1-9]\d{0,11})$/;
+  function carryTerm(text){
+    if(typeof text!=='string'||text.length>160||!ordinaryText.test(text))return null;
+    const at=text.indexOf('e');
+    if(at<0&&text.includes('E'))return null;
+    const digits=at<0?text:text.slice(0,at),point=digits.indexOf('.');
+    let e=at<0?0:Number(text.slice(at+1));
+    if(point<0)return {c:BigInt(digits),e};
+    return {c:BigInt(digits.slice(0,point)+digits.slice(point+1)),e:e-(digits.length-point-1)};
+  }
+  function shortRun(values){
+    if(values.length<2||values.length>3)return null;
+    let a=carryTerm(values[0]);if(!a)return null;
+    let b=carryTerm(values[1]);if(!b)return null;
+    let c=values.length===3?carryTerm(values[2]):null;
+    if(values.length===3&&!c)return null;
+    if(!a.c){a=b;b=c;c=null;}
+    if(b&&!b.c){b=c;c=null;}
+    if(!a.c&&b){a=b;b=null;}
+    if(!a.c)return [];
+    if(!b||!b.c)return [String(a.c)+'e'+a.e];
+    // Match the ledger's stable, ascending sort. If the first two
+    // cancel, the last word determines the surviving scale by itself.
+    if(a.e>b.e){const t=a;a=b;b=t;}
+    if(c&&c.c&&b.e>c.e){
+      const t=b;b=c;c=t;
+      if(a.e>b.e){const t=a;a=b;b=t;}
+    }
+    if(b.e-a.e>160||c?.c&&c.e-a.e>160)return null;
+    let sum=a.c+b.c*carryPowers[b.e-a.e];
+    if(c&&c.c){
+      if(!sum)return [String(c.c)+'e'+c.e];
+      sum+=c.c*carryPowers[c.e-a.e];
+    }
+    return sum?[String(sum)+'e'+a.e]:[];
+  }
   const wordText = w => injectedCache?.wordText(w) ?? `${w.c}e${w.e}`;
   function normalize(values, limit = MAX_TERMS) {
     if (limit !== MAX_TERMS) return uncached_normalize(values, limit);
+    if(settlementDepth&&WIS.Core.Amount?.enabled()&&Array.isArray(values)){
+      if(!values.length)return [];
+      if(values.length===1){
+        const text=values[0];
+        if(typeof text==='string'&&text.length<=160&&ordinaryWord.test(text))return [text];
+      }else if(values.length<=3){
+        const run=shortRun(values);
+        if(run)return run;
+      }
+    }
     const cache = injectedCache;
     return cache ? cache.get('normalize', values, prepared => uncached_normalize(prepared)) : uncached_normalize(values);
   }
-  const coefficientLength = word => word.c===word._originalC ? word._coefficientLength : word.c.toString().length;
+  // Use the cached spelling when available. A private scaled coefficient
+  // can be thousands of digits wide and need only an integer width test.
+  function coefficientFits(word,places,signed){
+    const sign=word.c<0n?1:0;
+    if(word.c===word._originalC||places>BigInt(2*MAX_DIGITS)||word.c>-10000000000000000n&&word.c<10000000000000000n){
+      const length=word.c===word._originalC?word._coefficientLength:String(word.c).length;
+      return BigInt(length-(signed?0:sign))<=places;
+    }
+    const digits=places-(signed?BigInt(sign):0n);
+    return digits>0n&&(sign?-word.c:word.c)<10n**digits;
+  }
   function mergeDecimalWords(words) {
     words.sort((a,b) => a.e<b.e?-1:a.e>b.e?1:0);
     const merged = [];
@@ -241,16 +315,52 @@
       const last = merged[merged.length-1];
       const gap = last ? word.e-last.e : 0n;
       if (last && gap <= BigInt(MAX_DIGITS) &&
-          BigInt(coefficientLength(word)) + gap <= BigInt(MAX_DIGITS * 2)) {
+          coefficientFits(word,BigInt(MAX_DIGITS*2)-gap,true)) {
         last.c += word.c * (injectedCache?.pow10(gap) ?? 10n ** gap);
         if (!last.c) merged.pop();
-      } else if (last && gap < BigInt(coefficientLength(last) - (last.c<0n?1:0))) {
+      } else if (last && !coefficientFits(last,gap,false)) {
         // The coefficients overlap but cannot fit in one local word. Cancel
         // their common digits exactly, without allocating across exponent gaps.
         return mergeDecimalWords(decimalBlocks(words));
       } else merged.push({...word});
     }
     return merged;
+  }
+  // Private successive decimal scales for an adaptive training curve. Carry
+  // at exactly the same points as Amount.multiply, subtract and add. Only
+  // the last balances escape, as fresh ordinary words for a full readback.
+  function decimalStepLedger(input) {
+    if(!Array.isArray(input)||input.length<2||input.length>24||
+       input.some(w=>typeof w!=='string'||!/^\d+e-?\d{1,7}$/.test(w)))throw new LedgerError("分段战力输入无效");
+    let stock=input.map(exactWord).sort((a,b)=>a.e<b.e?-1:a.e>b.e?1:0),gain=[];
+    const normalize=words=>mergeDecimalWords(words).filter(w=>w.c);
+    const limit=10n**BigInt(2*MAX_DIGITS);
+    // At most 96 words enter any addition, below the 128-word page limit.
+    // Distinct positions keep the same stable sort within either operand.
+    const valid=rows=>rows.length>0&&rows.length<=48&&rows.every((w,i)=>
+      w.c<limit&&w.c> -limit&&(!i||w.e>rows[i-1].e));
+    const store=rows=>rows.map(wordText).sort((a,b)=>project(b).abs().cmp(project(a).abs()));
+    return {
+      step(factorText){
+        if(typeof factorText!=='string'||!/^[1-9]\d{0,23}e\d{1,7}$/.test(factorText))return false;
+        const factor=exactWord(factorText);
+        if(!factor||factor.c<=0n||factor.e<2200n||factor.e>10000000n||!valid(stock))return false;
+        // SignedLedger.scale normalizes the product before Amount reads it.
+        const scaled=normalize(stock.map(({c,e})=>({c:c*factor.c,e:e+factor.e})));
+        if(!valid(scaled))return false;
+        const next=normalize(scaled);
+        // Shared words can be stripped before subtraction. Keep such a
+        // boundary on the original path, including its exact grouping.
+        if(!valid(next)||next.some(a=>stock.some(b=>a.e===b.e&&a.c===b.c)))return false;
+        const change=normalize(next.concat(stock.map(({c,e})=>({c:-c,e}))));
+        if(!valid(change))return false;
+        const total=gain.length?normalize(gain.concat(change)):change;
+        if(!valid(total))return false;
+        stock=next;gain=total;
+        return true;
+      },
+      finish:()=>[store(stock),store(gain)]
+    };
   }
   function decimalBlocks(words) {
     const width=BigInt(MAX_DIGITS*2), radix=10n**width, blocks=new Map();
@@ -281,26 +391,40 @@
   // Two short coefficients fit in one carry group through MAX_DIGITS.
   // Beyond it they cannot overlap. With <=12 exponent digits, Decimal
   // projection preserves their magnitude order even at the largest gap.
-  function shortDecimalSum(values){return decimalSum(values,false);}
+  function shortDecimalSum(values){
+    if(values.length!==1)return decimalSum(values,false);
+    // One word needs no carry. Copy its coefficient digits exactly,
+    // including trailing zeros. Only the <=12 digit exponent is numeric.
+    const text=values[0];
+    if(typeof text!=='string'||text.length>64)return null;
+    if(/^-?[1-9]\d*e(?:0|-?[1-9]\d{0,11})$/.test(text))return [text];
+    const match=/^(-?)(\d+)(?:\.(\d*))?(?:e([+-]?\d{1,12}))?$/i.exec(text);
+    if(!match)return null;
+    const fraction=match[3]||'',digits=(match[2]+fraction).replace(/^0+/,'');
+    return digits?[match[1]+digits+'e'+(Number(match[4]||0)-fraction.length)]:[];
+  }
   // The projection residual has two known decimal operands. Limit the
   // aligned coefficient to 2048 digits and delegate wider inputs as usual.
   function projectionDifference(values){
     return values.length===2?decimalSum(values,true):null;
   }
+  const carryPowers=Array.from({length:161},(_,i)=>10n**BigInt(i));
   function decimalSum(values,projection){
     if(values.length<1||values.length>2)return null;
     let c=0n,e=0n;
     for(const text of values){
-      if(typeof text!=='string'||text.length>(projection?1024:64)||!/^-?\d+(?:\.\d*)?(?:e[+-]?\d{1,12})?$/i.test(text))return null;
+      if(typeof text!=='string'||text.length>(projection?1024:64))return null;
+      const initial=text.charCodeAt(text[0]==='-'?1:0);
+      if(initial<48||initial>57||!/^-?\d+(?:\.\d*)?(?:e[+-]?\d{1,12})?$/i.test(text))return null;
       const w=exactWord(text);
       if(!w.c)continue;
-      if(values.length===1)return [w._canonical];
       if(!c){c=w.c;e=w.e;continue;}
       const gap=e-w.e;if(projection&&(gap>1023n||gap< -1023n))return null;
       if(gap>BigInt(MAX_DIGITS))return [String(c)+'e'+String(e),w._canonical];
       if(gap< -BigInt(MAX_DIGITS))return [w._canonical,String(c)+'e'+String(e)];
-      if(e>w.e){c=c*10n**gap+w.c;e=w.e;}
-      else c+=w.c*10n**(w.e-e);
+      if(gap>0n){c=c*(gap<=160n?carryPowers[Number(gap)]:10n**gap)+w.c;e=w.e;}
+      else if(gap<0n)c+=w.c*(gap>=-160n?carryPowers[-Number(gap)]:10n**(-gap));
+      else c+=w.c;
     }
     return c?[String(c)+'e'+String(e)]:[];
   }
@@ -322,7 +446,7 @@
     const tower=wide?/^-?ee(-?[2-9]\d\.\d{1,17})(?:\*([1-9]\d{0,255}))?$/:/^-?ee(-?[2-9]\d\.\d{1,17})(?:\*([1-9]\d{0,63}))?$/;
     // Only a private arithmetic scope can reuse a validated signed parse.
     // Keep the two repetition limits separate. Never cache a sum or its array.
-    let parsed,decimal=null,first,firstCount,groups=null;
+    let parsed,decimal=null,first,firstCount,second,secondCount,groups=null;
     for(const raw of values){
       if(typeof raw!=='string'||raw.length>(wide?528:160))return null;
       const start=raw[0]==='-'?1:0;
@@ -345,16 +469,27 @@
         if(parsed&&parsed.size<256)parsed.set(raw,Object.freeze({mag,signed}));
       }
 
-      // A single magnitude (often two cancelling heads) needs no Map,
-      // key array or sort. Promote only on a genuinely different tower.
+      // The two signed endpoints of a posting fit in registers. Keep
+      // descending order without a map, a key array or a comparison sort.
       if(first===undefined){first=mag;firstCount=signed;continue;}
       if(!groups){
         if(first===mag){firstCount+=signed;continue;}
-        groups=new Map();groups.set(first,firstCount);
+        if(second===undefined){
+          if(mag>first){second=first;secondCount=firstCount;first=mag;firstCount=signed;}
+          else{second=mag;secondCount=signed;}
+          continue;
+        }
+        if(second===mag){secondCount+=signed;continue;}
+        groups=new Map();groups.set(first,firstCount);groups.set(second,secondCount);
       }
       groups.set(mag,(groups.get(mag)||0n)+signed);
     }
     if(first===undefined)return null;
+    if(second===undefined&&decimal===null){
+      if(!firstCount)return [];
+      const n=firstCount<0n?-firstCount:firstCount;
+      return [(firstCount<0n?'-ee':'ee')+first+(n===1n?'':'*'+n)];
+    }
     const result=[];
     function append(mag,n){
       if(!n)return;
@@ -363,7 +498,7 @@
       result.push((n<0n?'-ee':'ee')+mag+(count===1n?'':'*'+count));
     }
     if(groups)for(const mag of [...groups.keys()].sort((a,b)=>b-a))append(mag,groups.get(mag));
-    else append(first,firstCount);
+    else{append(first,firstCount);if(second!==undefined)append(second,secondCount);}
     if(decimal)result.push(decimal);
     return result;
   }
@@ -551,17 +686,23 @@
     // A layer-two spelling cannot match the finite decimal grammar below.
     if(typeof text==='string'&&text.startsWith('ee',text[0]==='-'?1:0))return null;
     const cached=wordCache.get(text);if(cached)return cached;
-    const spelling=decimalSpelling(String(text));
-    const m=/^(-?)(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(spelling);
-    if(!m)return null;
-    if(m[2].length+(m[3]||'').length>8192||(m[4]||'').length>4096)
-      throw new LedgerError('账本词项文本超过局部安全容量，输入保留');
-    const c=BigInt(m[1]+m[2]+(m[3]||'')),e=BigInt(m[4]||0)-BigInt((m[3]||'').length);
-    // Decimal coefficients and exponents can each be thousands of digits.
-    // Reuse the single canonical conversion when computing carry widths.
-    const coefficient=String(c);
-    const canonical=coefficient+'e'+e;
-    const result={c,e,_originalC:c,_originalE:e,_coefficientLength:coefficient.length,_canonical:canonical===text?text:canonical};
+    let c,e,width,canonical;
+    // The short canonical writer preserves every coefficient zero and
+    // never emits a positive exponent sign or leading exponent zero.
+    // Both widths are below the full decoder's independent limits.
+    if(typeof text==='string'&&text.length<=64&&/^-?[1-9]\d*e(?:0|-?[1-9]\d{0,11})$/.test(text)){
+      width=text.indexOf('e');c=BigInt(text.slice(0,width));e=BigInt(text.slice(width+1));canonical=text;
+    }else{
+      const spelling=decimalSpelling(String(text));
+      const m=/^(-?)(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(spelling);
+      if(!m)return null;
+      if(m[2].length+(m[3]||'').length>8192||(m[4]||'').length>4096)
+        throw new LedgerError('账本词项文本超过局部安全容量，输入保留');
+      c=BigInt(m[1]+m[2]+(m[3]||''));e=BigInt(m[4]||0)-BigInt((m[3]||'').length);
+      const coefficient=String(c);
+      width=coefficient.length;canonical=coefficient+'e'+e;
+    }
+    const result={c,e,_originalC:c,_originalE:e,_coefficientLength:width,_canonical:canonical===text?text:canonical};
     // Bound both the spelling and its canonical representation. Keep FIFO
     // order across multi-entry evictions without scanning Map tombstones.
     if(typeof text!=='string'||text.length>65536)return result;
@@ -893,8 +1034,8 @@
     if(word && word.c!==0n && word.e<0) throw new LedgerError("宝物数量不能包含小数");
     return parsed;
   }
-  WIS.Core.SignedLedger=Object.freeze({...bounded(MAX_TERMS),setCache,parseScalar,shortDecimalSum,shortTowerSum,settlementTowerSum,projectionDifference,trailingZeroCount,integerTrailingZeros,LedgerError,Credit,bounded,scale,integer,safeNormalize,negate,
-    strict:Object.freeze({normalize,sign,add,subtract,compare}),exactSign,expand,archiveChildren:page,MAX_TERMS,
+  WIS.Core.SignedLedger=Object.freeze({...bounded(MAX_TERMS),setCache,withSettlement,parseScalar,shortDecimalSum,shortTowerSum,settlementTowerSum,projectionDifference,trailingZeroCount,integerTrailingZeros,LedgerError,Credit,bounded,scale,integer,safeNormalize,negate,
+    strict:Object.freeze({normalize,sign,add,subtract,compare}),decimalStepLedger,exactSign,expand,archiveChildren:page,MAX_TERMS,
     retryPrecision:()=>{retryGuardDigits=Math.min(65536,retryGuardDigits*2);}});
 }(window.WIS));
 

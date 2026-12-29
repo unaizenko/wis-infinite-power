@@ -25,19 +25,16 @@
     if(typeof value!=="function")throw new Error("关键游戏接口缺失："+name);
   if(typeof window.BigInt!=="function")throw new Error("浏览器缺少精确大整数 BigInt 支持");
   const CONFIG = WIS.Core.Config;
-  const BUILD = WIS.Core.Build;
   const GAME_VERSION = CONFIG.gameVersion;
-  const LOGIC_INTERVAL_MS = 100;
+  const LOGIC_INTERVAL_MS = Math.round(1000 * CONFIG.fixedSettlement.discreteCadenceSeconds);
   const RENDER_INTERVAL_MS = 250;
-  const DISCRETE_CADENCE_SECONDS = CONFIG.fixedSettlement.discreteCadenceSeconds;
-  const SIMULATION_STEP_SECONDS = DISCRETE_CADENCE_SECONDS; // legacy local-rule adapters
+  const SIMULATION_STEP_SECONDS = WIS.Simulation.SettlementClock.phasePeriod(); // legacy local-rule adapters
   const MAX_ONLINE_STEPS_PER_FRAME = 8;
   const ONLINE_SLICE_BUDGET_MS = 12;
   const MAX_DISCRETE_EVENTS_PER_STEP = 128;
   const SIMULATION_EPSILON = 1e-10;
   const OFFLINE_BOUNDARY_BISECTIONS = 16;
   const CHALLENGE_DEFINITIONS = CONFIG.challenges;
-  const { max: maxBN } = WIS.Core.BigNum;
   const { compact: formatCompact, number: format, cost: formatCost } = WIS.UI.Format;
   const Scale = WIS.Power.ScaleLogic;
   const Immortal = WIS.Cultivation.ImmortalLogic;
@@ -398,7 +395,7 @@
 
   // Publish from the latest committed state in a separate host task. The loop
   // and an asynchronous action completion can request the same publication.
-  function scheduleRender(now = Date.now(), { force = false } = {}) {
+  function scheduleRender(now = Date.now(), { force = false, opening = false } = {}) {
     if (!renderPending && !force) return false;
     // A throttled update owns a trailing render, even if the next heartbeat
     // is far away. A confirmed manual action can bring that render forward.
@@ -413,15 +410,48 @@
       queuedRender = null;
       const urgent = queuedRenderForce;
       queuedRenderForce = false;
-      if (document.hidden) return; // Keep dirty state for the foreground.
-      if(renderFailures>=3)return;
-      try{if(!flushRender(Date.now(), { force: urgent })&&renderPending)scheduleRender();}catch(error){
+      // A hidden page keeps its dirty state for the foreground. Neither
+      // background throttling nor a paused display can own recovery.
+      if (document.hidden || renderFailures >= 3) { publishOpening(); return; }
+      try {
+        // Only the first scheduled presentation may yield between the
+        // resource bar and the action page. A manual paint can go first.
+        if (opening && render({initialHeader:true})) {
+          publishOpening(true);
+          paintOpportunity(false).then(() => {
+            if (initialLoadComplete && renderPending) scheduleRender(Date.now(),{force:true});
+            else publishOpening();
+          });
+          return;
+        }
+        if (!flushRender(Date.now(), {force:urgent}) && renderPending) scheduleRender();
+      } catch(error) {
+        publishOpening();
         if(!initialLoadComplete)throw error; // Boot must reject an incompatible checkpoint.
         reportRenderFailure(error);
       }
     }, delay > 0 ? Math.ceil(delay) + 1 : 0);
     queuedRender = handle;
     return true;
+  }
+
+  // The header is interactive on its first frame. Give a fresh session's
+  // action view the first read of its acknowledged snapshot before recovery
+  // can supersede it. Do not await a quote, a heartbeat or a display retry.
+  let openingView = null;
+  function presentOpening(ready) {
+    return new Promise(done => {
+      openingView = {ready, done};
+      scheduleRender(Date.now(), {force:true, opening:true});
+    });
+  }
+  function publishOpening(headerOnly = false) {
+    if (!openingView) return;
+    const {ready, done} = openingView;
+    if (headerOnly) openingView.ready = null;
+    else openingView = null;
+    ready?.();
+    if (!headerOnly) done();
   }
 
   function renderInterval(now){
@@ -438,7 +468,11 @@
     if (queuedRender !== null) window.clearTimeout(queuedRender);
     queuedRender = null;
     queuedRenderForce = false;
-    render();
+    try {
+      render();
+    } finally {
+      if (openingView) publishOpening();
+    }
     if(renderFailures){
       renderFailures=0;
       cancelViewRetry();
@@ -715,7 +749,6 @@
     markAchievementsDirty,
     markCostGroupsDirty,
     checkActiveChallengeCompletion,
-    autoBreakthroughImmortalRealms,
     runAchievementAutomations: () => automationSimulation.runAchievementAutomations(),
     showScaleNotice,
     scaleRequirement: Scale.scaleRequirement,
@@ -733,7 +766,6 @@
     advanceGameStep:(...args)=>{if(session)throw Error('正式会话禁止旁路推进');return stepSimulation.advanceGameStep(...args);},
     beginTransaction: stepSimulation.beginTransaction,
     endTransaction: stepSimulation.endTransaction,
-    achievementStates,
     recordCurrentAchievements,
     notifyNewAchievements,
     markAchievementsDirty,
@@ -808,7 +840,6 @@
     beginTransaction: stepSimulation.beginTransaction,
     endTransaction: stepSimulation.endTransaction,
     offline: offlineSimulation,
-    achievementStates,
     notifyNewAchievements,
     requestRender,
     requestGlobalRender() { markGlobalDirty(); renderPending = true; },
@@ -948,8 +979,17 @@
   switchPage("actions", { deferRender: true });
   markCostGroupsDirty();
   requestRender();
-  scheduleRender(Date.now(),{force:true});
-  BOOT.ready({mode:WIS.Core.Save.sessionPolicy().mode});
+  const ready = () => BOOT.ready({mode:WIS.Core.Save.sessionPolicy().mode});
+  // A returning slot has already admitted its foreground clock. Enqueue
+  // recovery in this same task, before its first pulse can enter between
+  // the header and the remaining view and strand an admitted interval.
+  if (hasActiveSlot || startedAway || !session || session.status().locked) {
+    scheduleRender(Date.now(),{force:true,opening:true});
+    ready();
+  } else {
+    await presentOpening(ready);
+    assertBootHealthy();
+  }
   if(!session)simulationLoop.start(); // Protected temporary sessions retain the existing in-memory owner.
 
   // Historical recovery owns its own gate. Base UI readiness never waits for

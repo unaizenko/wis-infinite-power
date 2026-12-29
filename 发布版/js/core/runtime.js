@@ -30,6 +30,91 @@
   }
   const PROJECTION_SIDE_EFFECT_HOOK = /^(save|render|show|mark|notify|play|request|flush)/;
 
+  // A manual action may span many slices. Time and UI preferences can be
+  // updated in parallel, but all other inputs belong to its original world.
+  function manualActionKey(owner) {
+    const data = WIS.Core.State.toSerializable(owner);
+    delete data.core.runtime.timeLedger;
+    delete data.core.preferences;
+    return JSON.stringify(data);
+  }
+
+  function serializedInputCheck(owner, serialize) {
+    const key = serialize(owner);
+    return () => serialize(owner) === key;
+  }
+
+  function captureManualTreasures() {
+    const power = WIS.Power.Scale.snapshotTreasureTransient();
+    const cultivation = WIS.Cultivation.Immortal.snapshotTreasureTransient();
+    return () => {
+      WIS.Power.Scale.restoreTreasureTransient(power);
+      WIS.Cultivation.Immortal.restoreTreasureTransient(cultivation);
+    };
+  }
+
+  function createManualAction(original, label, {
+    inputCheck = serializedInputCheck, prepare, install, release, staleCode
+  }) {
+    let status = "pending";
+    const unchanged = inputCheck(original, manualActionKey);
+    const valid = () => (status === "pending" || status === "ready") && currentState() === original;
+    function check() {
+      if (valid() && unchanged()) return;
+      if (staleCode) throw Object.assign(Error(label + "候选输入改变，未提交"), { code: staleCode });
+      throw Error(label + "候选输入改变，旧候选失效");
+    }
+    function close(outcome) {
+      status = outcome;
+      const cleanup = release;
+      release = null;
+      cleanup?.();
+    }
+    function advance(deadline = Infinity, options = {}) {
+      if (status !== "pending") return { done: status === "ready" };
+      try {
+        if (!valid()) check();
+        const next = prepare(deadline, options, check);
+        if (next.done) {
+          check();
+          status = "ready";
+        }
+        return next;
+      } catch (error) {
+        close("failed");
+        throw error;
+      }
+    }
+    function commit() {
+      if (status !== "ready") throw Error(label + "候选尚未完成或已提交/取消");
+      let restore;
+      try {
+        check();
+        status = "committing";
+        restore = captureManualTreasures();
+        return atomic(() => {
+          const value = install();
+          close("committed");
+          return value;
+        });
+      } catch (error) {
+        // Reject stale inputs without replacing a newer save. Once installation
+        // starts, cleanup is also inside the atomic boundary, before publication.
+        if (restore) {
+          setState(original);
+          restore();
+          WIS.Core.Effects.invalidate();
+        }
+        close("failed");
+        throw error;
+      }
+    }
+    function cancel() {
+      if (status === "pending" || status === "ready") close("cancelled");
+    }
+    return Object.freeze({ advance, commit, cancel, valid });
+  }
+
   function currentState() {
     return projectedState || getState?.();
   }
@@ -269,6 +354,7 @@
     getEvaluationStatistics: () => ({ ...evaluationStatistics }),
     resetEvaluationStatistics: () => { for (const key of Object.keys(evaluationStatistics)) evaluationStatistics[key] = 0; },
     withEvaluationState, isEvaluating: () => evaluationScope !== null, assertMutable, atomic, state, bind, setState, withState, withProjection, withRandomSource, withTreasurePrediction,
+    createManualAction, captureManualTreasures,
     withOfflineExecution, isOfflineExecution,
     MathPolicy, withMathPolicy, getMathPolicy: () => mathPolicy,
     // UI publication is allowed only from the installed state at a render boundary.

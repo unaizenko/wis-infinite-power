@@ -154,7 +154,7 @@
 
   function calculateAutomaticGains(state, elapsedSeconds, integrationOptions = {}) {
     const safeElapsed = Math.max(0, Number(elapsedSeconds) || 0);
-    const incomeFactor = WIS.Simulation.Compensation.factor();
+    const incomeFactor = WIS.Simulation.Compensation.incomeFactor(state);
     const jRateProfile = WIS.Power.ScaleLogic.createAutomaticJRateProfile();
     const passiveJ = applyResourceSoftcapDynamicRateOverTime(
       (evaluationJoules) =>
@@ -182,13 +182,16 @@
   function* commitAutomaticGainsParts(state, result, { writeRates = true, powerPeak, onCoreImprint } = {}) {
     const plan = result || { joules: ZERO, power: ZERO, rates: {} };
     if (writeRates) Object.assign(WIS.tmp.rates, plan.rates);
+    const pool=WIS.Core.Amount?.enabled()?WIS.Core.IncomePool:null;
+    const oldJ=pool?.opening(state.core.resources,'joules'),oldPower=pool?.opening(state.core.resources,'power');
     if(WIS.Core.Amount?.enabled()&&plan.quantities)yield WIS.Core.Resources.creditExactOperation("core.joules",plan.quantities.joules||0,state,onCoreImprint);
     else yield ()=>{if (plan.repeatJoules) {
       const { term, count } = plan.repeatJoules;
       if (!Number.isSafeInteger(count) || count < 1 || !WIS.Core.BigNum.isFiniteBN(term) ||
           !WIS.Core.BigNum.gte(term,0) || !WIS.Core.BigNum.eq(mul(term,count),plan.joules))
         throw Error("J重复收益计划无效，未提交");
-      Object.assign(state.core.resources, WIS.Core.Resources.prepareTerms(state.core.resources,"joules",[`${term}*${count}`]));
+      const parts=WIS.Core.Resources.prepareTerms(state.core.resources,"joules",[`${term}*${count}`]);
+      if(pool)pool.install(state.core.resources,parts);else Object.assign(state.core.resources,parts);
     } else WIS.Core.Resources.add("joules", plan.joules);};
     if(WIS.Core.Amount?.enabled()&&plan.quantities)yield WIS.Core.Resources.creditExactOperation("core.power",plan.quantities.power||0,state,onCoreImprint);else yield ()=>WIS.Core.Resources.add("power", plan.power);
     yield ()=>{if (powerPeak) {
@@ -202,11 +205,13 @@
       }
       powerPeak.owner = owner;
     }};
-    yield WIS.Core.State.addStatisticOperation(state,"lifetimeTotalJ",WIS.Core.Amount?.enabled()&&plan.quantities?plan.quantities.joules:plan.joules);
-    yield WIS.Core.State.addStatisticOperation(state,"currentRebirthTotalJ",WIS.Core.Amount?.enabled()&&plan.quantities?plan.quantities.joules:plan.joules);
-    yield WIS.Core.State.addStatisticOperation(state,"totalPower",WIS.Core.Amount?.enabled()&&plan.quantities?plan.quantities.power:plan.power);
-    yield WIS.Core.State.addStatisticOperation(state,"lifetimeTotalPower",WIS.Core.Amount?.enabled()&&plan.quantities?plan.quantities.power:plan.power);
-    yield WIS.Core.State.addStatisticOperation(state,"currentRebirthTotalPower",WIS.Core.Amount?.enabled()&&plan.quantities?plan.quantities.power:plan.power);
+    const j=pool?pool.settled(state.core.resources,'joules',oldJ,plan.quantities?.joules??plan.joules):plan.joules;
+    const p=pool?pool.settled(state.core.resources,'power',oldPower,plan.quantities?.power??plan.power):plan.power;
+    yield WIS.Core.State.addStatisticOperation(state,"lifetimeTotalJ",j);
+    yield WIS.Core.State.addStatisticOperation(state,"currentRebirthTotalJ",j);
+    yield WIS.Core.State.addStatisticOperation(state,"totalPower",p);
+    yield WIS.Core.State.addStatisticOperation(state,"lifetimeTotalPower",p);
+    yield WIS.Core.State.addStatisticOperation(state,"currentRebirthTotalPower",p);
     return plan;
   }
 
@@ -270,5 +275,5 @@
   WIS.Core.Sources.register("scaleTreasures", () => [
     { id: "fiveSpiritStoneJ", name: "五灵石", group: "宝物", target: "joules", value: WIS.Power.ScaleLogic.fiveSpiritStoneJSource() },
     { id: "fiveSpiritStonePower", name: "五灵石", group: "宝物", target: "power", value: WIS.Power.ScaleLogic.fiveSpiritStonePowerSource() }
-  ], { highestPowerIndependent: true, descriptorContextIndependent: true });
+  ], { highestPowerIndependent: true, descriptorContextIndependent: true, stableTargets: true });
 }(window.WIS));

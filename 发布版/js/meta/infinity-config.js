@@ -18,8 +18,8 @@
     ['C5','systems','体系多元',500,['C4'],null,null,'systemsMultiverse',4,0,'解锁体系进入多元的突破资格。'],
     ['C6','systems','体系高阶多元',1500,['C5'],null,null,'systemsHighMultiverse',5,0,'解锁高阶多元的突破资格。'],
     ['C7-1','systems','体系重置',500,['C6'],null,null,'cultivationReset',6,0,'在体系页主动重置当前体系资源、境界、能力及自动化进度，保留体系选择和共享进度；挑战中不可用。'],
-    ['C7-2','systems','体系切换',500,['C6'],null,null,'cultivationSwitch',6,1,'在体系页重置体系进度并切换仙道、武道、科幻或职业者；保留J、战力、大数、宝物、成就、挑战奖励与历史统计。'],
-    ['C8','systems','无限盒子',1e9,['C6'],null,null,'systemsInfiniteBox',7,0,'解锁仙道·修真道第十步和武道·祭道之上、科幻·模拟宇宙及职业者·创世神的无限盒子资格。'],
+    ['C7-2','systems','体系切换',500,['C6'],null,null,'cultivationSwitch',6,1,'在体系页重置体系进度并切换仙道、武道、科幻、职业者或神秘学；保留J、战力、大数、宝物、成就、挑战奖励与历史统计。'],
+    ['C8','systems','无限盒子',1e9,['C6'],null,null,'systemsInfiniteBox',7,0,'解锁仙道·修真道第十步和武道·祭道之上、科幻·模拟宇宙、职业者·创世神及神秘学·无尽之书的无限盒子资格。'],
     ['D1-1','numbers','超越葛立恒',1,[],null,null,'grahamCap',0,0,'允许突破G65及以上阶位。'],
     ['D1-2','numbers','超越树',1,[],null,null,'treeCap',0,1,'允许突破TREE(4)及以上阶位。'],
     ['D2-1','numbers','分形递进',2,['D1-1'],null,null,'fractal',1,0,'前一级分形资源强化后一级获取。'],
@@ -67,7 +67,8 @@
   }
   const nodes=Object.freeze(Object.fromEntries(rows.map(([id,branch,name,price,prerequisites,exclusiveGroup,route,effectId,row,column,description])=>
     [id,Object.freeze({id,branch,name,price,implemented:true,prerequisites:Object.freeze(prerequisites),prerequisiteMode:prerequisites.length>1?'any':'all',exclusiveGroup,route,effectId,position:Object.freeze({row,column}),description})])));
-  WIS.Meta.InfinityConfig=Object.freeze({nodes,lateTempo,branches:Object.freeze({regular:'常规',systems:'体系',numbers:'大数',tempo:'节奏'}),
+  const daluoPaths=Object.freeze(['immortal','martial','science','adventurer','mystic']);
+  WIS.Meta.InfinityConfig=Object.freeze({nodes,lateTempo,daluoPaths,branches:Object.freeze({regular:'常规',systems:'体系',numbers:'大数',tempo:'节奏'}),
     highMultiverse:Object.freeze({firstCost:500,costNumerator:11,costDenominator:10,minimumCoefficient:10}),
     minimumTree:3,treasureCap:999,pointMultiplier:2,softcapWeakening:.30,googolWeakening:.35,earlyLastStage:'恒星',
     retainedChallenges:Object.freeze(['innateDeficiency','powerless','longevity','fiveMisfortunes']),
@@ -91,7 +92,7 @@
       trueG1:Object.freeze({name:'真G1',maxCompletions:1,infinityUpgrade:'D3',targetG:1,resetBigNumbers:true,catalogSystem:'大数',description:'各低层分形累计削弱高层获取。',achievementKey:'trueG1',rewardDescription:'解锁成就·真G1'}),
       trueGraham:Object.freeze({name:'真葛立恒',maxCompletions:1,infinityUpgrade:'D3',targetG:64,resetBigNumbers:true,catalogSystem:'大数',description:'根据G阶位，增加提升G阶位需求。',achievementKey:'trueGraham',rewardDescription:'解锁成就·真葛立恒'}),
       trueTree3:Object.freeze({name:'真TREE3',maxCompletions:1,infinityUpgrade:'D3',targetTree:3,resetBigNumbers:true,catalogSystem:'大数',description:'超构造阈值提高至原阈值^1.10。',achievementKey:'trueTree3',rewardDescription:'解锁成就·真TREE3'}),
-      daluoCultivation:Object.freeze({name:'大罗兼修',maxCompletions:3,unlockAchievementKey:'dualCultivation',ringReset:true,catalogSystem:'无限',resetLevel:'infinity',description:'按圆环之理重置。首次选择体系后，本次挑战只能修行该体系，转生后仍然锁定。选择科幻后可进行文明重演，按本轮有效成绩获得加成。',rewardDescription:'每个不同体系首次抵达无限盒子，兼修指数 +0.05。'}),
+      daluoCultivation:Object.freeze({name:'大罗兼修',maxCompletions:daluoPaths.length,unlockAchievementKey:'dualCultivation',ringReset:true,catalogSystem:'无限',resetLevel:'infinity',description:'按圆环之理重置。首次选择体系后，本次挑战只能修行该体系，转生后仍然锁定。选择科幻后可进行文明重演，按本轮有效成绩获得加成。',rewardDescription:'每个不同体系首次抵达无限盒子，兼修指数 +0.05。'}),
       infinityRing:Object.freeze({name:'圆环之理',ringReset:true,maxCompletions:1,infinityUpgrade:'C4',targetXiuzhenRealm:7,catalogSystem:'无限',resetLevel:'infinity',achievementKey:'eternalWitness',description:'保留累计游玩时间、无限、成就、自动化开关及手动升级记录，重置其他进度，重新抵达单体宇宙。期间可进行普通、体系挑战及转生。',rewardDescription:'获得普通成就·一证永证：普通无限转生、重置无限强化和快速入场保留体系挑战及有效纪录，圆环、大罗入场除外'}),
       infinityFast:Object.freeze({name:'快速',maxCompletions:1,infinityUpgrade:'E4',deadlineSeconds:5,requiredScaleIndex:14,catalogSystem:'无限',resetLevel:'infinity',rewardKey:'infinityFast',description:'开启时进行一次无限转生；5秒内抵达宇宙结构，超时失败。',rewardDescription:'永久提升无限点数获取。持有的宇宙意志越多，提升越大，但每多一枚带来的加成逐渐减小'})
     })});

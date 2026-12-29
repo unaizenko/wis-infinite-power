@@ -162,7 +162,7 @@
 
   function drainGainParts(steps){let next=steps.next();while(!next.done)next=steps.next(next.value());return next.value;}
   function resultFromSettlement(state,automaticMana,options={}){return drainGainParts(resultFromSettlementParts(state,automaticMana,options));}
-  function* resultFromSettlementParts(state, automaticMana, { writeRates = true } = {}) {
+  function* resultFromSettlementParts(state, automaticMana, { writeRates = true } = {},opening=null) {
     const mana = automaticMana.mana;
     const immortalPower = automaticMana.immortalPower;
     const processedSeconds = Math.max(0, Number(automaticMana.processedSeconds) || 0);
@@ -173,10 +173,15 @@
       automaticExplorationManaPerSecond: processedSeconds > 0 ? div(automaticMana.explorationMana, processedSeconds) : ZERO
     };
     if (writeRates) Object.assign(WIS.tmp.rates, rates);
-    yield WIS.Core.State.addStatisticOperation(state,"lifetimeTotalMana",WIS.Core.Amount?.enabled()&&automaticMana.quantities?automaticMana.quantities.mana:mana);
-    yield WIS.Core.State.addStatisticOperation(state,"currentRebirthTotalMana",WIS.Core.Amount?.enabled()&&automaticMana.quantities?automaticMana.quantities.mana:mana);
-    yield WIS.Core.State.addStatisticOperation(state,"lifetimeTotalImmortalPower",WIS.Core.Amount?.enabled()&&automaticMana.quantities?automaticMana.quantities.immortalPower:immortalPower);
-    yield WIS.Core.State.addStatisticOperation(state,"currentRebirthTotalImmortalPower",WIS.Core.Amount?.enabled()&&automaticMana.quantities?automaticMana.quantities.immortalPower:immortalPower);
+    const resources=state.cultivation.systems.immortal.resources,pool=WIS.Core.IncomePool;
+    const rawMana=WIS.Core.Amount?.enabled()&&automaticMana.quantities?automaticMana.quantities.mana:mana;
+    const rawPower=WIS.Core.Amount?.enabled()&&automaticMana.quantities?automaticMana.quantities.immortalPower:immortalPower;
+    const m=opening?pool.settled(resources,'mana',opening.mana,rawMana):rawMana;
+    const p=opening?pool.settled(resources,'immortalPower',opening.immortalPower,rawPower):rawPower;
+    yield WIS.Core.State.addStatisticOperation(state,"lifetimeTotalMana",m);
+    yield WIS.Core.State.addStatisticOperation(state,"currentRebirthTotalMana",m);
+    yield WIS.Core.State.addStatisticOperation(state,"lifetimeTotalImmortalPower",p);
+    yield WIS.Core.State.addStatisticOperation(state,"currentRebirthTotalImmortalPower",p);
     return {
       mana,
       immortalPower,
@@ -202,11 +207,15 @@
   function commitAutomaticGain(state,plan,options={}){return drainGainParts(commitAutomaticGainParts(state,plan,options));}
   function* commitAutomaticGainParts(state, plan, options = {}) {
     const xiuzhen = yield WIS.Cultivation.Xiuzhen.prepareOperation(state, plan.xiuzhen);
+    const resources=state.cultivation.systems.immortal.resources,pool=WIS.Core.IncomePool;
+    const opening=pool&&WIS.Core.Amount?.enabled()&&plan.quantities&&!plan.instantEvent?{
+      mana:pool.opening(resources,'mana'),immortalPower:pool.opening(resources,'immortalPower')
+    }:null;
     const mana=yield* WIS.Cultivation.ImmortalLogic.commitAutomaticManaGainParts(plan,options);
     const result = yield* resultFromSettlementParts(
       state,
       mana,
-      plan?.instantEvent ? { ...options, writeRates: false } : options
+      plan?.instantEvent ? { ...options, writeRates: false } : options,opening
     );
     if (!options.skipTreasureRolls) yield ()=>WIS.Cultivation.Xiuzhen?.awardOrigin(state,plan.xiuzhen);
     if (xiuzhen && xiuzhen !== state.cultivation.systems.immortal.xiuzhen) {

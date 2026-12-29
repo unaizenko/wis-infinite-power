@@ -56,7 +56,7 @@
   }
 
 
-  const { BN, ZERO, add, mul, isDecimal, max: maxBN, gt, gte, toNumber } = WIS.Core.BigNum;
+  const { BN, ZERO, add, isDecimal, max: maxBN, gt, gte, toNumber } = WIS.Core.BigNum;
   const greatest = (...values) => values.reduce((result, value) => maxBN(result, value), ZERO);
   const MAX_SAFE_INTEGER_BN = BN(Number.MAX_SAFE_INTEGER);
 
@@ -66,7 +66,7 @@
 
   function cultivationAutomationTarget(value) {
     const target=value??"";
-    if(!["","immortal","martial","science","adventurer"].includes(target))throw Error("自动选择体系设置无效");
+    if(!["","immortal","martial","science","adventurer","mystic"].includes(target))throw Error("自动选择体系设置无效");
     return target;
   }
 
@@ -135,7 +135,8 @@
       }
       if(!part || !['online','offline'].includes(part.source||'online') || !Number.isFinite(part.clock)||part.clock<0 || !Number.isFinite(part.speed)||part.speed<=0)throw Error("未结算连续时间无效");
       if(part.legacyPricing!=null&&(part.legacyPricing!==true||part.source!=='online'))throw Error('旧计价片段无效');
-      return {source:part.source||'online',clock:part.clock,speed:part.speed,...(part.legacyPricing?{legacyPricing:true}:{}),compensationEligible:part.source!=='offline'&&part.compensationEligible===true};
+      if(part.halfSecondPricing!==undefined&&(part.halfSecondPricing!==true||part.legacyPricing||part.source!=='online'))throw Error('旧半秒计价片段无效');
+      return {source:part.source||'online',clock:part.clock,speed:part.speed,...(part.legacyPricing?{legacyPricing:true}:{}),...(part.halfSecondPricing?{halfSecondPricing:true}:{}),compensationEligible:part.source!=='offline'&&part.compensationEligible===true};
     });
     const discard=(value,pending=false)=>{
       if(value==null)return null;
@@ -146,9 +147,10 @@
     };
     return {discardedClock:stamp(raw.discardedClock??0),discardedGame:stamp(raw.discardedGame??0),lastDiscard:discard(raw.lastDiscard),pendingDiscard:discard(raw.pendingDiscard,true),version:raw.version,nextId:raw.nextId,boundaryAt:stamp(raw.boundaryAt),awaySince:stamp(raw.awaySince,true),registeredUntil:stamp(raw.registeredUntil),pendingContinuousTime};
   }
-  // Keep the legacy save fields so existing files and worker checkpoints remain readable.
+  // Fixed runtime policy. Old settings and journal entries can still be
+  // read, but a current session never needs to persist these constants.
   const fixedOfflinePreferences = Object.freeze({
-    autoCloseOfflineDialogEnabled: true,
+    offlineFastForwardEnabled: true, autoCloseOfflineDialogEnabled: true,
     ...(WIS.Core.Config.saveVersion >= 75 ? {offlineRewardMode: "settle", convertFailedOffline: true} : {})
   });
   const defaults = Object.freeze({
@@ -241,7 +243,7 @@
     fiveElementsTreasureRollProgress: 0, immortalCrystalRollProgress: 0, minorTribulationExplorationLoad: ZERO,
     activeChallenge: null, activeChallengeElapsedSeconds: 0, discardedElapsedSeconds: 0, threeCorpseChallengesUnlocked: false,
     currentQiLayer: 1, bestQiLayer: 0,
-    hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, hideUnlockedImmortalRealms: false, hideMaxedMartialAbilities: false, offlineFastForwardEnabled: true, ...fixedOfflinePreferences, askOfflineReward: false, buttonConfirmationEnabled: false, challengeConfirmationEnabled: true, disableAutoOnCultivationReset: true,
+    hideUnlockedAchievements: false, hideCompletedChallenges: false, hideUnlockedUpgrades: false, hideUnlockedInfinityUpgrades: false, hideUnlockedImmortalAbilities: false, hideUnlockedImmortalRealms: false, hideMaxedMartialAbilities: false, ...fixedOfflinePreferences, askOfflineReward: false, buttonConfirmationEnabled: false, challengeConfirmationEnabled: true, disableAutoOnCultivationReset: true,
     martialAbilityAutomationEnabled: true,
     immortalAbilityAutomationEnabled: true, immortalRealmAutomationEnabled: true,
     scaleUpgradeAutomationEnabled: true, scaleActionAutomationEnabled: true,
@@ -315,21 +317,8 @@
     return Math.max(0,Math.min(config.scales.length-1,index));
   }
 
-  function normalizeFlat(input) {
-    const source = input && typeof input === "object" ? input : {};
-    const migratedRunningLevel = Number.isFinite(Number(source.runningLevel))
-      ? Number(source.runningLevel)
-      : source.runningPurchased ? 1 : 0;
-    const power = maxBN(ZERO, BN(source.power));
-    const A = WIS.Core.Amount;
-    const full = A?.enabled();
-    const powerBalance = full ? A.fromParts(source.power ?? 0,
-      [source.powerGainResidual ?? 0, ...(source.powerGainResidualTail ?? [])]) : power;
-    const statistic = (key, legacy) => full
-      ? A.fromParts(source[key] ?? 0,source.statisticAmountTails?.[key] ?? []) : legacy;
-    const reached = (value, threshold) => full ? A.compare(value,threshold) >= 0 : gte(value,threshold);
-    const highestScaleIndex = restoredScaleIndex(source,powerBalance);
-    const cultivationSystem = ["仙道", "immortal"].includes(source.cultivationSystem) ? "仙道" : ["武道", "martial"].includes(source.cultivationSystem) ? "武道" : ["科幻","science"].includes(source.cultivationSystem) ? "科幻" : ["职业者","adventurer"].includes(source.cultivationSystem)?"职业者":null;
+  function restoreFlatCultivation(source) {
+    const cultivationSystem = ["仙道", "immortal"].includes(source.cultivationSystem) ? "仙道" : ["武道", "martial"].includes(source.cultivationSystem) ? "武道" : ["科幻","science"].includes(source.cultivationSystem) ? "科幻" : ["职业者","adventurer"].includes(source.cultivationSystem)?"职业者":["神秘学","mystic"].includes(source.cultivationSystem)?"神秘学":null;
     const qiRefiningUnlocked = cultivationSystem === "仙道" && source.qiRefiningUnlocked === true;
     const foundationUnlocked = qiRefiningUnlocked && source.foundationUnlocked === true;
     const goldenCoreUnlocked = foundationUnlocked && source.goldenCoreUnlocked === true;
@@ -347,9 +336,17 @@
     const currentCultivationRealmLevel = goldenCoreUnlocked
       ? 3 + advancedRealmLevel
       : foundationUnlocked ? 2 : qiRefiningUnlocked ? 1 : 0;
-    const maxSinglePowerGain = maxBN(ZERO, BN(source.maxSinglePowerGain)).floor();
-    const totalPower = maxBN(power, BN(source.totalPower));
-    const totalElapsedSeconds = Math.max(0, Number(source.totalElapsedSeconds) || 0);
+    return {cultivationSystem, qiRefiningUnlocked, foundationUnlocked, goldenCoreUnlocked,
+      advancedRealmLevel, savedMinorTribulationExplorationLoad, mana, immortalPower, currentCultivationRealmLevel};
+  }
+
+  function restoreFlatAchievements(source, powerBalance, highestScaleIndex, cultivation, statistics) {
+    const {qiRefiningUnlocked, foundationUnlocked, goldenCoreUnlocked, advancedRealmLevel} = cultivation;
+    const {totalPower, maxSinglePowerGain, totalElapsedSeconds} = statistics;
+    const A = WIS.Core.Amount, full = A?.enabled();
+    const statistic = (key, legacy) => full
+      ? A.fromParts(source[key] ?? 0,source.statisticAmountTails?.[key] ?? []) : legacy;
+    const reached = (value, threshold) => full ? A.compare(value,threshold) >= 0 : gte(value,threshold);
     const unlockedAchievements = {};
     if (source.unlockedAchievements && typeof source.unlockedAchievements === "object") {
       Object.entries(source.unlockedAchievements).forEach(([key, unlocked]) => {
@@ -373,14 +370,15 @@
     if (qiRefiningUnlocked) unlockedAchievements.aspireImmortality = true;
     if (foundationUnlocked) unlockedAchievements.daoFoundation = true;
     if (goldenCoreUnlocked) unlockedAchievements.goldenCore = true;
-    if (advancedRealmLevel >= 2 || Number(source.lifetimeHighestCultivationRealmLevel) >= 5) unlockedAchievements.humanRealmDominance = true;
-    if (advancedRealmLevel >= 3 || Number(source.lifetimeHighestCultivationRealmLevel) >= 6) unlockedAchievements.refineTheVoid = true;
-    if (advancedRealmLevel >= 6 || Number(source.lifetimeHighestCultivationRealmLevel) >= 9) unlockedAchievements.ascendImmortal = true;
-    if (advancedRealmLevel >= 7 || Number(source.lifetimeHighestCultivationRealmLevel) >= 10) unlockedAchievements.goldenNature = true;
-    if (advancedRealmLevel >= 8 || Number(source.lifetimeHighestCultivationRealmLevel) >= 11) unlockedAchievements.utmostPurity = true;
-    if (advancedRealmLevel >= 9 || Number(source.lifetimeHighestCultivationRealmLevel) >= 12) unlockedAchievements.greatLuo = true;
-    if (advancedRealmLevel >= 10 || Number(source.lifetimeHighestCultivationRealmLevel) >= 13) unlockedAchievements.selfSeveringSlash = true;
-    if (advancedRealmLevel >= 10 || Number(source.lifetimeHighestCultivationRealmLevel) >= 13 || unlockedAchievements.selfSeveringSlash) unlockedAchievements.qiPathComplete = true;
+    const lifetimeRealm = Number(source.lifetimeHighestCultivationRealmLevel);
+    if (advancedRealmLevel >= 2 || lifetimeRealm >= 5) unlockedAchievements.humanRealmDominance = true;
+    if (advancedRealmLevel >= 3 || lifetimeRealm >= 6) unlockedAchievements.refineTheVoid = true;
+    if (advancedRealmLevel >= 6 || lifetimeRealm >= 9) unlockedAchievements.ascendImmortal = true;
+    if (advancedRealmLevel >= 7 || lifetimeRealm >= 10) unlockedAchievements.goldenNature = true;
+    if (advancedRealmLevel >= 8 || lifetimeRealm >= 11) unlockedAchievements.utmostPurity = true;
+    if (advancedRealmLevel >= 9 || lifetimeRealm >= 12) unlockedAchievements.greatLuo = true;
+    if (advancedRealmLevel >= 10 || lifetimeRealm >= 13) unlockedAchievements.selfSeveringSlash = true;
+    if (unlockedAchievements.selfSeveringSlash) unlockedAchievements.qiPathComplete = true;
     if (totalElapsedSeconds >= 600) unlockedAchievements.trainingUp = true;
     if ([powerBalance, statistic("highestPower", source.highestPower ?? 0),
         statistic("lifetimeHighestPower", source.lifetimeHighestPower ?? 0)].some(value=>reached(value, "1e100"))) unlockedAchievements.googol = true;
@@ -392,26 +390,10 @@
     const achievementScaleIndex = config.scales.reduce((maximum, _scale, index) => (
       index >= 2 && unlockedAchievements[`scale${index}`] ? index : maximum
     ), unlockedAchievements.brick ? 1 : 0);
-    // Do not clamp a purchase to today's cap. Qi and even the active system
-    // can change after buying it. Validate the historical ceiling in the domain.
-    const rockLevel = full ? (source.rockLevel === undefined ? 0 : Number(source.rockLevel))
-      : Math.max(0, Math.floor(Number(source.rockLevel) || 0));
-    if (!Number.isSafeInteger(rockLevel) || rockLevel < 0 ||
-        rockLevel > config.rockBaseLevelCap + 20 + (20 * 3 + 50) * 1.5)
-      throw Error("打岩等级无效");
-    const activeChallenge = Object.prototype.hasOwnProperty.call(config.challenges, source.activeChallenge)
-      ? source.activeChallenge
-      : null;
-    const migratedPermanentRootLevel = Math.max(0, Math.min(3, Math.floor(Number(
-      source.permanentRootLevel ?? source.reincarnationLevel
-    ) || 0)));
-    const legacyChallengeClearedReincarnation = source.permanentRootLevel == null &&
-      source.reincarnationEffectLevel === 0 &&
-      (Number(source.reincarnationLevel) || 0) > 0;
-    const migratedReincarnationLevel = legacyChallengeClearedReincarnation
-      ? 0
-      : Math.max(0, Math.min(3, Math.floor(Number(source.reincarnationLevel) || 0)));
-    const joules = maxBN(ZERO, BN(source.joules));
+    return {unlockedAchievements, achievementScaleIndex};
+  }
+
+  function restoreFlatTreasures(source) {
     const treasureImprints = {
       tianNiPearl: normalizeTreasureCount(source.treasureImprints?.tianNiPearl),
       mysteriousGreenBottle: normalizeTreasureCount(source.treasureImprints?.mysteriousGreenBottle),
@@ -451,6 +433,113 @@
     const imprintedMysticHeavenlyTreasureLevel = gt(inventoryForRules.mysticHeavenSpiritSlayingSword, ZERO)
       ? 3
       : gt(inventoryForRules.mysticHeavenSacredTree, ZERO) ? 2 : gt(inventoryForRules.phantomHeavenMirror, ZERO) ? 1 : 0;
+    return {treasureImprints, inventoryForRules, imprintedHeavenlyTreasureLevel, imprintedMysticHeavenlyTreasureLevel};
+  }
+
+  function restoreFlatChallenges(source, activeChallenge) {
+    return {
+      symbolicPowerMilestones: {
+        graham64: source.symbolicPowerMilestones?.graham64 === true,
+        tree3: source.symbolicPowerMilestones?.tree3 === true,
+        infiniteBox: source.symbolicPowerMilestones?.infiniteBox === true
+      },
+      activeChallenge,
+      discardedElapsedSeconds: (()=>{const n=source.discardedElapsedSeconds??0;if(!Number.isFinite(n)||n<0)throw Error("挑战舍弃时间无效");return activeChallenge?n:0;})(),
+      activeChallengeElapsedSeconds: activeChallenge
+        ? Math.max(0, activeChallenge === "longevity"
+          ? Math.min(config.challenges.longevity.timeToLimitSeconds, Number(source.activeChallengeElapsedSeconds) || 0)
+          : Number(source.activeChallengeElapsedSeconds) || 0)
+        : 0,
+      challengeCompletions: Object.fromEntries(Object.entries(config.challenges).filter(([key,challenge]) => !challenge.sparseCompletion || Number(source.challengeCompletions?.[key])>0).map(([key, challenge]) => [
+        key,
+        Math.max(0, Math.min(challenge.maxCompletions, Math.floor(Number(source.challengeCompletions?.[key]) || 0)))
+      ])),
+      bestQiLayer: Math.max(0, Math.floor(Number(source.bestQiLayer) || 0)),
+      threeCorpseChallengesUnlocked: source.threeCorpseChallengesUnlocked === true ||
+        ["severEvilCorpse", "severGoodCorpse", "severSelfCorpse"].some((key) =>
+          (Number(source.challengeCompletions?.[key]) || 0) > 0
+        )
+    };
+  }
+
+  function restoreFlatPreferences(source) {
+    return {
+      hideUnlockedAchievements: source.hideUnlockedAchievements === true,
+      hideCompletedChallenges: source.hideCompletedChallenges === true,
+      hideUnlockedUpgrades: source.hideUnlockedUpgrades === true,
+      hideUnlockedInfinityUpgrades: source.hideUnlockedInfinityUpgrades === true,
+      hideUnlockedImmortalAbilities: source.hideUnlockedImmortalAbilities === true,
+      hideUnlockedImmortalRealms: source.hideUnlockedImmortalRealms === true,
+      hideMaxedMartialAbilities: source.hideMaxedMartialAbilities === true,
+      ...fixedOfflinePreferences,
+      askOfflineReward: source.askOfflineReward === true,
+      buttonConfirmationEnabled: source.buttonConfirmationEnabled === true,
+      challengeConfirmationEnabled: source.challengeConfirmationEnabled !== false,
+      disableAutoOnCultivationReset: source.disableAutoOnCultivationReset !== false,
+      martialAbilityAutomationEnabled: source.martialAbilityAutomationEnabled !== false,
+      immortalAbilityAutomationEnabled: source.immortalAbilityAutomationEnabled !== false,
+      immortalRealmAutomationEnabled: source.immortalRealmAutomationEnabled !== false,
+      scaleUpgradeAutomationEnabled: source.scaleUpgradeAutomationEnabled !== false,
+      scaleActionAutomationEnabled: source.scaleActionAutomationEnabled !== false,
+      scaleFitnessAutomationEnabled: (source.scaleFitnessAutomationEnabled ?? source.scaleActionAutomationEnabled) !== false,
+      scaleRockAutomationEnabled: (source.scaleRockAutomationEnabled ?? source.scaleActionAutomationEnabled) !== false,
+      highMultiverseAutomationEnabled: source.highMultiverseAutomationEnabled !== false,
+      fractalAutomationEnabled: source.fractalAutomationEnabled !== false,
+      treeUpgradeAutomationEnabled: source.treeUpgradeAutomationEnabled !== false,
+      treeSuperAutomationEnabled: source.treeSuperAutomationEnabled === true,
+      treeSuperAutomationMultiplier: treeSuperAutomationMultiplier(source.treeSuperAutomationMultiplier),
+      cultivationAutomationTarget: cultivationAutomationTarget(source.cultivationAutomationTarget),
+      theme: source.theme === "dark" ? "dark" : "light"
+    };
+  }
+
+  function rollRemainder(value) {
+    const n=Number(value);
+    return Number.isFinite(n) ? Math.max(0,n) % 1 : 0;
+  }
+
+  function normalizeFlat(input) {
+    const source = input && typeof input === "object" ? input : {};
+    const migratedRunningLevel = Number.isFinite(Number(source.runningLevel))
+      ? Number(source.runningLevel)
+      : source.runningPurchased ? 1 : 0;
+    const power = maxBN(ZERO, BN(source.power));
+    const A = WIS.Core.Amount;
+    const full = A?.enabled();
+    const powerBalance = full ? A.fromParts(source.power ?? 0,
+      [source.powerGainResidual ?? 0, ...(source.powerGainResidualTail ?? [])]) : power;
+    const highestScaleIndex = restoredScaleIndex(source,powerBalance);
+    const cultivation = restoreFlatCultivation(source);
+    const {cultivationSystem, qiRefiningUnlocked, foundationUnlocked, goldenCoreUnlocked,
+      advancedRealmLevel, savedMinorTribulationExplorationLoad, mana, immortalPower, currentCultivationRealmLevel} = cultivation;
+    const maxSinglePowerGain = maxBN(ZERO, BN(source.maxSinglePowerGain)).floor();
+    const totalPower = maxBN(power, BN(source.totalPower));
+    const totalElapsedSeconds = Math.max(0, Number(source.totalElapsedSeconds) || 0);
+    const {unlockedAchievements, achievementScaleIndex} = restoreFlatAchievements(
+      source, powerBalance, highestScaleIndex, cultivation, {totalPower, maxSinglePowerGain, totalElapsedSeconds}
+    );
+    // Do not clamp a purchase to today's cap. Qi and even the active system
+    // can change after buying it. Validate the historical ceiling in the domain.
+    const rockLevel = full ? (source.rockLevel === undefined ? 0 : Number(source.rockLevel))
+      : Math.max(0, Math.floor(Number(source.rockLevel) || 0));
+    if (!Number.isSafeInteger(rockLevel) || rockLevel < 0 ||
+        rockLevel > config.rockBaseLevelCap + 20 + (20 * 3 + 50) * 1.5)
+      throw Error("打岩等级无效");
+    const activeChallenge = Object.prototype.hasOwnProperty.call(config.challenges, source.activeChallenge)
+      ? source.activeChallenge
+      : null;
+    const migratedPermanentRootLevel = Math.max(0, Math.min(3, Math.floor(Number(
+      source.permanentRootLevel ?? source.reincarnationLevel
+    ) || 0)));
+    const legacyChallengeClearedReincarnation = source.permanentRootLevel == null &&
+      source.reincarnationEffectLevel === 0 &&
+      (Number(source.reincarnationLevel) || 0) > 0;
+    const migratedReincarnationLevel = legacyChallengeClearedReincarnation
+      ? 0
+      : Math.max(0, Math.min(3, Math.floor(Number(source.reincarnationLevel) || 0)));
+    const joules = maxBN(ZERO, BN(source.joules));
+    const {treasureImprints, inventoryForRules, imprintedHeavenlyTreasureLevel,
+      imprintedMysticHeavenlyTreasureLevel} = restoreFlatTreasures(source);
     const lifetimeHighestScaleIndex = Math.max(
       highestScaleIndex,
       Math.min(config.scales.length - 1, Math.floor(Number(source.lifetimeHighestScaleIndex) || 0))
@@ -460,7 +549,7 @@
       config.scales[achievementScaleIndex].power
     );
     const ghostBackPurchased = source.ghostBackPurchased === true;
-    return {
+    const flat = {
       joules,
       joulesGainResidual: BN(source.joulesGainResidual),
       joulesGainResidualTail: clone(source.joulesGainResidualTail || []),
@@ -533,105 +622,22 @@
       wallUnlocked: highestScaleIndex >= 2,
       highestScaleIndex,
       runningLevel: Math.max(0, Math.floor(migratedRunningLevel)),
-      gymPurchased: source.gymPurchased === true,
-      exercisePurchased: source.exercisePurchased === true,
-      transcendentPurchased: source.transcendentPurchased === true,
-      focusPurchased: source.focusPurchased === true,
-      breathingMethodPurchased: source.breathingMethodPurchased === true,
-      extremeExercisePurchased: source.extremeExercisePurchased === true,
       rockLevel, rockLevelAtReset: source.rockLevelAtReset === undefined ? 0 : source.rockLevelAtReset,
-      waterPurchased: source.waterPurchased === true,
-      ghostBrainPurchased: source.ghostBrainPurchased === true,
-      naturalStrengthPurchased: source.naturalStrengthPurchased === true,
-      mentalPowerPurchased: source.mentalPowerPurchased === true,
-      lifePowerPurchased: source.lifePowerPurchased === true,
-      myStylePurchased: source.myStylePurchased === true,
-      intuitionPurchased: source.intuitionPurchased === true,
-      sonicMovementPurchased: source.sonicMovementPurchased === true,
-      carbonLimitPurchased: source.carbonLimitPurchased === true,
-      killingIntentPurchased: source.killingIntentPurchased === true,
-      rockStrikePurchased: source.rockStrikePurchased === true,
-      highSpeedMetabolismPurchased: source.highSpeedMetabolismPurchased === true,
-      enduranceEnhancementPurchased: source.enduranceEnhancementPurchased === true,
-      bulletTimePurchased: source.bulletTimePurchased === true,
-      dynamicFocusPurchased: source.dynamicFocusPurchased === true,
-      superPerceptionPurchased: source.superPerceptionPurchased === true,
-      invulnerablePurchased: source.invulnerablePurchased === true,
-      regenerationPurchased: source.regenerationPurchased === true,
-      superpowerPurchased: source.superpowerPurchased === true,
-      superSpeedThinkingPurchased: source.superSpeedThinkingPurchased === true,
-      mountainCollapsePurchased: source.mountainCollapsePurchased === true,
       mindDivisionLevel: Math.max(0, Math.min(3, Math.floor(Number(source.mindDivisionLevel) || 0))),
-      hyperRegenerationPurchased: source.hyperRegenerationPurchased === true,
-      superpowerEvolutionPurchased: source.superpowerEvolutionPurchased === true,
-      earthSplitPurchased: source.earthSplitPurchased === true,
-      godspeedPurchased: source.godspeedPurchased === true,
-      subtlePurchased: source.subtlePurchased === true,
-      mentalDomainPurchased: source.mentalDomainPurchased === true,
-      skySplitPurchased: source.skySplitPurchased === true,
-      biologicalQuantificationPurchased: source.biologicalQuantificationPurchased === true,
-      ghostManTransformationPurchased: source.ghostManTransformationPurchased === true,
-      destroyCountryPurchased: source.destroyCountryPurchased === true,
-      humanGhostTransformationPurchased: source.humanGhostTransformationPurchased === true,
-      killingIntentSubstancePurchased: source.killingIntentSubstancePurchased === true,
-      energyCyclePurchased: source.energyCyclePurchased === true,
-      mountainShatterPurchased: source.mountainShatterPurchased === true,
-      bioenergyPurchased: source.bioenergyPurchased === true,
-      elementalizationPurchased: source.elementalizationPurchased === true,
-      killingIntentPerceptionPurchased: source.killingIntentPerceptionPurchased === true,
-      killingIntentWavePurchased: source.killingIntentWavePurchased === true,
-      ultimateIntentPurchased: source.ultimateIntentPurchased === true,
-      brainDomainDevelopmentPurchased: source.brainDomainDevelopmentPurchased === true,
-      continentSplitPurchased: source.continentSplitPurchased === true,
-      continentCollapsePurchased: source.continentCollapsePurchased === true,
-      waveEyePurchased: source.waveEyePurchased === true,
-      elementalAwakeningPurchased: source.elementalAwakeningPurchased === true,
-      moonfallPurchased: source.moonfallPurchased === true,
-      flowStatePurchased: source.flowStatePurchased === true,
-      selfhoodPurchased: source.selfhoodPurchased === true,
-      freedomPurchased: source.freedomPurchased === true,
-      chicxulubMeteoritePurchased: source.chicxulubMeteoritePurchased === true,
-      planetWillPurchased: source.planetWillPurchased === true,
-      starSpiritPurchased: source.starSpiritPurchased === true,
-      starShatterPurchased: source.starShatterPurchased === true,
-      spaceQuakePurchased: source.spaceQuakePurchased === true,
-      selflessPurchased: source.selflessPurchased === true,
-      supernaturalFirePurchased: source.supernaturalFirePurchased === true,
       fiveSpiritStonePurchased: source.fiveSpiritStonePurchased === true || source.treasureQualifications?.fiveSpiritStone === true || gt(inventoryForRules.fiveSpiritStone, ZERO),
-      selfSuppressionPurchased: source.selfSuppressionPurchased === true,
-      stellarFurnacePurchased: source.stellarFurnacePurchased === true,
-      stellarTreasureSeekingPurchased: source.stellarTreasureSeekingPurchased === true,
-      gravitationalCollapsePurchased: source.gravitationalCollapsePurchased === true,
-      galacticReturnPurchased: source.galacticReturnPurchased === true,
-      stellarSeaGiftPurchased: source.stellarSeaGiftPurchased === true,
-      stellarResonancePurchased: source.stellarResonancePurchased === true,
-      greatAttractorPurchased: source.greatAttractorPurchased === true,
-      largeScaleAdaptationPurchased: source.largeScaleAdaptationPurchased === true,
-      superclusterCollapsePurchased: source.superclusterCollapsePurchased === true,
-      cosmicWebPurchased: source.cosmicWebPurchased === true,
-      scaleUnificationPurchased: source.scaleUnificationPurchased === true,
-      spacetimeFrameworkPurchased: source.spacetimeFrameworkPurchased === true,
       ghostBackPurchased,
-      superLollipopRollProgress: Number.isFinite(Number(source.superLollipopRollProgress))
-        ? Math.max(0, Number(source.superLollipopRollProgress)) % 1
-        : 0,
-      fiveSpiritStoneRollProgress: Number.isFinite(Number(source.fiveSpiritStoneRollProgress))
-        ? Math.max(0, Number(source.fiveSpiritStoneRollProgress)) % 1
-        : 0,
+      superLollipopRollProgress: rollRemainder(source.superLollipopRollProgress),
+      fiveSpiritStoneRollProgress: rollRemainder(source.fiveSpiritStoneRollProgress),
       ghostBackActive: ghostBackPurchased && source.ghostBackActive === true,
       cultivationSystem,
       mana,
       immortalPower,
       qiRefiningUnlocked,
-      immortalLifeUnlocked: source.immortalLifeUnlocked === true,
       qiSpellLevel: Math.max(0, Math.min(3, Math.floor(Number(source.qiSpellLevel) || 0))),
       foundationUnlocked,
       goldenCoreUnlocked,
       advancedRealmLevel,
       currentQiLayer: Math.max(1, Math.floor(Number(source.currentQiLayer) || 1)),
-      circulationUnlocked: source.circulationUnlocked === true,
-      minorTechniqueUnlocked: source.minorTechniqueUnlocked === true,
-      flyingEscapeUnlocked: source.flyingEscapeUnlocked === true,
       longevity800Level: Math.max(0, Math.min(4, Math.floor(Number(source.longevity800Level) || 0))),
       explorationProgress: maxBN(ZERO, BN(source.explorationProgress)),
       explorationProgressResidual: clone(source.explorationProgressResidual || []),
@@ -641,13 +647,9 @@
       explorationTotalResidual: clone(source.explorationTotalResidual || []),
       explorationTotalIncomplete: source.explorationTotalIncomplete === true || source.explorationTotal === undefined,
       explorationTotalApproximate: source.explorationTotalApproximate === true,
-      manaLiquefactionUnlocked: source.manaLiquefactionUnlocked === true,
       longevityLevel: Math.max(0, Math.min(2, Math.floor(Number(source.longevityLevel) || 0))),
       goldenCoreLongevityLevel: Math.max(0, Math.min(2, Math.floor(Number(source.goldenCoreLongevityLevel) || 0))),
-      manaSolidificationUnlocked: source.manaSolidificationUnlocked === true,
-      techniqueUnlocked: source.techniqueUnlocked === true,
       foundationSpellLevel: Math.max(0, Math.min(3, Math.floor(Number(source.foundationSpellLevel) || 0))),
-      magicTreasureUnlocked: source.magicTreasureUnlocked === true,
       scatterRebuildLevel: Math.max(0, Math.min(3, Math.floor(Number(source.scatterRebuildLevel) || 0))),
       scatterRetentionLevel: Math.max(0, Math.min(3, Math.floor(Number(
         source.scatterRetentionLevel ?? source.scatterRebuildLevel
@@ -661,115 +663,34 @@
         source.reincarnationManaJRewardLevel
         ?? ((Number(source.advancedRealmLevel) || 0) >= 1 ? migratedReincarnationLevel : 0)
       ) || 0))),
-      materialControlUnlocked: source.materialControlUnlocked === true,
-      divineSenseUnlocked: source.divineSenseUnlocked === true,
-      greatCultivatorUnlocked: source.greatCultivatorUnlocked === true,
-      secondNascentSoulUnlocked: source.secondNascentSoulUnlocked === true,
       naturalTreasureLevel: maxBN(ZERO, BN(source.naturalTreasureLevel ?? ZERO)).floor(),
-      spiritWorldAscensionUnlocked: source.spiritWorldAscensionUnlocked === true,
-      auraControlUnlocked: source.auraControlUnlocked === true,
-      equalHeavenLongevityUnlocked: source.equalHeavenLongevityUnlocked === true,
-      fiveElementsUnlocked: source.fiveElementsUnlocked === true,
       heavenlyTreasureLevel: Math.max(
         Math.max(0, Math.min(3, Number(source.treasureQualifications?.heavenlyTreasureLevel) || 0)),
         imprintedHeavenlyTreasureLevel,
         Math.max(0, Math.min(3, Math.floor(Number(source.heavenlyTreasureLevel) || 0)))
       ),
-      abundantAuraUnlocked: source.abundantAuraUnlocked === true,
-      brahmaDemonArtUnlocked: source.brahmaDemonArtUnlocked === true,
       trueSpiritTransformationLevel: Math.max(0, Math.min(5, Math.floor(
         Number(source.trueSpiritTransformationLevel) || (source.trueSpiritTransformationUnlocked === true ? 1 : 0)
       ))),
-      silverTadpoleScriptUnlocked: source.silverTadpoleScriptUnlocked === true,
-      voidRefiningToQiUnlocked: source.voidRefiningToQiUnlocked === true,
-      immortalRealmDivineAbilityUnlocked: source.immortalRealmDivineAbilityUnlocked === true,
-      spiritRefiningArtUnlocked: source.spiritRefiningArtUnlocked === true,
-      perfectedTechniqueUnlocked: source.perfectedTechniqueUnlocked === true,
-      heavenEarthAuraUnlocked: source.heavenEarthAuraUnlocked === true,
-      divineAbilityMasteryUnlocked: source.divineAbilityMasteryUnlocked === true,
-      dualInfantUnityUnlocked: source.dualInfantUnityUnlocked === true,
-      auraIntoBodyUnlocked: source.auraIntoBodyUnlocked === true,
-      externalIncarnationUnlocked: source.externalIncarnationUnlocked === true,
-      demonRealmJourneyUnlocked: source.demonRealmJourneyUnlocked === true,
-      returnToOriginUnlocked: source.returnToOriginUnlocked === true,
-      natalMagicTreasureUnlocked: source.natalMagicTreasureUnlocked === true,
-      perfectedTechniqueCompletionUnlocked: source.perfectedTechniqueCompletionUnlocked === true,
-      roamSpiritWorldUnlocked: source.roamSpiritWorldUnlocked === true,
-      descendRealmUnlocked: source.descendRealmUnlocked === true,
       mysticHeavenlyTreasureLevel: Math.max(
         Math.max(0, Math.min(3, Number(source.treasureQualifications?.mysticHeavenlyTreasureLevel) || 0)),
         imprintedMysticHeavenlyTreasureLevel,
         Math.max(0, Math.min(3, Math.floor(Number(source.mysticHeavenlyTreasureLevel) || 0)))
       ),
-      nascentSoulCompletionUnlocked: source.nascentSoulCompletionUnlocked === true,
-      spiritTravelVoidUnlocked: source.spiritTravelVoidUnlocked === true,
-      goldenSealScriptUnlocked: source.goldenSealScriptUnlocked === true,
       immortalSpiritPowerUnlocked: advancedRealmLevel >= config.immortalPower.unlockAdvancedRealmLevel,
-      undyingPrimordialSpiritUnlocked: source.undyingPrimordialSpiritUnlocked === true,
       immortalApertureLevel: Math.max(0, Math.min(
         source.ultimateImmortalApertureUnlocked === true
           ? config.immortalPower.immortalAperture.cap
           : config.immortalPower.immortalAperture.ultimateRuleStartLevel,
         Math.floor(Number(source.immortalApertureLevel) || 0)
       )),
-      xuanImmortalBodyUnlocked: source.xuanImmortalBodyUnlocked === true,
-      lawUnlocked: source.lawUnlocked === true,
-      immortalApertureIIUnlocked: source.immortalApertureIIUnlocked === true,
-      spiritDomainUnlocked: source.spiritDomainUnlocked === true,
-      threadsOfLawUnlocked: source.threadsOfLawUnlocked === true,
-      immortalApertureIIIUnlocked: source.immortalApertureIIIUnlocked === true,
-      spiritCaptureReturnUnlocked: source.spiritCaptureReturnUnlocked === true,
-      indestructibleDharmaBodyUnlocked: source.indestructibleDharmaBodyUnlocked === true,
-      immortalApertureIVUnlocked: source.immortalApertureIVUnlocked === true,
       fiveElementsTreasureUnlocked: source.fiveElementsTreasureUnlocked === true || source.treasureQualifications?.fiveElementsTreasure === true || gt(inventoryForRules.fiveElementsTreasure, ZERO),
-      lawAffinityUnlocked: source.lawAffinityUnlocked === true,
-      flawlessJadeBodyUnlocked: source.flawlessJadeBodyUnlocked === true,
-      spiritDomainWorldTransformationUnlocked: source.spiritDomainWorldTransformationUnlocked === true,
-      immortalApertureVUnlocked: source.immortalApertureVUnlocked === true,
-      immortalApertureVIUnlocked: source.immortalApertureVIUnlocked === true,
-      immortalApertureVIIUnlocked: source.immortalApertureVIIUnlocked === true,
-      soulQualitativeChangeUnlocked: source.soulQualitativeChangeUnlocked === true,
-      trinityUnlocked: source.trinityUnlocked === true,
-      unityWithDaoUnlocked: source.unityWithDaoUnlocked === true,
-      lawOriginUnlocked: source.lawOriginUnlocked === true,
-      lawCrystalFilamentUnlocked: source.lawCrystalFilamentUnlocked === true,
-      severThreeCorpsesUnlocked: source.severThreeCorpsesUnlocked === true,
-      ultimateImmortalApertureUnlocked: source.ultimateImmortalApertureUnlocked === true,
-      daoLawUnityUnlocked: source.daoLawUnityUnlocked === true,
-      daoDomainUnlocked: source.daoDomainUnlocked === true,
-      daoPowerUnlocked: source.daoPowerUnlocked === true,
-      daoTimeLawUnlocked: source.daoTimeLawUnlocked === true,
-      daoAssimilationUnlocked: source.daoAssimilationUnlocked === true,
-      fiveElementsTreasureRollProgress: Number.isFinite(Number(source.fiveElementsTreasureRollProgress))
-        ? Math.max(0, Number(source.fiveElementsTreasureRollProgress)) % 1
-        : 0,
-      immortalCrystalRollProgress: Number.isFinite(Number(source.immortalCrystalRollProgress))
-        ? Math.max(0, Number(source.immortalCrystalRollProgress)) % 1
-        : 0,
+      fiveElementsTreasureRollProgress: rollRemainder(source.fiveElementsTreasureRollProgress),
+      immortalCrystalRollProgress: rollRemainder(source.immortalCrystalRollProgress),
       minorTribulationExplorationLoad: advancedRealmLevel >= 6
         ? ZERO
         : savedMinorTribulationExplorationLoad,
-      symbolicPowerMilestones: {
-        graham64: source.symbolicPowerMilestones?.graham64 === true,
-        tree3: source.symbolicPowerMilestones?.tree3 === true,
-        infiniteBox: source.symbolicPowerMilestones?.infiniteBox === true
-      },
-      activeChallenge,
-      discardedElapsedSeconds: (()=>{const n=source.discardedElapsedSeconds??0;if(!Number.isFinite(n)||n<0)throw Error("挑战舍弃时间无效");return activeChallenge?n:0;})(),
-      activeChallengeElapsedSeconds: activeChallenge
-        ? Math.max(0, activeChallenge === "longevity"
-          ? Math.min(config.challenges.longevity.timeToLimitSeconds, Number(source.activeChallengeElapsedSeconds) || 0)
-          : Number(source.activeChallengeElapsedSeconds) || 0)
-        : 0,
-      challengeCompletions: Object.fromEntries(Object.entries(config.challenges).filter(([key,challenge]) => !challenge.sparseCompletion || Number(source.challengeCompletions?.[key])>0).map(([key, challenge]) => [
-        key,
-        Math.max(0, Math.min(challenge.maxCompletions, Math.floor(Number(source.challengeCompletions?.[key]) || 0)))
-      ])),
-      bestQiLayer: Math.max(0, Math.floor(Number(source.bestQiLayer) || 0)),
-      threeCorpseChallengesUnlocked: source.threeCorpseChallengesUnlocked === true ||
-        ["severEvilCorpse", "severGoodCorpse", "severSelfCorpse"].some((key) =>
-          (Number(source.challengeCompletions?.[key]) || 0) > 0
-        ),
+      ...restoreFlatChallenges(source, activeChallenge),
       unlockedAchievements,
       treasureImprints,
       ...savedTreasureProgress(source, Object.keys(treasureImprints)),
@@ -782,34 +703,7 @@
       treasureDiagnostics: normalizeTreasureDiagnostics(source.treasureDiagnostics),
       treasureQualifications: source.treasureQualifications && typeof source.treasureQualifications === "object" ? clone(source.treasureQualifications) : {},
       treasureProgressVersion: source.treasureProgressVersion === 1 ? 1 : 0,
-      hideUnlockedAchievements: source.hideUnlockedAchievements === true,
-      hideCompletedChallenges: source.hideCompletedChallenges === true,
-      hideUnlockedUpgrades: source.hideUnlockedUpgrades === true,
-      hideUnlockedInfinityUpgrades: source.hideUnlockedInfinityUpgrades === true,
-      hideUnlockedImmortalAbilities: source.hideUnlockedImmortalAbilities === true,
-      hideUnlockedImmortalRealms: source.hideUnlockedImmortalRealms === true,
-      hideMaxedMartialAbilities: source.hideMaxedMartialAbilities === true,
-      // The retired player toggle no longer disables the standard settlement path.
-      offlineFastForwardEnabled: true,
-      ...fixedOfflinePreferences,
-      askOfflineReward: source.askOfflineReward === true,
-      buttonConfirmationEnabled: source.buttonConfirmationEnabled === true,
-      challengeConfirmationEnabled: source.challengeConfirmationEnabled !== false,
-      disableAutoOnCultivationReset: source.disableAutoOnCultivationReset !== false,
-      martialAbilityAutomationEnabled: source.martialAbilityAutomationEnabled !== false,
-      immortalAbilityAutomationEnabled: source.immortalAbilityAutomationEnabled !== false,
-      immortalRealmAutomationEnabled: source.immortalRealmAutomationEnabled !== false,
-      scaleUpgradeAutomationEnabled: source.scaleUpgradeAutomationEnabled !== false,
-      scaleActionAutomationEnabled: source.scaleActionAutomationEnabled !== false,
-      scaleFitnessAutomationEnabled: (source.scaleFitnessAutomationEnabled ?? source.scaleActionAutomationEnabled) !== false,
-      scaleRockAutomationEnabled: (source.scaleRockAutomationEnabled ?? source.scaleActionAutomationEnabled) !== false,
-      highMultiverseAutomationEnabled: source.highMultiverseAutomationEnabled !== false,
-      fractalAutomationEnabled: source.fractalAutomationEnabled !== false,
-      treeUpgradeAutomationEnabled: source.treeUpgradeAutomationEnabled !== false,
-      treeSuperAutomationEnabled: source.treeSuperAutomationEnabled === true,
-      treeSuperAutomationMultiplier: treeSuperAutomationMultiplier(source.treeSuperAutomationMultiplier),
-      cultivationAutomationTarget: cultivationAutomationTarget(source.cultivationAutomationTarget),
-      theme: source.theme === "dark" ? "dark" : "light",
+      ...restoreFlatPreferences(source),
       timeLedger: normalizeTimeLedger(source.timeLedger),
       compensation: WIS.Simulation.Compensation.normalize(source.compensation),
       randomState: (Number(source.randomState ?? source.lastUpdateAt) >>> 0) || 0x6d2b79f5,
@@ -817,6 +711,8 @@
         ? Number(source.lastUpdateAt)
         : Date.now()
     };
+    for (const key of flatPurchaseFlags) flat[key] = source[key] === true;
+    return flat;
   }
 
   const fieldGroups = Object.freeze({
@@ -918,12 +814,21 @@
     const A=WIS.Core.Amount;if(!A?.enabled())return;
     if(raw?.core)tails=raw.meta?.statistics?.amountTails;
     if(tails!=null&&(!isRecord(tails)||Object.keys(tails).some(k=>!statisticKeySet.has(k))))throw Error('Statistic amount tails invalid');
+    const precision=WIS.Core.ResourcePrecision,limited=precision?.active();
+    const statistic=value=>limited?precision.quantity(value):value;
     const entries=new Map(),source=k=>raw?.core?fieldPaths.get(k).split('.').reduce((v,k)=>v?.[k],raw):raw?.[k];
     for(const key of statisticKeys){const head=source(key),tail=tails?.[key]??[];const value=yield ()=>A.fromParts(head??0,tail);
-      entries.set(key,value);
+      entries.set(key,yield ()=>statistic(value));
     }
-    const greater=(key,value)=>{if(A.compare(value,entries.get(key))>0)entries.set(key,value);};
-    const stock=(key)=>{const c=['joules','power'].includes(key)?state.core.resources:state.cultivation.systems.immortal.resources;return A.fromParts(c[key],[c[key+'GainResidual']??0,...(c[key+'GainResidualTail']??[])]);};
+    // The stock floor and its record must use the same unit, otherwise each
+    // reload or tick repopulates a long tail from the precise debit remainder.
+    const greater=(key,source)=>{const value=statistic(source);if(A.compare(value,entries.get(key))>0)entries.set(key,value);};
+    const stock=key=>{
+      const c=['joules','power'].includes(key)?state.core.resources:state.cultivation.systems.immortal.resources;
+      // Use the same verified owner as the wallet and its migration. Cloning
+      // and prepending a zero here used to rebuild each large tail per record.
+      return A.field(c,key,key+'GainResidualTail',key+'GainResidual');
+    };
     // Rebuild historical lower bounds from the complete source amounts.
     // A rounded stock or statistic must never promote a negative tail to zero.
     const achievedScale = config.scales.reduce((highest,_scale,index)=>
@@ -951,7 +856,7 @@
     for(const [key,value]of entries){
       // A peak is already a historical lower bound. Repacking it again on
       // load can lose the stock floor or change a receipt after spending.
-      if(key==='highestPower'||key.includes('Highest'))continue;
+      if(limited||key==='highestPower'||key.includes('Highest'))continue;
       const packed=yield ()=>A.compact(value);
       if(packed.compacted){entries.set(key,packed.value);changed=true;}
     }
@@ -966,9 +871,9 @@
     }
     const normalized={};
     for(const [key,value]of entries){
-      const serialized=yield ()=>A.serialize(value);
-      if(serialized.main.startsWith('ee')||serialized.main.startsWith('(e^')){
-        const parts=A.fieldParts(value,key);
+      const serialized=limited?null:yield ()=>A.serialize(value);
+      if(limited||serialized.main.startsWith('ee')||serialized.main.startsWith('(e^')){
+        const parts=yield ()=>A.fieldParts(value,key);
         state[key]=parts[key];
         if(parts[key+'Residual'].length)normalized[key]=parts[key+'Residual'];
       }else{
@@ -982,63 +887,35 @@
     if(exploration.compacted)state.explorationTotalApproximate=true;
   }
 
-  const trackedScaleUpgradeKeys = Object.freeze([
-    "gymPurchased", "exercisePurchased", "focusPurchased", "transcendentPurchased", "breathingMethodPurchased",
-    "extremeExercisePurchased", "naturalStrengthPurchased", "waterPurchased", "ghostBrainPurchased",
-    "mentalPowerPurchased", "lifePowerPurchased", "myStylePurchased", "intuitionPurchased",
-    "sonicMovementPurchased", "carbonLimitPurchased", "killingIntentPurchased", "rockStrikePurchased",
-    "highSpeedMetabolismPurchased", "enduranceEnhancementPurchased", "bulletTimePurchased",
-    "dynamicFocusPurchased", "superPerceptionPurchased", "invulnerablePurchased", "regenerationPurchased",
-    "superpowerPurchased", "superSpeedThinkingPurchased", "mountainCollapsePurchased", "mindDivisionLevel",
-    "hyperRegenerationPurchased", "mentalDomainPurchased", "earthSplitPurchased", "godspeedPurchased",
-    "superpowerEvolutionPurchased", "subtlePurchased", "skySplitPurchased", "biologicalQuantificationPurchased",
-    "ghostManTransformationPurchased", "destroyCountryPurchased", "humanGhostTransformationPurchased",
-    "killingIntentSubstancePurchased", "energyCyclePurchased",
-    "mountainShatterPurchased", "bioenergyPurchased", "elementalizationPurchased",
-    "killingIntentPerceptionPurchased", "killingIntentWavePurchased", "ultimateIntentPurchased",
-    "brainDomainDevelopmentPurchased", "continentSplitPurchased", "continentCollapsePurchased",
-    "waveEyePurchased", "elementalAwakeningPurchased", "moonfallPurchased", "flowStatePurchased",
-    "selfhoodPurchased", "freedomPurchased", "chicxulubMeteoritePurchased",
-    "planetWillPurchased", "starSpiritPurchased", "starShatterPurchased", "spaceQuakePurchased",
-    "selflessPurchased", "supernaturalFirePurchased", "fiveSpiritStonePurchased", "selfSuppressionPurchased",
-    "stellarFurnacePurchased", "stellarTreasureSeekingPurchased", "gravitationalCollapsePurchased",
-    "galacticReturnPurchased", "stellarSeaGiftPurchased", "stellarResonancePurchased",
-    "greatAttractorPurchased", "largeScaleAdaptationPurchased", "superclusterCollapsePurchased",
-    "cosmicWebPurchased", "scaleUnificationPurchased", "spacetimeFrameworkPurchased",
-    "ghostBackPurchased"
-  ]);
-  const trackedImmortalAbilityKeys = Object.freeze([
-    "qiSpellLevel", "immortalLifeUnlocked", "longevityLevel", "foundationSpellLevel", "circulationUnlocked",
-    "manaLiquefactionUnlocked", "techniqueUnlocked", "goldenCoreLongevityLevel", "manaSolidificationUnlocked",
-    "minorTechniqueUnlocked", "magicTreasureUnlocked", "materialControlUnlocked", "flyingEscapeUnlocked",
-    "longevity800Level", "divineSenseUnlocked", "greatCultivatorUnlocked", "secondNascentSoulUnlocked",
-    "spiritWorldAscensionUnlocked", "auraControlUnlocked", "equalHeavenLongevityUnlocked", "fiveElementsUnlocked",
-    "abundantAuraUnlocked", "heavenlyTreasureLevel", "brahmaDemonArtUnlocked",
-    "trueSpiritTransformationLevel", "silverTadpoleScriptUnlocked", "voidRefiningToQiUnlocked",
-    "immortalRealmDivineAbilityUnlocked", "spiritRefiningArtUnlocked", "perfectedTechniqueUnlocked",
-    "heavenEarthAuraUnlocked", "divineAbilityMasteryUnlocked", "dualInfantUnityUnlocked", "auraIntoBodyUnlocked",
-    "externalIncarnationUnlocked", "demonRealmJourneyUnlocked", "returnToOriginUnlocked",
-    "natalMagicTreasureUnlocked", "perfectedTechniqueCompletionUnlocked", "roamSpiritWorldUnlocked",
-    "descendRealmUnlocked", "mysticHeavenlyTreasureLevel", "nascentSoulCompletionUnlocked",
-    "spiritTravelVoidUnlocked", "goldenSealScriptUnlocked", "immortalSpiritPowerUnlocked",
-    "undyingPrimordialSpiritUnlocked", "immortalApertureLevel", "xuanImmortalBodyUnlocked", "lawUnlocked",
-    "immortalApertureIIUnlocked", "spiritDomainUnlocked", "threadsOfLawUnlocked",
-    "immortalApertureIIIUnlocked", "spiritCaptureReturnUnlocked", "indestructibleDharmaBodyUnlocked",
-    "immortalApertureIVUnlocked", "fiveElementsTreasureUnlocked", "lawAffinityUnlocked",
-    "flawlessJadeBodyUnlocked", "spiritDomainWorldTransformationUnlocked", "immortalApertureVUnlocked",
-    "immortalApertureVIUnlocked", "immortalApertureVIIUnlocked", "soulQualitativeChangeUnlocked",
-    "trinityUnlocked", "unityWithDaoUnlocked", "lawOriginUnlocked", "lawCrystalFilamentUnlocked",
-    "severThreeCorpsesUnlocked", "ultimateImmortalApertureUnlocked"
+  // Files without manual history predate the separate record. Use the same
+  // keys as loading and reset. Natural treasures are earned, not bought.
+  const trackedScaleUpgradeKeys = Object.freeze([...fieldGroups["powerSystem.systems.scale.upgrades"]]);
+  const trackedImmortalAbilityKeys = Object.freeze(
+    fieldGroups["cultivation.systems.immortal.abilities"].filter(key => key !== "naturalTreasureLevel")
+  );
+
+  // Only simple boolean flags. Levels, inferred treasure unlocks and
+  // realm-dependent abilities keep their individual migration rules.
+  const flatPurchaseFlags = Object.freeze([
+    ...trackedScaleUpgradeKeys.filter(k => k.endsWith('Purchased') && k !== 'fiveSpiritStonePurchased' && k !== 'ghostBackPurchased'),
+    ...trackedImmortalAbilityKeys.filter(k => k.endsWith('Unlocked') && k !== 'immortalSpiritPowerUnlocked' && k !== 'fiveElementsTreasureUnlocked')
   ]);
 
+  function inferredHistory(flat, keys) {
+    return Object.fromEntries(keys.filter(key => flat[key] === true || Number(flat[key]) > 0).map(key => [key, true]));
+  }
+
+  // A domain clone visits hundreds of dense and sparse arrays. Reuse the
+  // callback, keeping native map's hole, species and ownership semantics.
+  const cloneSharedItem=item=>clone(item,true),cloneStoredItem=item=>clone(item,false);
   function clone(value,shareNumeric=false) {
     if (value === null || typeof value !== "object") return value;
     if (isDecimal(value)) return BN(value);
-    if(shareNumeric&&(WIS.Core.FiniteProgress?.isCanonical(value)||WIS.Core.Amount?.isCanonicalTail?.(value)))return value;
-    if (Array.isArray(value)) return value.map(item=>clone(item,shareNumeric));
+    if(shareNumeric&&(WIS.Core.FiniteProgress?.isCanonical(value)||WIS.Core.Amount?.isCanonicalTail?.(value)||Array.isArray(value)&&WIS.Meta?.ClosedTreasures?.isRestoredInput?.(value)))return value;
+    if (Array.isArray(value)) return value.map(shareNumeric?cloneSharedItem:cloneStoredItem);
     const result = {};
     for (const key of Object.keys(value)) {
-      const entry = clone(value[key],shareNumeric);
+      const item=value[key],entry=item&&typeof item==='object'?clone(item,shareNumeric):item;
       // Preserve Object.fromEntries' own-data-property behavior for this name.
       if (key === "__proto__") Object.defineProperty(result,key,{value:entry,writable:true,enumerable:true,configurable:true});
       else result[key] = entry;
@@ -1195,10 +1072,10 @@
     configurable: true, enumerable: false,
     get() {
       const system=this.cultivation.active;
-      return system==="immortal"?"仙道":system==="martial"?"武道":system==="science"?"科幻":system==="adventurer"?"职业者":null;
+      return system==="immortal"?"仙道":system==="martial"?"武道":system==="science"?"科幻":system==="adventurer"?"职业者":system==="mystic"?"神秘学":null;
     },
     set(value) {
-      this.cultivation.active = ["仙道", "immortal"].includes(value) ? "immortal" : ["武道", "martial"].includes(value) ? "martial" : ["科幻","science"].includes(value)?"science":["职业者","adventurer"].includes(value)?"adventurer":null;
+      this.cultivation.active = ["仙道", "immortal"].includes(value) ? "immortal" : ["武道", "martial"].includes(value) ? "martial" : ["科幻","science"].includes(value)?"science":["职业者","adventurer"].includes(value)?"adventurer":["神秘学","mystic"].includes(value)?"mystic":null;
     }
   };
 
@@ -1226,7 +1103,8 @@
     domain.meta.bigNumbers = (yield ()=>(WIS.Meta.BigNumbers?.normalize(flatInput?.bigNumbers) ?? {}));
     domain.cultivation.systems.immortal.xiuzhen = (yield ()=>(WIS.Cultivation.Xiuzhen?.normalize(flatInput?.xiuzhen) ?? {}));
     legacyPaths.forEach(({ write }, key) => write(domain, clone(flat[key])));
-    domain.cultivation.active = ["仙道", "immortal"].includes(flat.cultivationSystem) ? "immortal" : ["武道", "martial"].includes(flat.cultivationSystem) ? "martial" : flat.cultivationSystem==="科幻"?"science":flat.cultivationSystem==="职业者"?"adventurer":null;
+    domain.cultivation.active = ["仙道", "immortal"].includes(flat.cultivationSystem) ? "immortal" : ["武道", "martial"].includes(flat.cultivationSystem) ? "martial" : flat.cultivationSystem==="科幻"?"science":flat.cultivationSystem==="职业者"?"adventurer":flat.cultivationSystem==="神秘学"?"mystic":null;
+    if(domain.cultivation.active==="mystic")domain.cultivation.systems.mystic=WIS.Cultivation.Mystic.fresh();
     if(domain.cultivation.active==="adventurer")domain.cultivation.systems.adventurer=WIS.Cultivation.Adventurer.fresh();
     if(domain.cultivation.active==="science")domain.cultivation.systems.science=WIS.Cultivation.Science.fresh();
     domain.meta.achievements = clone(flat.unlockedAchievements || {});
@@ -1241,12 +1119,8 @@
     domain.meta.challenges.activeChallengeElapsedSeconds = flat.activeChallengeElapsedSeconds || 0;
     domain.meta.challenges.challengeCompletions = clone(flat.challengeCompletions || {});
     domain.meta.challenges.bestQiLayer = Math.max(0, Math.floor(Number(flat.bestQiLayer) || 0));
-    domain.powerSystem.systems.scale.history.manualUpgrades = Object.fromEntries(
-      trackedScaleUpgradeKeys.filter((key) => Number(flat[key]) > 0 || flat[key] === true).map((key) => [key, true])
-    );
-    domain.cultivation.systems.immortal.history.manualAbilities = Object.fromEntries(
-      trackedImmortalAbilityKeys.filter((key) => Number(flat[key]) > 0 || flat[key] === true).map((key) => [key, true])
-    );
+    domain.powerSystem.systems.scale.history.manualUpgrades = inferredHistory(flat, trackedScaleUpgradeKeys);
+    domain.cultivation.systems.immortal.history.manualAbilities = inferredHistory(flat, trackedImmortalAbilityKeys);
     const currentRealmLevel = flat.goldenCoreUnlocked
       ? 3 + flat.advancedRealmLevel
       : flat.foundationUnlocked ? 2 : flat.qiRefiningUnlocked ? 1 : 0;
@@ -1376,6 +1250,14 @@
     yield* reconcileHistoricalAchievements(domain,conversionVersion);
     yield ()=>WIS.Meta.BigNumbers?.reconcileGCapacity(domain);
     yield ()=>WIS.Meta.BigNumbers?.continueUnlockedTree(domain);
+    // A sparse import can introduce the marker before the shared wallets.
+    // Keep a stable metadata order on both first import and subsequent loads.
+    const version=domain.meta.ordinaryPrecisionVersion;
+    if(version!==undefined){
+      delete domain.meta.ordinaryPrecisionVersion;
+      domain.meta.ordinaryPrecisionVersion=version;
+    }
+    yield ()=>WIS.Core.ResourcePrecision?.migrate(domain);
   }
 
   function toFlat(state) {
@@ -1388,9 +1270,21 @@
   function toSerializable(state){return cloneDomain(state,false);}
   function cloneDomain(state,shareNumeric){
     const result=clone({ core: state.core, powerSystem: state.powerSystem, cultivation: state.cultivation, meta: state.meta },shareNumeric);
+    return inheritCredits(state,result);
+  }
+  function inheritCredits(state,result){
     const credits=state.meta?.treasureCredits, inherit=WIS.Meta?.TreasureLedger?.Credit.inherit;
     if(credits&&inherit)for(const key of Object.keys(credits))inherit(credits[key],result.meta.treasureCredits[key]);
     return result;
+  }
+
+  // The local settlement walker has already inspected each own field.
+  // Reuse that read to detach the first draft. Shared aliases, clocks and
+  // unfamiliar arrays can still request the ordinary clone of a subtree.
+  function cloneSettlementInput(state,capture) {
+    const result={core:capture(state,'core',cloneSharedItem),powerSystem:capture(state,'powerSystem',cloneSharedItem),
+      cultivation:capture(state,'cultivation',cloneSharedItem),meta:capture(state,'meta',cloneSharedItem)};
+    return WIS.Meta.UniverseCoefficients.bindLegacyView(attachLegacyAliases(inheritCredits(state,result)));
   }
 
   function cloneForSimulation(state) {
@@ -1484,6 +1378,7 @@
     // Load already owns this immutable tree. Keep its validated input identity;
     // output construction below still clones and never aliases mutable owners.
     const source = isRecord(input) ? (isSealedLoadInput(input)?input:clone(input)) : {};
+    yield ()=>WIS.Core.IncomePool?.validate(source);
     const knownFlat = flatFromDomain(source);
     if (source.meta?.statistics?.explorationTotal === undefined) knownFlat.explorationTotalIncomplete = true;
     const immortalAbilities = source.cultivation?.systems?.immortal?.abilities;
@@ -1556,6 +1451,9 @@
     WIS.Meta.UniverseCoefficients.install(domain,normalizedXiuzhen);
     WIS.Meta.UniverseCoefficients.bindLegacyView(domain);
     domain.cultivation.systems.martial = (yield ()=>(WIS.Cultivation.Martial.normalize(source.cultivation?.systems?.martial)));
+    const mystic=source.cultivation?.systems?.mystic;
+    if(mystic!==undefined)domain.cultivation.systems.mystic=WIS.Cultivation.Mystic.validate(clone(mystic));
+    else if(domain.cultivation.active==='mystic'||source.cultivation?.additional?.includes('mystic')||source.cultivation?.paused?.includes('mystic'))throw Error('缺少神秘学体系数据');
     const adventurer=source.cultivation?.systems?.adventurer;
     if(adventurer!==undefined){
       domain.cultivation.systems.adventurer=WIS.Cultivation.Adventurer.validate(clone(adventurer),domain);
@@ -1604,7 +1502,8 @@
     delete domain.cultivation.paused;
     yield* reconcileLoadedDomain(domain,source,source.meta?.statistics?.martialConversionAchievementsVersion || 0);
     if(science)WIS.Cultivation.ScienceReplay.validateMembership(domain);
-    if(adventurer?.heartRun&&(!WIS.Core.Registries.isCultivationActive(domain,'adventurer')||domain.activeChallenge||WIS.Cultivation.ScienceReplay.isolated(domain)))throw Error('高贵的心灵挑战状态无效');
+    if(mystic)WIS.Cultivation.Mystic.validateMembership(domain);
+    if(adventurer?.heartRun)WIS.Cultivation.Adventurer.restoreHeartMembership(domain);
     return domain;
   }
 
@@ -1613,62 +1512,6 @@
       ? normalizeDomain(input)
       : normalizeLegacy(input);
   }
-
-  const migrations = Object.freeze({
-    36: (data) => normalizeLegacy(data),
-    37: (data) => normalizeLegacy(data),
-    38: (data) => data?.core && data?.powerSystem && data?.cultivation && data?.meta
-      ? normalizeDomain(data)
-      : normalizeLegacy(data),
-    39: (data) => data?.core && data?.powerSystem && data?.cultivation && data?.meta
-      ? normalizeDomain(data)
-      : normalizeLegacy(data),
-    40: (data) => data?.core && data?.powerSystem && data?.cultivation && data?.meta
-      ? normalizeDomain(data)
-      : normalizeLegacy(data),
-    41: (data) => data?.core && data?.powerSystem && data?.cultivation && data?.meta
-      ? normalizeDomain(data)
-      : normalizeLegacy(data),
-    42: (data) => data?.core && data?.powerSystem && data?.cultivation && data?.meta
-      ? normalizeDomain(data)
-      : normalizeLegacy(data),
-    43: (data) => data?.core && data?.powerSystem && data?.cultivation && data?.meta
-      ? normalizeDomain(data)
-      : normalizeLegacy(data),
-    44: (data) => data?.core && data?.powerSystem && data?.cultivation && data?.meta
-      ? normalizeDomain(data)
-      : normalizeLegacy(data),
-    45: (data) => data?.core && data?.powerSystem && data?.cultivation && data?.meta
-      ? normalizeDomain(data)
-      : normalizeLegacy(data),
-    46: (data) => data?.core && data?.powerSystem && data?.cultivation && data?.meta
-      ? normalizeDomain(data)
-      : normalizeLegacy(data),
-    47: (data) => data?.core && data?.powerSystem && data?.cultivation && data?.meta
-      ? normalizeDomain(data)
-      : normalizeLegacy(data),
-    48: (data) => data?.core && data?.powerSystem && data?.cultivation && data?.meta
-      ? normalizeDomain(data)
-      : normalizeLegacy(data),
-    49: (data) => data?.core && data?.powerSystem && data?.cultivation && data?.meta
-      ? normalizeDomain(data)
-      : normalizeLegacy(data),
-    50: (data) => data?.core && data?.powerSystem && data?.cultivation && data?.meta
-      ? normalizeDomain(data)
-      : normalizeLegacy(data),
-    51: (data) => data?.core && data?.powerSystem && data?.cultivation && data?.meta
-      ? normalizeDomain(data)
-      : normalizeLegacy(data),
-    52: (data) => data?.core && data?.powerSystem && data?.cultivation && data?.meta
-      ? normalizeDomain(data)
-      : normalizeLegacy(data),
-    54: (data) => data?.core && data?.powerSystem && data?.cultivation && data?.meta
-      ? normalizeDomain(data)
-      : normalizeLegacy(data),
-    53: (data) => data?.core && data?.powerSystem && data?.cultivation && data?.meta
-      ? normalizeDomain(data)
-      : normalizeLegacy(data)
-  });
 
   function validateRankSchema(data, version, expanded = false) {
     const n=data?.meta?.bigNumbers??data?.bigNumbers;
@@ -1709,7 +1552,8 @@
     }
     yield ()=>validateRankSchema(data,version,true);
     const legacyRanks=config.saveVersion>=74&&version<74;
-    const migration = migrations[version] || migrations[Math.min(version, 54)] || migrations[36];
+    // v36/37 only support flat resources. From v38 both shapes use the same dispatcher.
+    const migration = version < 38 ? normalizeLegacy : normalize;
     // v65: additive third-step resources, abilities and origin treasure normalize from zero.
     // No historical Y/P balance is converted into new P, N or origin progress.
     // v62 initializes TREE independently; historical G64 progress is never exchanged.
@@ -1760,6 +1604,7 @@
     yield ()=>WIS.Meta.BigNumbers?.syncMilestones?.(result);
     if(!writer&&version===76)yield ()=>WIS.Meta.ClosedTreasures?.reconcilePaidStock(result);
     if(WIS.Core.Amount?.enabled())yield ()=>WIS.Core.AmountMigration.validate(result,writer);
+    WIS.Cultivation.ImmortalLogic?.reconcileMahayanaReincarnationEffects(result);
     return result;
   }
 
@@ -1841,7 +1686,7 @@
   }
   function createDraft(source, { replayable = false } = {}) {
     const nodes=new WeakSet(),changedNodes=replayable?new Set():null;
-    const mutable=v=>v && typeof v==='object' && !WIS.Core.BigNum.isDecimal(v)&&!WIS.Core.FiniteProgress?.isCanonical(v)&&!WIS.Core.Amount?.isCanonicalTail?.(v);
+    const mutable=v=>v && typeof v==='object' && !WIS.Core.BigNum.isDecimal(v)&&!WIS.Core.FiniteProgress?.isCanonical(v)&&!WIS.Core.Amount?.isCanonicalTail?.(v)&&!(Array.isArray(v)&&WIS.Meta?.ClosedTreasures?.isRestoredInput?.(v));
     // Spread-built replacement objects can contain proxies several levels
     // below the assigned value. Resolve those on commit; otherwise each tick
     // retains another old draft and resource reads grow progressively slower.
@@ -1899,20 +1744,30 @@
     readStatistic(state,key);
     return installStatisticParts(state,key,A.boundedFieldParts(value,key));
   }
-  function addStatistic(state,key,value){if(!WIS.Core.Amount?.enabled()){state[key]=add(state[key],value);return state[key];}const A=WIS.Core.Amount;return installStatisticParts(state,key,A.boundedFieldParts(A.add(readStatistic(state,key),value),key));}
+  function addedStatisticParts(state,key,value){
+    const A=WIS.Core.Amount,previous=readStatistic(state,key),gain=A.from(value);
+    const precision=WIS.Core.ResourcePrecision;
+    if(precision?.negligible(previous,A.wordView(gain)))return A.fieldParts(previous,key);
+    return A.boundedFieldParts(A.add(previous,gain),key,undefined,precision?.active()?previous:undefined);
+  }
+  function addStatistic(state,key,value){
+    if(!WIS.Core.Amount?.enabled()){state[key]=add(state[key],value);return state[key];}
+    return installStatisticParts(state,key,addedStatisticParts(state,key,value));
+  }
   function addStatisticOperation(state,key,value){
     const A=WIS.Core.Amount,perform=()=>addStatistic(state,key,value);if(!A?.enabled())return perform;
     const Q=WIS.Core.Resources,statistics=state.meta.statistics,current=Q.numericInputCurrent(state,[key]),tailOwner=statistics.amountTails,tailCurrent=tailOwner?Q.numericInputCurrent(tailOwner,[key]):()=>!statistics.amountTails,valueCurrent=Q.quantityInputCurrent(value);
-    return Q.privateOperation(state,perform,()=>A.boundedFieldParts(A.add(readStatistic(state,key),value),key),parts=>installStatisticParts(state,key,parts),()=>state.meta.statistics===statistics&&statistics.amountTails===tailOwner&&current()&&tailCurrent()&&valueCurrent());
+    return Q.privateOperation(state,perform,()=>addedStatisticParts(state,key,value),parts=>installStatisticParts(state,key,parts),()=>state.meta.statistics===statistics&&statistics.amountTails===tailOwner&&current()&&tailCurrent()&&valueCurrent());
   }
   function raiseStatistic(state,key,current,value){
-    const A=WIS.Core.Amount,candidate=A.from(value);
+    const A=WIS.Core.Amount,precision=WIS.Core.ResourcePrecision;
+    const limited=precision?.active(),candidate=limited?precision.quantity(value):A.from(value);
     if(A.compare(candidate,current)<=0)return current;
     // Total floors arrive from an already stored peak or totalPower.
     // Repacking that floor can leave the total below the peak on every tick.
     // Peaks already come from a stored balance. Downward compression a
     // second time would undercut that balance until the next save reload.
-    const stored=key==='maxSinglePowerGain'?A.compact(candidate).value:candidate;
+    const stored=!limited&&key==='maxSinglePowerGain'?A.compact(candidate).value:candidate;
     installStatisticParts(state,key,A.fieldParts(stored,key));
     return stored;
   }
@@ -1967,5 +1822,5 @@
 
   const shallowBranch = state => attachLegacyAliases({...state});
   const presentationPreferenceKeys = Object.freeze(['theme', 'buttonConfirmationEnabled','challengeConfirmationEnabled','disableAutoOnCultivationReset','askOfflineReward']);
-  WIS.Core.State = Object.freeze({ rockLevelForReset:domain=>validateLoadedRockLevel(domain,true),fixedOfflinePreferences,presentationPreferenceKeys,restoreCheckpointAchievements,recoverResetLedger,normalizeTimeLedger,createLoadNormalizationScope,loadNormalizationId:()=>loadNormalizationScope?.id,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isDraftContainer:value=>draftOwners.has(value), isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, freshWork, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneForSimulation, domainView });
+  WIS.Core.State = Object.freeze({ rockLevelForReset:domain=>validateLoadedRockLevel(domain,true),fixedOfflinePreferences,presentationPreferenceKeys,restoreCheckpointAchievements,recoverResetLedger,normalizeTimeLedger,createLoadNormalizationScope,loadNormalizationId:()=>loadNormalizationScope?.id,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isDraftContainer:value=>draftOwners.has(value), isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, freshWork, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneSettlementInput, cloneForSimulation, domainView });
 }(window.WIS));

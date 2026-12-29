@@ -6,7 +6,7 @@
   const scaleThresholds = WIS.Core.Config.scales;
   const {
     BN, ZERO, ONE, add, sub, mul, div, pow, sqrt, log10,
-    max: maxBN, clamp, gt, gte, sum: sumBN, toNumber
+    max: maxBN, clamp, gt, gte, sum: sumBN
   } = WIS.Core.BigNum;
   const stellarThreshold = scaleThresholds[11].power;
   const solarPowerProgressLogSpan = log10(add(ONE, stellarThreshold));
@@ -106,7 +106,7 @@
   function planetSuppressionRewardExponent(state, resource) {
     if (completionCount(state, "planetSuppression") < 1) return 1;
     const amount = resource === "joules" ? state.joules : state.power;
-    return WIS.Power.ScaleLogic.planetSuppressionRewardExponent(amount);
+    return WIS.Power.ScaleLogic.planetSuppressionRewardExponent(amount,resource);
   }
   // Global logarithmic resource ratio; keep even layered resources in Decimal.
   function solarPowerLogRatio(amount) {
@@ -219,6 +219,7 @@
     const path=state.meta.infinity.daluoPath;
     if(path && path!=="pending" && forcedSystem && forcedSystem!==path)return false;
     if (state.cultivation.active && !systemRequirementSatisfied(state, challenge)) return false;
+    if(challenge.system==='mystic')return state.activeChallenge===challengeKey||WIS.Cultivation.Mystic.challengeAllowed(state,challengeKey);
     if(challenge.system==='adventurer')return state.activeChallenge===challengeKey||!!WIS.Cultivation.Adventurer.get(state)?.gates.includes(challengeKey);
     if(challenge.system==='science')return state.activeChallenge===challengeKey||WIS.Meta.Achievements.has(state,challenge.unlockAchievementKey);
     if (challenge.system === "martial") {
@@ -248,13 +249,19 @@
   }
   function challengeVisible(challengeKey) {
     const challenge = definitions[challengeKey];
+    if(!challenge)return false;
+    // A restored run may predate its current entry requirements. Visibility
+    // must keep its exit reachable without granting a new entry or reward.
+    if(WIS.Meta.Infinity.isChallengeActive(state,challengeKey)){
+      return systemRequirementSatisfied(state,challenge)||challengeUnlocked(challengeKey);
+    }
     const conquered = challenge?.rewardKey ? WIS.Meta.Infinity.rewardUnlocked(state,challengeKey) : challenge?.achievementKey
       ? WIS.Meta.Achievements.has(state, challenge.achievementKey)
       : isCompletionLimitReached(challenge, completionCount(state, challengeKey));
-    return challengeUnlocked(challengeKey) && (WIS.Meta.Infinity.isChallengeActive(state,challengeKey) || !state.hideCompletedChallenges || !conquered);
+    return challengeUnlocked(challengeKey) && (!state.hideCompletedChallenges || !conquered);
   }
   function challengeStartable(challengeKey) {
-    return !WIS.Cultivation.Adventurer?.get(state)?.heartRun && !WIS.Cultivation.ScienceReplay?.isolated(state) && challengeUnlocked(challengeKey) && !state.activeChallenge &&
+    return !WIS.Cultivation.Mystic?.frozen(state) && !WIS.Cultivation.Adventurer?.get(state)?.heartRun && !WIS.Cultivation.ScienceReplay?.isolated(state) && challengeUnlocked(challengeKey) && !state.activeChallenge &&
       (definitions[challengeKey]?.resetLevel!=='infinity'||WIS.Meta.Infinity.challengeEntryAllowed(state,challengeKey));
   }
   function challengeRequiredScaleIndex(challengeKey) {
@@ -272,7 +279,7 @@
   function canRestoreChallenge(key) {
     const def = definitions[key];
     // Historical rulesets cannot write the protected recovery envelope.
-    return WIS.Core.Config.saveVersion >= 76 && !!def && def.resetLevel !== "infinity" && !def.manualCompletion;
+    return WIS.Core.Config.saveVersion >= 76 && !!def && def.resetLevel !== "infinity" && !def.manualCompletion && def.system!=='mystic';
   }
 
   function exitLabel(current, key) {
@@ -347,8 +354,8 @@
     if (!canRestoreChallenge(key) || point?.key !== key || typeof point.text !== "string" ||
         point.id !== returnId(key, point.text)) throw Error("挑战恢复记录与当前挑战不符");
     const base = WIS.Simulation.WorkerProtocol.decode(point.text);
-    if (![76,77,80,81,82,83,84].includes(base?.schemaVersion) || base.version !== base.schemaVersion ||
-        base.encoding !== "sparse-v1" || base.offlineRecovery !== undefined ||
+    if (![76,77,80,81,82,83,84,85,86].includes(base?.schemaVersion) || base.version !== base.schemaVersion ||
+        !WIS.Core.SaveCompatibility.sparseEncoding(base.encoding) || base.offlineRecovery !== undefined ||
         base.data?.meta?.challenges?.returnPoint !== undefined || base.data?.meta?.challenges?.activeChallenge)
       throw Error("挑战恢复记录格式无效");
     // Old snapshots without a separate will account keep their original
@@ -362,8 +369,9 @@
       // Only the receipt layer changes. Keep the sealed input and any
       // history, science or adventurer wrappers intact for the normal reader.
       if(before!==paid){
-        const wrapper=base.schemaVersion===84?'adventurerBaseVersion':
-          base.schemaVersion===83?'scienceBaseVersion':'schemaVersion';
+        const layer=base.schemaVersion===86?'incomePoolBaseVersion':'schemaVersion';
+        const wrapper=base[layer]===85?'mysticBaseVersion':base[layer]===84?'adventurerBaseVersion':
+          base[layer]===83?'scienceBaseVersion':layer;
         const field=base[wrapper]===82?'challengeBaseVersion':wrapper;
         const version=base[field];
         if((paid&&(version===76||version===77))||(!paid&&version===80)){
@@ -418,6 +426,11 @@
     if (definitions[challengeKey]?.resetBigNumbers) nextState.meta.bigNumbers = WIS.Meta.BigNumbers.fresh();
     if (requiredCultivationSystem && !systemRequirementSatisfied(nextState, definitions[challengeKey]))
       nextState.cultivation.active = requiredCultivationSystem;
+    if(requiredCultivationSystem==='mystic'){
+      nextState.cultivation.active='mystic';
+      delete nextState.cultivation.additional;delete nextState.cultivation.paused;
+      WIS.Cultivation.Mystic.select(nextState);
+    }
     if(requiredCultivationSystem==='adventurer'){
       nextState.cultivation.active='adventurer';
       delete nextState.cultivation.additional;delete nextState.cultivation.paused;
@@ -433,6 +446,8 @@
       nextState.currentQiLayer = 1;
     }
     if(nextState.meta.infinity.daluoPath==="pending" && nextState.cultivation.active)nextState.meta.infinity.daluoPath=nextState.cultivation.active;
+    // Apply only to the final membership. Some entries force or remove partners.
+    WIS.Cultivation.ImmortalLogic.reconcileMahayanaReincarnationEffects(nextState);
     if (returnPoint) nextState.meta.challenges.returnPoint = returnPoint;
     runtime.setState(nextState);
     runtime.call("resetTransientAccumulators");
@@ -442,14 +457,34 @@
   const formatInfinityPoints=value=>runtime.call("format",value,0);
   // Only explicit opt-out skips entry prompts. Abandonment and recovery
   // retain their own confirmation and return-point checks.
-  const confirmEntry = message => state.challengeConfirmationEnabled === false || window.confirm(message);
+  function entryRewards(key) {
+    const challenge=definitions[key],reset=WIS.Core.Reset;
+    const keepsImmortal=reset.keepsChallengeTeam(state,key) &&
+      challenge.system!=="adventurer" && challenge.system!=="science" &&
+      WIS.Core.Registries.isCultivationActive(state,"immortal");
+    const infinite=challenge.resetLevel==='infinity';
+    const active=infinite
+      ? !challenge.ringReset && WIS.Meta.Infinity.has(state,'C2') && state.cultivationAutomationTarget==="immortal"
+      : challenge.system==="immortal" || keepsImmortal;
+    const adv=WIS.Cultivation.Adventurer,career=adv.get(state);
+    let growth="";
+    if(career && adv.inheritance(state)){
+      growth=infinite||key==='advQuest4'?"本次不继承职业者成长值。":
+        "本次继承 "+adv.inheritedGrowth(state,career,key)+" 点职业者成长值。";
+    }
+    const mahayana=reset.mahayanaNotice(state,active);
+    const counts=infinite?"":active&&mahayana?"本轮散功次数归零。":"本轮散功、转世次数归零。";
+    return counts+mahayana+reset.initialPowerNotice(state)+growth;
+  }
+  const confirmEntry = (key,message) => state.challengeConfirmationEnabled === false ||
+    window.confirm(message + entryRewards(key) + "确定开启吗？");
   function startChallenge(challengeKey) {
     const challenge = CHALLENGE_DEFINITIONS[challengeKey];
     if (!challenge || !challengeStartable(challengeKey)) return;
     if(challenge.resetLevel==='infinity') {
       const I=WIS.Meta.Infinity,v=I.previewRebirth(state,{challengeKey});if(!v.allowed)return false;
       const retainedClock=WIS.Simulation.Compensation.eligibleAtEnqueue(state)?'剩余双倍时间保留。':'';
-      if(challenge.ringReset?!confirmEntry(`开启无限挑战「${challenge.name}」将保留累计游玩时间、成就、无限点数、无限强化、自动化开关和手动升级记录，清空其他游戏进度（包括宝物和挑战记录）；不获得本次转生点数。${WIS.Core.Reset.challengeSummary(state,"outer")}可在挑战期间进行其他挑战及转生。退出不恢复原进度。${retainedClock}确定开启吗？`):!confirmEntry(`开启无限挑战「${challenge.name}」将进行一次无限转生，获得 ${formatInfinityPoints(v.points)} 无限点数，重置行动、强化与体系进度，并按无限转生规则保留宝物和强化。${WIS.Core.Reset.challengeSummary(state,"infinity")}挑战计时从0开始。退出不恢复原进度。${retainedClock}确定开启吗？`))return false;
+      if(challenge.ringReset?!confirmEntry(challengeKey,`开启无限挑战「${challenge.name}」将保留累计游玩时间、成就、无限点数、无限强化、自动化开关和手动升级记录，清空其他游戏进度（包括宝物和挑战记录）；不获得本次转生点数。${WIS.Core.Reset.challengeSummary(state,"outer")}可在挑战期间进行其他挑战及转生。退出不恢复原进度。${retainedClock}`):!confirmEntry(challengeKey,`开启无限挑战「${challenge.name}」将进行一次无限转生，获得 ${formatInfinityPoints(v.points)} 无限点数，重置行动、强化与体系进度，并按无限转生规则保留宝物和强化。${WIS.Core.Reset.challengeSummary(state,"infinity")}挑战计时从0开始。退出不恢复原进度。${retainedClock}`))return false;
       try {runtime.call('infinityRebirth',{challengeKey,expectedRebirthCount:v.rebirthCount});switchPage('challenges');render();showNotice(`已开启无限挑战：${challenge.name}`);return true;}
       catch(error){console.error(`WIS infinite challenge start failed: ${challengeKey}`,error);showNotice('无限挑战启动失败，进度已保留');return false;}
     }
@@ -461,10 +496,10 @@
     const recoverable = canRestoreChallenge(challengeKey);
     const rule = recoverable
       ? (challenge.resetBigNumbers?"大数进度也将重置。":"")+"放弃时仅恢复入场重置的内容，完成后保留当前进度。"
-      : "退出时直接结算纪录，不恢复原进度。";
+      : challenge.system==='mystic'?"手动退出保留本轮建设，不发通关奖励。":"退出时直接结算纪录，不恢复原进度。";
     const outerRule = recoverable && (state.meta.infinity.ringChallengeActive || state.meta.infinity.daluoPath)
       ? "外层无限挑战结束后将无法恢复。" : "";
-    if (!confirmEntry(`开启「${challenge.name}」${runLabel}将重置行动、强化与体系进度，本轮散功、转世次数归零。${rule}${outerRule}确定开启吗？`)) return false;
+    if (!confirmEntry(challengeKey,`开启「${challenge.name}」${runLabel}将重置行动、强化与体系进度。${rule}${outerRule}`)) return false;
     const snapshot = {
       state: WIS.Core.State.cloneForSimulation(state),
       powerTransient: WIS.Power.Scale?.snapshotTreasureTransient?.(),
@@ -616,7 +651,7 @@
       win('daluoCultivation',!first);
       ringCompleted=true;
     }
-    if (WIS.Meta.Infinity.isChallengeActive(state,'infinityRing') && (WIS.Cultivation.Xiuzhen.get(state).realm >= 7 || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state) || WIS.Cultivation.ScienceUniverse?.stage(state)>=1||WIS.Cultivation.Adventurer?.stage(state)>=1)) {
+    if (WIS.Meta.Infinity.isChallengeActive(state,'infinityRing') && (WIS.Cultivation.Xiuzhen.get(state).realm >= 7 || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state) || WIS.Cultivation.ScienceUniverse?.stage(state)>=1||WIS.Cultivation.Adventurer?.stage(state)>=1||WIS.Cultivation.Mystic?.stage(state)>=1)) {
       begin();
       state.meta.infinity.ringChallengeActive=false;endContract();
       delete state.meta.challenges.returnPoint;
@@ -630,7 +665,8 @@
     const challengeKey = state.activeChallenge;
     const challenge = CHALLENGE_DEFINITIONS[challengeKey];
     if (!challenge || !systemActive(state, challengeKey) || challenge.manualCompletion) return ringCompleted;
-    let targetReached = challenge.system==='adventurer'?WIS.Cultivation.Adventurer.goal(state,challengeKey)
+    let targetReached = challenge.system==='mystic'?WIS.Cultivation.Mystic.goal(state,challengeKey)
+      : challenge.system==='adventurer'?WIS.Cultivation.Adventurer.goal(state,challengeKey)
       : challenge.system==='science'?WIS.Cultivation.Science.goal(state,challengeKey)
       : challenge.system === "martial" ? martialGoalReached(state, challenge)
       : challenge.targetYuanForce ?
@@ -655,13 +691,23 @@
       const start=offlineIncome.frozenStart;
       if(start.activeChallenge!==challengeKey || challengeKey!=="infinityFast")
         throw Error("离线限时挑战尚未定义固定收益判定；进度保留");
-      const remaining=Math.max(0,challenge.deadlineSeconds-start.activeChallengeElapsedSeconds-(start.discardedElapsedSeconds||0));
+      const clock=WIS.Simulation.SettlementClock;
+      const used=clock.add(start.activeChallengeElapsedSeconds,start.discardedElapsedSeconds||0);
+      const remaining=Math.max(0,clock.subtract(challenge.deadlineSeconds,used));
       const elapsed=Math.min(offlineIncome.seconds,remaining);
-      observedElapsed=start.activeChallengeElapsedSeconds+(start.discardedElapsedSeconds||0)+elapsed;
+      observedElapsed=clock.add(used,elapsed);
       const A=WIS.Core.Amount, target=scaleThresholds[challengeRequiredScaleIndex(challengeKey)].powerLiteral;
-      targetReached=A?.enabled()
-        ? A.compare(A.add(start.power,A.scale(offlineIncome.sources.quantities.power,elapsed)),target)>=0
-        : gte(add(start.power,mul(offlineIncome.sources.rates.power,elapsed)),target);
+      if(A?.enabled()){
+        // Reprice just the available time against the opening wallet. The
+        // full frozen award may include income produced after the deadline.
+        const rate=offlineIncome.sources.quantities.power;
+        const part=elapsed===offlineIncome.seconds?offlineIncome.plan?.quantities?.power:null;
+        const gain=part??A.sampledCredit(A.scale(rate,elapsed));
+        const wallet=A.fieldParts(start.power,'power','powerGainResidualTail');
+        if(start.powerReserve)wallet.incomePool={power:start.powerReserve};
+        const parts=WIS.Core.Resources.prepareTerms(wallet,'power',A.wordView(gain));
+        targetReached=A.compare(A.field(parts,'power','powerGainResidualTail'),target)>=0;
+      }else targetReached=gte(add(start.power,mul(offlineIncome.sources.rates.power,elapsed)),target);
     }
     if (challenge.deadlineSeconds && (observedElapsed > challenge.deadlineSeconds + 1e-9 ||
         (!targetReached && observedElapsed >= challenge.deadlineSeconds - 1e-9))) {
@@ -674,6 +720,7 @@
     const previousCompletions = challengeCompletionCount(challengeKey);
     const achievementAlreadyEarned = challenge.rewardKey?WIS.Meta.Infinity.rewardUnlocked(state,challengeKey):challenge.achievementKey && WIS.Meta.Achievements.has(state, challenge.achievementKey);
     state.challengeCompletions[challengeKey] = Math.min(challenge.maxCompletions, previousCompletions + 1);
+    if(challenge.system==='mystic')WIS.Cultivation.Mystic.complete(state,challengeKey);
     if(challenge.system==='adventurer')WIS.Cultivation.Adventurer.complete(state,challengeKey);
     if(challenge.system==='science')WIS.Cultivation.Science.record(state,WIS.Cultivation.Science.get(state));
     if (challenge.achievementKey) WIS.Meta.Achievements.record(state, challenge.achievementKey);

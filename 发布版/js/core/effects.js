@@ -27,19 +27,38 @@
     const scope=tickSnapshot?.quantityContinuation&&canonical(state)===frozenState?frozenMemo:null;
     let tasks=scope?.get(frozenStepsKey);if(scope&&!tasks){tasks=new Map();scope.set(frozenStepsKey,tasks);}
     let job=tasks?.get(key);if(!job){job={iterator:factory(),next:null};tasks?.set(key,job);}
+    // Only a yielded function can be retried in place. An exception from
+    // iterator.next() closes the generator, even for a cooperative suspension.
+    let reading=false;
     try{
       if(!job.next)job.next=job.iterator.next();
-      while(!job.next.done){const value=job.next.value();job.next=job.iterator.next(value);}
+      while(!job.next.done){
+        reading=true;
+        const value=job.next.value();
+        reading=false;
+        job.next=job.iterator.next(value);
+      }
       const result=job.next.value;tasks?.delete(key);return result;
-    }catch(error){if(!WIS.Core.CertifiedRankMath?.isSuspension(error))tasks?.delete(key);throw error;}
+    }catch(error){
+      if(!reading||!WIS.Core.CertifiedRankMath?.isSuspension(error))tasks?.delete(key);
+      throw error;
+    }
   }
   const canonical = s => s === WIS.Core.Runtime?.state ? WIS.Core.Runtime.getState() : s;
   let evaluationState = null;
   let evaluationValues = null;
   const statistics = { providerCalls: 0, dynamicEvaluations: 0, effectScopeEntries: 0, effectScopeReuses: 0 };
   // Captured only on a real evaluation entry; same-frame checks allocate nothing.
+  // Yield points need independent effect owners. Most posting and payment
+  // steps perform no effect lookup. Materialize before the first query or
+  // context export so an observer always receives a full, stable snapshot.
+  const pendingSnapshot=Symbol('private settlement effects');
+  function currentSnapshot(){
+    if(tickSnapshot?.[pendingSnapshot])tickSnapshot=createSnapshot(tickSnapshot.state);
+    return tickSnapshot;
+  }
   function captureEvaluationContext() {
-    return { snapshot: tickSnapshot, state: frozenState, memo: frozenMemo, evaluationState, evaluationValues, revision: invalidationRevision };
+    return { snapshot: currentSnapshot(), state: frozenState, memo: frozenMemo, evaluationState, evaluationValues, revision: invalidationRevision };
   }
   function matchesEvaluationContext(context) {
     return context && context.snapshot === tickSnapshot && context.state === frozenState && context.memo === frozenMemo &&
@@ -63,7 +82,8 @@
     // A cooperative proof yield is control flow, not an invalid multiplier.
     // Preserve it before diagnostics/cache/quarantine can observe a fake value.
     if(WIS.Core.CertifiedRankMath?.isSuspension(error))throw error;
-    const provider = effect?.provider || "unknown-provider";
+    tickSnapshot?.rateBatch?.discard();
+    const provider = effect?.provider || currentSnapshot()?.byId.get(effect?.id)?.provider || "unknown-provider";
     const id = effect?.id || "unknown-effect";
     const key = `${provider}\u0000${id}\u0000${phase}`;
     const previous = invalidEffects.get(key);
@@ -117,8 +137,12 @@
     if (!treasureConfig) return Number.isFinite(fallback) && fallback > 0 ? BN(fallback) : ONE;
     if(WIS.Core.Amount?.enabled()){
       const A=WIS.Core.Amount,F=WIS.Core.AmountFormulas,count=WIS.Meta.Treasures.quantity(source,'cosmicFiber');
-      const diminishing=F.powerRatio(A.add(count,treasureConfig.galaxyDecayScale),treasureConfig.galaxyDecayScale,treasureConfig.galaxyDecayExponent);
-      return add(treasureConfig.galaxyBaseExponent,mul(treasureConfig.galaxyPerItemExponent,F.productQuotient([count],[diminishing])));
+      const calculate=()=>{
+        const diminishing=F.powerRatio(A.add(count,treasureConfig.galaxyDecayScale),treasureConfig.galaxyDecayScale,treasureConfig.galaxyDecayExponent);
+        return add(treasureConfig.galaxyBaseExponent,mul(treasureConfig.galaxyPerItemExponent,F.productQuotient([count],[diminishing])));
+      };
+      const batch=rateBatch(source);
+      return batch?batch.derive('galaxyExponent',[count],calculate):calculate();
     }
     const count = effectTreasureBalanceCount(source, "cosmicFiber");
     const diminishing = pow(add(ONE, div(count, treasureConfig.galaxyDecayScale)), treasureConfig.galaxyDecayExponent);
@@ -139,6 +163,45 @@
     if (activeChallenge(state) === "galaxy") return ZERO;
     if (galaxyCompletionCount(state) < 1) return rawValue;
     return memoFrozen("dynamicResource:"+resourceKey+":"+String(rawValue),()=>pow(maxBN(ZERO, rawValue), galaxyDynamicResourceExponent(state)),state);
+  }
+
+  // Only the source query on a private segment start can reuse numeric nodes.
+  // Probes, balance previews, costs and even later phases of the same segment
+  // must not inherit the current rate evaluator.
+  function withProductionRates(state,batch,read) {
+    const snapshot=tickSnapshot,R=WIS.Core.Runtime;
+    if(!snapshot?.quantityContinuation||snapshot.state!==canonical(state)||evaluationState||
+       !R.isProjection()||R.getMathPolicy()!==batch.policy||!WIS.Core.Amount.enabled()||
+       WIS.Core.BigNum.coordinateArithmetic.active()||R.hasResourceEvaluationOverride('highestPower',state))
+      return read();
+    const previous=snapshot.rateBatch,version=WIS.Core.AmountFormulas.capacityVersion();
+    snapshot.rateBatch=batch;
+    try{return read();}
+    finally{
+      snapshot.rateBatch=previous;
+      if(WIS.Core.AmountFormulas.capacityVersion()!==version)batch.discard();
+    }
+  }
+  function rateBatch(state) {
+    return tickSnapshot?.rateBatch&&!evaluationState&&canonical(state)===frozenState
+      ? tickSnapshot.rateBatch : null;
+  }
+
+  // Stock cells are read only while producing rates for this private
+  // snapshot. A realized debit, a trial, or another snapshot cannot inherit
+  // the table. Keep the whole Amount, including its signed residual.
+  const openingKey=Symbol('production balances');
+  function productionStock(state,entry){
+    const A=WIS.Core.Amount;
+    if(!rateBatch(state))return A.field(entry);
+    let table=frozenMemo.get(openingKey);
+    if(!table){table=new Map();frozenMemo.set(openingKey,table);}
+    let value=table.get(entry);
+    if(value===undefined){
+      value=A.field(entry);
+      table.set(entry,value);
+    }
+    return value;
   }
 
   function fixedOnlineQuantityMemo(source) {
@@ -181,10 +244,11 @@
     if(!A)throw Error('Exact quantity module unavailable');
     if(!A.enabled())return A.from(dynamicResourceValue(source,resourceKey));
     if(R.hasResourceEvaluationOverride(resourceKey,source))return R.evaluationQuantity(resourceKey,source);
-    // Multiple effects read the same complete, galaxy-adjusted stock at the
-    // start of a fixed tick. The private preparation owns this memo and drops
-    // it at the tick boundary. Field probes still take the override above.
-    const memo = fixedOnlineQuantityMemo(source);
+    // The private memo shares the current stock within one start snapshot.
+    // Across starts, compare both the complete stock and the fiber exponent.
+    // The override above belongs to a probe and must bypass both caches.
+    const batch=rateBatch(source);
+    const memo=batch?frozenMemo:fixedOnlineQuantityMemo(source);
     const key = 'fixed.dynamicQuantity.' + resourceKey;
     if (memo?.has(key)) return memo.get(key);
     const value = resourceKey === 'highestPower' ? WIS.Core.State.readStatistic(source, resourceKey)
@@ -193,7 +257,11 @@
     let result = value;
     if (dynamicResourceKeys.has(resourceKey)) {
       if (activeChallenge(source) === 'galaxy') result = A.from(0);
-      else if (galaxyCompletionCount(source) >= 1) result = A.from(WIS.Core.AmountFormulas.power(value, galaxyDynamicResourceExponent(source)));
+      else if (galaxyCompletionCount(source) >= 1) {
+        const exponent=galaxyDynamicResourceExponent(source);
+        const calculate=()=>A.from(WIS.Core.AmountFormulas.power(value,exponent));
+        result=batch?batch.derive('galaxy:'+resourceKey,[value,exponent],calculate):calculate();
+      }
     }
     memo?.set(key, result);
     return result;
@@ -224,6 +292,7 @@
   }
 
   function validEffectValue(effect, value, phase = "value") {
+    if(typeof value==='number'&&value>=0&&Number.isFinite(value))return value;
     const supportedType = isDecimal(value) || typeof value === "number" ||
       (typeof value === "string" && value.trim() !== "");
     const decimal = supportedType ? BN(value) : ZERO;
@@ -347,9 +416,10 @@
     const canonicalState = state === WIS.Core.Runtime?.state
       ? WIS.Core.Runtime.getState()
       : state;
-    return tickSnapshot?.state === canonicalState ? tickSnapshot : null;
+    return tickSnapshot?.state === canonicalState ? currentSnapshot() : null;
   }
 
+  const sourceRow=Symbol('private production effect');
   function providerDescriptors(state, snapshot, providerId, provider) {
     statistics.providerCalls++;
     snapshot.providerCalls++;
@@ -361,26 +431,41 @@
       reportInvalidEffect({ provider: providerId, id: "provider", name: providerId }, undefined, error, "provider");
       return [];
     }
-    return effects.map(effect => {
-      const resolved=WIS.Core.Formulas.descriptor(effect,{provider:providerId,refresh:current=>provider(current)?.find(v=>v.id===effect.id)?.value});
-      resolved.declaredDynamicResources=resolved.dynamicResources;
-      // Most providers are static. Do not build a Set and filtered copies
-      // merely to discover that the dependency list is empty.
-      const declared=resolved.declaredDynamicResources;
-      if(!declared.length)resolved.dynamicResources=effect.celestialFiveDecline?["immortalPower"]:[];
-      else {
-        const resources=new Set(declared);
-        if(effect.celestialFiveDecline)resources.add("immortalPower");
-        resolved.dynamicResources=[...resources];
-      }
-      resolved._valueProvider = typeof effect.value === "function" ? effect.value : null;
-      resolved._dynamic = effect.dynamic === true || effect.celestialFiveDecline === true ||
-        (Array.isArray(effect.dynamicResources)&&declared.some(key=>dynamicResourceKeys.has(key)));
-      resolved._dynamicState = null;
-      resolved._dynamicResolved = null;
-      resolved._resolved = false;
-      return resolved;
-    });
+    // The scale and challenge providers return fresh rows. For an immutable
+    // rate query we only need their current value, without a refresh callback,
+    // an interval descriptor or any of the mutable live-resource cache slots.
+    if(snapshot.rateBatch&&(providerId==='scale'||providerId==='challenges')){
+      return effects.map(row=>({
+        id:row.id,target:row.target,layer:row.layer,provider:providerId,group:row.group,
+        name:row.name,[sourceRow]:row,sourceProvider:provider,descriptor:null,quoted:false
+      }));
+    }
+    return effects.map(effect=>makeDescriptor(providerId,provider,effect));
+  }
+  function makeDescriptor(providerId,provider,effect) {
+    const resolved=WIS.Core.Formulas.descriptor(effect,{provider:providerId,refresh:current=>provider(current)?.find(v=>v.id===effect.id)?.value});
+    resolved.declaredDynamicResources=resolved.dynamicResources;
+    // Most providers are static. Do not build a Set and filtered copies
+    // merely to discover that the dependency list is empty.
+    const declared=resolved.declaredDynamicResources;
+    if(!declared.length)resolved.dynamicResources=effect.celestialFiveDecline?["immortalPower"]:[];
+    else {
+      const resources=new Set(declared);
+      if(effect.celestialFiveDecline)resources.add("immortalPower");
+      resolved.dynamicResources=[...resources];
+    }
+    resolved._valueProvider = typeof effect.value === "function" ? effect.value : null;
+    resolved._dynamic = effect.dynamic === true || effect.celestialFiveDecline === true ||
+      (Array.isArray(effect.dynamicResources)&&declared.some(key=>dynamicResourceKeys.has(key)));
+    resolved._dynamicState = null;
+    resolved._dynamicResolved = null;
+    resolved._resolved = false;
+    return resolved;
+  }
+  function fullDescriptor(row) {
+    if(!row[sourceRow])return row;
+    if(!row.descriptor)row.descriptor=makeDescriptor(row.provider,row.sourceProvider,row[sourceRow]);
+    return row.descriptor;
   }
 
   function ensureSnapshot(state, target, layer) {
@@ -442,9 +527,7 @@
 
   function resolveBase(effect, state) {
     if (effect._resolved) return effect;
-    const resolved = resolvedEffect(effect, state);
-    effect.rawValue = resolved.rawValue;
-    effect.value = resolved.value;
+    resolvedEffect(effect, state, effect.value, effect);
     effect._resolved = true;
     return effect;
   }
@@ -502,7 +585,7 @@
     }
   }
 
-  function withIsolatedState(state, callback) {
+  function withIsolatedState(state, callback, deferIndices=false) {
     state = canonical(state);
     if(frozenState && canonical(state)===frozenState) return callback();
     if (!state || typeof callback !== "function") return undefined;
@@ -511,7 +594,7 @@
     const previousValues = evaluationValues;
     const previousFrozenState = frozenState, previousFrozenMemo = frozenMemo;
     frozenState = null; frozenMemo = null;
-    tickSnapshot = createSnapshot(state);
+    tickSnapshot = deferIndices?{state,[pendingSnapshot]:true,providerCalls:0}:createSnapshot(state);
     evaluationState = null;
     evaluationValues = null;
     try {
@@ -561,7 +644,7 @@
     next.ready = true; next.highestPowerEvaluation = true;
     next.values = new Map(base.values); next.products = new Map(base.products); next.groups = new Map(base.groups);
     for (const original of base.all) {
-      const effect = { ...original };
+      const effect = { ...fullDescriptor(original) };
       const key = `${effect.target}\u0000${effect.layer}`;
       if (highestPowerDependencies.get(effect.provider).has(effect.id)) {
         effect._resolved = false; effect._dynamicState = null; effect._dynamicResolved = null;
@@ -618,11 +701,11 @@
     if (snapshot) {
       const effects = (snapshot.byTargetLayer.get(`${target}\u0000${layer}`) || [])
         .filter((effect) => !excluded?.has(effect.id));
-      return evaluationState
-        ? effects.map(resolveForEvaluation)
-        : effects.map((effect) => effect._dynamic
-          ? resolveDynamic(effect, state)
-          : resolveBase(effect, state));
+      return effects.map(row=>{
+        const effect=fullDescriptor(row);
+        return evaluationState?resolveForEvaluation(effect):
+          effect._dynamic?resolveDynamic(effect,state):resolveBase(effect,state);
+      });
     }
     const skipped = excludedProvidersByTarget.get(target);
     return [...providers.entries()].flatMap(([providerId, provider]) => {
@@ -642,12 +725,57 @@
     });
   }
 
+  // Only numeric consumers use this view. Keep collect()/value() and
+  // highest-power evaluation on the complete public descriptor contract.
+  function numericRows(target,layer,state,exclude=null) {
+    if(!rateBatch(state))return collect(target,layer,state,exclude?{excludeIds:[exclude]}:undefined);
+    const snapshot=ensureSnapshot(state,target,layer);
+    const rows=[];
+    for(const row of snapshot.byTargetLayer.get(target+'\u0000'+layer)||[]){
+      if(row.id===exclude)continue;
+      if(!row[sourceRow]){
+        rows.push(row._dynamic?resolveDynamic(row,state):resolveBase(row,state));
+        continue;
+      }
+      if(!row.quoted){
+        const effect=row[sourceRow];
+        if(effect.dynamic||effect.celestialFiveDecline)statistics.dynamicEvaluations++;
+        const value=effect.value;
+        if(!effect.celestialFiveDecline&&typeof value==='number'&&value>=0&&Number.isFinite(value))
+          row.value=row.rawValue=value;
+        else resolvedEffect(effect,state,value,row);
+        row.quoted=true;
+      }
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  function regionMultiplier(target,state,exclude=null) {
+    // Fire's own input is in provider order. Ordinary region multipliers
+    // are in first-group order. Never divide an old product by a factor.
+    const rows=numericRows(target,'regionMultiplier',state,exclude);
+    const batch=rateBatch(state);
+    // All resolved non-additive values have already passed validEffectValue.
+    // Use the same Decimal conversion and left fold as Formulas.multiply.
+    const product=ordered=>batch?.usable()
+      ? WIS.Core.BigNum.product(ordered.map(row=>BN(row.value)),ONE)
+      : WIS.Core.Formulas.multiply(ordered);
+    if(exclude)return product(rows);
+    const grouped={};
+    for(const row of rows){
+      const name=row.group||row.provider;
+      (grouped[name]||(grouped[name]=[])).push(row);
+    }
+    return product(Object.values(grouped).flat());
+  }
+
   function values(target, layer, state) {
     const snapshot = snapshotFor(state);
     const key = `${target}\u0000${layer}`;
     const dynamic = snapshot?.byTargetLayer.get(key)?.some((effect) => effect._dynamic) === true;
     if (snapshot && !evaluationState && (!dynamic || frozenState===snapshot.state) && snapshot.values.has(key)) return snapshot.values.get(key);
-    const result = collect(target, layer, state).map((effect) => validEffectValue(effect, effect.value));
+    const result = numericRows(target, layer, state).map((effect) => validEffectValue(effect, effect.value));
     if (snapshot && !evaluationState && (!dynamic || frozenState===snapshot.state)) snapshot.values.set(key, result);
     return result;
   }
@@ -679,7 +807,10 @@
     const key = `${target}\u0000${layer}`;
     const dynamic = snapshot?.byTargetLayer.get(key)?.some((effect) => effect._dynamic) === true;
     if (snapshot && !evaluationState && (!dynamic || frozenState===snapshot.state) && snapshot.products.has(key)) return snapshot.products.get(key);
-    const result = values(target, layer, state).reduce((total, value) => mul(total, value), ONE);
+    const factors=values(target,layer,state);
+    const multiply=()=>factors.reduce((total,value)=>mul(total,value),ONE);
+    const batch=factors.length>1&&rateBatch(state);
+    const result=batch?batch.derive('product:'+key,factors,multiply):multiply();
     if (snapshot && !evaluationState && (!dynamic || frozenState===snapshot.state)) snapshot.products.set(key, result);
     return result;
   }
@@ -687,8 +818,9 @@
   function value(id, state, neutral = 1) {
     const snapshot = ensureSnapshot(state);
     if (snapshot) {
-      const effect = snapshot.byId.get(id);
-      if (!effect) return neutral;
+      const row = snapshot.byId.get(id);
+      if (!row) return neutral;
+      const effect=fullDescriptor(row);
       const result = (evaluationState
         ? resolveForEvaluation(effect)
         : effect._dynamic ? resolveDynamic(effect, state) : resolveBase(effect, state)).value;
@@ -740,9 +872,9 @@
 
   WIS.Core.Effects = Object.freeze({
     captureEvaluationContext, matchesEvaluationContext, supportsHighestPowerEvaluation, withHighestPowerEvaluation,
-    runFrozenSteps, register, providerIds:()=>[...providers.keys()], describe:state=>[...providers.entries()].flatMap(([provider,fn])=>(fn(state)||[]).map(e=>({provider,id:e.id,target:e.target,layer:e.layer,operationType:WIS.Core.Formulas.descriptor(e).operationType,valueAt:WIS.Core.Formulas.descriptor(e).valueAt,dynamicResources:[...new Set([...(e.dynamicResources||[]),...(e.celestialFiveDecline?["immortalPower"]:[])])]}))), beginTick, invalidate, getRevision, withState, withIsolatedState, withFrozenState, createFrozenScope, continuationMemo:state=>tickSnapshot?.quantityContinuation&&canonical(state)===frozenState?frozenMemo:null, compileInterval,
-    dynamicResourceValue, dynamicResourceQuantity, fixedOnlineQuantityMemo, productionMagnitude, galaxyDynamicResourceExponent, memoFrozen, scopeMemo:state=>frozenState===canonical(state)?frozenMemo:null,
-    collect, values, groups, product, value,
+    runFrozenSteps, withProductionRates, rateBatch, register, providerIds:()=>[...providers.keys()], describe:state=>[...providers.entries()].flatMap(([provider,fn])=>(fn(state)||[]).map(e=>({provider,id:e.id,target:e.target,layer:e.layer,operationType:WIS.Core.Formulas.descriptor(e).operationType,valueAt:WIS.Core.Formulas.descriptor(e).valueAt,dynamicResources:[...new Set([...(e.dynamicResources||[]),...(e.celestialFiveDecline?["immortalPower"]:[])])]}))), beginTick, invalidate, getRevision, withState, withIsolatedState, withFrozenState, createFrozenScope, continuationMemo:state=>tickSnapshot?.quantityContinuation&&canonical(state)===frozenState?frozenMemo:null, compileInterval,
+    dynamicResourceValue, dynamicResourceQuantity, fixedOnlineQuantityMemo, productionStock, productionMagnitude, galaxyDynamicResourceExponent, memoFrozen, scopeMemo:state=>frozenState===canonical(state)?frozenMemo:null,
+    collect, values, groups, regionMultiplier, product, value,
     getStatistics, resetStatistics, getInvalidEffects, resetInvalidEffects
   });
   WIS.Core.Effects.register("infinity", WIS.Meta.Infinity.effects, {highestPowerEffects: [], excludedTargets: ["fitnessLevelCap", "rockLevelCap"]});

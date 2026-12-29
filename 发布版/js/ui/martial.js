@@ -728,18 +728,18 @@
       if(key==='dragonTransform')return "打岩来源倍率 ×"+f(M.abilityMultiplier(s,key,level));
       if(!M.level(s,key)&&['daoAncestor','roadEnd','beyondDao'].includes(key))
         return {daoAncestor:'解锁武道多元宇宙产出',roadEnd:'解锁高阶多元升阶与产出',beyondDao:'抵达无限盒子量级'}[key];
-      if(key==='daoAncestor')return '武道 N² 每秒 +'+f(WIS.Simulation.Compensation.previewProduction(s,'multiverseCoefficient',M.multiverseRate(s)));
+      if(key==='daoAncestor')return '武道 N² 试算每秒 +'+f(WIS.Simulation.Compensation.previewProduction(s,'multiverseCoefficient',M.multiverseRate(s)));
       if(key==='roadEnd'){
         const H=WIS.Meta.HighMultiverse;
-        return H.active(s)?'合计 '+H.symbol(H.get(s).order)+' 每秒 +'+f(WIS.Simulation.Compensation.previewProduction(s,H.key,H.rate(s))):'前往无限页升阶至 N³';
+        return H.active(s)?'合计 '+H.symbol(H.get(s).order)+' 试算每秒 +'+f(WIS.Simulation.Compensation.previewProduction(s,H.key,H.rate(s))):'前往无限页升阶至 N³';
       }
-      if(key==='beyondDao')return '武道 N^N 每秒 +'+f(WIS.Simulation.Compensation.previewProduction(s,'infiniteBoxCoefficient',M.infiniteBoxRate(s)));
+      if(key==='beyondDao')return '武道 N^N 试算每秒 +'+f(WIS.Simulation.Compensation.previewProduction(s,'infiniteBoxCoefficient',M.infiniteBoxRate(s)));
       if(key==='redDustImmortal')return '古戈尔惩罚强度 ×'+f(M.abilityMultiplier(s,key,level));
       if(lateEffects[key]){
         const order=key==='selfTransformation'?'（k = '+WIS.Meta.HighMultiverse.get(s).order+'）':'';
         return lateEffects[key]+' ×'+f(M.abilityMultiplier(s,key,level))+order;
       }
-      if(key==='fiveRealms')return "当前每秒获得的单体宇宙系数 N："+f(WIS.Simulation.Compensation.previewProduction(s,'universeCoefficient',M.fiveRealmsRate(s)));
+      if(key==='fiveRealms')return "武道单体宇宙系数 N 试算每秒 +"+f(WIS.Simulation.Compensation.previewProduction(s,'universeCoefficient',M.fiveRealmsRate(s)));
       if(key==='immortalPlatform')return "神魂转换指数 "+f(M.abilityMultiplier(s,key,level));
       if(key==='warGod')return '库存过高或资源失衡时，减速指数减半';
       if(key==='shenJin')return '体产生战力的基础指数由1.25升至1.50，解锁见神不坏成就';
@@ -755,7 +755,7 @@
         const p = M.captureChangSheng(s);
         const gain = WIS.Simulation.Compensation.previewProduction(s,'changSheng',M.changShengGain(p, 1, {frozen:true}));
         const rate = WIS.Core.Amount?.isAmount(gain) ? WIS.Core.Amount.project(gain) : gain;
-        return `内功 ${p.kinds} 种；自然气 +${f(rate)}/秒（基础 ${f(p.base)}/秒）；内功价格 ×${10*(M.innerCount(s)+1)}`;
+        return `内功 ${p.kinds} 种；试算自然气 +${f(rate)}/秒（基础 ${f(p.base)}/秒）；内功价格 ×${10*(M.innerCount(s)+1)}`;
       }
       if (["tianMo","ciHang"].includes(key)) return `每消耗1心基础获得10${key === "tianMo" ? "气" : "体"}；实际收益按扣费后的资源计算减速`;
       if (["kuHai","mingQuan","shenQiao"].includes(key)) return `${{kuHai:"呼吸法",mingQuan:"极限运动",shenQiao:"鬼背战力"}[key]}倍率 ×${f(M.abilityMultiplier(s,key,level))}` + (key === "shenQiao" ? "；取消鬼背J惩罚（激活时生效）" : "（需解锁原强化）");
@@ -907,6 +907,6 @@
       }
     }
     mountSummary();
-    return Object.freeze({ release, family:()=>activeFamily, invalidateActionQuotes, leaveActions, renderActions, renderCultivation, renderChallenges, renderSummary });
+    return Object.freeze({ release, switchFamily, family:()=>activeFamily, invalidateActionQuotes, leaveActions, renderActions, renderCultivation, renderChallenges, renderSummary });
   } });
 }(window.WIS));

@@ -119,7 +119,7 @@
    return {...job,close(){job.close();if(reservation===saved)reservation=null;W.tmp.tick=committed.tick;W.tmp.rates=copy(committed.rates);}};
   };
   loop=W.Simulation.Loop.create({
-   getState:h.getState,onlineWatchdogNow:host.onlineWatchdogNow,postOnlineTask:host.postOnlineTask,flushTrainingCombo,rateIdentity:()=>{const state=h.getState();return W.Simulation.Loop.committedRateIdentity(state,rateOwner(state));},offline:h.offline,epsilon:1e-10,simulationStepSeconds:W.Core.Config.fixedSettlement.discreteCadenceSeconds,onlineBatchSeconds:W.Core.Config.fixedSettlement.onlineBatchSeconds,onlineSliceBudgetMs:12,maxOnlineStepsPerFrame:8,
+   getState:h.getState,onlineWatchdogNow:host.onlineWatchdogNow,postOnlineTask:host.postOnlineTask,flushTrainingCombo,rateIdentity:()=>{const state=h.getState();return W.Simulation.Loop.committedRateIdentity(state,rateOwner(state));},offline:h.offline,epsilon:1e-10,simulationStepSeconds:W.Simulation.SettlementClock.phasePeriod(),onlineBatchSeconds:W.Core.Config.fixedSettlement.onlineBatchSeconds,onlineSliceBudgetMs:12,maxOnlineStepsPerFrame:8,
    onFirstOnlineSettlement(){onlineSettled=true;host.changed();},
    effectiveDevSpeed:()=>devSpeed,isInitialLoadComplete:()=>true,isStateReady:()=>true,
    requestRender(){host.changed();},flushRender(){},scheduleRender(){},saveState(){host.changed();},
@@ -139,23 +139,25 @@
   });
   const rule=initial.settlementRule??4,phaseClock=W.Simulation.SettlementClock;
   if(initial.loop||initial.fromSave){
-   if(![4,5,W.Core.Config.fixedSettlement.version].includes(rule))throw Error('会话结算规则不受支持');
+   if(!phaseClock.supportedRule(rule))throw Error('会话结算规则不受支持');
    const runtime=h.getState().core.runtime;
    if(runtime.onlineCadenceRemaining!=null)
     runtime.onlineCadenceRemaining=phaseClock.restorePhase(runtime.onlineCadenceRemaining,rule);
    phaseClock.inheritPricing(runtime,rule);
-   if(initial.loop)loop.restore({...initial.loop,onlineIntervals:rule===5&&W.Core.Config.fixedSettlement.version>=6?runtime.timeLedger.pendingContinuousTime:initial.loop.onlineIntervals,tickRemaining:phaseClock.restorePhase(initial.loop.tickRemaining,rule)},null,initial.publishedRates);
+   W.Cultivation.Martial.restoreAutomation(h.getState(),rule);
+   if(initial.loop)loop.restore({...initial.loop,onlineIntervals:initial.loop.onlineIntervals?.map(part=>phaseClock.restorePart(part,rule)),tickRemaining:phaseClock.restorePhase(initial.loop.tickRemaining,rule)},null,initial.publishedRates);
   }
   if(pendingTrainingCombo)loop.setTrainingPrefix(initial.trainingComboPrefix??initial.loop?.trainingComboPrefix);
   if(initial.loop&&coldOnline)loop.handoffHistoricalOnline(initial.reservation?.seconds);
   if(!initial.loop&&initial.fromSave){loop.setLastTickAt(h.getState().lastUpdateAt);loop.restoreClosedTime(initial.recovery,{historicalOnline});if(initial.imported)h.offline.holdCatchUpUntilUserStart('import');}else if(!initial.loop)loop.setLastTickAt(initial.now);
   if(historicalOnline)h.offline.markLoadedRecovery();
+  W.Meta.ClosedTreasures?.sealRestoredQueues?.(h.getState());
   if(initial.importHeld)importHold=loop.beginImportHold(initial.now);
   if(initial.reservation){
    const saved=copy(initial.reservation);
    if(saved.segment?.logicalTickRemaining!=null)
     saved.segment.logicalTickRemaining=W.Simulation.SettlementClock.restorePhase(saved.segment.logicalTickRemaining,initial.settlementRule??4);
-   if(rule===5&&saved.segment&&W.Core.Config.fixedSettlement.version>=6)saved.segment.legacyPricing=true;
+   if(saved.segment)Object.assign(saved.segment,phaseClock.carryPricing(saved.segment,rule));
    loop.restoreSessionReservation(saved);
   }
   function updateActionProgress(state){
@@ -178,6 +180,7 @@
   R.bind({
    state:h.getState,setState:h.installState,
    legacyRewardReplay:()=>host.legacyRewardReplay?.()===true,
+   legacyMahayanaReplay:()=>host.legacyMahayanaReplay?.()===true,
    infinityRebirth:rebirth,
    requestQiBatch:render=>loop.requestQiBatch(render),
    beforePlayerAction:options=>loop.beforePlayerAction(options),
@@ -185,6 +188,24 @@
    isDeferredActionPending:()=>loop.isDeferredActionPending(),
    cancelDeferredAction:reason=>loop.cancelDeferredAction(reason)
   });
+  // A durable slot bypasses file migration. Finish its accepted inputs
+  // before changing an active immortal's old, partially restored levels.
+  let checkMahayana=true;
+  function restoreMahayanaReward(){
+   if(!checkMahayana||W.Core.Reset.legacyMahayanaReplay()||reservation||activeAction!==null||
+      loop.isDeferredActionPending()||h.offline.getCatchUpStatus().locked)return;
+   checkMahayana=false;
+   const current=h.getState();
+   if(!W.Core.Registries.isCultivationActive(current,'immortal'))return;
+   const draft=S.createDraft(current);
+   if(!W.Cultivation.ImmortalLogic.reconcileMahayanaReincarnationEffects(draft.state))return;
+   const next=draft.finish();
+   rateOwners.set(next,rateOwner(current));
+   R.setState(next);
+   loop.markActionRatesHistorical();
+   previewActionRevision++;
+  }
+  restoreMahayanaReward();
   function at(value){
    if(!Number.isSafeInteger(value)||value<0)throw Error('invalid clock');
    if(value<host.now())loop.rebaseClock(value);
@@ -259,11 +280,12 @@
    const simplePurchase=m.type==='action' && m.group==='scale' &&
     (['buyRunning','buyRock','buyGym','buyExercise'].includes(m.method) ||
      (m.manual?.kind==='scale' && m.method.startsWith('buy') && m.method!=='buyUpgrade'));
-   const huntTarget=m.type==='action'&&m.group==='adventurer'&&m.method==='perform'&&
-    m.args?.[0]==='target'&&!h.getState().activeChallenge;
+   const adventurer=m.type==='action'&&m.group==='adventurer'&&m.method==='perform'&&Array.isArray(m.args);
+   const huntTarget=adventurer&&m.args[0]==='target'&&!h.getState().activeChallenge;
    // TREE continuous advancement also reads this flag during a super run.
    const science=m.type==='action'&&m.group==='science'&&m.method==='perform'&&Array.isArray(m.args);
-   const cadencePreference=science&&m.args[0]==='set'&&['hideCompleted','deviceMode'].includes(m.args[1])||
+   const cadencePreference=adventurer&&m.args[0]==='toggle'&&m.args[1]==='hideOwned'||
+    science&&m.args[0]==='set'&&['hideCompleted','deviceMode'].includes(m.args[1])||
     m.type==='preference'&&
     (['scaleUpgradeAutomationEnabled','scaleFitnessAutomationEnabled','scaleRockAutomationEnabled',
       'immortalAbilityAutomationEnabled','immortalRealmAutomationEnabled','highMultiverseAutomationEnabled','fractalAutomationEnabled',
@@ -271,7 +293,10 @@
       m.key==='martialAbilityAutomationEnabled'&&!W.Core.Registries.isCultivationActive(h.getState(),'martial')||
       m.key==='treeSuperAutomationEnabled'&&h.getState().meta.bigNumbers?.tree?.phase!=='super');
    try{accepted=loop.requestActionBoundary(applyAtBoundary,cancelled,{afterPrefixCommit:simplePurchase||huntTarget,cadencePreference,
-     order:science&&['buy','research','expand','sign','reality'].includes(m.args[0])||
+     order:m.type==='action'&&m.group==='mystic'&&Array.isArray(m.args)&&
+       (W.Cultivation.Mystic.library.includes(m.args[0])||W.Cultivation.Mystic.worlds.includes(m.args[0]))||
+       adventurer&&m.args[0]==='buy'||
+       science&&['buy','research','expand','sign','reality'].includes(m.args[0])||
        m.type==='action'&&['scale','martial','immortal'].includes(m.group)&&
        /^(buy|unlock|convert$|setAutomation$)/.test(m.method)?m:null});}
    catch(error){activeAction=null;throw error;}
@@ -298,7 +323,7 @@
       attachReturnPoint(h.getState());
      }
      const result=A.invoke(m);
-     if(m.group==='xiuzhen'||m.group==='science'||m.group==='adventurer')W.Meta.Challenges.checkActiveChallengeCompletion();
+     if(m.group==='xiuzhen'||m.group==='science'||m.group==='adventurer'||m.group==='mystic'&&result!==false&&!W.Cultivation.Mystic.frozen(h.getState()))W.Meta.Challenges.checkActiveChallengeCompletion();
      completeAction();
      detachReturnPoint();
      return {status:'done',value:result===false?false:true};
@@ -409,6 +434,9 @@
     publish();return {status:'done'};
    }
    if(m.type==='cancel'){loop.cancelDeferredAction(m.reason||'cancelled');publish();return {status:'done'};}
+   if(W.Cultivation.Mystic?.frozen(h.getState())&&
+     (m.type==='rebirth'||m.type==='trainingCombo'||m.type==='action'&&m.group!=='mystic'||
+      m.type==='preference'&&/Automation/.test(m.key)))return {status:'done',value:false};
    if(m.type==='trainingCombo'){
     if(!W.Meta.Achievements.isTrainingCombo(m.times))throw Error('无效的五连击输入');
     if(pendingTrainingCombo||W.Meta.Achievements.has(h.getState(),'lightningFiveWhip'))return {status:'done',value:false};
@@ -435,11 +463,18 @@
     if(m.method==='skipOnlineHead'&&skipBlocker())
       return {status:'done',value:false};
     captureActionTime(m);
-    // Joining an existing runner, releasing its paint gate, or clearing its
-    // report does not replace the time queue or an admitted player's input.
-    const observesRecovery=(m.method==='simulateOfflineProgress' && !(m.args?.[0]>0)) ||
-     m.method==='startCatchUp' || m.method==='acknowledgeCatchUp';
-    if(!observesRecovery || !loop.isDeferredActionPending())loop.invalidateOnlineScheduler();
+    // Clearing a report (including a duplicate acknowledgement) cannot
+    // replace the time queue or cancel an in-flight foreground reservation.
+    // Joining the runner must also preserve input already admitted behind it.
+    const joinsRecovery=m.method==='startCatchUp' ||
+     (m.method==='simulateOfflineProgress' && !(m.args?.[0]>0));
+    // A foreground tick can already be admitted while the first page paints.
+    // With no catch-up work, simulateOfflineProgress(0) returns immediately.
+    // Cancelling that tick here would strand its income until another clock.
+    const emptyJoin=reservation!==null&&m.method==='simulateOfflineProgress'&&
+      m.args?.[0]===0&&h.offline.getPendingCatchUpSeconds()===0;
+    if(m.method!=='acknowledgeCatchUp'&&!emptyJoin&&!(joinsRecovery&&loop.isDeferredActionPending()))
+     loop.invalidateOnlineScheduler();
     const result=m.method==='retryCatchUp'
       ?h.offline.retryCatchUp(m.args?.[0],()=>!skipBlocker())
       :h.offline[m.method](...(m.args||[]));
@@ -462,7 +497,7 @@
     !loop.isDeferredActionPending()&&loop.getUnprocessedOnlineClockSeconds()>1e-10&&
     !loop.settlementStatus().stopped&&!h.offline.getCatchUpStatus().locked&&
     h.offline.getPendingCatchUpSeconds()<=1e-10,
-   command,flushTrainingCombo,pending:()=>loop.isDeferredActionPending(),
+   command,flushTrainingCombo,restoreMahayanaReward,pending:()=>loop.isDeferredActionPending(),
    checkpoint:({borrow=false}={})=>{
     // The Loop owns registered pending time while an online candidate is in flight.
     // Align detached display/recovery data without changing that candidate's inputs.

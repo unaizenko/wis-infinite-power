@@ -1,5 +1,9 @@
 (function(g){'use strict';
-const clone=x=>JSON.parse(JSON.stringify(x)),bytes=x=>new TextEncoder().encode(typeof x==='string'?x:JSON.stringify(x)).length,bad=k=>['__proto__','constructor','prototype'].includes(k);
+// For JSON scalars the wire copy is the primitive itself, except that
+// JSON encodes -0 as 0 and nonfinite numbers as null. All other values
+// still pass through the original JSON boundary, including toJSON hooks.
+const scalar=x=>x===null||typeof x==='string'||typeof x==='boolean'||typeof x==='number'&&Number.isFinite(x);
+const clone=x=>scalar(x)?(x===0?0:x):JSON.parse(JSON.stringify(x)),bytes=x=>new TextEncoder().encode(typeof x==='string'?x:JSON.stringify(x)).length,bad=k=>['__proto__','constructor','prototype'].includes(k);
 function diff(a,b,path=[],out=[]){if(Object.is(a,b))return out;const obj=x=>x&&typeof x==='object'&&!Array.isArray(x);if(obj(a)&&obj(b)){const ak=Object.keys(a),bk=Object.keys(b);if(JSON.stringify(ak)===JSON.stringify(bk)&&!bk.some(bad)){for(const k of bk)diff(a[k],b[k],[...path,k],out);return out;}}if(JSON.stringify(a)!==JSON.stringify(b))out.push({path,value:clone(b)});return out;}
 function apply(base,ops){let value=clone(base);if(!Array.isArray(ops))throw Error('invalid redo');for(const op of ops){if(!op||!Array.isArray(op.path)||!Object.prototype.hasOwnProperty.call(op,'value')||op.path.some(k=>typeof k!=='string'||bad(k)))throw Error('invalid redo path');if(!op.path.length){value=clone(op.value);continue;}let p=value;for(const k of op.path.slice(0,-1)){if(!p||typeof p!=='object'||!Object.prototype.hasOwnProperty.call(p,k))throw Error('missing redo parent');p=p[k];}if(!p||typeof p!=='object')throw Error('invalid redo parent');Object.defineProperty(p,op.path[op.path.length-1],{value:clone(op.value),enumerable:true,writable:true,configurable:true});}return value;}
 // Packed JSON values only. Copy changed ancestors; never mutate an acknowledged base.
@@ -114,6 +118,10 @@ function compactDiff(a,b,path=[],out=[]){
 }
 function visit(a,b,stack,out){
  if(Object.is(a,b))return out;
+ if(scalar(a)&&scalar(b)&&!(typeof a==='string'&&typeof b==='string'&&b.length>=256)){
+  if(a!==b)out.push({path:stack.slice(),value:b===0?0:b});
+  return out;
+ }
  if(Array.isArray(a)&&Array.isArray(b)&&a.length===b.length){
   if(stack[stack.length-1]==='fundingTail')return diffFundingWords(a,b,stack.slice(),out);
   for(let i=0;i<b.length;i++)if(!Object.is(a[i],b[i])){
@@ -159,17 +167,30 @@ function packPaths(ops){
   if(path.length>95)return ops;
   let keep=0;
   while(keep<path.length&&path[keep]===previous[keep])keep++;
-  const row=Object.prototype.hasOwnProperty.call(op,'value')?[keep,0,op.value]:
-   op.text?[keep,1,op.text]:[keep,2,op.splice];
-  for(let i=keep;i<path.length;i++)row.push(path[i]);
+  const row=new Array(3+path.length-keep);
+  const kind=Object.prototype.hasOwnProperty.call(op,'value')?0:op.text?1:2;
+  row[0]=keep;row[1]=kind;row[2]=kind===0?op.value:kind===1?op.text:op.splice;
+  for(let i=keep;i<path.length;i++)row[3+i-keep]=path[i];
   previous=path;paths.push(row);
  }
  return {paths};
 }
+function preferPaths(ops){
+ // The paths wrapper costs 10 characters. A tuple removes at least 11
+ // per change even with no common prefix, and more for repeated keys.
+ // Keep a lone change simple. No second serialization of large values.
+ return Array.isArray(ops)&&ops.length>1?packPaths(ops):ops;
+}
 function checkpointOps(changes,revision){
  if(Array.isArray(changes))return [...changes.map(op=>({...op,path:['checkpoint',...op.path]})),{path:['revision'],value:revision}];
  // Called only after applyShared verified every tuple against its base.
- const paths=changes.paths.map((row,i)=>i?[row[0]+1,...row.slice(1)]:[0,row[1],row[2],'checkpoint',...row.slice(3)]);
+ const paths=changes.paths.map((row,i)=>{
+  const result=new Array(row.length+(i?0:1));
+  result[0]=i?row[0]+1:0;result[1]=row[1];result[2]=row[2];
+  if(!i)result[3]='checkpoint';
+  for(let j=3;j<row.length;j++)result[i?j:j+1]=row[j];
+  return result;
+ });
  paths.push([0,0,revision,'revision']);
  return {paths};
 }
@@ -183,12 +204,20 @@ function applyShared(base,ops,pathsMode=false){
  if(!Array.isArray(ops))throw Error('invalid redo');let value=base,lastWordArray=null;const owned=new WeakSet(),copies=[];
  const copy=node=>{if(!node||typeof node!=='object')throw Error('invalid redo parent');if(owned.has(node))return node;const out=Array.isArray(node)?node.slice():{...node};owned.add(out);copies.push(out);return out;};
  const key=(parent,k)=>{if(Array.isArray(parent)&&(!/^(0|[1-9][0-9]*)$/.test(k)||!Number.isSafeInteger(Number(k))||Number(k)>=parent.length))throw Error('invalid redo array index');};
+ const parents=path?[]:null,has=Object.prototype.hasOwnProperty;
  const replacement=(prior,op)=>{
-  if(['value','text','splice'].filter(k=>Object.prototype.hasOwnProperty.call(op,k)).length!==1)throw Error('invalid redo operation');
-  if(Object.prototype.hasOwnProperty.call(op,'value'))return freeze(clone(op.value));
-  if(Object.prototype.hasOwnProperty.call(op,'text')){const t=op.text;if(typeof prior!=='string'||!t||!Number.isSafeInteger(t.prefix)||!Number.isSafeInteger(t.suffix)||t.prefix<0||t.suffix<0||t.prefix+t.suffix>prior.length||typeof t.value!=='string')throw Error('invalid text patch');return prior.slice(0,t.prefix)+t.value+prior.slice(prior.length-t.suffix);}
-  const a=op.splice;if(!Array.isArray(prior)||!a||!Number.isSafeInteger(a.index)||!Number.isSafeInteger(a.deleteCount)||a.index<0||a.deleteCount<0||a.index+a.deleteCount>prior.length||!Array.isArray(a.items))throw Error('invalid array splice');
-  if(op.path[op.path.length-1]==='fundingTail'&&(a.items.length===a.deleteCount||a.items.length<=64)&&
+  let kind;
+  if(path)kind=op[1];
+  else{
+   const value=has.call(op,'value'),text=has.call(op,'text'),splice=has.call(op,'splice');
+   if(value+text+splice!==1)throw Error('invalid redo operation');
+   kind=value?0:text?1:2;
+  }
+  if(kind===0)return freeze(clone(path?op[2]:op.value));
+  if(kind===1){const t=path?op[2]:op.text;if(typeof prior!=='string'||!t||!Number.isSafeInteger(t.prefix)||!Number.isSafeInteger(t.suffix)||t.prefix<0||t.suffix<0||t.prefix+t.suffix>prior.length||typeof t.value!=='string')throw Error('invalid text patch');return prior.slice(0,t.prefix)+t.value+prior.slice(prior.length-t.suffix);}
+  const a=path?op[2]:op.splice;if(!Array.isArray(prior)||!a||!Number.isSafeInteger(a.index)||!Number.isSafeInteger(a.deleteCount)||a.index<0||a.deleteCount<0||a.index+a.deleteCount>prior.length||!Array.isArray(a.items))throw Error('invalid array splice');
+  const keys=path||op.path;
+  if(keys[keys.length-1]==='fundingTail'&&(a.items.length===a.deleteCount||a.items.length<=64)&&
      a.items.every(item=>typeof item==='string')&&(prior===lastWordArray||prior.every(item=>typeof item==='string'))){
    const result=copy(prior);
    lastWordArray=result;
@@ -207,17 +236,31 @@ function applyShared(base,ops,pathsMode=false){
     if(typeof op[i]!=='string'||bad(op[i]))throw Error('invalid redo path');
     path.push(op[i]);
    }
-   // The path is private scratch. The result never holds a reference to it.
-   op=op[1]===0?{path,value:op[2]}:op[1]===1?{path,text:op[2]}:{path,splice:op[2]};
+   // Retain only parents copied by this call and still reachable through
+   // the verified prefix. The preceding leaf is never a reusable parent.
+   // Replacing an ancestor (including the root) drops every deeper entry.
+   parents.length=Math.min(parents.length,op[0]+1,path.length);
   }else if(!op||!Array.isArray(op.path)||op.path.some(k=>typeof k!=='string'||bad(k)))throw Error('invalid redo path');
-  if(!op.path.length){value=replacement(value,op);continue;}
-  value=copy(value);let parent=value;
-  for(const k of op.path.slice(0,-1)){key(parent,k);if(!Object.prototype.hasOwnProperty.call(parent,k))throw Error('missing redo parent');parent[k]=copy(parent[k]);parent=parent[k];}
-  const k=op.path[op.path.length-1];key(parent,k);Object.defineProperty(parent,k,{value:replacement(parent[k],op),enumerable:true,writable:true,configurable:true});
+  const keys=path||op.path;
+  if(!keys.length){value=replacement(value,op);continue;}
+  let parent,depth=0;
+  if(parents?.length){depth=parents.length-1;parent=parents[depth];}
+  else{
+   parent=value=copy(value);
+   if(parents)parents[0]=parent;
+  }
+  for(;depth<keys.length-1;depth++){
+   const k=keys[depth];key(parent,k);
+   if(!has.call(parent,k))throw Error('missing redo parent');
+   const child=copy(parent[k]);parent[k]=child;parent=child;
+   if(parents)parents[depth+1]=parent;
+  }
+  const k=keys[keys.length-1];key(parent,k);
+  Object.defineProperty(parent,k,{value:replacement(parent[k],op),enumerable:true,writable:true,configurable:true});
  }
  for(const node of copies)Object.freeze(node);return value;
 }
 function normalize(s){return {initial:s.checkpoint?null:s.initial,checkpoint:s.checkpoint?JSON.parse(s.checkpoint):null,revision:s.revision,nextSeq:s.nextSeq,journal:clone(s.journal)};}
 function expand(s){return {...clone(s),checkpoint:s.checkpoint?JSON.stringify(s.checkpoint):null,receipts:clone(s.checkpoint?.receipts||{}),saveText:s.checkpoint?.engine?.saveText||null};}
-const api={clone,bytes,diff,compactDiff,packPaths,checkpointOps,apply,applyShared,freeze,normalize,expand};if(typeof module==='object'&&module.exports)module.exports=api;else g.SessionDelta=api;
+const api={clone,bytes,diff,compactDiff,packPaths,preferPaths,checkpointOps,apply,applyShared,freeze,normalize,expand};if(typeof module==='object'&&module.exports)module.exports=api;else g.SessionDelta=api;
 }(typeof window==='object'?window:globalThis));

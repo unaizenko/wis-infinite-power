@@ -33,19 +33,21 @@
       const tech=r.owned.filter(id=>id[0]!=='R').length;
       const adjust=(label,value)=>!B.eq(value,1)&&[label,'×'+factor(value)];
       const stage=(label,before,after)=>!B.eq(before,after)&&[label,n(after)+' Hm/秒'];
-      return {title:x.trial?'挑战 · 现实度':'现实度',lead:'+'+n(rate)+' Hm/秒',
+      const confirmed=W.UI.Reading.confirmed('hm',' Hm',n);
+      return {title:x.trial?'挑战 · 现实度':'现实度',lead:confirmed?.text??'预计 +'+n(rate)+' Hm/秒',
         rows:[['持有',f(r.hm)+' Hm'],['突破预留',f(r.reserve)+' Hm'],['累计支出',f(r.spent)+' Hm'],
-          ['设施支出',f(r.facSpent||0)+' Hm'],['峰值',f(r.peak)+' Hm']],
-        detail:[
+          ['设施支出',f(r.facSpent||0)+' Hm'],['峰值',f(r.peak)+' Hm'],...(confirmed?.rows||[])],
+        detailTitle:'当前产出试算',detail:[
           ['设施强度','×'+factor(v.E)],['康德计数器',formula([r.fac[0],' × ',v.E,' = ',r.fac[0]*v.E])+' 级'],
           ['设施、宇宙与宝物的基础产量',n(steps.base)+' Hm/秒'],
           adjust('科技',steps.tech),adjust('现实改写',steps.laws),adjust('挑战和模拟',steps.bonus),
           steps.I!==1&&['产量指数','^'+factor(steps.I)],
           stage('合计',steps.base,steps.gross),stage('挑战修正',steps.gross,steps.rate),
           stage('成就与通关加成',steps.rate,steps.bonusRate),stage('兼修修正',steps.bonusRate,steps.shared),
-          stage('古戈尔惩罚',steps.shared,steps.adjusted),adjust('终末契约',steps.contract),
-          !B.eq(rate,steps.final)&&['补偿前',n(steps.final)+' Hm/秒'],
-          ['最终获取',n(rate)+' Hm/秒'],
+          stage('古戈尔惩罚',steps.shared,steps.adjusted),adjust('终末契约',steps.contract),adjust(x.rebuild.best==='0'?'基础重建':'文明重演',steps.replay),
+          adjust('高贵的心灵',W.Simulation.Compensation.heartFactor(s)),
+          W.Simulation.Compensation.eligibleAtEnqueue(s)&&['在线补偿','×2'],
+          ['预计产出',n(rate)+' Hm/秒'],
           ['本轮用时',duration(r.age)],['设施 / 科技 / 改写',r.fac.reduce((a,b)=>a+b,0)+'/48 · '+tech+'/48 · '+(r.owned.length-tech)+'/12'],
           ['本阶段剩余研发',f(remaining.reduce((a,b)=>D.add(a,A.cost(x,b[0],s)),'0'))+' Hm'],
           ['现实宝物',r.stock.reduce((a,b)=>a+b,0)+' 件'],['P23、P24 进度','×'+factor(A.progress(s,x))],
@@ -391,7 +393,9 @@
       if(page!=='reality')return;
       leave.hidden=!x.trial;
       stats.row.classList.toggle('sci-command',!!x.trial);
-      text(stats.title,(x.trial?C.trials[r.id][0].split('\n')[0]+' · ':'')+f(r.hm)+' Hm　+'+W.UI.Format.systemValue(A.previewHm(s,x,v))+' / 秒');
+      const receipt=W.UI.Reading.confirmed('hm',' Hm',W.UI.Format.systemValue);
+      const rateText=receipt?.text??'预计 +'+W.UI.Format.systemValue(A.previewHm(s,x,v))+' Hm/秒';
+      text(stats.title,(x.trial?C.trials[r.id][0].split('\n')[0]+' · ':'')+f(r.hm)+' Hm　'+rateText);
       const shared=H.get(s).order;
       const first=k===2&&(x.trial||!H.unlocked(s)),gate=k===1?'C5':k===2?'C6':'C8';
       const fee=A.feeFor(x),complete=phase===3||!!x.trial&&k>=3;
@@ -403,6 +407,11 @@
       text(next.title,(x.trial?'挑战 · ':'')+(phase===3?'无限盒子':stage(k))+' · '+progress);
       text(next.info,complete?'':missing+req+'（不扣除）\n'+payment);
       advanceReading={title:'宇宙突破',lead:next.title.textContent,
+        get sections(){
+          if(!x.trial)return [];
+          return ['trialN','trialB','trialH'].slice(0,k).map((id,i)=>
+            [['挑战 · 单体 N','挑战 · 多元 N²','挑战 · 高阶系数'][i],W.UI.Reading.confirmed(id)?.rows]);
+        },
         rows:[!complete&&['无限强化 '+gate,I.has(s,gate)?'已获得':'未获得'],!complete&&['条件（不扣除）',req],
           !complete&&payment,['持有',f(r.hm)+' Hm'],['无限点',f(x.trial?r.points:I.get(s).points)],
           ['单体 N',f(v.n)],k>=2&&['多元 N²',f(v.b)],k>=3&&['高阶系数',f(v.h)],
@@ -411,9 +420,13 @@
         refresh:true};
       advance.hidden=phase===3||!!x.trial&&k>=3;
       text(advance,k===1?'进入多元':k===2?first?'进入 N³':'恢复高阶':'创建无限盒子');
-      advance.disabled=locked()||!I.has(s,gate)||D.cmp(r.hm,fee)<0||(k===1?B.lt(v.n,1000):k===2?B.lt(v.b,10)||first&&!x.trial&&B.lt(I.get(s).points,500):k<99||B.lt(v.h,10));
+      const coefficient=complete?null:A.coefficientGate(s,x);
+      advance.disabled=complete||locked()||!I.has(s,gate)||D.cmp(r.hm,fee)<0||!coefficient.met||
+        (k===2&&first&&(x.trial?r.points<500:W.Core.Amount.compare(I.quantity(s),500)<0))||k>=3&&k<99;
       promote.hidden=k<3;
       const notes=[],brief=[];
+      if(coefficient&&!coefficient.met&&f(k===1?v.n:k===2?v.b:v.h)===f(k===1?1000:10))
+        brief.push((k===1?'N':k===2?'N²':'高阶系数')+' 尚缺 '+W.UI.Format.readout(B.BN(coefficient.missing()),W.UI.Format.number));
       if(k>=3){
         const preview=x.trial?null:H.preview(s),cost=preview?.cost??H.price(String(k));
         const target='升至 '+(preview?.toSymbol??stage(k+1)),price=f(cost)+' 无限点';
@@ -425,7 +438,7 @@
         if(preview?.discount)advanceReading.promotion={order:shared,cost,discount:preview.discount};
         if(preview&&!preview.enoughPoints)brief.push('升阶所需无限点不足');
         else if(preview&&!preview.enoughCoefficient)brief.push('升阶需高阶系数 ≥ '+f(preview.threshold));
-        promote.disabled=locked()||(preview?!preview.allowed:r.points<Number(cost)||B.lt(r.h,10));
+        promote.disabled=locked()||(preview?!preview.allowed:r.points<Number(cost)||D.cmp(r.h,10)<0);
         if(preview){
           const after=A.previewRates(s,x,{k:k+1,h:preview.nextAmount})[2];
           notes.push('升阶后高阶系数 '+f(preview.nextAmount)+' · 科幻产量 '+f(after)+' / 秒');
@@ -499,11 +512,15 @@
         const missing=requirements.filter(k=>!W.Meta.Infinity.has(s,k));
         let hint=playing?'进行中 · '+duration(x.trial.age)+' · 在现实操纵中推进':(completed?'已通关':'未通关')+' · 退出不带回进度';
         if(requirements.length)hint+=' · 通关需要 '+requirements.join('、')+(missing.length?'（尚缺 '+missing.join('、')+'）':'（已具备）');
+        if(playing){
+          const replay=W.Cultivation.ScienceReplay.hmFactor(s,x);
+          if(replay>1)hint+=(x.rebuild.best==='0'?' · 基础重建 Hm ×':' · 文明重演 Hm ×')+f(replay);
+        }
         if(playing&&i===3)hint+=' · 单体系数 N '+f(x.trial.n)+' / '+f(C.cageTarget);
         if(!x?.reality)hint+=' · 请先在本轮创建单体宇宙';
         text(a.hint,hint);
         text(b,playing?'退出挑战':'开始挑战');
-        b.disabled=locked()||!S.active(s)||!x?.reality||!!x.replay||!!s.activeChallenge||!!x.trial&&!playing;
+        b.disabled=locked()||!S.active(s)||!x?.reality||!!x.replay||W.Cultivation.Adventurer?.inHeart(s)||!!s.activeChallenge||!!x.trial&&!playing;
       };
     });
     return (treasures=false)=>{

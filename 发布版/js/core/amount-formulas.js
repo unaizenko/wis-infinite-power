@@ -14,7 +14,7 @@
  const scaleLog=(a,n,d,c)=>({...c.times(a,n,d),openLo:!!(n>0n&&a.openLo||n<0n&&a.openHi),openHi:!!(n>0n&&a.openHi||n<0n&&a.openLo)});
  function decimal(text){const m=/^(-?)(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text);if(!m)return null;return {n:BigInt(m[1]+m[2]+(m[3]||'')),e:BigInt(m[4]||0)-BigInt((m[3]||'').length)};}
  function rational(text,a=decimal(String(text))){if(!a||abs(a.e)>2048n)fail('formula coordinate capacity');return a.e<0n?{n:a.n,d:10n**(-a.e)}:{n:a.n*10n**a.e,d:1n};}
- function wordLog(raw,c){return W.Core.AmountProducts.numericLog(c,'word|'+raw,()=>wordLogSteps(raw,c));}
+ function wordLog(raw,c){return W.Core.AmountProducts.numericLog(c,'word|'+raw,()=>wordLogSteps(raw,c),raw);}
  function* wordLogSteps(raw,c){const m=/^(.*?)(?:\*([1-9]\d*))?$/.exec(raw),d=decimal(m[1]),count=BigInt(m[2]||1);let log,negative;
   if(d){if(!d.n)return null;negative=d.n<0n;const coefficient=String(abs(d.n)*count);if(/^10*$/.test(coefficient))return {log:c.fraction(d.e+BigInt(coefficient.length-1)),negative};const n=abs(d.n)*count,ln=yield ()=>c.coefficientLog(n)??c.logFraction(n,1n),ln10=yield ()=>c.logFraction(10n,1n);log=c.add(c.fraction(d.e),c.div(ln,ln10));}
   else {const value=B.BN(m[1]);if(value.layer!==2||Math.abs(value.mag)>2048)throw Object.assign(Error('tower logarithm outside certified coordinate capacity'),{code:'amount-formula-unresolved',capacity:true});const coordinate=rational(Math.abs(value.mag));log=yield ()=>W.Core.AmountProducts.coordinatePower10(c,c.fraction(coordinate.n,coordinate.d));if(value.mag<0)log=neg(log);negative=value.sign<0;
@@ -64,7 +64,17 @@
   return candidateProof('endpoint',a,b,()=>A.add(a,b));
  }
  function logarithm(value,c){
-  return candidateProof('log'+c.places,value,null,()=>C.task('amount-log|'+c.places+'|'+formulaIdentity(value),()=>logSteps(value,c)));
+  return candidateProof('log'+c.places,value,null,()=>{
+   // A single positive decimal has a relative mass of exactly one.
+   // Its resumable numeric-log job already certifies both endpoints.
+   // Leave signed sums, prepared aliases and all refinements in logSteps.
+   if(c.places===32&&A.enabled()&&W.Core.Runtime.isProjection()&&!B.coordinateArithmetic.active()){
+    const words=A.wordView(value);
+    if(words.length===1&&words[0].length<=64&&/^[1-9]\d*e-?\d+$/.test(words[0])&&
+       !W.Core.AmountProducts.isPrepared(words))return wordLog(words[0],c).log;
+   }
+   return C.task('amount-log|'+c.places+'|'+formulaIdentity(value),()=>logSteps(value,c));
+  });
  }
  function* logSteps(value,c,words=A.wordView(value)){
   if(L.hasProduct?.(words)||L.hasRatio?.(words))return yield ()=>L.productLogarithm(words,c);
@@ -126,7 +136,13 @@
  // Canonical words collect equal monomials and exact finite carries. A
  // Decimal atom normalizes to at most one word; a reduced multiword value
  // cannot have an empty compensating tail. Do not project it to ask that.
- const hasTail=value=>A.wordView(value).length>1||value.tail.length>0;
+ function hasTail(value){
+  const words=A.wordView(value);
+  if(words.length>1)return true;
+  if(activeProofs&&words.length&&words[0][0]==='@'&&A.enabled()&&!B.coordinateArithmetic.active()&&
+     W.Core.AmountProducts.hasTowerRemainder(words))return true;
+  return value.tail.length>0;
+ }
  function capturedExponent(value){if(typeof value==='number'||typeof value==='string')return value;if(B.isDecimal(value))return Object.freeze(B.Decimal.fromComponents_noNormalize(value.sign,value.layer,value.mag));fail('formula exponent must be numeric','amount-formula-domain');}
  function scaledExponent(input){return input.exactFraction||input.q.n*10n**16n<input.q.d;}
  // Native exponents are shared by all production systems. Reduce their exact
@@ -232,10 +248,12 @@
  function formulaIdentity(value,ownerMemo){
   const P=W.Core.AmountProducts;
   return P.numericIdentity('amount-inputs',value,()=>{
-   const words=A.wordView(value),key=A.wordKey(value)??JSON.stringify(words);
-   // Numeric IDs are monotonic across eviction. Retain the complete signed
-   // representation, including the distinction between prepared and plain.
-   return activeProofs&&ownerMemo===activeProofs.identities?String(P.extended(words))+'|'+key:key;
+   const shared=activeProofs&&ownerMemo===activeProofs.identities,key=A.wordKey(value);
+   // The private proof owner needs just the exact key. Only the shared
+   // result table distinguishes prepared/plain status with an extra prefix.
+   if(!shared&&key!=null)return key;
+   const words=A.wordView(value),text=key??JSON.stringify(words);
+   return shared?String(P.extended(words))+'|'+text:text;
   },ownerMemo);
  }
  // The ordinary product branch uses Decimal in the supplied order. Small
@@ -258,9 +276,108 @@
   if(n.length+d.length<=4 && d.every(singlePositiveWord) && n.every(singlePositiveWord) &&
      d.every(v=>!v.tail.length) && n.every(v=>!v.tail.length))
    return Object.freeze(multiplyAtoms(n,d));
+  // Keep the same two cases as steps(): a product with a tail or an
+  // ordered multiword numerator divided by a single monomial. Both
+  // use the directed log enclosure, never a displayed approximation.
+  if(activeProofs&&n.length+d.length===2&&n.length&&A.enabled()&&!B.coordinateArithmetic.active()&&
+     W.Core.Runtime.isProjection()&&W.Core.Runtime.getMathPolicy()===W.Core.Runtime.MathPolicy.ONLINE_EXACT){
+   const quotient=d.length===1;
+   if(!quotient||A.wordView(d[0]).length===1&&A.orderedTowerAnchor(A.wordView(n[0]))!==null){
+    const x=A.remoteTower(quotient?n[0]:n[1]),other=x===null?null:A.remoteTower(quotient?d[0]:n[0]);
+    if(other!==null&&(x||other)&&(quotient||hasTail(n[0])||hasTail(n[1]))){
+     const y=quotient?-other:other;
+     const result=terminalCell('pair|'+x+'|'+y,()=>terminalProduct(x,y,false));
+     if(result)return result;
+    }
+   }
+  }
   return evaluate(input);
  }
+ // A separated product normally goes through the full multiword log
+ // proof. For positive decimal factors, bound the discarded mass inside
+ // that same 32-place proof. Never replace a mixed or prepared ledger by
+ // its headline, or change the native multiplication branch.
+ function separatedDecimalPower(input){
+  const P=W.Core.AmountProducts,R=W.Core.Runtime;
+  if(input.boundedRounding||!A.enabled()||B.coordinateArithmetic.active()||
+     !R.isProjection()||R.getMathPolicy()!==R.MathPolicy.ONLINE_EXACT||
+     input.numerators.length!==2||input.q.n<=0n)return null;
+  const groups=input.numerators.map(A.wordView);
+  if(groups.some(words=>!words.length||words.length>10||P.isPrepared(words))||
+     !P.separatedPositiveProduct(groups))return null;
+
+  const c=C.context(32),ln10=c.logFraction(10n,1n);
+  const term=/^([1-9]\d{0,399})e(-?\d{1,7})$/;
+  let log=c.fraction(0n);
+  for(const words of groups){
+   const first=term.exec(words[0]);
+   if(!first||first[1].length>35)return null;
+   const order=first[1].length+Number(first[2]);
+   for(let i=1;i<words.length;i++){
+    const other=term.exec(words[i]);
+    if(!other||other[1].length+Number(other[2])>order-100)return null;
+   }
+   const ln=c.coefficientLog(BigInt(first[1]));
+   if(!ln)return null;
+   const leading=c.add(c.fraction(BigInt(first[2])),c.div(ln,ln10));
+   // At most nine positive terms, each < 10^-99 of the first. Their
+   // combined log10 correction is strictly below one unit of 10^-32.
+   log=c.add(log,words.length===1?leading:{lo:leading.lo,hi:leading.hi+1n});
+  }
+  const powered=c.times(log,input.q.n,input.q.d);
+  if(powered.lo<100n*c.scale||powered.hi>10000000n*c.scale)return null;
+  const magnitude=c.roundLayerOneExponent(powered);
+  return Number.isFinite(magnitude)?Object.freeze(B.Decimal.fromComponents(1,1,magnitude)):null;
+ }
+ // Only the terminal rounding proof consumes these certified log
+ // anchors. The immutable inputs retain their full signed ledgers.
+ function terminalCell(key,calculate){
+  const prior=terminalLogs.get(key);
+  if(prior!==undefined)return Object.freeze(B.Decimal.fromComponents_noNormalize(1,2,prior));
+  const result=C.withWork(()=>C.task('amount-cell|'+key,calculate));
+  if(!result)return null;
+  if(result.layer===2&&result.sign===1)terminalLogs.set(key,result.mag,key.length+16);
+  return Object.freeze(result);
+ }
+ function earlyTowerCell(input){
+  const op=input.operation,increment=op==='powerIncrement',shifted=op==='powerOnePlusMinusOne';
+  const log=op==='logRatio'||op==='logOnePlusRatio'||op==='log10';
+  if(!increment&&!shifted&&!log&&op!=='power'&&op!=='powerRatio')return null;
+  if(input.boundedRounding||input.capacityExponent||!A.enabled()||B.coordinateArithmetic.active()||
+     !W.Core.Runtime.isProjection()||W.Core.Runtime.getMathPolicy()!==W.Core.Runtime.MathPolicy.ONLINE_EXACT)return null;
+  // Ordinary powers and logs have a native branch for inputs without
+  // tails. Only skip their preparation if the full operand has a tail.
+  const words=A.wordView(input.value);
+  if(!increment&&!shifted&&words.length<2&&!W.Core.AmountProducts.hasTowerRemainder(words))return null;
+  if(log){
+   // Keep the independent signed gap proof of shortTowerResult. A zero
+   // anchor for the divisor certifies a bounded, strictly positive scalar.
+   const x=W.Core.AmountProducts.remoteTower(words,false);
+   if(!(x>0)||input.divisor&&A.remoteTower(input.divisor)!==0)return null;
+   const result=terminalMagnitude(x,true);
+   return result&&Object.freeze(result);
+  }
+  const {n,d}=input.q;
+  if(n===d||n*100n<d||n>10n*d||d>10n**64n)return null;
+  const x=A.remoteTower(input.value),y=increment?A.remoteTower(input.delta):0;
+  if(x===null||y===null||!x&&!y||shifted&&x<=0||op==='powerRatio'&&A.remoteTower(input.divisor)!==0)return null;
+  return terminalCell(op+'|'+x+'|'+y+'|'+n+'/'+d,()=>shortTowerResult(input));
+ }
  function evaluate(input){
+  if(activeProofs){
+   // This is exactly prepareSteps' unit power, including the original
+   // projection of signed corrections. Ratios keep their divisor check.
+   if(input.operation==='power'&&input.exponent===1&&!input.boundedRounding&&
+      input.divisor===A.from(1)&&A.enabled()&&!B.coordinateArithmetic.active()&&
+      W.Core.Runtime.isProjection()&&W.Core.Runtime.getMathPolicy()===W.Core.Runtime.MathPolicy.ONLINE_EXACT)
+    return Object.freeze(A.project(input.value));
+   const cell=earlyTowerCell(input);
+   if(cell)return cell;
+  }
+  if(input.operation==='productPower'){
+   const bounded=separatedDecimalPower(input);
+   if(bounded)return bounded;
+  }
   // Large, positive single words already use the Decimal ratio in
   // prepareSteps. Keep near-cancellation and signed tails on the proof path.
   if((input.operation==='logRatio'||input.operation==='logOnePlusRatio')&&
@@ -286,6 +403,66 @@
    return Object.freeze(B.pow(B.div(A.project(input.value),A.project(input.divisor)),input.exponent));
   }
   return C.withWork(()=>evaluateInWork(input));
+ }
+ // First precision pass for the common positive decimal softcaps. Read
+ // only ordinary canonical words. Aliases, signed sums and other powers
+ // keep the independent ledger proof. All child log and exp work remains
+ // resumable, with the same keys and precision as the generator path.
+ function shortDecimalWord(value){
+  const words=A.wordView(value);
+  return words.length===1&&words[0].length<=64&&/^[1-9]\d*e-?\d{1,5}$/.test(words[0])&&
+   !W.Core.AmountProducts.isPrepared(words)?words[0]:null;
+ }
+ function decimalSoftcap(input){
+  const word=shortDecimalWord(input.value);
+  if(!word)return null;
+  const at=word.indexOf('e'),order=Number(word.slice(at+1))+at-1;
+  if(order<1||order>2048)return null;
+  const c=C.context(32),unit=c.scale,shift=input.operation==='powerOnePlusMinusOne';
+  try{
+   if(!shift){
+    if(input.divisor!==A.from(1)||!hasTail(input.value))return null;
+    // largeOnePlusLog encloses log10(1+x) by the raw log plus
+    // one fixed-point unit above the working precision.
+    let log;
+    if(order>34){
+     const point=wordLog(word,c).log;
+     log={lo:point.lo,hi:point.hi+1n,openLo:true,openHi:true};
+    }else if(order<17){
+     const sum=shortDecimalWord(A.add(input.value,1));
+     if(!sum)return null;
+     log=wordLog(sum,c).log;
+    }else return null;
+    const number=c.roundScalarComponent(log);
+    return Number.isFinite(number)&&number>=1/9e15&&number<9e15?B.BN(number):null;
+   }
+   const {n,d}=input.q;
+   if(n===d||n*100n<d||n>10n*d||d>10n**64n)return null;
+   let log;
+   if(order>=40){
+    const base=wordLog(word,c).log;
+    const power=c.times({lo:base.lo,hi:base.hi+1n},n,d);
+    if(power.lo<=34n*unit)return null;
+    log=n>d?{...power,openLo:true,openHi:true}:{lo:power.lo-2n,hi:power.hi};
+   }else{
+    const sum=shortDecimalWord(A.add(input.value,1));
+    if(!sum)return null;
+    const power=c.times(wordLog(sum,c).log,n,d);
+    if(power.hi<=17n*unit){
+     const value=c.sub(c.pow10(power),c.fraction(1n));
+     if(value.lo<=0n)return null;
+     const number=c.roundScalarComponent(value);
+     return Number.isFinite(number)&&number>=1/9e15&&number<9e15?B.BN(number):null;
+    }
+    if(power.lo<=34n*unit)return null;
+    log={lo:power.lo-2n,hi:power.hi};
+   }
+   const exponent=c.roundLayerOneExponent(log);
+   if(Number.isFinite(exponent)&&Math.abs(exponent)<9e15)return B.Decimal.fromComponents(1,1,exponent);
+  }catch(e){
+   if(e.code!=='rank-cost-unresolved'&&e.code!=='amount-formula-unresolved')throw e;
+  }
+  return null;
  }
  function evaluateInWork(input){
   // Formula results are pure immutable components. A rank owner spans the
@@ -314,13 +491,31 @@
    }
    if(input.operation==='powerOnePlusMinusOne'&&input.exactFraction&&!input.boundedRounding)
     return 'shifted-fraction|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner)+'^'+input.q.n+'/'+input.q.d;
+   if(input.operation==='powerWithExponent'&&!input.boundedRounding)
+    return 'powerWithExponent|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner)+'/'+formulaIdentity(input.exponentValue,owner);
+   // Captured Decimal powers have both an exact rational and a native
+   // coordinate. Keep BOTH: a printed Decimal is not an identity. These
+   // are the complete fields of the fixed-arity capture above.
+   if(input.q&&B.isDecimal(input.exponent)&&input.exponent.layer===0&&
+      !input.boundedRounding&&!input.capacityExponent&&!input.exactFraction&&
+      (input.operation==='powerIncrement'||input.operation==='power'||input.operation==='powerRatio'||
+       input.operation==='powerOnePlusRatio'||input.operation==='powerOnePlusMinusOne')){
+    const other=input.operation==='powerIncrement'?input.delta:input.divisor;
+    return 'decimal|'+input.operation+'|'+policy+'|'+coordinate+'|'+enabled+'|'+
+      formulaIdentity(input.value,owner)+'/'+formulaIdentity(other,owner)+'^'+
+      input.exponent.sign+','+input.exponent.mag+'|'+input.q.n+'/'+input.q.d;
+   }
    if(input.operation==='log10'&&!input.boundedRounding)
     return 'log10|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner);
    if(input.operation==='productQuotient'){
     // The ordered factor lists, rounding branch and owner are all significant.
     // Encode just their complete quantity identities, without serializing
     // the public amount object or traversing its projection.
-    const list=values=>values.map(x=>formulaIdentity(x,owner)).join(',');
+    const list=values=>{
+     let text='';
+     for(let i=0;i<values.length;i++)text+=(i?',':'')+formulaIdentity(values[i],owner);
+     return text;
+    };
     return 'product|'+policy+'|'+coordinate+'|'+enabled+'|'+!!input.boundedRounding+'|'+list(input.numerators)+'/'+list(input.denominators);
    }
    return JSON.stringify([policy,coordinate,enabled,input],(_,v)=>typeof v==='bigint'?String(v):A.isAmount(v)?{quantityIdentity:formulaIdentity(v,owner)}:v);
@@ -337,7 +532,12 @@
   }
   // Always use the private proof identity on a miss. Admission changes and
   // LRU eviction cannot invalidate a suspended task's key.
-  const key=encode(),value=C.withWork(()=>C.task('amount-formula|'+key,()=>steps(input)));
+  const key='amount-formula|'+encode();
+  const short=activeProofs&&!input.boundedRounding&&!input.capacityExponent&&!input.exactFraction&&
+   (input.operation==='powerOnePlusMinusOne'||input.operation==='logOnePlusRatio')&&
+   A.enabled()&&!B.coordinateArithmetic.active()&&runtime.isProjection()&&runtime.getMathPolicy()===runtime.MathPolicy.ONLINE_EXACT;
+  const direct=short?C.tryDirect(key,decimalSoftcap,input):null;
+  const value=direct??C.task(key,()=>steps(input));
   if(memo||shared){
    const result=Object.freeze({sign:value.sign,layer:value.layer,mag:value.mag});
    if(memo)memo.set(resultKey,result);
@@ -687,11 +887,11 @@
   if(input.operation==='powerIncrement'||input.operation==='power'||shifted||divided){
    const increment=input.operation==='powerIncrement',{n,d}=input.q;
    if(n*100n<d||n>10n*d||d>10n**64n)return null;
-   const remote=W.Core.AmountProducts.remoteTower;
-   const x=remote(A.wordView(input.value));
+   const remote=A.remoteTower;
+   const x=remote(input.value);
    if(x===null||!increment&&!x||(shifted||input.operation==='powerOnePlusRatio')&&x<=0)return null;
-   if(divided&&remote(A.wordView(input.divisor))!==0)return null;
-   const y=increment?remote(A.wordView(input.delta)):0;
+   if(divided&&remote(input.divisor)!==0)return null;
+   const y=increment?remote(input.delta):0;
    if(y===null||!x&&!y)return null;
    const c=C.context(32),zero={lo:0n,hi:0n};
    const left=x?terminalTowerLog(x):zero;
@@ -720,18 +920,21 @@
   const ratio=input.operation==='logRatio'||input.operation==='logOnePlusRatio'||input.operation==='log10';
   const quotient=!ratio&&input.operation==='productQuotient'&&input.numerators.length===1&&input.denominators.length===1;
   if(!ratio&&!quotient&&(input.operation!=='productQuotient'||input.numerators.length!==2||input.denominators.length))return null;
-  const remote=W.Core.AmountProducts.remoteTower;
+  const remote=A.remoteTower;
   // Logarithms keep the signed gap test even for an already sorted
   // ledger. Use the grouped anchor for the product rounding proof only.
-  const x=remote(A.wordView(ratio?input.value:input.numerators[quotient?0:1]),!ratio);
+  const x=ratio?W.Core.AmountProducts.remoteTower(A.wordView(input.value),false):remote(input.numerators[quotient?0:1]);
   if(x===null||ratio&&x<=0)return null;
   // Only terminal rounding can use this bound. For a positive remote
   // ratio log10(1+x) differs from log10(x) by less than one decade.
   // Logarithms of divisors enter the sum with their original sign reversed.
-  let y=ratio?(input.divisor?remote(A.wordView(input.divisor)):0)
-   :remote(A.wordView(quotient?input.denominators[0]:input.numerators[0]));
+  let y=ratio?(input.divisor?remote(input.divisor):0)
+   :remote(quotient?input.denominators[0]:input.numerators[0]);
   if(y===null||ratio&&y!==0||!x&&!y)return null;
   if(quotient)y=-y;
+  return yield* terminalProduct(x,y,ratio);
+ }
+ function* terminalProduct(x,y,ratio){
   if(x&&y){
    // Each signed logarithm differs from its anchor by <11000. A close
    // cancellation, ambiguous sign or midpoint uses the general proof.
@@ -742,12 +945,21 @@
    const mag=yield ()=>c.shortLog10Round(log.hi<0n?neg(log):log);
    return mag===null?null:B.Decimal.fromComponents(1,2,log.hi<0n?-mag:mag);
   }
+  return terminalMagnitude(x||y,ratio);
+ }
+ function terminalMagnitude(m,ratio){
   // |delta log10| < 22000 at |log10| >= 1e30 implies a change in
   // log10(abs(log10)) below 1e-25. Check both binary64 endpoints.
-  const m=x||y,parts=String(Math.abs(m)).split('.');
-  const scale=10n**25n,coord=BigInt(parts[0]+parts[1].padEnd(25,'0'));
-  const mag=C.roundFraction(coord-1n,scale);
-  if(mag!==C.roundFraction(coord+1n,scale)||mag!==Math.abs(m))return null;
+  // Only the magnitude affects the two endpoint checks. The ordered
+  // log intervals use numeric keys, so their entries remain distinct.
+  const a=Math.abs(m),key='round|'+a;
+  if(!terminalLogs.get(key)){
+   const parts=String(a).split('.');
+   const scale=10n**25n,coord=BigInt(parts[0]+parts[1].padEnd(25,'0'));
+   const mag=C.roundFraction(coord-1n,scale);
+   if(mag!==C.roundFraction(coord+1n,scale)||mag!==a)return null;
+   terminalLogs.set(key,true,key.length);
+  }
   return B.Decimal.fromComponents(1,ratio?1:2,m);
  }
  function* steps(input){
@@ -904,6 +1116,17 @@
  // than rounding the logarithm into an invented discrete qualification.
  function logarithmBucket(value,origin,width){
   value=A.from(value);if(!Number.isSafeInteger(origin)||!Number.isSafeInteger(width)||width<=0)fail('log bucket unit invalid','amount-formula-domain');
+  // For a single canonical decimal the leading position is the exact
+  // floor of log10. A signed remainder can move even a huge stock across
+  // the boundary, so all other forms still use the directed comparison.
+  const words=A.wordView(value);
+  if(words.length===1&&A.enabled()&&!B.coordinateArithmetic.active()&&!W.Core.AmountProducts.isPrepared(words)){
+   const m=/^([1-9]\d*)e(-?\d{1,14})$/.exec(words[0]);
+   if(m){
+    const offset=BigInt(m[1].length-1)+BigInt(m[2])-BigInt(origin);
+    return offset>0n?String(offset/BigInt(width)):'0';
+   }
+  }
   return C.withWork(()=>C.task('amount-log-bucket|'+origin+'|'+width+'|'+formulaIdentity(value),function*(){
    if(yield ()=>A.compare(value,'1e'+origin)<=0)return '0';
    const floor=(n,d)=>n>=0n?n/d:-((-n+d-1n)/d);

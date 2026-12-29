@@ -42,6 +42,20 @@
  function packed(value){value=Q.read(value);if(W.Core.RankExact.is(value)||!Array.isArray(value.terms)||typeof value.denominator!=='string')fail('Quantity rational expression requires a certified nonlinear projection','amount-unresolved');return value.denominator==='1'?value.terms.slice():[PREFIX+JSON.stringify(value)];}
  function normalizer(values){return P.extended(values)===true?P.copyPrepared:P.wordKinds(values)?P.normalize:L.safeNormalize;}
  const normalize=values=>normalizer(values)(values);
+ // The Amount and batch adapters consume these words before publishing a
+ // balance. Keep the mutable public ledger separate from those read paths.
+ function normalizeView(values){
+  if(P.extended(values)===true)return P.preparedView(values);
+  return P.wordKinds(values)?P.wordView(values):L.safeNormalize(values);
+ }
+ function addView(a,b){
+  if(P.extended(a)===true||P.extended(b)===true)return P.sumView(a,b);
+  return normalizeView([...a,...b]);
+ }
+ function subtractView(a,b){
+  if(P.extended(a)===true||P.extended(b)===true)return P.sumView(a,b,true);
+  return addView(a,negate(b));
+ }
  // The owner keeps this input unchanged until its one normalization finishes.
  function prepareNormalization(values){
   const apply=normalizer(values);
@@ -51,17 +65,26 @@
  const add=(a,b)=>P.extended(a)===true||P.extended(b)===true?P.copyPrepared(P.sumView(a,b)):normalize([...a,...b]);
  const subtract=(a,b)=>P.extended(a)===true||P.extended(b)===true?P.copyPrepared(P.sumView(a,b,true)):add(a,negate(b));
  const sign=values=>P.isPrepared(values)||P.wordKinds(values)?P.sign(values):L.strict.sign(values);
- const compare=(a,b)=>sign(subtract(a,b));
+ const compare=(a,b)=>sign(subtractView(a,b));
  const value=values=>{const kind=P.extended(values);return (kind===null?P.wordKinds(values):kind)?P.value(values):L.value(values);};
- function scale(values,factor){
-  if(P.wordKinds(values))return P.multiply(values,[factor]);
+ const scale=(values,factor)=>scaleWith(values,factor,P.multiply);
+ const scaleView=(values,factor)=>scaleWith(values,factor,P.multiplyView);
+ function scaleWith(values,factor,multiplyWords){
+  if(P.wordKinds(values))return multiplyWords(values,[factor]);
   const normalizedFactor=L.safeNormalize([factor]);if(!normalizedFactor.length)return [];
   const f=normalizedFactor[0],m=/^(-?\d+)e([+-]?\d+)$/.exec(f),opaque=[...L.expand(values)].some(v=>!/^(-?\d+)e([+-]?\d+)(?:\*[1-9]\d*)?$/.test(v));
-  if(!hasRatio(values)&&(!opaque||m&&BigInt(m[2])>=0n&&BigInt(m[2])+BigInt(m[1].replace('-','').length)<=2048n)){try{return L.scale(values,f);}catch(e){if(!(e instanceof L.LedgerError))throw e;return P.multiply(values,[f]);}}
-  return P.multiply(values,[f]);
+  if(!hasRatio(values)&&(!opaque||m&&BigInt(m[2])>=0n&&BigInt(m[2])+BigInt(m[1].replace('-','').length)<=2048n)){try{return L.scale(values,f);}catch(e){if(!(e instanceof L.LedgerError))throw e;return multiplyWords(values,[f]);}}
+  return multiplyWords(values,[f]);
  }
  const multiply=(a,b)=>P.multiply(a,b);
- const divide=(a,b)=>{if(P.hasProduct(a)||P.hasProduct(b))return P.divide(a,b);const denominator=[...L.expand(b)];if(denominator.length===1&&!isRatio(denominator[0])&&!String(denominator[0]).startsWith('-'))return P.divide(a,b);try{return packed(Q.dividePlain(toQ(a),toQ(b)));}catch(e){if(e.code!=='rank-cost-unresolved'&&e.code!=='amount-unresolved'&&!(e instanceof L.LedgerError))throw e;return P.divide(a,b);}};
- const api={...L,ratioValue:readRatio,isProduct:P.isProduct,hasProduct:P.hasProduct,productLogarithm:P.logarithm,multiply,divide,isRatio,hasRatio,validate,toQ,fromQ:packed,normalize,prepareNormalization,safeNormalize:normalize,sign,compare,add,subtract,negate,value,scale,project:raw=>isRatio(String(raw))||P.isProduct(String(raw))?value([String(raw)]):L.project(raw)};
+ const divide=(a,b)=>divideWith(a,b,P.divide),divideView=(a,b)=>divideWith(a,b,P.divideView);
+ function divideWith(a,b,divideWords){
+  if(P.hasProduct(a)||P.hasProduct(b))return divideWords(a,b);
+  const denominator=[...L.expand(b)];
+  if(denominator.length===1&&!isRatio(denominator[0])&&!String(denominator[0]).startsWith('-'))return divideWords(a,b);
+  try{return packed(Q.dividePlain(toQ(a),toQ(b)));}
+  catch(e){if(e.code!=='rank-cost-unresolved'&&e.code!=='amount-unresolved'&&!(e instanceof L.LedgerError))throw e;return divideWords(a,b);}
+ }
+ const api={...L,ratioValue:readRatio,isProduct:P.isProduct,hasProduct:P.hasProduct,productLogarithm:P.logarithm,multiply,multiplyView:P.multiplyView,divide,divideView,scaleView,isRatio,hasRatio,validate,toQ,fromQ:packed,normalize,prepareNormalization,safeNormalize:normalize,normalizeView,sign,compare,add,addView,subtract,subtractView,negate,value,scale,project:raw=>isRatio(String(raw))||P.isProduct(String(raw))?value([String(raw)]):L.project(raw)};
  api.strict=Object.freeze({normalize,sign,compare,add,subtract});api.bounded=()=>api;W.Core.AmountLedger=Object.freeze(api);
 }(window.WIS));

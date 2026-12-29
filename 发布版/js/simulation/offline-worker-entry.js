@@ -1,6 +1,9 @@
 (function startOfflineWorker(WIS) {
   'use strict';
   const P=WIS.Simulation.WorkerProtocol;
+  // The client terminates this dedicated reader when its session owner changes.
+  // Imports and actual offline settlement never use these mirror proofs.
+  const mirrorWriter=Object.freeze({});
   let running=false,stamp=null,engine=null,dirty=false,ack=null,lastStatus=null,retryCount=0,startingDebt=0;
   const post=(type,extra={})=>self.postMessage({type,...stamp,...extra});
   const hostYield=()=>new Promise(resolve=>setTimeout(resolve,0));
@@ -42,10 +45,10 @@
         const file=WIS.Core.Save.envelope(state,false,{
           offlineRecoveryOverride:checkpoint.recovery,pendingTrainingCombo:checkpoint.pendingTrainingCombo,
           trainingComboPrefix:checkpoint.trainingComboPrefix
-        });
+        },mirrorWriter);
         if(checkpoint.loop?.lastOnlineFailure)file.lastOnlineFailure=checkpoint.loop.lastOnlineFailure;
         phase='readback';
-        const text=WIS.Core.Save.checkedText(file,undefined,null,{periodic:true,storage:true});
+        const text=WIS.Core.Save.checkedText(file,undefined,mirrorWriter,{periodic:true,storage:true});
         self.postMessage({id:message.id,text});
       }catch(error){
         self.postMessage({id:message.id,phase,code:WIS.Core.Save.diagnosticCode(error),message:String(error.message||error).slice(0,500)});

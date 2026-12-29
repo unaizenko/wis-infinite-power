@@ -224,8 +224,8 @@
 
   // A yielded passive-income proof retries its thunk with the same frozen
   // owner and complete Amounts. Only this thunk owns its completed prices.
-  function prepareGoogolGain(resource,current,gain,owner,strengthGroup=null) {
-    const completed={probes:[],strengthGroup};
+  function prepareGoogolGain(resource,current,gain,owner,strengthGroup=null,stockHint=null) {
+    const completed={probes:[],strengthGroup,stockHint};
     return ()=>settleGoogol(resource,current,gain,owner,false,completed);
   }
 
@@ -249,6 +249,14 @@
       cost=needed(next);
     }
     return guess;
+  }
+
+  // The charged balance never receives more than the first, unrefined
+  // price. Only accept a certified reciprocal tower, with no free prefix.
+  function tinyGoogolBound(resource,current,upper,owner,strengthGroup){
+    const proof={firstOnly:true,strengthGroup};
+    settleGoogol(resource,current,upper,owner,false,null,proof);
+    return proof.tiny===true;
   }
 
   // An automatic free target starts at zero. If even a lower endpoint
@@ -325,6 +333,10 @@
       if(completed)completed.factor=factor;
       const first=completed?.first ?? scale(budget,factor);
       if(completed)completed.first=first;
+      if(proof?.firstOnly){
+        proof.tiny=compare(free,0)===0&&A.remoteTower(first)<=-30;
+        return;
+      }
       const testPrice=value=>{
         const end=plus(start,value);
         // Amount addition retains every signed term, including gains
@@ -384,8 +396,31 @@
           else right=index-1n;
           return fits;
         };
-        if(projectedBudget.layer===layer && ((layer===2 && highMag>15 && highMag<1e6) ||
-           (layer===1 && highMag>1e5 && highMag<9e15))){
+        // A free conversion can repeatedly land on the same tower cell.
+        // Use stock only to locate a projected bracket. No price or payment
+        // survives the offer. The full tests below still check both neighbours.
+        if(layer===2&&highMag>20&&highMag<1e6&&completed?.stockHint&&exact){
+          const words=A.wordView(completed.stockHint);
+          const mag=words.length===1&&words[0].startsWith('ee')?Number(words[0].slice(2)):NaN;
+          if(mag>=20&&mag<highMag){
+            bits.setFloat64(0,mag);
+            const middle=signBit+bits.getBigUint64(0);
+            const direction=probe(middle)?1n:-1n;
+            // B6's projected bracket can be one cell above the exact answer.
+            for(let step=1n;step<=2n&&left<=right;step++){
+              const index=middle+direction*step;
+              if(index<left||index>right)break;
+              probe(index);
+            }
+            if(left<=right){left=low;right=high;}
+          }
+        }
+        // A continuous price is smooth above the threshold even in the
+        // first few hundred decades. The estimate only seeds the projected
+        // search. Every published neighbour still needs a full ledger check.
+        const continuous=completed&&exact&&!delayed&&highMag>thresholdLog10.toNumber();
+        if(left<=right && projectedBudget.layer===layer && ((layer===2 && highMag>15 && highMag<1e6) ||
+           (layer===1 && (highMag>1e5||continuous) && highMag<9e15))){
           // The secant only shortens the projected search. Even a discontinuous
           // B6 price or a failed hint leaves the original exact checks below.
           // Use the exponent for layer one and the log-log coordinate for layer two.
@@ -468,6 +503,6 @@
     googolPenaltyDetails,multiplierForTowerInterval,
     nextGoogolPenaltyBoundary,
     googolPenaltyMultiplier,
-    applyQuantityGoogolMultiplier,applyGoogolPenalty, settleGoogolGain, prepareGoogolGain, freeTargetCovered
+    applyQuantityGoogolMultiplier,applyGoogolPenalty, settleGoogolGain, prepareGoogolGain, tinyGoogolBound, freeTargetCovered
   });
 }(window.WIS));

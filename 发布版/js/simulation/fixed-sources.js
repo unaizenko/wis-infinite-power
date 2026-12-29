@@ -7,6 +7,14 @@
   let evaluations = 0;
   // Progress uses cultivation source descriptors, never the final scale rate.
   const progressDependencies=Object.freeze(["immortal"]);
+  // Static driver order, evaluated lazily for eligible rows. All gates
+  // (including focus) and the compensation policy still belong to this sample.
+  const unitDriver=Object.freeze({
+    tianNiPearl:'circulation',baLingChi:'circulation',fitnessMembershipCard:'fitness',
+    superLollipop:'fitness',dragonEssence:'fitness',skyCrystal:'rock',fiveSpiritStone:'intent',
+    immortalCrystal:'immortalPower',fiveElementsTreasure:'immortalPower',yuanCrystal:'xianForce',
+    cosmicFiber:'always',cosmicWill:'always',phoenixEssence:'focus'
+  });
   function finite(value, label) {
     const n = B.parseFinite(value);
     if (!n || n.lt(0)) { const error=Error(`固定来源 ${label} 不是有限非负数；本段未提交`); error.code="formula-representation"; throw error; }
@@ -18,11 +26,11 @@
   // Shared final X/Y source query: no treasure enumeration, income or clocks.
   function xiuzhenRates(snapshot, factor = WIS.Simulation.Compensation.factor()) {
     if (snapshot === R.state) snapshot = R.getState();
-    if (!["martial","immortal","science","adventurer"].includes(snapshot.cultivation.active) || !snapshot.cultivation.systems.immortal.xiuzhen)
+    if (!["martial","immortal","science","adventurer","mystic"].includes(snapshot.cultivation.active) || !snapshot.cultivation.systems.immortal.xiuzhen)
       return Object.fromEntries(WIS.Cultivation.Xiuzhen.resourceKeys.map(k=>[k,B.ZERO]));
     return R.withState(snapshot, () => E.withFrozenState(snapshot, () => {
       const raw = WIS.Meta.UniverseCoefficients.rates(snapshot);
-      factor*=WIS.Cultivation.Science.contractMultiplier(snapshot.cultivation.systems.science);
+      factor=WIS.Simulation.Compensation.incomeFactor(snapshot,factor)*WIS.Cultivation.Science.contractMultiplier(snapshot.cultivation.systems.science);
       return Object.fromEntries(WIS.Cultivation.Xiuzhen.resourceKeys.map(key => [key,finite(B.mul(raw[key],factor),key)]));
     }));
   }
@@ -41,41 +49,50 @@
   function query(snapshot, {resourcesOnly=false,resourceProfile=null,includeFrozenMartialRates=true,income=null,production=null}={}) {
     evaluations++;
     return R.withState(snapshot, () => E.withFrozenState(snapshot, () => {
-      const S = WIS.Power.ScaleLogic, I = WIS.Cultivation.ImmortalLogic;
+      const S = WIS.Power.ScaleLogic;
       const X = WIS.Cultivation.Xiuzhen, T = WIS.Meta.Treasures, P = WIS.Meta.TreasureProgress;
-      const factor = WIS.Simulation.Compensation.factor();
+      const C=WIS.Simulation.Compensation,online=C.factor(),factor=C.incomeFactor(snapshot,online);
       const continuation=WIS.Core.Amount?.enabled()?E.continuationMemo?.(snapshot):null,cacheKey='fixed-source-query|'+factor+'|'+resourcesOnly+'|'+includeFrozenMartialRates;
       let entry=continuation?.get(cacheKey);if(continuation&&(!entry||entry.resourceProfile!==resourceProfile)){entry={resourceProfile,values:new Map(),taskKey:"quantity-source-profile|"+(++quantityProfileTaskId)};continuation.set(cacheKey,entry);}
       const once=(key,compute)=>{if(!entry)return compute();if(entry.values.has(key))return entry.values.get(key);const value=compute();entry.values.set(key,value);return value;};
       const steps=function*(){
       const scale = snapshot.powerSystem.active === "scale", immortal = WIS.Core.Registries.isCultivationActive(snapshot,"immortal");
-      if (snapshot.powerSystem.active && !scale || snapshot.cultivation.active && !immortal && !["martial","science","adventurer"].includes(snapshot.cultivation.active))
+      if (snapshot.powerSystem.active && !scale || snapshot.cultivation.active && !immortal && !["martial","science","adventurer","mystic"].includes(snapshot.cultivation.active))
         throw Error("当前体系尚无固定来源适配；资产和剩余时间保留");
       // Resource-only offline evolution already validated these rates at this
       // exact snapshot. Reuse that profile while sampling progress sources.
-      const evaluated=yield ()=>once('resources',()=>resourceProfile||WIS.Simulation.ResourceGroups.evaluate(snapshot,{factor,income,production}));
+      const evaluated=yield ()=>once('resources',()=>resourceProfile||WIS.Simulation.ResourceGroups.evaluate(snapshot,{factor:online,income,production}));
       const {rates,cultivation}=evaluated;
       const profile={kind:"ContinuousRateProfile",...(WIS.Core.Amount?.enabled()?{numericModelVersion:1}:{}),rates,...(evaluated.quantities?{quantities:evaluated.quantities}:{}),cultivation,groups:evaluated.groups.map(g=>g.keys)};
       if(resourcesOnly)return profile;
       const drivers = yield ()=>once('drivers',()=>({
-        fitness: scale && B.gt(S.fitnessJBonus(), 0), rock: scale && B.gt(S.rockPowerPerSecond(), 0),
+        always:true, fitness: scale && B.gt(S.fitnessJBonus(), 0), rock: scale && B.gt(S.rockPowerPerSecond(), 0),
         intent: scale && B.gt(S.ultimateIntentPowerSource(), 0), circulation: cultivation.circulation,
         xianForce:B.gt(rates.xianForce,0), immortalPower: B.gt(cultivation.immortalPower, 0)
       }));
       const A=WIS.Core.Amount,whole=A?.enabled(),addUnit=(units,value)=>whole?A.add(units,value):B.add(units,value);
+      // Three exact inputs (zero, exploration and Nie), with or without
+      // a unit and compensation. Only completed immutable amounts survive
+      // a suspension. Every key keeps its own cap, award and Decimal copy.
+      const unitsAt=whole&&entry?new Array(12):null;
       const rewards=[];for(const key of T.keys)rewards.push(yield ()=>once('reward|'+key,()=>{
         const eligible = P.qualification(snapshot, key) === null;
         if (!eligible) return {key, eligible:false};
-        let units = P.explorationKeys.includes(key) ? cultivation.explorationAmount : B.ZERO;
-        if(whole)units=A.from(cultivation.quantities?.explorationAmount??units);
-        if (["tianNiPearl", "baLingChi"].includes(key) && drivers.circulation) units = addUnit(units,1);
-        if (["fitnessMembershipCard", "superLollipop","dragonEssence"].includes(key) && drivers.fitness) units = addUnit(units,1);
-        if (key === "phoenixEssence" && scale && B.gt(S.focusPowerPerSecond(),0)) units = addUnit(units,1);
-        if (key === "skyCrystal" && drivers.rock || key === "fiveSpiritStone" && drivers.intent ||
-            ["immortalCrystal", "fiveElementsTreasure"].includes(key) && drivers.immortalPower ||
-            key === "yuanCrystal" && drivers.xianForce || ["cosmicFiber", "cosmicWill"].includes(key)) units = addUnit(units,1);
-        if (key === "originImprint") units = whole?evaluated.quantities.nieForce:rates.nieForce;
-        if(factor!==1)units=WIS.Simulation.Compensation.scale(key,units,factor);
+        const driver=unitDriver[key];
+        const bonus=driver==='focus'?scale&&B.gt(S.focusPowerPerSecond(),0):!!drivers[driver];
+        const exploration=P.explorationKeys.includes(key),exact=whole&&cultivation.quantities?.explorationAmount;
+        const input=key==='originImprint'?2:exploration||whole&&exact!=null?1:0;
+        const policy=C.policy[key],index=input*4+Number(bonus)*2+Number(policy==='progress');
+        const shared=unitsAt&&(policy==='progress'||policy==='inherited');
+        let units=shared&&unitsAt[index];
+        if(!units){
+          units=exploration?cultivation.explorationAmount:B.ZERO;
+          if(whole)units=A.from(exact??units);
+          if(bonus)units=addUnit(units,1);
+          if(input===2)units=whole?evaluated.quantities.nieForce:rates.nieForce;
+          if(factor!==1)units=C.scale(key,units,factor);
+          if(shared&&A.isCanonicalAmount(units))unitsAt[index]=units;
+        }
         return { key, eligible, units: finite(whole?A.project(units):units,key),...(whole?{quantityUnits:units}:{}),
           // A capped source is fixed at the START demand; later stock still
           // pays its escalating cumulative demand through TreasureProgress.
@@ -122,8 +139,8 @@
     function evaluate(){
       const A=WIS.Core.Amount,F=WIS.Simulation.FixedSources,G=WIS.Simulation.ResourceGroups;
       const times=request.times,rule=WIS.Core.Config.fixedSettlement;
-      if(rule.version!==6||!Array.isArray(times)||!times.length||times.length>4||
-         times.some((t,i)=>!Number.isFinite(t)||t<=(times[i-1]||0)||t>=rule.discreteCadenceSeconds))throw Error('余额时间范围无效');
+      if(![6,7].includes(rule.version)||!Array.isArray(times)||!times.length||times.length>4||
+         times.some((t,i)=>!Number.isFinite(t)||t<=(times[i-1]||0)||t>=WIS.Simulation.SettlementClock.phasePeriod()))throw Error('余额时间范围无效');
       return WIS.Simulation.Compensation.withFactor(request.boosted?2:1,()=>C.task('balance-window',function*(){
         const profile=yield ()=>request.displayWindow
           ? G.evaluate(snapshot,{factor:request.boosted?2:1,groupIds:['scale','immortal']})
@@ -169,12 +186,15 @@
   function validateWindow(rt) {
     const w=rt?.incomeWindow;
     if(w===undefined)return;
-    const A=WIS.Core.Amount,period=WIS.Core.Config.fixedSettlement.discreteCadenceSeconds;
+    const A=WIS.Core.Amount,period=WIS.Simulation.SettlementClock.phasePeriod();
     if(!w||w.left!==rt.onlineCadenceRemaining||!(w.left>0&&w.left<period)||
         ![1,2].includes(w.factor)||!w.rows||Array.isArray(w.rows)||typeof w.rows!=="object")
       throw Error("未结束的计价周期无效");
+    const C=WIS.Simulation.SettlementClock;
+    const elapsed=C.liveIncome(rt)?C.subtract(WIS.Core.Config.fixedSettlement.discreteCadenceSeconds,C.incomeRemaining(w.left,rt)):C.subtract(period,w.left);
+    if(!(elapsed>0))throw Error("未结束的计价周期无效");
     for(const [key,r] of Object.entries(w.rows)){
-      if(!keys().includes(key)||!Number.isFinite(r.seconds)||!(r.seconds>0&&r.seconds<=period-w.left+1e-12))
+      if(!keys().includes(key)||!Number.isFinite(r.seconds)||!(r.seconds>0&&r.seconds<=elapsed+1e-12))
         throw Error("持续来源的计价时间无效");
       A.from(r.rate);A.from(r.observed);
     }
@@ -233,7 +253,7 @@
     for(const key of keys()){
       const projectedRate = finiteOrZero(rates[key], key), fullRate = rateQuantities?.[key];
       const rate = WIS.Simulation.ProductionWindow.precision.transaction(fullRate === undefined ? projectedRate : fullRate);
-      if(fullRate!==undefined&&!B.eq(A.project(rate),projectedRate))throw Object.assign(Error('Full and projected source rate disagree: '+key),{code:'formula-representation'});
+      if(fullRate!==undefined&&!A.matchesProjection(rate,projectedRate))throw Object.assign(Error('Full and projected source rate disagree: '+key),{code:'formula-representation'});
       quantities[key]=income&&!processes.length&&key!=="mana"?income(key+"Duration",()=>gain(rate,key)):gain(rate,key);debitQuantities[key]=zero;
     }
     for(const process of processes){let active=duration;
@@ -243,7 +263,11 @@
       for(const [key,rate] of Object.entries(process.produce||{}))quantities[key]=A.add(quantities[key]||0,A.multiply(active,finite(rate,key)));
     }
     for(const [key,cap] of Object.entries(caps))quantities[key]=minimum(quantities[key]||A.from(0),available(A.from(finite(cap,key)),available(read(key),debitQuantities[key]||0)));
-    const projected=map=>Object.fromEntries(Object.entries(map).map(([key,value])=>[key,WIS.Simulation.ProductionWindow.precision.display(value)]));
+    function projected(map){
+      const values={},display=WIS.Simulation.ProductionWindow.precision.display;
+      for(const key of Object.keys(map))values[key]=display(map[key]);
+      return values;
+    }
     return {gains:projected(quantities),debits:projected(debitQuantities),active:activeQuantities.map(A.project),quantities,debitQuantities,activeQuantities};
   }
   function calculate(balances, rates, seconds, processes = [], caps = {}, rateQuantities=null,income=null,production=null) {
@@ -282,7 +306,7 @@
       immortal:{...immortal,resources:{...immortal.resources},xiuzhen:{...immortal.xiuzhen,
         resources:Object.fromEntries(Object.entries(immortal.xiuzhen.resources).map(([k,v])=>[k,{...v}]))}}}};
     const initial=Object.fromEntries(integrationKeys.map(k=>[k,WIS.Cultivation.Xiuzhen.resourceKeys.includes(k)?WIS.Cultivation.Xiuzhen.amount(state,k):state[k]]));
-    const factor=WIS.Simulation.Compensation.factor();
+    const factor=WIS.Simulation.Compensation.incomeFactor(state);
     const rateAt=values=>{
       for(const k of ['joules','power','mana','immortalPower'])evaluation[k]=values[k];
       for(const k of WIS.Cultivation.Xiuzhen.resourceKeys)WIS.Cultivation.Xiuzhen.resourceEntry(evaluation,k).amount=values[k];

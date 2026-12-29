@@ -4,7 +4,7 @@ const copySlot=s=>Object.defineProperties({},Object.getOwnPropertyDescriptors(s)
 const clone=x=>JSON.parse(JSON.stringify(x)),bytes=x=>new TextEncoder().encode(JSON.stringify(x)).length;
 function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},onSlow=()=>{},stopOnCommitError=()=>false,onPresentationError=()=>{},filter=()=>true}){
  let data=null,owner=null,display=null,error=null,presentationError=null,chain=Promise.resolve();const waiters=new Map(),highWatermarks=new Map(),packedBySlot=new Map();
- const loaded=store.load().then(x=>{data=x;});
+ const loaded=store.load({activeOnly:true}).then(x=>{data=x;});
  const queue=fn=>{const result=chain.then(()=>loaded).then(fn);chain=result.catch(()=>{});return result;};
  // Only root/slot fields are replaced by write callbacks; nested payloads, receipts
  // and journals are immutable here. Copy these ownership boundaries before awaiting
@@ -132,7 +132,8 @@ function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},on
   if(m.type!=='checkpoint')return;
   const receivedAt=g.performance?.now?.()??0;
   o.silence=0;o.committing++;
-  void queue(async()=>{if(owner!==o||o.fatal)return;const s=data.slots[o.slot];try{
+  void queue(async()=>{if(owner!==o||o.fatal)return;const s=o.candidate?.record??data.slots[o.slot];try{
+   if(o.candidate&&m.revision!==1)throw Error('replacement checkpoint sequence');
    if(m.revision<s.revision)return;if(m.revision===s.revision){
     if(o.lastWire?(m.payload!==o.lastWire.payload||(m.encoding||'full')!==o.lastWire.encoding||m.baseRevision!==o.lastWire.baseRevision):m.payload!==s.checkpoint)throw Error('revision payload changed');
     if(JSON.stringify(m.receipts)!==JSON.stringify(s.receipts))throw Error('duplicate receipts changed');
@@ -149,7 +150,7 @@ function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},on
    if(D&&store.commitCheckpoint&&store.commitCheckpoint===store.commit){
     // The durable store validates against its private baseline. Only transaction
     // completion releases that immutable result for the view and the next ACK.
-    x=await store.commitCheckpoint(m);
+    x=await store.commitCheckpoint(m,o.candidate?.plan);
    }else{
     x=JSON.parse(m.payload);
     if(encoding==='delta')x=D.applyShared(base.value,x);
@@ -166,7 +167,8 @@ function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},on
    if(store.commit&&D){
     const z=copySlot(s);Object.assign(z,{revision:m.revision,receipts:clone(m.receipts),journal:s.journal.filter(c=>c.seq>x.high),saveRef:ref,saveText:null});
     Object.defineProperty(z,'checkpoint',{enumerable:true,configurable:true,get:text});
-    data={...data,active:o.slot,slots:{...data.slots,[o.slot]:z}};
+    data={...data,epoch:o.epoch,active:o.slot,slots:{...data.slots,[o.slot]:z}};
+    o.candidate=null;
    }else await write(d=>{const z=d.slots[o.slot];z.revision=m.revision;z.checkpoint=text();z.receipts=m.receipts;z.journal=z.journal.filter(c=>c.seq>x.high);z.saveRef=ref;z.saveText=null;d.active=o.slot;},m.saveBlob?{slot:o.slot,blob:m.saveBlob}:undefined);
    // A completed old transaction may be durable, but may not publish into a replacement session.
    if(owner!==o||o.fatal)return;
@@ -208,7 +210,33 @@ function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},on
   const old=owner;error=null;presentationError=null;clearClockTimer(old);old?.worker?.terminate();old?.reject?.(Error('session replaced'));for(const [key,group]of waiters){for(const w of group)w.reject(Error('session replaced'));waiters.delete(key);}
   const o={slot,quotes:new Map(),silence:0,committing:0,loaded:false,epoch:0,worker:null,replayed:false,reserved:0,stagedClock:null,clockTimer:null,clockDue:false,lastClockAt:null,sentClock:0,confirmedHigh:0};owner=o;
   const ready=new Promise((resolve,reject)=>{o.resolve=resolve;o.reject=reject;});
-  void queue(async()=>{if(owner!==o)throw Error('session replaced');if(options.replace&&Object.prototype.hasOwnProperty.call(data.slots,slot)){if(data.active===slot)throw Error('cannot replace active slot');await write(d=>{delete d.slots[slot];});}if(!Object.prototype.hasOwnProperty.call(data.slots,slot)&&typeof initial!=='string')throw Error('initial snapshot required');await write(d=>{if(!Object.prototype.hasOwnProperty.call(d.slots,slot))d.slots[slot]={initial,checkpoint:null,revision:0,receipts:{},journal:[],nextSeq:1,saveText:null};d.epoch++;});if(owner!==o)throw Error('session replaced');o.epoch=data.epoch;
+  void queue(async()=>{
+   if(owner!==o)throw Error('session replaced');
+   const fresh=()=>({initial,checkpoint:null,revision:0,receipts:{},journal:[],nextSeq:1,saveText:null});
+   if(options.replace){
+    // This initial frame is private. Until its first complete checkpoint is
+    // committed, both the current owner and the previous rollback slot survive.
+    if(typeof initial!=='string'||!D||!store.commitCheckpoint||store.commitCheckpoint!==store.commit)
+     throw Error('atomic replacement unavailable');
+    const plan=await store.prepareReplacement(slot,options.backup);
+    if(owner!==o||o.fatal)throw Error('session replaced');
+    slot=o.slot=plan.slot;o.epoch=plan.epoch;
+    o.candidate={plan,record:fresh()};
+   }else{
+    const present=()=>Object.prototype.hasOwnProperty.call(data.slots,slot);
+    if(!present()&&store.loadSlot){
+     const prior=await store.loadSlot(slot);
+     if(prior)data.slots[slot]=prior;
+     if(owner!==o)throw Error('session replaced');
+    }
+    if(!present()&&typeof initial!=='string')throw Error('initial snapshot required');
+    await write(d=>{
+     if(!present())d.slots[slot]=fresh();
+     d.epoch++;
+    });
+    if(owner!==o)throw Error('session replaced');
+    o.epoch=data.epoch;
+   }
    // Only creation of the transport can be retried here. Storage, ownership,
    // bundle and security failures keep their original stop conditions.
    try{o.worker=factory();}
@@ -216,8 +244,8 @@ function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},on
    o.worker.onmessage=({data:m})=>accept(o,m);
    o.worker.onerror=e=>{e.preventDefault?.();stopWorker(o,e.message||'Worker error',true);};
    o.worker.onmessageerror=()=>stopWorker(o,'会话线程消息无法读取',true);
-   const s=data.slots[slot];o.replayFrom=s.journal[0]?.seq??s.nextSeq;o.replayThrough=s.nextSeq-1;const rebuildExport=store.needsExport?.(slot,s.saveRef)===true;
-  const saveBlob=s.saveRef&&!rebuildExport?await store.readSave(slot,s.saveRef):undefined;if(owner!==o)throw Error('session replaced');const historicalOnline=(options.coldStart===true||options.replace===true)&&s.journal.length===0&&!Object.values(s.receipts).some(r=>r.status==='pending');o.loaded=true;send(o,{type:'load',...(onClockWake?{clockWake:true}:{}),replayThrough:o.replayThrough,historicalOnline,incremental:!!(D&&store.commit),compactPaths:store.compactPaths===true,revision:s.revision,payload:s.checkpoint||s.initial,restore:!!s.checkpoint,...(rebuildExport?{rebuildExport:true}:{}),...(saveBlob?{saveBlob}:{})});}).catch(e=>stopWorker(o,e));return ready;
+   const s=o.candidate?.record??data.slots[slot];o.replayFrom=s.journal[0]?.seq??s.nextSeq;o.replayThrough=s.nextSeq-1;const rebuildExport=store.needsExport?.(slot,s.saveRef)===true;
+  const saveBlob=s.saveRef&&!rebuildExport?await store.readSave(slot,s.saveRef):undefined;if(owner!==o)throw Error('session replaced');const historicalOnline=(options.coldStart===true||options.replace===true)&&s.journal.length===0&&!Object.values(s.receipts).some(r=>r.status==='pending');o.loaded=true;send(o,{type:'load',...(o.candidate?{install:true}:{}),...(onClockWake?{clockWake:true}:{}),replayThrough:o.replayThrough,historicalOnline,incremental:!!(D&&store.commit),compactPaths:store.compactPaths===true,revision:s.revision,payload:s.checkpoint||s.initial,restore:!!s.checkpoint,...(rebuildExport?{rebuildExport:true}:{}),...(saveBlob?{saveBlob}:{})});}).catch(e=>stopWorker(o,e));return ready;
  }
  // An admitted heartbeat already survives a crash as an ordinary journal row.
  // While it is still private to admission, adjacent observations can extend it.
@@ -252,6 +280,7 @@ function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},on
   return queue(async()=>{
    if(owner!==o)throw Error('session replaced before admission');
    if(o.fatal)throw Error(error);
+   if(o.candidate)throw Error('import installation pending');
    if(heartbeat&&!o.replayed)throw Error('clock before session replay');
    if(!heartbeat||o.stagedClock&&saved.at<o.stagedClock.body.at)sendClock(o);
    const previous=heartbeat?o.stagedClock:null,s=data.slots[o.slot];

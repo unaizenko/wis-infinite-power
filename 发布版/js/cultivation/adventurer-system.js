@@ -4,7 +4,7 @@
   const C=W.Cultivation.AdventurerConfig;
   const high=s=>A.stage(s)>=3;
   function sources(s){
-    if(!A.active(s)||A.get(s).heartRun)return [];
+    if(!A.active(s))return [];
     const o=A.view(s);
     return ['joules','power'].map(target=>({id:'adventurer'+target,name:'职业者等级',group:'职业者',target,
       sourceKind:'normal',value:B.BN(o[target]),dynamicResources:[],dynamic:false}));
@@ -58,13 +58,21 @@
       if(i>top)return B.ZERO;
       const source=i===2?highRate(value):i===top?value*(stormBoost*war):value;
       const amount=i===2?H.amount(s):U.amount(s,U.keys[i===3?2:i]);
-      const decay=B.pow(B.add(1,B.div(amount,i===2?10:1000)),.5);
-      return B.div(B.mul(source,o.mw*(d(11)&&i===top?1.25:1)),decay);
+      const factor=o.mw*(d(11)&&i===top?1.25:1),batch=W.Core.Effects.rateBatch(s);
+      const calculate=()=>{
+        const decay=B.pow(B.add(1,B.div(amount,i===2?10:1000)),.5);
+        return B.div(B.mul(source,factor),decay);
+      };
+      return batch?batch.derive('adventurer:'+i,[source,factor,amount],calculate):calculate();
     });
   }
-  function contribute(s,result){
+  function contribute(s,result,parts){
     if(!A.stage(s))return;
-    const v=rates(s);U.keys.forEach((key,i)=>{result[key]=B.add(result[key],v[i===2?3:i]);});
+    const v=rates(s);
+    if(s.cultivation.systems.mystic?.unity>=540000)
+      for(let j=0;j<2;j++)v[j]=W.Cultivation.Mystic.rebuild(s,'adventurer',j+1,v[j]);
+    if(parts)parts.adventurer=v[parts.index];
+    U.keys.forEach((key,i)=>{result[key]=B.add(result[key],v[i===2?3:i]);});
   }
   // Same registered resource boundary as other cultivations. Signed Amount tails
   // are folded only after separating credits and debits, never via display values.
@@ -80,41 +88,45 @@
       }
       return D.sub(credit,debit);
     }
-    function replace(s,value){
+    function replace(s,value,preserve=false,operation='set'){
       const x=A.get(s),before=read(s);
       if(!x||x.heartRun||!integer&&!x.god)throw Error('当前无法操作职业者资源');
-      const next=D.decimal(value);
+      const raw=D.decimal(value);
+      if(integer&&!D.grade(raw))throw Error('成长值必须为整数');
+      const next=operation==='add'&&D.cmp(raw,before)>0
+        ?W.Core.IncomePool.decimal(x,field,String(before),D.sub(raw,before))
+        :preserve?raw:D.credited(String(before),raw);
       if(integer){
-        if(!D.grade(next))throw Error('成长值必须为整数');
         const n=BigInt(next),delta=n-BigInt(x.balance),earned=BigInt(x.growth)+(delta>0n?delta:0n);
         if(x.god!==4&&earned>BigInt(Number.MAX_SAFE_INTEGER))throw Error('成长值超出可结算范围');
         x.growth=N.pack(earned);x.balance=N.pack(n);
       }else{
         const total=D.cmp(next,before)>0?D.add(x.total,D.sub(next,before)):x.total;
         if(!Number.isFinite(Number(total)))throw Error('神力超出可结算范围');
-        x.total=total;x.mana=next;
+        x.total=preserve?total:D.credited(x.total,total);x.mana=next;
       }
-      return N.project(next);
+      if(operation==='set')W.Core.IncomePool?.clear(x,field);
+      return D.projectBalance(next);
     }
     const writable=s=>A.active(s)&&!A.get(s).heartRun&&(integer||!!A.stage(s));
     const quote=(s,price)=>writable(s)&&(!integer||D.grade(D.decimal(price)))&&D.cmp(read(s),price)>=0;
-    const spend=(s,price)=>{if(!quote(s,price))return false;replace(s,D.sub(read(s),price));return true;};
+    const spend=(s,price)=>{if(!quote(s,price))return false;replace(s,D.sub(read(s),price),true,'pay');return true;};
     const exact=price=>combine(W.Core.Amount.words(price));
     W.Core.Registries.resources.register({
       id:'cultivation.adventurer.'+shortName,owner:'adventurer',kind:'cultivation',shortName,
       snapshot:false,exactFees:true,storage:'finite-decimal',
-      get:s=>N.project(read(s)),getExact:s=>D.exact(String(read(s))),
-      set:replace,setExact:(s,v)=>replace(s,exact(v)),add:(s,v,terms)=>replace(s,combine(terms||[v],read(s))),
+      get:s=>D.projectBalance(read(s)),getExact:s=>D.exact(String(read(s))),
+      set:replace,setExact:(s,v,preserve)=>replace(s,exact(v),preserve),add:(s,v,terms)=>replace(s,combine(terms||[v],read(s)),false,'add'),
       specialCanAfford:quote,specialSpend:spend,
       specialCanAffordExact:(s,v)=>quote(s,exact(v)),specialSpendExact:(s,v)=>spend(s,exact(v))
     });
   }
   currency('growth','balance');currency('divinity','mana');
   W.Core.Effects.register('adventurer',effects,{highestPowerEffects:[],excludedTargets:['googolPenalty','fitnessLevelCap','rockLevelCap']});
-  W.Core.Sources.register('adventurer',sources,{highestPowerIndependent:true,descriptorContextIndependent:true});
+  W.Core.Sources.register('adventurer',sources,{highestPowerIndependent:true,descriptorContextIndependent:true,stableTargets:true});
   W.Cultivation.AdventurerSystem=W.Core.Registries.cultivationSystems.register({
-    id:'adventurer',name:'职业者',resource:'growth',realms:[],realmLevel:s=>A.get(s)?.level||0,realmName:()=>'职业者',
-    getState:A.get,getResources:s=>({growth:N.project(A.get(s)?.balance||0),divinity:B.BN(A.get(s)?.mana||0)}),
+    id:'adventurer',name:'职业者',resource:'growth',realms:[],realmLevel:s=>A.currentLevel(A.get(s)),realmName:()=>'职业者',
+    getState:A.get,getResources:s=>({growth:N.project(A.get(s)?.balance||0),divinity:D.projectBalance(A.get(s)?.mana||0)}),
     getActions:()=>C.monsters,getAbilities:()=>[...C.skills.map(a=>a[0]),C.selfEvolution.name],getEffects:effects,
     highMultiverseEligible:high,highMultiverseVisible:high,highMultiverseInitialQuantity:s=>U.quantity(s,'multiverseCoefficient'),
     highMultiverseInitialCoefficient:s=>U.amount(s,'multiverseCoefficient'),highMultiverseRate:s=>high(s)?rates(s)[2]:B.ZERO,

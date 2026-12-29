@@ -166,7 +166,41 @@
   });
 
   function isDecimal(value) { return value instanceof Decimal; }
-  function add(a, b) { requireProjection(b); return coordinateDepth?cAdd(BN(a),BN(b)):BN(a).add(b); }
+  let settlementDepth=0;
+  function withSettlement(fn){
+    settlementDepth++;
+    try{return fn();}finally{settlementDepth--;}
+  }
+  const ordinaryAdd=Decimal.prototype.add;
+  function add(a,b){
+    requireProjection(b);
+    if(coordinateDepth)return cAdd(BN(a),BN(b));
+    // Inside a posting these are already vendor coordinates. Only
+    // trivial dominance, exact cancellation or the ordinary native sum
+    // can avoid the two working Decimal copies. Return a fresh leaf.
+    if(settlementDepth&&b instanceof Decimal&&finite(b)&&Decimal.prototype.add===ordinaryAdd){
+      const native=typeof a==='number'&&(a===0||Math.abs(a)>=1/componentLimit&&Math.abs(a)<componentLimit);
+      if(native||a instanceof Decimal&&a.add===ordinaryAdd&&finite(a)){
+        if(!native)requireProjection(a);
+        const s=native?Math.sign(a):a.sign,l=native?0:a.layer,x=native?Math.abs(a):a.mag;
+        const t=b.sign,k=b.layer,y=b.mag;
+        if(!s)return Decimal.fromComponents_noNormalize(t,k,y);
+        if(!t)return Decimal.fromComponents_noNormalize(s,l,x);
+        if(s===-t&&l===k&&x===y)return finiteNumber(0);
+        if(l===0&&k===0&&x>=1/componentLimit&&x<componentLimit&&y>=1/componentLimit&&y<componentLimit)
+          return finiteNumber(s*x+t*y);
+        const left=x>0?l:-l,right=y>0?k:-k;
+        if(l>=2||k>=2||Math.abs(left-right)>=2||
+           l===1&&k===1&&Math.abs(x-y)>17||
+           l===0&&k===1&&x>0&&Math.abs(Math.log10(x)-y)>17||
+           l===1&&k===0&&y>0&&Math.abs(x-Math.log10(y))>17){
+          return left>right||left===right&&x>=y?
+            Decimal.fromComponents_noNormalize(s,l,x):Decimal.fromComponents_noNormalize(t,k,y);
+        }
+      }
+    }
+    return BN(a).add(b);
+  }
   function sub(a, b) { requireProjection(b); return coordinateDepth?cAdd(BN(a),BN(b).neg()):BN(a).sub(b); }
   // A normal scalar times a normal scalar or a layer-one component.
   // Keep Decimal's reciprocal-first division and original normalization.
@@ -182,7 +216,22 @@
           return finiteNumber(sign*x.mag*factor);
         if(x.layer===1&&Math.abs(x.mag)>=componentLogLimit&&Math.abs(x.mag)<componentLimit)
           return component(sign,1,x.mag+Math.log10(factor));
+        // A two-layer separation preserves the higher coordinate.
+        if(x.layer===2&&Math.abs(x.mag)>=componentLogLimit&&Math.abs(x.mag)<componentLimit)
+          return Decimal.fromComponents_noNormalize(sign,2,x.mag);
       }
+    }
+    // Mirror the ordered Decimal operations. For a reciprocal on a
+    // normalized upper layer only the magnitude changes sign.
+    if(b instanceof Decimal&&Math.abs(b.sign)===1&&Math.abs(x.sign)===1&&
+       Math.abs(b.mag)>=componentLogLimit&&Math.abs(b.mag)<componentLimit){
+      const sign=x.sign*b.sign,mag=inverse?-b.mag:b.mag;
+      if(x.layer===0&&x.mag>=1/componentLimit&&x.mag<componentLimit){
+        if(b.layer===1)return component(sign,1,mag+Math.log10(x.mag));
+        if(b.layer===2)return Decimal.fromComponents_noNormalize(sign,2,mag);
+      }
+      if(x.layer===1&&b.layer===1&&Math.abs(x.mag)>=componentLogLimit&&Math.abs(x.mag)<componentLimit)
+        return component(sign,1,x.mag+mag);
     }
     return inverse?x.div(b):x.mul(b);
   }
@@ -196,13 +245,37 @@
     if(coordinateDepth)return cPow(BN(a),BN(b));
     if(!microMemo){
       const base=BN(a);
-      // Decimal.pow computes absLog10().mul(exponent).pow10(). Only
-      // elide temporaries if both intermediate values stay on layer 0.
-      if(base.sign===1&&base.layer===0&&base.mag>1&&base.mag<componentLimit&&
-         typeof b==='number'&&b>0&&b!==1&&b>=1/componentLimit&&b<componentLimit){
-        const log=Math.log10(base.mag),p=log*b;
-        if(log>=1/componentLimit&&p>=1/componentLimit&&p<=308)
-          return finiteNumber(Math.pow(10,p));
+      // Decimal.pow computes absLog10().mul(exponent).pow10().
+      // Keep that order, including normalization of the intermediate.
+      // A power of one returns the original coordinates, not a log trip.
+      if(base.sign===1){
+        const d=b instanceof Decimal&&b.sign===1?b:null;
+        const y=typeof b==='number'?b:d?.layer===0?d.mag:NaN;
+        if(y>=1/componentLimit&&y<componentLimit){
+          if(y===1)return Decimal.fromComponents_noNormalize(base.sign,base.layer,base.mag);
+          if(base.layer===0&&base.mag>=1/componentLimit&&base.mag<componentLimit){
+            if(base.mag===1)return finiteNumber(1);
+            const log=Math.log10(base.mag);
+            if(Math.abs(log)>=1/componentLimit){
+              const p=log*y;
+              if(p>=1/componentLimit&&p<=308)return finiteNumber(Math.pow(10,p));
+              return finiteNumber(p).pow10();
+            }
+          }else if(Math.abs(base.mag)>=componentLogLimit&&Math.abs(base.mag)<componentLimit){
+            if(base.layer===1)return finiteNumber(base.mag*y).pow10();
+            if(base.layer===2){
+              const mag=Math.abs(base.mag)+Math.log10(y);
+              if(mag>=componentLogLimit&&mag<componentLimit)
+                return Decimal.fromComponents_noNormalize(1,2,Math.sign(base.mag)*mag);
+            }
+          }
+        }else if(d?.layer===1&&Math.abs(d.mag)>=componentLogLimit&&Math.abs(d.mag)<componentLimit&&
+                 ((base.layer===0&&base.mag>=1/componentLimit&&base.mag<componentLimit)||
+                  (base.layer===1&&Math.abs(base.mag)>=componentLogLimit&&Math.abs(base.mag)<componentLimit))){
+          const log=base.layer===1?base.mag:Math.log10(base.mag);
+          if(Math.abs(log)>=1/componentLimit)
+            return component(Math.sign(log),1,d.mag+Math.log10(Math.abs(log))).pow10();
+        }
       }
       return base.pow(b);
     }
@@ -216,7 +289,16 @@
     if(microMemo.pow.has(key)){microMemo.hits++;return microMemo.pow.get(key);}
     const value=base.pow(exponent);microMemo.powComputed++;microMemo.pow.set(key,value);return value;
   }
-  function pow10(exponent) { requireProjection(exponent); if(countOperations)operationCounts.pow++;return coordinateDepth?cPow(TEN,BN(exponent)):TEN.pow(exponent); }
+  function pow10(exponent) {
+    requireProjection(exponent);
+    if(countOperations)operationCounts.pow++;
+    if(coordinateDepth)return cPow(TEN,BN(exponent));
+    // A whole layer-zero exponent outside the scalar pow10 range
+    // still takes the log10/normalize round trip of Decimal.pow10.
+    if(Number.isSafeInteger(exponent)&&Math.abs(exponent)>=309&&Math.abs(exponent)<componentLimit)
+      return Decimal.fromComponents(1,2,Math.sign(exponent)*Math.log10(Math.abs(exponent)));
+    return TEN.pow(exponent);
+  }
   function sqrt(value) {
     const decimal = BN(value);
     if (lt(decimal, ZERO)) return new Decimal(Number.NaN);
@@ -273,7 +355,7 @@
   function serialize(value) { return BN(value).toString(); }
 
   WIS.Core.BigNum = Object.freeze({
-    Decimal, ZERO, ONE, TEN, microStepMemo, operationMetrics, coordinateArithmetic,
+    Decimal, ZERO, ONE, TEN, microStepMemo, operationMetrics, coordinateArithmetic, withSettlement,
     BN, decodeDecimal, isDecimal, add, sub, mul, div, pow, pow10, sqrt, log10,
     max, min, abs, gt, gte, lt, lte, eq,
     isFiniteBN, isNaNBN, parseFinite, isNumericText, clamp, clampMin, clampMax, sum, product,

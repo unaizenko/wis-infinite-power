@@ -37,7 +37,7 @@
     if(raw?.version===1){
       if(raw.ringChallengeActive!=null&&typeof raw.ringChallengeActive!=='boolean')throw Error('圆环之理挑战状态无效');
       n.ringChallengeActive=raw.ringChallengeActive===true;
-      const paths=['immortal','martial','science','adventurer'];
+      const paths=C.daluoPaths;
       n.daluoPath=raw.daluoPath??null;
       if(n.daluoPath!==null && (n.ringChallengeActive || !['pending',...paths].includes(n.daluoPath)))throw Error('大罗兼修锁定状态无效');
       const victories=raw.daluoVictories??[];
@@ -82,11 +82,13 @@
     WIS.Core.Effects?.invalidate();return true;}
   function cultivationActionStatus(s,target=null,resetSystem=null){
     const current=s.cultivation?.active;
-    if(!['immortal','martial','science','adventurer'].includes(current))return 'unselected';
+    if(!['immortal','martial','science','adventurer','mystic'].includes(current))return 'unselected';
     const infinity=get(s);
+    if(WIS.Cultivation.Mystic?.frozen(s))return 'challenge';
+    if((resetSystem??current)==='adventurer'&&WIS.Cultivation.Adventurer?.inHeart(s))return 'challenge';
     if(WIS.Cultivation.ScienceReplay?.isolated(s)||s.activeChallenge||infinity?.ringChallengeActive||(infinity?.daluoPath && target!==infinity.daluoPath))return 'challenge';
     if(resetSystem!==null && (target!==null || !WIS.Core.Registries.isCultivationActive(s,resetSystem)))return 'invalid-target';
-    if(target!==null&&!['immortal','martial','science','adventurer'].includes(target))return 'invalid-target';
+    if(target!==null&&!['immortal','martial','science','adventurer','mystic'].includes(target))return 'invalid-target';
     if(target!==null && WIS.Core.Registries.isCultivationActive(s,target))return 'same-system';
     return has(s,target===null?'C7-1':'C7-2')?'ready':'locked';
   }
@@ -101,6 +103,10 @@
     const retainResourceHistory=(next,old)=>{for(const [key,entry] of Object.entries(next||{}))for(const [field,value] of Object.entries(old?.[key]||{}))if(/^(total|spent|peak)(Residual|$)/.test(field))entry[field]=value;};
     for(const id of new Set([current,...(target===null?[]:[target])])){
       const old=copy.cultivation.systems[id],next=fresh.cultivation.systems[id];
+      if(id==='mystic'){
+        copy.cultivation.systems.mystic=WIS.Cultivation.Mystic.reset(old,'run',true,disableAuto);
+        continue;
+      }
       if(id==='adventurer'){
         copy.cultivation.systems.adventurer=WIS.Cultivation.Adventurer.reset(old,'cultivation',false,disableAuto);
         continue;
@@ -131,6 +137,8 @@
       copy.cultivation.systems[id]=next;
     }
     if(target!==null)copy.cultivation.active=target;
+    if(target==='mystic'||current==='mystic'&&target===null)WIS.Cultivation.Mystic.select(copy);
+    if(copy.cultivation.systems.mystic?.proof&&!WIS.Cultivation.Mystic.proofActive(copy))copy.cultivation.systems.mystic.proof.expired=true;
     if(target==='science'||current==='science'&&target===null)WIS.Cultivation.Science.select(copy);
     if(target==='immortal')WIS.Cultivation.ImmortalLogic.grantMahayanaReincarnationEffects(copy);
     // Retained treasures confer permanent qualifications; match load immediately.
@@ -188,25 +196,82 @@
   }
   // Fractals and construction points also have a cultivation exponent. G and TREE progress do not.
   const finalBigGain=(s,value)=>applyBigContract(s,WIS.Core.Penalties.cultivationGain(s,value));
-  function fractalGainMultiplier(s,order){const N=WIS.Meta.BigNumbers;
-    const A=WIS.Core.Amount,F=WIS.Core.AmountFormulas,whole=A?.enabled();
-    const factor=i=>B.add(1,B.pow(whole?F.logOnePlusRatio(N.quantity(s,i)):B.log10(B.add(N.amount(s,i),C.fractalLogOffset)),C.fractalPower));
-    let m=B.mul(lateTempoMultiplier(s,4),WIS.Cultivation.AdventurerModel?.big(s,false)??1);
+  // Only on-demand readers supply a breakdown. Retain the original arithmetic
+  // order and report the operands themselves, including any challenge divisors.
+  function commonFractalGain(s,parts){
+    const tempo=lateTempoMultiplier(s,4),adventurer=WIS.Cultivation.AdventurerModel?.big(s,false)??1;
+    let m=B.mul(tempo,adventurer);
+    if(WIS.Cultivation.Mystic?.enabled(s)){
+      const M=WIS.Cultivation.Mystic,x=M.get(s);
+      const mystic=(1+.03*M.knowledge(x).grand.length)*(1+.02*x.items[11]);
+      m=B.mul(m,mystic);if(parts)parts.mystic=mystic;
+    }
+    if(parts)Object.assign(parts,{tempo,adventurer});
     const x=s.cultivation.systems.science;
     if(x&&WIS.Cultivation.Science.active(s)){
       if(x.reality&&!x.trial){
-        const {p,amp}=WIS.Cultivation.RealityModel.view(s,x);
-        m=B.mul(m,1+.15*p*amp('R11'));
+        const {p,amp}=WIS.Cultivation.RealityModel.view(s,x),reality=1+.15*p*amp('R11');
+        m=B.mul(m,reality);
+        if(parts)parts.reality=reality;
       }
-      if(x.tech.E0)m=B.mul(m,1.25**x.locks);
-      if(x.tech.E1)m=B.mul(m,1+.2*WIS.Cultivation.ScienceEconomy.kinds(x));
+      if(x.tech.E0){
+        const locks=1.25**x.locks;
+        m=B.mul(m,locks);
+        if(parts)parts.locks=locks;
+      }
+      if(x.tech.E1){
+        const probe=1+.2*WIS.Cultivation.ScienceEconomy.kinds(x);
+        m=B.mul(m,probe);
+        if(parts)parts.probe=probe;
+      }
     }
-    if(rewardUnlocked(s,'trueG1'))m=B.mul(m,C.fractalReward);
+    if(rewardUnlocked(s,'trueG1')){
+      m=B.mul(m,C.fractalReward);
+      if(parts)parts.reward=C.fractalReward;
+    }
     const paths=WIS.Meta.Achievements.singleUniverseCount(s);
     if(paths)m=B.mul(m,4**paths);
-    if(order===0&&has(s,'C3'))m=B.mul(m,whole?F.power(A.add(1,WIS.Meta.UniverseCoefficients.quantity(s,'universeCoefficient')),4):B.pow(B.add(1,WIS.Meta.UniverseCoefficients.amount(s,'universeCoefficient')),4));
-    if(order>0&&has(s,'D2-1'))m=B.mul(m,factor(order-1));
-    if(s.activeChallenge==='trueG1')for(let i=0;i<order;i++)m=B.div(m,factor(i));return m;}
+    return m;
+  }
+  function fractalStockLog(s,order){
+    const N=WIS.Meta.BigNumbers;
+    return WIS.Core.Amount?.enabled()?WIS.Core.Effects.productionMagnitude(N.quantity(s,order)):
+      B.log10(B.add(N.amount(s,order),C.fractalLogOffset));
+  }
+  function fractalGainMultiplier(s,order,parts){
+    return fractalOrderGain(s,order,parts,commonFractalGain(s,parts),
+      i=>B.add(1,B.pow(fractalStockLog(s,i),C.fractalPower)));
+  }
+  // One private post-TREE, pre-fractal sample. No values from this
+  // closure may be carried into G pricing, previews or the next tick.
+  function fractalSample(s){
+    const factors=new Array(5);
+    const factor=i=>factors[i]??(factors[i]=B.add(1,B.pow(fractalStockLog(s,i),C.fractalPower)));
+    let common=null;
+    return order=>fractalOrderGain(s,order,null,common??(common=commonFractalGain(s)),factor);
+  }
+  function fractalOrderGain(s,order,parts,m,factor){
+    const A=WIS.Core.Amount,F=WIS.Core.AmountFormulas,whole=A?.enabled();
+    if(order===0&&has(s,'C3')){
+      const universe=whole?F.power(A.add(1,WIS.Meta.UniverseCoefficients.quantity(s,'universeCoefficient')),4):B.pow(B.add(1,WIS.Meta.UniverseCoefficients.amount(s,'universeCoefficient')),4);
+      m=B.mul(m,universe);
+      if(parts)parts.universe=universe;
+    }
+    if(order>0&&has(s,'D2-1')){
+      const previous=factor(order-1);
+      m=B.mul(m,previous);
+      if(parts)parts.previous=previous;
+    }
+    if(s.activeChallenge==='trueG1')for(let i=0;i<order;i++){
+      const divisor=factor(i);
+      m=B.div(m,divisor);
+      if(parts){
+        if(parts.divisors==null)parts.divisors=[];
+        parts.divisors.push(divisor);
+      }
+    }
+    return m;
+  }
   const safeRank = value => typeof value==='number' && Number.isSafeInteger(value);
   const ranks=()=>WIS.Meta.BigNumbers, exact=()=>ranks().exactRanksEnabled();
   const projected=value=>exact()?ranks().rankProjection(value):B.BN(value);
@@ -247,29 +312,57 @@
     const afterRank=has(s,'D6')?B.max(C.gRankMinimum,B.sub(raw,exact()?projected(g):g)):raw;
     return gRequirementAfterRank(s,afterRank);
   }
-  function gSpeedBeforeContract(s){
-    const tempo=B.BN(lateTempoMultiplier(s,5)*2**WIS.Meta.Achievements.singleUniverseCount(s));
+  function gSpeedBeforeContract(s,parts){
+    const bonus=lateTempoMultiplier(s,5);
+    let tempo=B.BN(bonus*2**WIS.Meta.Achievements.singleUniverseCount(s));
+    if(WIS.Cultivation.Mystic?.enabled(s)){
+      const mystic=1+.02*WIS.Cultivation.Mystic.countWins(s);
+      tempo=B.mul(tempo,mystic);if(parts)parts.mystic=mystic;
+    }
+    if(parts)parts.tempo=bonus;
     if(!has(s,'D12'))return tempo;
-    const N=WIS.Meta.BigNumbers,A=WIS.Core.Amount,F=WIS.Core.AmountFormulas,whole=A?.enabled();
+    const N=WIS.Meta.BigNumbers,whole=WIS.Core.Amount?.enabled();
     // All five fractal stocks are sampled at the online step's start. Offline
     // captures this factor in the existing frozen G income, exactly once.
     // The fourth-arrow exposure integral stays in BigNumbers unchanged.
     return C.superFractalWeights.reduce((total,weight,order)=>{
-      const log=whole?F.logOnePlusRatio(N.quantity(s,order)):B.log10(B.add(1,N.amount(s,order)));
-      return B.mul(total,B.add(1,B.mul(weight,log)));
+      const log=whole?WIS.Core.Effects.productionMagnitude(N.quantity(s,order)):B.log10(B.add(1,N.amount(s,order)));
+      const multiplier=B.add(1,B.mul(weight,log));
+      if(parts){
+        if(parts.fractals==null)parts.fractals=[];
+        parts.fractals.push(multiplier);
+      }
+      return B.mul(total,multiplier);
     },tempo);
   }
   // The contract also accelerates Q itself. This factor applies to new G progress only.
-  const gSpeedMultiplier=s=>applyBigContract(s,gSpeedBeforeContract(s));
-  const treeGainMultiplier=s=>B.mul(WIS.Cultivation.AdventurerModel?.big(s,true)??1,B.mul((s.cultivation.systems.science?.tech.E2&&WIS.Cultivation.Science.active(s)?1+.05*WIS.Cultivation.Science.victories(s):1),B.mul(has(s,'D2-2')?WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.power(WIS.Core.Amount.add(1,WIS.Core.Amount.divide(ranks().rankQuantity(ranks().get(s).gIndex),C.gTreeDivisor)),C.gTreePower):B.pow(B.add(1,B.div(exact()?projected(ranks().get(s).gIndex):ranks().get(s).gIndex,C.gTreeDivisor)),C.gTreePower):1,lateTempoMultiplier(s,6)*(rewardUnlocked(s,'trueTree3')?C.treeReward:1)*3**WIS.Meta.Achievements.singleUniverseCount(s))));
-  function effects(s){return [
-    {id:'infinityJ',name:'无限节奏',group:'无限',target:'joules',layer:'regionMultiplier',value:tempoMultiplier(s)},
-    {id:'infinityPower',name:'无限节奏',group:'无限',target:'power',layer:'regionMultiplier',value:tempoMultiplier(s)},
-    {id:'infinityGoogol',name:'古戈尔适应',group:'无限',target:'googolPenalty',layer:'strengthMultiplier',value:has(s,'B4')?1-C.googolWeakening:1}
-  ];}
+  const gSpeedMultiplier=(s,parts)=>applyBigContract(s,gSpeedBeforeContract(s,parts));
+  function treeGainMultiplier(s,parts){
+    const adventurer=WIS.Cultivation.AdventurerModel?.big(s,true)??1;
+    const science=s.cultivation.systems.science?.tech.E2&&WIS.Cultivation.Science.active(s)?1+.05*WIS.Cultivation.Science.victories(s):1;
+    const g=has(s,'D2-2')?(WIS.Core.Amount?.enabled()
+      ?WIS.Core.AmountFormulas.power(WIS.Core.Amount.add(1,WIS.Core.Amount.divide(ranks().rankQuantity(ranks().get(s).gIndex),C.gTreeDivisor)),C.gTreePower)
+      :B.pow(B.add(1,B.div(exact()?projected(ranks().get(s).gIndex):ranks().get(s).gIndex,C.gTreeDivisor)),C.gTreePower)):1;
+    const tempo=lateTempoMultiplier(s,6),reward=rewardUnlocked(s,'trueTree3')?C.treeReward:1;
+    const proficiency=3**WIS.Meta.Achievements.singleUniverseCount(s);
+    if(parts)Object.assign(parts,{adventurer,science,g,tempo,reward,proficiency});
+    const raw=B.mul(adventurer,B.mul(science,B.mul(g,tempo*reward*proficiency)));
+    if(!WIS.Cultivation.Mystic?.enabled(s))return raw;
+    const mystic=1+.03*WIS.Cultivation.Mystic.list(s.cultivation.systems.mystic).length;
+    if(parts)parts.mystic=mystic;
+    return B.mul(raw,mystic);
+  }
+  function effects(s){
+    const tempo=tempoMultiplier(s);
+    return [
+      {id:'infinityJ',name:'无限节奏',group:'无限',target:'joules',layer:'regionMultiplier',value:tempo},
+      {id:'infinityPower',name:'无限节奏',group:'无限',target:'power',layer:'regionMultiplier',value:new B.Decimal(tempo)},
+      {id:'infinityGoogol',name:'古戈尔适应',group:'无限',target:'googolPenalty',layer:'strengthMultiplier',value:has(s,'B4')?1-C.googolWeakening:1}
+    ];
+  }
   const isInfinityChallenge=id=>C.challenges[id]?.resetLevel==='infinity';
   const isChallengeActive=(s,id)=>id==='infinityRing'?get(s).ringChallengeActive===true:id==='daluoCultivation'?!!get(s).daluoPath:s.activeChallenge===id;
-  function challengeEntryAllowed(s,id){const def=C.challenges[id],n=get(s);if(!isInfinityChallenge(id)||s.activeChallenge)return false;
+  function challengeEntryAllowed(s,id){const def=C.challenges[id],n=get(s);if(!isInfinityChallenge(id)||WIS.Cultivation.Mystic?.frozen(s)||s.activeChallenge||WIS.Cultivation.Adventurer?.inHeart(s))return false;
     if(def.ringReset&&(n.ringChallengeActive||n.daluoPath))return false;
     return def.unlockAchievementKey?WIS.Meta.Achievements.has(s,def.unlockAchievementKey):n.unlocked&&n.upgradesUnlocked&&has(s,def.infinityUpgrade);}
   function recordChallengeReward(s,id){
@@ -292,8 +385,12 @@
   function previewRebirth(s,{respec=false,challengeKey=null,terminal=false}={},n=get(s)) {
     const rank=WIS.Meta.BigNumbers.get(s).tree.rank;
     const reached=ranks().rankCompare(rank,C.minimumTree)>=0;
-    const allowed=WIS.Cultivation.ScienceReplay?.isolated(s)?false:challengeKey!=null?(!respec&&challengeEntryAllowed(s,challengeKey)):
-      n.unlocked&&(respec?n.upgradesUnlocked:reached);
+    // A rebirth settles the replay on its private reset input. Previewing
+    // the main run must not settle it or allow a nested challenge.
+    const science=s.cultivation?.systems?.science;
+    const blocked=WIS.Cultivation.Mystic?.frozen(s)||science?.trial||(science?.replay&&challengeKey!=null);
+    const allowed=!blocked&&(challengeKey!=null?(!respec&&challengeEntryAllowed(s,challengeKey)):
+      n.unlocked&&(respec?n.upgradesUnlocked:reached));
     // Expiry can force the reset, never the eligibility for a payout.
     const noPoints=!reached||C.challenges[challengeKey]?.ringReset||(terminal&&!allowed);
     let multiplier=B.BN(has(s,'B2')?C.pointMultiplier:1);
@@ -314,10 +411,20 @@
     const earned=B.add(n.totalPointsEarned,points),cap=has(s,'B1-1')?B.max(C.treasureCap,B.mul(C.treasureCap,earned)):B.BN(C.treasureCap);
     return {allowed,points,cap,refund:respec?ledgerTotal(n):B.BN(0),rebirthCount:n.rebirthCount};
   }
-  function silverSeaQuantityRate(s){const A=amount();if(!WIS.Meta.Achievements.has(s,'silverSea')||WIS.Meta.HighMultiverse.currentOrder(s)==='0')return A.from(0);const value=previewRebirth(s);return value.allowed?A.divide(value.quantities.points,100):A.from(0);}
+  // A replay pauses passive main-run income even when manual rebirth is available.
+  function silverSeaActive(s){
+    return WIS.Meta.Achievements.has(s,'silverSea')&&!WIS.Cultivation.ScienceReplay?.isolated(s)&&
+      WIS.Meta.HighMultiverse.currentOrder(s)!=='0';
+  }
+  function silverSeaQuantityRate(s){
+    const A=amount();
+    if(!silverSeaActive(s))return A.from(0);
+    const v=previewRebirth(s);
+    return v.allowed?A.divide(v.quantities.points,100):A.from(0);
+  }
   function silverSeaRate(s) {
     if(amountModel())return amount().project(silverSeaQuantityRate(s));
-    if(!WIS.Meta.Achievements.has(s,'silverSea')||WIS.Meta.HighMultiverse.currentOrder(s)==='0')return B.ZERO;
+    if(!silverSeaActive(s))return B.ZERO;
     const v=previewRebirth(s);
     return v.allowed?B.div(v.points,100):B.ZERO;
   }
@@ -365,6 +472,7 @@
       // An outer challenge must allow the inner system challenges needed for realm 7.
       const next=WIS.Core.State.fresh();
       next.core.runtime.compensation=WIS.Simulation.Compensation.copyForRebirth(s);
+      if(s.cultivation.systems.mystic)next.cultivation.systems.mystic=WIS.Cultivation.Mystic.reset(s.cultivation.systems.mystic,'outer');
       if(s.cultivation.systems.adventurer)next.cultivation.systems.adventurer=WIS.Cultivation.Adventurer.reset(s.cultivation.systems.adventurer,'outer');
       if(s.cultivation.systems.science)next.cultivation.systems.science=WIS.Cultivation.Science.reset(s.cultivation.systems.science,'outer');
       next.unlockedAchievements={...s.unlockedAchievements};
@@ -382,7 +490,7 @@
         points:old.points,totalPointsEarned:old.totalPointsEarned,...(amountModel()?{pointsResidual:old.pointsResidual.slice(),totalPointsEarnedResidual:old.totalPointsEarnedResidual.slice()}:{}),silverSeaProgress:old.silverSeaProgress,upgrades:old.upgrades,
         purchaseLedger:old.purchaseLedger,challengeRewards:old.challengeRewards.infinityFast?{infinityFast:true}:{},ringChallengeActive:options.challengeKey==='infinityRing',
         daluoPath:options.challengeKey==='daluoCultivation'?'pending':null,daluoVictories:old.daluoVictories};
-      return WIS.Core.State.normalizeDomain(WIS.Core.State.toSerializable(next));
+      return WIS.Core.Reset.finalizeRebirth(next);
     }
     const challengeEntry=options.challengeKey!=null;
     const settledMeta=WIS.Cultivation.Martial.prepareHeartLoss(s);
@@ -390,7 +498,7 @@
       s=WIS.Core.State.cloneForSimulation(s);
       s.meta=settledMeta;
     }
-    const next=WIS.Core.Reset.apply('infinity',s,()=>WIS.Core.State.fresh(),{context:{infinityChallenge:challengeEntry,heartLossSettled:true}});
+    const next=WIS.Core.Reset.apply('infinity',s,()=>WIS.Core.State.fresh(),{context:{infinityChallenge:challengeEntry,heartLossSettled:true,mysticForced:!!(terminal||options.respec||options.challengeKey==='infinityFast')}});
     const retained=!challengeEntry&&WIS.Core.Reset.preservesContent('infinity',s);
     if(!retained)for(const key of WIS.Meta.Treasures.keys){
       if(amountModel()){const A=amount(),stock=A.fromParts(0,WIS.Meta.TreasureLedger.stock(s,key)),kept=A.compare(stock,v.quantities.cap)<=0?stock:v.quantities.cap;WIS.Meta.TreasureLedger.write(next,key,A.words(kept),true);}
@@ -408,6 +516,10 @@
       next.meta.infinity.daluoPath=null;next.meta.infinity.ringChallengeActive=false;
       next.activeChallenge=null;delete next.meta.challenges.returnPoint;
     }
+    const mystic=next.cultivation.systems.mystic;
+    if(mystic&&!terminal&&!challengeEntry&&!options.respec&&WIS.Cultivation.Mystic.enabled(s)&&v.allowed)WIS.Cultivation.Mystic.grant(mystic.h.journey,20);
+    if(mystic&&!retained)mystic.items=mystic.items.map(n=>amountModel()?
+      amount().compare(n,v.quantities.cap)>0?Number(v.cap):n:B.gt(n,v.cap)?Number(v.cap):n);
     const adventurer=next.cultivation.systems.adventurer;
     if(adventurer&&!retained)adventurer.items=adventurer.items.map(n=>B.gt(n,v.cap)?Number(v.cap):n);
     const science=next.cultivation.systems.science;
@@ -416,10 +528,11 @@
     if(challengeEntry){next.activeChallenge=options.challengeKey;next.activeChallengeElapsedSeconds=0;next.meta.challenges.discardedElapsedSeconds=0;}
     if(options.respec){if(amountModel())Object.assign(next.meta.infinity,amount().fieldParts(amount().add(amount().field(next.meta.infinity,'points'),v.quantities.refund),'points'));else next.meta.infinity.points=B.add(next.meta.infinity.points,v.refund);next.meta.infinity.upgrades={};next.meta.infinity.purchaseLedger=[];}
     if(has(next,'C2') && next.cultivationAutomationTarget)
-      WIS.Cultivation.ImmortalLogic.applyCultivationSelection(next,next.cultivationAutomationTarget==='immortal'?'仙道':next.cultivationAutomationTarget==='adventurer'?'职业者':next.cultivationAutomationTarget==='science'?'科幻':'武道');
+      WIS.Cultivation.ImmortalLogic.applyCultivationSelection(next,next.cultivationAutomationTarget==='immortal'?'仙道':next.cultivationAutomationTarget==='mystic'?'神秘学':next.cultivationAutomationTarget==='adventurer'?'职业者':next.cultivationAutomationTarget==='science'?'科幻':'武道');
     // Old time and pending work belong to the old run. Runtime cancels their generations on install.
     if(!retained){const ledger=s.core.runtime.timeLedger;next.core.runtime.timeLedger={...WIS.Core.State.fresh().core.runtime.timeLedger,discardedClock:ledger.discardedClock,discardedGame:ledger.discardedGame,lastDiscard:ledger.lastDiscard};}
     next.core.runtime.compensation=WIS.Simulation.Compensation.copyForRebirth(s);
+    // Reset.apply already credited this life, including Fast and terminal resets.
     return WIS.Core.State.normalizeDomain(WIS.Core.State.toSerializable(next));
   }
   function commitRebirth(options,host) {
@@ -430,5 +543,5 @@
     return next;
   }
   WIS.Meta.Infinity=Object.freeze({cultivationActionStatus,prepareCultivationAction,changeCultivation,fresh,normalize,get,quantity,investedQuantity,silverSeaQuantityRate,has,hasInfinityUpgrade:has,status,purchase,invested,previewRebirth,silverSeaRate,awardSilverSea,prepareRebirth,
-    prepareTerminal,commitRebirth,completed,rewardUnlocked,isInfinityChallenge,isChallengeActive,challengeEntryAllowed,recordChallengeReward,rapidChallengeStepSeconds,rapidPointMultiplier,tempoMultiplier,lateTempoMultiplier,dynamicTempo,softcapWeakening,interpolate,bigContractMultiplier,applyBigContract,finalBigGain,fractalGainMultiplier,gDivisorFactor,gBaseRequirement,gRequirementBeforeRank,gRequirementDivisor,gRequirementAfterRank,gRankPolynomial,gRequirement,gSpeedBeforeContract,gSpeedMultiplier,treeGainMultiplier,effects});
+    prepareTerminal,commitRebirth,completed,rewardUnlocked,isInfinityChallenge,isChallengeActive,challengeEntryAllowed,recordChallengeReward,rapidChallengeStepSeconds,rapidPointMultiplier,tempoMultiplier,lateTempoMultiplier,dynamicTempo,softcapWeakening,interpolate,bigContractMultiplier,applyBigContract,finalBigGain,fractalGainMultiplier,fractalSample,gDivisorFactor,gBaseRequirement,gRequirementBeforeRank,gRequirementDivisor,gRequirementAfterRank,gRankPolynomial,gRequirement,gSpeedBeforeContract,gSpeedMultiplier,treeGainMultiplier,effects});
 }(window.WIS));

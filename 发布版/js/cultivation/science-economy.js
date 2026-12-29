@@ -2,9 +2,9 @@
   'use strict';
   // Decimal pairs [coefficient, scale]. Persistent amounts are canonical strings.
   // Purchases never subtract a projected Decimal from an accumulated balance.
-  function parts(value) {
+  function parts(value,exponentLimit=4096) {
     const m=/^(\d+)(?:\.(\d+))?(?:e\+?(-?\d+))?$/i.exec(String(value));
-    if(!m||(Math.abs(Number(m[3]||0))>4096&&!W.Core.BigNum.isDecimal(value))) throw Error('Token 数值超出十进制结算范围');
+    if(!m||(Math.abs(Number(m[3]||0))>exponentLimit&&!W.Core.BigNum.isDecimal(value))) throw Error('Token 数值超出十进制结算范围');
     const n=BigInt(m[1]+(m[2]||'')),d=(m[2]||'').length-Number(m[3]||0);
     return d<0?[n*10n**BigInt(-d),0]:[n,d];
   }
@@ -15,11 +15,19 @@
     return (t.slice(0,-d)+'.'+t.slice(-d)).replace(/0+$/,'').replace(/\.$/,'');
   }
   const decimal=value=>format(...parts(value));
-  function align(a,b,op){
-    const [x,i]=parts(a),[y,j]=parts(b),d=Math.max(i,j);
+  function align(a,b,op,wordLimit){
+    const [x,i]=parts(a),[y,j]=parts(b,wordLimit),d=Math.max(i,j);
     return op(x*10n**BigInt(d-i),y*10n**BigInt(d-j),d);
   }
   const add=(a,b)=>align(a,b,(x,y,d)=>format(x+y,d));
+  // Only ordinary wallet credits and production records opt into the limit.
+  // The exact string primitives also serve prices, time, integer growth and debits.
+  const ordinary=v=>W.Core.ResourcePrecision?.decimal(v)??v;
+  const credited=(before,total)=>W.Core.ResourcePrecision?.credited(before,total)??total;
+  const income=(before,gain)=>credited(before,add(before,gain));
+  // Amount words may use a larger exponent than an input literal. Bound
+  // expansion by the Hm file limit or the existing length of a larger purse.
+  const addWord=(a,b,length=0)=>align(a,b,(x,y,d)=>format(x+y,d),Math.max(8199,length));
   const sub=(a,b)=>align(a,b,(x,y,d)=>format(x-y,d));
   const cmp=(a,b)=>align(a,b,(x,y)=>x>y?1:x<y?-1:0);
   // Both prices are canonical nonnegative integer strings.
@@ -34,6 +42,9 @@
     return v;
   }
   const faster=1000000000n,proportional=10000000000n,selfGrowth=10n**21n;
+  // Keep the legacy numeric field below the next growth boundary.
+  // A non-round-tripping fraction also retains its exact decimal text.
+  const growthView=seconds=>Math.min(Number(seconds),.09999999999999999);
   const grade=v=>typeof v==='string'&&/^(0|[1-9]\d*)$/.test(v);
   // break_eternity parses long plain decimal strings through Number. Only
   // project for rates and display. The balance and pricing paths stay exact.
@@ -48,13 +59,23 @@
   // exact base-ten blocks without rounding the fractional part.
   function exact(v){
     const A=W.Core.Amount;
-    if(v.length<=8192)return A.from(v);
+    // Normalization appends an exponent (even e0) and a debit can add a sign.
+    // Only canonical unsigned decimals may take the block path.
+    if(v.length<=8184||!money(v))return A.from(v);
     const [whole,frac='']=v.split('.'),digits=whole+frac,words=[];
     for(let i=0;i<digits.length;i+=256){
       const term=digits.slice(i,i+256).replace(/^0+/,'');
       if(term)words.push(term+'e'+(whole.length-Math.min(i+256,digits.length)));
     }
     return A.fromParts(words[0]||'0',words.slice(1));
+  }
+  // Display and receipt projection only. Very small plain fractions can
+  // underflow when a Decimal parser takes the native Number shortcut.
+  function projectBalance(value){
+    const A=W.Core.Amount;
+    if(typeof value==='string'&&value.length>300&&value.startsWith('0.')&&A?.enabled())
+      return A.project(exact(value));
+    return W.Core.BigNum.BN(project(value));
   }
   const cap=x=>x.capacity?BigInt(x.capacity):10n*(BigInt(x.limit)+1n);
   const milestones=W.Cultivation.ScienceConfig.milestones.map(row=>integer(row[0]));
@@ -80,18 +101,15 @@
     }
     return max;
   }
-  function expansion(x){
-    const l=BigInt(x.limit);
+  function expansion(x,l=BigInt(x.limit),capacity=cap(x)){
     let level=l+(l<30n?1n:l<50n?5n:l<retain?l/5n:l<faster?l/200n:l/100n);
-    const edge=x.rebuild?.best==='0'?BigInt(x.rebuild.boundary):0n;
-    if(l<edge&&level>edge)level=edge;
     for(const stop of milestones)if(stop>l&&stop<level)level=stop;
     for(const plan of x.prefs.stages){
       const stop=BigInt(plan.limit);
       if(stop>l&&stop<level)level=stop;
     }
     // Capacity follows the number of expansions, even when the limiter skips levels.
-    return {level,capacity:cap(x)+(level>l?capacityGain(l):0n)};
+    return {level,capacity:capacity+(level>l?capacityGain(l):0n)};
   }
   const repurchase=W.Cultivation.ScienceConfig.repurchaseTiers.map(([at,pct])=>[integer(at),BigInt(pct)]);
   function repurchasePercent(l){
@@ -121,7 +139,16 @@
     // Removing 20*k low bits of y drops exactly k low bits of its floor
     // root. Start Newton above the answer with the high half already known.
     const k=bits>128?Math.floor(bits/2)-4:0;
-    let a=k?(root20(y>>BigInt(20*k),bits-k)+1n)<<BigInt(k):1n<<BigInt(bits);
+    let a;
+    if(k)a=(root20(y>>BigInt(20*k),bits-k)+1n)<<BigInt(k);
+    else{
+      // Only estimate the high bits of a starting point. Check the upper
+      // bound with integers before Newton, even on older Math.pow engines.
+      const shift=Math.max(0,bits-40),top=Number(y>>BigInt(20*shift));
+      const guess=Math.ceil(Math.pow(top,1/20));
+      a=Number.isSafeInteger(guess)&&guess>0?BigInt(guess)<<BigInt(shift):0n;
+      if(a**20n<y)a=1n<<BigInt(bits);
+    }
     for(;;){
       const b=(19n*a+y/a**19n)/20n;
       if(b>=a)return a;
@@ -134,9 +161,8 @@
     for(let k=1n;t;k+=2n){sum+=t/k;t=t*zz/u;}
     return sum*2n;
   }
-  function stop(x){
-    const l=BigInt(x.limit);
-    return milestones.includes(l)||x.prefs.stages.some(p=>BigInt(p.limit)===l)||(x.rebuild?.best==='0'&&x.limit===x.rebuild.boundary);
+  function stop(x,l=BigInt(x.limit)){
+    return milestones.includes(l)||x.prefs.stages.some(p=>BigInt(p.limit)===l);
   }
   function fraction(x,key,n,heat,s){
     const l=BigInt(x.limit),t=x.tech;
@@ -301,5 +327,5 @@
     return {stock:Number(total),bonus:Number(extra(low)%100n),copies:Number(copied(low)%5n),
       progress:huge?String(B.sub(value,format(cost(low)*625n,4))):format((budget-cost(low))*625n,scale+4)};
   }
-  W.Cultivation.ScienceEconomy=Object.freeze({quadraticDrops,timedCredit,addProgress,progressLeft,timerFee,decimal,integer,add,sub,cmp,comparePrice,dropCount,mul,price,cost,batchPrices,cap,maxCapacity,faster,proportional,selfGrowth,grade,money,exact,project,expansion,stop,retain,keepToken,repurchasePercent,kinds,effective});
+  W.Cultivation.ScienceEconomy=Object.freeze({quadraticDrops,timedCredit,addProgress,progressLeft,timerFee,decimal,integer,add,addWord,ordinary,credited,income,sub,cmp,comparePrice,dropCount,mul,price,cost,batchPrices,cap,maxCapacity,faster,proportional,selfGrowth,growthView,grade,money,exact,project,projectBalance,expansion,stop,retain,keepToken,repurchasePercent,kinds,effective});
 }(window.WIS));

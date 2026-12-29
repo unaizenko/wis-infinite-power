@@ -10,6 +10,8 @@
 
 ## 从症状定位
 
+[神秘学体系](../docs/mystic.md) 在 `cultivation/mystic*.js` 中分开处理原理、研究、世界书、挑战、自动化、存档和注册。操作入口见 [ui/mystic.js](ui/mystic.js)，图鉴见 [ui/mystic-guide.js](ui/mystic-guide.js)。
+
 [职业者体系](../docs/adventurer.md) 使用 `cultivation/adventurer*.js` 处理配置、只读模型、动作与注册适配，界面见 [ui/adventurer.js](ui/adventurer.js)。
 
 [科幻体系](../docs/science.md) 的数值配置、报价、状态、动作与注册适配集中在 `cultivation/science*.js`。页面控件见 [ui/science.js](ui/science.js)。
@@ -20,11 +22,12 @@
 | 保存失败、进度抢救、诊断复制 | [应急导出](ui/save-rescue.js)、[文件](core/save.js) | [活动槽](simulation/session-store.js)、[会话](simulation/session-client.js) |
 | 点击无反馈、展示滞后 | [app](ui/app.js)、[action-view](ui/action-view.js)、[dialog](ui/dialog.js) | [session-client](simulation/session-client.js)、[session-actions](simulation/session-actions.js) |
 | 卡片链接、资源收支、跨页返回 | [reading](ui/reading.js)、[dialog](ui/dialog.js)、[source-preview](ui/source-preview.js) | [玩家详情回归](../tests/player-details-browser.test.cjs) |
+| 顶部目标、挑战摘要与突破定位 | [progress-goal](ui/progress-goal.js)、[app](ui/app.js)、[reading](ui/reading.js) | [目标判断](../tests/progress-goal.test.cjs)、[实际跳转](../tests/progress-goal-browser.test.cjs) |
 | 操作列、标题链接、分组计数与主题 | [app](ui/app.js)、[cards](ui/cards.js)、[样式](../styles.css) | [阅读与布局回归](../tests/reading-layout-browser.test.cjs)、[主题与触控](../tests/plain-touch-browser.test.cjs) |
 | 预览、显示精度、长按 | [source-preview](ui/source-preview.js)、[format](ui/format.js)、[training-combo](ui/training-combo.js) | [架构与展示](../docs/architecture.md) |
 | 资源串用、重复支付 | [registry](core/registry.js)、[resources](core/resources.js)、[领域资源](cultivation/resources.js) | [runtime](core/runtime.js)、[state](core/state.js) |
 | 来源、增益、惩罚 | [sources](core/sources.js)、[effects](core/effects.js)、[penalties](core/penalties.js) | [formulas](core/formulas.js)、[integration](core/integration.js) |
-| 余额、尾项、价格、批购 | [amount](core/amount.js)、[amount-ledger](core/amount-ledger.js)、[closed-form-batch](core/closed-form-batch.js) | [数值与账本](../docs/numeric.md) |
+| 余额、尾项、价格、批购 | [amount](core/amount.js)、[普通资源精度](core/amount-precision.js)、[小额收益累计](core/income-pool.js)、[amount-ledger](core/amount-ledger.js)、[closed-form-batch](core/closed-form-batch.js) | [数值与账本](../docs/numeric.md) |
 | 高阶比较、G 与 TREE | [rank](core/rank.js)、[rank-certified-math](core/rank-certified-math.js)、[big-numbers](meta/big-numbers.js) | [closed-rank-cost](meta/closed-rank-cost.js)、[closed-rank-settlement](meta/closed-rank-settlement.js) |
 | 在线积压、自动化、舍弃 | [loop](simulation/loop.js)、[step](simulation/step.js)、[production-window](simulation/production-window.js)、[automation](simulation/automation.js) | [结算规则](../docs/settlement.md) |
 | 离线等待、恢复位置 | [offline](simulation/offline.js)、[fixed-segment](simulation/fixed-segment.js) | [fixed-sources](simulation/fixed-sources.js)、[checkpoint-strategy](simulation/checkpoint-strategy.js) |
@@ -46,7 +49,7 @@ Worker 入口分别为 [Session](simulation/session-worker-entry.js)、[Offline]
 
 ## 13. Save / Recovery
 
-基础 schemaVersion = 76。`Save.envelope` 根据实际数据选择文件格式。挑战返回点、已付批购、分页及待连击都会影响兼容性。会话读取格式独立计算。读取顺序和验证见 [存档](../docs/save.md)。保留此节编号供已有文档检查定位。
+新版写入 sparse-v2，继续读取 sparse-v1 和历史存档。基础 schemaVersion = 76。`Save.envelope` 根据实际数据选择文件格式。挑战返回点、已付批购、分页及待连击都会影响兼容性。会话读取格式独立计算。读取顺序和验证见 [存档](../docs/save.md)。保留此节编号供已有文档检查定位。
 
 ## 14. UI 状态边界
 

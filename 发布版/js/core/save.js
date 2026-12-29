@@ -18,8 +18,8 @@
     const text=domain?.meta?.challenges?.returnPoint?.text;
     return typeof text==='string' && text.slice(0,200).includes('"schemaVersion":81,');
   }
-  function needsPaidReader(domain) {
-    if (needsNaturalPages(domain)) return true;
+  function needsPaidReader(domain,pages=needsNaturalPages(domain)) {
+    if (pages) return true;
     const meta=domain?.meta, ranks=meta?.bigNumbers;
     // WorkerProtocol writes the envelope header first. The active run may
     // already have spent the last item while the sealed pre-run still owns it.
@@ -34,6 +34,10 @@
     }
     return false;
   }
+  function mysticFile(domain){
+    return !!(domain?.cultivation?.systems?.mystic||domain?.core?.preferences?.cultivationAutomationTarget==='mystic'||
+      domain?.meta?.highMultiverse?.owner==='mystic'||domain?.meta?.infinity?.daluoVictories?.includes?.('mystic'));
+  }
   function adventurerFile(domain){
     return !!(domain?.cultivation?.systems?.adventurer||domain?.core?.preferences?.cultivationAutomationTarget==='adventurer');
   }
@@ -41,11 +45,17 @@
     return !!(domain?.cultivation?.systems?.science||domain?.core?.preferences?.cultivationAutomationTarget==='science');
   }
   function readerFormat(domain, recovery) {
+    if(WIS.Core.IncomePool?.has(domain))return 18;
+    if(mysticFile(domain))return 17;
     if(adventurerFile(domain))return 14;
     if(scienceFile(domain))return 13;
     if (needsChallengeHistory(domain)) return 11;
-    if (needsNaturalPages(domain)) return 9;
-    if (needsPaidReader(domain)) return 8;
+    const pages=needsNaturalPages(domain);
+    if (pages) return 9;
+    if (needsPaidReader(domain,pages)) return 8;
+    return basicReaderFormat(domain,recovery);
+  }
+  function basicReaderFormat(domain,recovery){
     const meta = domain?.meta;
     const infinity = meta?.infinity;
     const challenges = meta?.challenges;
@@ -77,29 +87,19 @@
     if (onlineClock > 0.1 + 1e-12 || (onlineClock > 0 && ledger?.pendingDiscard)) return 4;
     return ordered ? 3 : 2;
   }
-  // Released schema 83 readers use half as many seconds per tier. Share
-  // the exact conversion across file and IndexedDB snapshots. The runtime
-  // retains wall seconds and the compensation for fractional subtraction.
-  function scienceFileData(x){
-    const wire={...x};
-    if(x.contractClock===2 && Number.isFinite(x.remaining) && x.remaining/2*2===x.remaining){
-      wire.contractClock=1;
-      wire.remaining=x.remaining/2;
-    }
-    if(x.replay)wire.replay=scienceFileData(x.replay);
-    if(x.archive)wire.archive=scienceFileData(x.archive);
-    return wire;
+  // Compute the file features once. The original version fences still
+  // protect nested challenge records, paid receipts and ordered time.
+  function fileFeatures(domain,recovery){
+    const mystic=mysticFile(domain),adv=adventurerFile(domain),sci=scienceFile(domain);
+    const pooled=!!WIS.Core.IncomePool?.has(domain),historyFile=needsChallengeHistory(domain);
+    const pages=needsNaturalPages(domain),paid=needsPaidReader(domain,pages);
+    const needsNew=pooled||mystic||adv||sci||historyFile||paid||basicReaderFormat(domain,recovery)>2;
+    return {mystic,adv,sci,pooled,historyFile,pages,paid,needsNew};
   }
-  function storageEngine(engine){
-    const snapshot=engine?.snapshot,domain=snapshot?.domain,cultivation=domain?.cultivation;
-    const systems=cultivation?.systems,x=systems?.science;
-    if(x?.contractClock!==2)return engine;
-    const projected={...cultivation,systems:{...systems,science:scienceFileData(x)}};
-    return {...engine,snapshot:{...snapshot,domain:{...domain,cultivation:projected}}};
-  }
+  const sparseEncoding=value=>value==='sparse-v1'||value==='sparse-v2';
   WIS.Core.SaveCompatibility = Object.freeze({
-    scienceFileData,storageEngine,
-    readerFormat, adventurerFile, scienceFile, needsPaidReader, needsNaturalPages, needsChallengeHistory,
+    sparseEncoding,fileFeatures,
+    readerFormat, mysticFile, adventurerFile, scienceFile, needsPaidReader, needsNaturalPages, needsChallengeHistory,
     requiresNewReader: (domain, recovery) => readerFormat(domain, recovery) > 2
   });
 }(window.WIS));
@@ -272,7 +272,10 @@
   // Re-enter the real reader with detached JSON, without installing its state.
   function checkedText(file,indent,writer=null,options=null){
     const json=JSON.stringify(file,null,indent);
-    const text=options?.periodic===true&&indent===undefined?periodicJson(json):json;
+    // Escaping non-ASCII a second time would obscure the correspondence
+    // between the outer archive and the sealed return point in the compressor.
+    const nested=options?.storage&&file?.data?.meta?.challenges?.returnPoint&&file.data.core?.preferences?.rollbackSourceJson;
+    const text=options?.periodic===true&&indent===undefined&&!nested?periodicJson(json):json;
     validateText(text,writer);
     return options?.storage?storageText(text):text;
   }
@@ -284,7 +287,7 @@
     for(const [i,box] of boxes(parsed.data||{}).entries()){
       if(!box)continue;
       for(const key of Object.keys(after[i]||{})){
-        if(key.includes('GainResidual')||!Object.prototype.hasOwnProperty.call(box,key))continue;
+        if(key==='incomePool'||key.includes('GainResidual')||!Object.prototype.hasOwnProperty.call(box,key))continue;
         const read=owner=>A.field(owner,key,key+'GainResidualTail',key+'GainResidual');
         if(A.compare(read(box),read(after[i]))!==0)throw bindingError(key,box[key],after[i][key]);
       }
@@ -399,7 +402,37 @@
     // and full pages use backward distances, including across different purses.
     const ledgerTitle='WIS-紧凑存档',ledgerTag='ledger-v1';
     const invalid=()=>{throw Error('紧凑存档损坏或格式不受支持');};
-    function packLedger(text,binary=false){
+    // A return point is itself a serialized file. Its copy of the original
+    // archive has one more JSON quoting level. Match the complete quoted value
+    // including both delimiters. There are no references to other files or slots.
+    const quotedTag='ledger-v2';
+    // Some JSON tools escape the title. The ASCII codec is also a hint;
+    // still verify the parsed game, envelope and complete stream below.
+    // Checked writers put the game ID first. Skip scans of large ordinary
+    // ledgers (including their embedded archives) in both JSON spellings.
+    const ordinary='{"game":"WIS-无限战力系统","encoding":"sparse-';
+    const narrow=ordinary.replace(/[^\x00-\x7f]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+    const mayBePacked=text=>!text.startsWith(ordinary)&&!text.startsWith(narrow)&&
+      (text.includes(ledgerTitle)||text.includes(backupTitle)||text.includes(ledgerTag)||
+       text.includes(quotedTag)||text.includes('"z2"'));
+    function archiveCopy(text){
+      const point=text.indexOf('"returnPoint":');
+      if(point<0)return null;
+      const outer='"rollbackSourceJson":"',inner='\\"rollbackSourceJson\\":\\"';
+      const first=text.indexOf(outer),second=text.indexOf(inner,point);
+      if(first<0||first>=point||second<0)return null;
+      const from=first+outer.length-1,at=second+inner.length-2;
+      let end=from,target=at,escaped=false;
+      while(end<point){
+        const c=text.charCodeAt(end++);
+        if((c===34||c===92)&&text.charCodeAt(target++)!==92)return null;
+        if(text.charCodeAt(target++)!==c)return null;
+        if(c===34&&!escaped&&end>from+1)return end-from>=64?{from,end,at,target}:null;
+        escaped=c===92&&!escaped;
+      }
+      return null;
+    }
+    function packLedger(text,binary=false,copy=null){
       const size=text.length,bytes=new Uint8Array(size);
       const recent=new Uint32Array(binary&&size<65536?16384:65536);
       let cursor=binary?8:0,start=0,i=0,last=0,far=0;
@@ -439,47 +472,63 @@
           bytes[at]=(wide?64:0)+p-from-1;
         }
       }
-      while(i+5<=size){
-        const key=Math.imul((text.charCodeAt(i)<<24)^(text.charCodeAt(i+1)<<16)^
-          (text.charCodeAt(i+2)<<8)^text.charCodeAt(i+3),0x9e3779b1)>>>16;
-        let index=key;
-        if(i+10<size&&text.charCodeAt(i)>=48&&text.charCodeAt(i)<=57&&text.charCodeAt(i+9)>=48&&text.charCodeAt(i+9)<=57){
-          index^=Math.imul((text.charCodeAt(i+4)<<24)^(text.charCodeAt(i+6)<<16)^(text.charCodeAt(i+7)<<8)^text.charCodeAt(i+9),0x85ebca6b)>>>16;
+      // End the first LZ range before the quoted copy. The ordinary path
+      // has a single range and needs no per-character archive branches.
+      let stop=copy?copy.at:size;
+      for(;;){
+        while(i+5<=stop){
+          const key=Math.imul((text.charCodeAt(i)<<24)^(text.charCodeAt(i+1)<<16)^
+            (text.charCodeAt(i+2)<<8)^text.charCodeAt(i+3),0x9e3779b1)>>>16;
+          let index=key;
+          if(i+10<size&&text.charCodeAt(i)>=48&&text.charCodeAt(i)<=57&&text.charCodeAt(i+9)>=48&&text.charCodeAt(i+9)<=57){
+            index^=Math.imul((text.charCodeAt(i+4)<<24)^(text.charCodeAt(i+6)<<16)^(text.charCodeAt(i+7)<<8)^text.charCodeAt(i+9),0x85ebca6b)>>>16;
+          }
+          index&=recent.length-1;
+          const pos=recent[index]-1;
+          recent[index]=i+1;
+          let n=0;
+          if(pos>=0)while(i+n<stop&&text.charCodeAt(pos+n)===text.charCodeAt(i+n))n++;
+          if(n<5){i++;continue;}
+          if(n>=6&&i+n+6<stop&&text.charCodeAt(i+n)>=48&&text.charCodeAt(i+n)<=57&&
+             text.charCodeAt(i+n+5)>=48&&text.charCodeAt(i+n+5)<=57){
+            let cut=n;
+            while(cut>5&&text.charCodeAt(i+cut-1)>=48&&text.charCodeAt(i+cut-1)<=57)cut--;
+            if(cut>5)n=cut;
+          }
+          literals(i);
+          if(cursor>=size)return null;
+          const distance=i-pos,delta=distance-far;
+          const width=distance===last?0:distance<=128||far&&delta>=-64&&delta<64?1:distance<=65536?2:3;
+          // Consecutive purses often repeat exponent columns at slightly shifted offsets.
+          if(distance>65536)far=distance;
+          bytes[cursor++]=128+(width<<5)+Math.min(31,n-5);
+          if(width===1&&distance>128)bytes[cursor++]=192+delta;
+          else for(let k=0;k<width;k++)bytes[cursor++]=(distance-1)>>>(8*k);
+          if(n>=36){
+            let extra=n-36;
+            while(extra>=128){bytes[cursor++]=128|(extra&127);extra>>>=7;}
+            bytes[cursor++]=extra;
+          }
+          last=distance;
+          i+=n;start=i;
         }
-        index&=recent.length-1;
-        const pos=recent[index]-1;
-        recent[index]=i+1;
-        let n=0;
-        if(pos>=0)while(i+n<size&&text.charCodeAt(pos+n)===text.charCodeAt(i+n))n++;
-        if(n<5){i++;continue;}
-        if(n>=6&&i+n+6<size&&text.charCodeAt(i+n)>=48&&text.charCodeAt(i+n)<=57&&
-           text.charCodeAt(i+n+5)>=48&&text.charCodeAt(i+n+5)<=57){
-          let cut=n;
-          while(cut>5&&text.charCodeAt(i+cut-1)>=48&&text.charCodeAt(i+cut-1)<=57)cut--;
-          if(cut>5)n=cut;
-        }
-        literals(i);
+        literals(stop);
         if(cursor>=size)return null;
-        const distance=i-pos,delta=distance-far;
-        const width=distance===last?0:distance<=128||far&&delta>=-64&&delta<64?1:distance<=65536?2:3;
-        // Consecutive purses often repeat exponent columns at slightly shifted offsets.
-        if(distance>65536)far=distance;
-        bytes[cursor++]=128+(width<<5)+Math.min(31,n-5);
-        if(width===1&&distance>128)bytes[cursor++]=192+delta;
-        else for(let k=0;k<width;k++)bytes[cursor++]=(distance-1)>>>(8*k);
-        if(n>=36){
-          let extra=n-36;
-          while(extra>=128){bytes[cursor++]=128|(extra&127);extra>>>=7;}
-          bytes[cursor++]=extra;
+        if(stop===size)break;
+        if(cursor+7>=size)return null;
+        // Tag 96 is outside the writer's 5..35 digit codes. Only v2
+        // admits this one operation. Offsets fit the 16 Mi-unit limit.
+        bytes[cursor++]=96;
+        for(const offset of [copy.from,copy.end]){
+          bytes[cursor++]=offset;bytes[cursor++]=offset>>>8;bytes[cursor++]=offset>>>16;
         }
-        last=distance;
-        i+=n;start=i;
+        i=start=copy.target;
+        stop=size;
       }
-      literals(size);
-      if(cursor>=size)return null;
       if(binary){
         const head=new DataView(bytes.buffer);
-        head.setUint32(0,size,true);
+        // The high bit is outside the accepted legacy row length range.
+        head.setUint32(0,copy?size+0x80000000:size,true);
         head.setUint32(4,textCheck(text),true);
         return bytes.slice(0,cursor);
       }
@@ -512,7 +561,9 @@
     for(let k=0;k<digits.length;k++)alphabet[digits.charCodeAt(k)]=k;
     function unpackLedger(file,binary=false){
       const {length:size,check,payload}=file;
-      if(file.game!==ledgerTitle||file.codec!==ledgerTag||Object.keys(file).length!==5||
+      const quoted=file.codec===quotedTag;
+      let copied=false;
+      if(file.game!==ledgerTitle||(!quoted&&file.codec!==ledgerTag)||Object.keys(file).length!==5||
          !Number.isSafeInteger(size)||size<1||size>historyLimit||
          !Number.isSafeInteger(check)||check<0||check>4294967295||
          (binary?payload.length>=size:typeof payload!=='string'||!payload.length||payload.length>size*2||payload.length%4===1))invalid();
@@ -547,6 +598,20 @@
           last=d;
           const end=cursor+n;
           while(cursor<end){data[cursor]=data[cursor-d];cursor++;}
+        }else if(tag===96&&quoted){
+          if(copied)invalid();
+          const from=take()|(take()<<8)|(take()<<16),end=take()|(take()<<8)|(take()<<16);
+          if(end>cursor||end-from<64||data[from]!==34||data[end-1]!==34||end-from>size-cursor)invalid();
+          for(let j=from;j<end;j++){
+            const c=data[j];
+            if(c===34||c===92){
+              if(cursor>=size)invalid();
+              data[cursor++]=92;
+            }
+            if(cursor>=size)invalid();
+            data[cursor++]=c;
+          }
+          copied=true;
         }else if(tag>=96){
           const end=cursor+tag-96+4;
           if(end>size)invalid();
@@ -570,7 +635,7 @@
           else while(cursor<end)data[cursor++]=take();
         }
       }
-      if(offset!==payload.length||(acc&((1<<bits)-1)))invalid();
+      if(copied!==quoted||offset!==payload.length||(acc&((1<<bits)-1)))invalid();
       const text=decodeUnits(data);
       if(textCheck(text)!==check||!/^\s*\{/.test(text))invalid();
       return text;
@@ -581,18 +646,18 @@
     function decodeRow(payload,maxLength=historyLimit){
       if(!(payload instanceof Uint8Array)||payload.length<9)invalid();
       const header=new DataView(payload.buffer,payload.byteOffset,8);
-      const length=header.getUint32(0,true),check=header.getUint32(4,true);
+      const flags=header.getUint32(0,true),length=flags&0x7fffffff,check=header.getUint32(4,true);
       if(length>maxLength)invalid();
-      return unpackLedger({game:ledgerTitle,codec:ledgerTag,length,check,payload},true);
+      return unpackLedger({game:ledgerTitle,codec:flags===length?ledgerTag:quotedTag,length,check,payload},true);
     }
-    function encodeRow(text){
-      if(typeof text!=='string'||text.length<4096||text.length>historyLimit||text[0]!=='{')return null;
-      const data=packLedger(text,true);
+    function encodeRow(text,redo=false){
+      if(typeof text!=='string'||text.length<(redo?3584:4096)||text.length>historyLimit||text[0]!=='{')return null;
+      const data=packLedger(text,true,archiveCopy(text));
       if(!data||data.byteLength+64>=text.length)return null;
       if(decodeRow(data,text.length)!==text)invalid();
       return data;
     }
-    const preferCompact=text=>typeof text==='string'&&text.length>=49152&&text.length<=historyLimit;
+    const preferCompact=text=>typeof text==='string'&&text.length>=16384&&text.length<=historyLimit;
     // The title is the only non-ASCII field in a newly packed file. The
     // original contains at least one UTF-8 byte per UTF-16 code unit.
     const extraTitleBytes=utf8Size(ledgerTitle)-ledgerTitle.length;
@@ -600,13 +665,13 @@
       if(!preferCompact(text))return text;
       // Rotation, native saves and manual exports may receive an already
       // checked packet. Never create a second layer around either format.
-      if(text.includes(ledgerTitle)||text.includes(backupTitle)){
+      if(mayBePacked(text)){
         const {game}=JSON.parse(text);
         if(game===ledgerTitle||game===backupTitle)return text;
       }
-      const payload=packLedger(text);
+      const copy=archiveCopy(text),payload=packLedger(text,false,copy);
       if(!payload)return text;
-      const file={game:ledgerTitle,codec:ledgerTag,length:text.length,check:textCheck(text),payload};
+      const file={game:ledgerTitle,codec:copy?quotedTag:ledgerTag,length:text.length,check:textCheck(text),payload};
       const wire=JSON.stringify(file);
       const wireBytes=wire.length+extraTitleBytes;
       if(wire.length>=text.length||wireBytes>=text.length&&wireBytes>=utf8Size(text))return text;
@@ -616,7 +681,7 @@
     function unpackSave(file){
       if(file?.game!==ledgerTitle)return file;
       const nested=JSON.parse(unpackLedger(file));
-      if(nested?.game!=='WIS-无限战力系统'||nested.encoding!=='sparse-v1'||!nested.data)invalid();
+      if(nested?.game!=='WIS-无限战力系统'||(nested.encoding!=='sparse-v1'&&nested.encoding!=='sparse-v2')||!nested.data)invalid();
       return nested;
     }
     function compactBackup(text){
@@ -629,7 +694,7 @@
       return file;
     }
     function expandBackup(text){
-      if(typeof text!=='string'||(!text.includes(backupTitle)&&!text.includes('"z2"')&&!text.includes(ledgerTitle)&&!text.includes(ledgerTag)))return text;
+      if(typeof text!=='string'||!mayBePacked(text))return text;
       const file=JSON.parse(text);
       if(file?.game===ledgerTitle)return unpackLedger(file);
       if(file?.game!==backupTitle)return text;
@@ -640,9 +705,9 @@
     }
     const rowCodec=Object.freeze({encode:encodeRow,decode:decodeRow,
       get program(){return '('+backupCodec.toString()+')('+historyLimit+').rowCodec';}});
-    return {packText,unpackText,textCheck,compactBackup,expandBackup,backupTitle,ledgerTag,ledgerTitle,preferCompact,storageText,unpackSave,rowCodec};
+    return {packText,unpackText,textCheck,compactBackup,expandBackup,mayBePacked,ledgerTag,quotedTag,ledgerTitle,preferCompact,storageText,unpackSave,rowCodec};
   }
-  const {packText,unpackText,textCheck,compactBackup,expandBackup,backupTitle,ledgerTag,ledgerTitle,preferCompact,storageText,unpackSave,rowCodec}=backupCodec(historyLimit);
+  const {packText,unpackText,textCheck,compactBackup,expandBackup,mayBePacked,ledgerTag,quotedTag,ledgerTitle,preferCompact,storageText,unpackSave,rowCodec}=backupCodec(historyLimit);
 
   // An opt-in transfer of the current progress only. The input is the
   // ordinary, already checked manual export. Never edit the live domain,
@@ -650,11 +715,11 @@
   function progressText(text){
     if(typeof text!=='string'||!text.includes('"rollbackSourceJson":"'))return null;
     const save=JSON.parse(text),prefs=save?.data?.core?.preferences;
-    if(save?.game!=='WIS-无限战力系统'||save.encoding!=='sparse-v1'||save.rescue||
+    if(save?.game!=='WIS-无限战力系统'||!WIS.Core.SaveCompatibility.sparseEncoding(save.encoding)||save.rescue||
        !Number.isSafeInteger(save.schemaVersion)||typeof prefs?.rollbackSourceJson!=='string')return null;
     let archive;
     try{archive=JSON.parse(prefs.rollbackSourceJson);}catch{return null;}
-    if(archive?.game!==save.game||archive.encoding!=='sparse-v1'||!archive.data?.core||
+    if(archive?.game!==save.game||!WIS.Core.SaveCompatibility.sparseEncoding(archive.encoding)||!archive.data?.core||
        !Number.isSafeInteger(archive.version)||archive.version<1||
        archive.schemaVersion!==archive.version||archive.version>save.schemaVersion)return null;
     delete prefs.rollbackSourceJson;
@@ -670,8 +735,7 @@
     const result=new Promise((resolve,reject)=>{
       const local=()=>storage?storageText(text):packing?compactBackup(text):expandBackup(text);
       const client=WIS.Simulation?.WorkerClient;
-      const large=typeof text==='string'&&(packing?text.length>=131072:
-        text.includes(backupTitle)||text.includes('"z2"')||text.includes(ledgerTitle)||text.includes(ledgerTag));
+      const large=typeof text==='string'&&(packing?text.length>=131072:mayBePacked(text));
       if(!packing&&!large){resolve(text);return;}
       if(!large||!client?.spawnBlob){resolve(local());return;}
       let worker,timer,stopped=false;
@@ -737,14 +801,16 @@
     return {head:text.slice(0,start),part:historyFragment,tail:text.slice(end+1)};
   }
   const compactPrefix='{"game":"'+ledgerTitle+'","codec":"'+ledgerTag+'",';
+  const quotedPrefix='{"game":"'+ledgerTitle+'","codec":"'+quotedTag+'",';
+  const isCompact=text=>text.startsWith(compactPrefix)||text.startsWith(quotedPrefix);
   // Routing hints only. Validation always checks the actual stream and source.
   function sourceLength(text){
-    if(!text.startsWith(compactPrefix))return text.length;
+    if(!isCompact(text))return text.length;
     const match=/^"length":(\d+),/.exec(text.slice(compactPrefix.length,compactPrefix.length+32));
     return match&&Number(match[1])<=historyLimit?Number(match[1]):text.length;
   }
   function historyRecord(seq,text){
-    if(text.startsWith(compactPrefix))return seq+'L1/'+textCheck(text)+'\n'+text;
+    if(isCompact(text))return seq+'L1/'+textCheck(text)+'\n'+text;
     const split=splitHistory(text);
     let runs=null,runsSize=Infinity;
     if(text.length>=65536&&text.length<=historyLimit&&text.includes('00000000')){
@@ -813,10 +879,44 @@
     return value.length===head.length+part.length+tail.length&&value.startsWith(head)&&
       value.endsWith(tail)&&value.startsWith(part,head.length);
   }
+  // Only compare decoded content when a wrapper can explain the difference.
+  // These hints live for one rotation. A checksum match never proves equality.
+  function historyHint(row){
+    if(row.hint)return row.hint;
+    const text=row.text;
+    if(isCompact(text)){
+      const m=/^"length":(\d+),"check":(\d+),/.exec(text.slice(compactPrefix.length,compactPrefix.length+56));
+      if(m)return row.hint={length:+m[1],check:+m[2],packed:true};
+    }
+    if(mayBePacked(text)){
+      try{
+        const file=JSON.parse(text);
+        if(file?.game===ledgerTitle||file?.game==='WIS-压缩备份')
+          return row.hint={length:file.length,check:file.check,packed:true};
+      }catch(_){} // Keep unusual or damaged records distinct and exportable.
+    }
+    return row.hint={length:text.length,packed:false};
+  }
+  function sameHistory(a,b){
+    if(a.text===null||b.text===null)return false;
+    if(a.text===b.text)return true;
+    const x=historyHint(a),y=historyHint(b);
+    if(x.length!==y.length||!x.packed&&!y.packed)return false;
+    if((x.check??textCheck(a.text))!==(y.check??textCheck(b.text)))return false;
+    try{return expandBackup(a.text)===expandBackup(b.text);}
+    catch(_){return false;}
+  }
+  function distinctHistory(rows){
+    const unique=[];
+    for(const row of rows)if(!unique.some(other=>sameHistory(row,other)))unique.push(row);
+    return unique;
+  }
   function historySlots(candidate){
-    const slots=[];
-    for(const key of slotKeys()){
-      const value=localStorage.getItem(key),end=value?.indexOf('\n');
+    const slots=[],entries=slotKeys().map(key=>[key,localStorage.getItem(key)]);
+    // Cached z1/z2 suffixes only prove inequality within an encoding.
+    if(candidate&&rotationRecords.size&&(mayBePacked(candidate.text)||entries.some(([,v])=>/^\d+L1\//.test(v))))candidate=null;
+    for(const [key,value] of entries){
+      const end=value?.indexOf('\n');
       if(!(end>0))continue;
       const header=value.slice(0,end),tag=/^(\d+)z1\/(\d+)$/.exec(header);
       const lz=/^(\d+)z2\/(\d+)\/(\d+)$/.exec(header);
@@ -825,7 +925,7 @@
       if(!Number.isSafeInteger(seq)||seq<=0)continue;
       if(ledger){
         const text=value.slice(end+1);
-        if(text.startsWith(compactPrefix)&&textCheck(text)===Number(ledger[2]))slots.push({key,seq,text,raw:value});
+        if(isCompact(text)&&textCheck(text)===Number(ledger[2]))slots.push({key,seq,text,raw:value});
         continue;
       }
       if(lz){
@@ -852,7 +952,10 @@
     }
     return slots.sort((a,b)=>b.seq-a.seq);
   }
-  function historyKeysForEviction(){return [historyKey(),...historySlots().reverse().map(row=>row.key)];}
+  function historyKeysForEviction(){
+    const rows=historySlots(),unique=distinctHistory(rows);
+    return [historyKey(),...rows.filter(row=>!unique.includes(row)).map(row=>row.key),...unique.reverse().map(row=>row.key)];
+  }
   function legacyHistory(value){
     if(!value)return [];
     try{
@@ -895,7 +998,8 @@
   function verifiedBackups(){
     flushHistory();
     try{
-      return [...new Set([...historySlots().map(row=>row.text),...legacyHistory(localStorage.getItem(historyKey()))])].slice(0,3);
+      const legacy=legacyHistory(localStorage.getItem(historyKey())).map(text=>({text}));
+      return distinctHistory([...historySlots(),...legacy]).slice(0,3).map(row=>row.text);
     }catch(error){diagnose('history-read',error);return [];}
   }
   let historyStatus={mode:'idle',updatedAt:null};
@@ -913,13 +1017,18 @@
     if(legacy===text)return; // Single-value adapter.
     const candidate=!legacy&&text.length>=compressionMin&&text.length<=1024*1024
       ?{text,suffix:historyRecord(1,text).slice(1)}:null;
-    const slots=historySlots(candidate);
+    const input={text},slots=distinctHistory(historySlots(candidate));
     if(legacy){
       // Write newest first. If quota interrupts the copy, the installed
       // prefix and the still-intact legacy array remain in recency order.
-      const next=[...new Set([text,...slots.map(row=>row.text),...legacyHistory(legacy)])].slice(0,3);
+      const latest=distinctHistory([input,...slots,...legacyHistory(legacy).map(text=>({text}))]).slice(0,3);
+      const next=latest.map(row=>row.text);
       const keys=slotKeys(),seq=(slots[0]?.seq||0)+next.length;
-      const retained=new Map(slots.filter(row=>next.includes(row.text)).map(row=>[row.text,row.key]));
+      const retained=new Map();
+      for(const item of latest){
+        const match=slots.find(row=>sameHistory(row,item));
+        if(match)retained.set(item.text,match.key);
+      }
       const free=keys.filter(key=>![...retained.values()].includes(key));
       try{
         for(const [i,value] of next.entries()){
@@ -953,7 +1062,7 @@
       if(localStorage.getItem(historyKey())===legacy)localStorage.removeItem(historyKey());
       return;
     }
-    const same=slots.find(row=>row.text===text);
+    const same=slots.find(row=>sameHistory(row,input));
     if(same&&same===slots[0])return;
     const key=same?.key||slotKeys().find(k=>!slots.some(row=>row.key===k))||slots[slots.length-1].key;
     const seq=(slots[0]?.seq||0)+1;
@@ -995,7 +1104,7 @@
     if(WIS.Core.Amount?.enabled())WIS.Core.AmountMigration.assertEnvelope(recovery,75);
     const rule = WIS.Core.Config.fixedSettlement;
     if (recovery.settlementRule != null &&
-        (![1, 3, 4, 5, rule.version].includes(recovery.settlementRule) || recovery.offlineSegmentSeconds !== rule.offlineSeconds))
+        (![1,3].includes(recovery.settlementRule)&&!WIS.Simulation.SettlementClock.supportedRule(recovery.settlementRule) || recovery.offlineSegmentSeconds !== rule.offlineSeconds))
       throw Error("不支持的固定分段规则");
     WIS.Simulation.Offline.validateConfirmedSources(recovery.confirmedSources);
     WIS.Simulation.FixedSegment.validateBudget(recovery.segmentBudget);
@@ -1027,7 +1136,7 @@
           !Number.isFinite(task.clockCursor)||task.clockCursor<0))throw Error("时间片段来源或游标无效");
       if (!Number.isFinite(task?.gameSeconds) || task.gameSeconds <= 0 ||
           !Number.isFinite(task.clockSeconds) || task.clockSeconds <= 0 ||
-          (task.logicalTickRemaining != null && (!Number.isFinite(task.logicalTickRemaining) || task.logicalTickRemaining < 0 || task.logicalTickRemaining > (recovery.settlementRule>=5?rule.discreteCadenceSeconds:0.1))))
+          (task.logicalTickRemaining != null && (!Number.isFinite(task.logicalTickRemaining) || task.logicalTickRemaining < 0 || task.logicalTickRemaining > (recovery.settlementRule>=5?WIS.Simulation.SettlementClock.phasePeriod():0.1))))
         throw Error("离线剩余时间无效");
       // Obsolete task.random is ignored: production rewards use deterministic progress.
       // v59 discards obsolete numerical model caches. They are not the
@@ -1056,8 +1165,8 @@
     return { ...validated, settlementRule: rule.version, offlineSegmentSeconds: rule.offlineSeconds,
       ...(blockRetry ? {pauseReason:{...validated.pauseReason,legacyBatchRetryBlocked:true}} : {}),
       fastForwardUsed: false, fastForwardMetrics: null,
-      tasks: validated.tasks.map(({ random, ...task }) => ({ ...task, fastForward: null,
-        ...(task.source==="online"&&validated.settlementRule===5&&rule.version>=6?{legacyPricing:true}:{}),
+      tasks: validated.tasks.map(({ random, fastForward, ...task }) => ({ ...task,
+        ...WIS.Simulation.SettlementClock.carryPricing(task,validated.settlementRule),
         ...(task.logicalTickRemaining>0?{logicalTickRemaining:WIS.Simulation.SettlementClock.restorePhase(task.logicalTickRemaining,validated.settlementRule??3)}:{}) })) };
   }
   // This is a readout of the unprocessed queues, never an input to settlement.
@@ -1111,7 +1220,20 @@
     if (!isRecord(parsed) || (parsed.game !== undefined && parsed.game !== "WIS-无限战力系统"))
       throw Error("不是WIS存档");
     verifyBindings(parsed);
-    if(WIS.Core.SaveCompatibility.adventurerFile(parsed.data??parsed)){
+    // Keep the existing independent content and receipt checks under the
+    // optional wrapper. A reader unaware of reserves must reject the file.
+    if(WIS.Core.IncomePool?.has(parsed.data??parsed)){
+      const base=parsed.incomePoolBaseVersion;
+      if(parsed.schemaVersion!==86||parsed.version!==86||!Number.isInteger(base)||base<76||base>85)
+        throw Error('小额收益累计池与存档版本不匹配');
+      parsed={...parsed,version:base,schemaVersion:base};
+    }else if(parsed.schemaVersion===86||parsed.version===86||parsed.incomePoolBaseVersion!==undefined){
+      throw Error('累计池存档缺少对应余额记录');
+    }
+    if(WIS.Core.SaveCompatibility.mysticFile(parsed.data??parsed)){
+      if(parsed.schemaVersion!==85||parsed.version!==85||![76,77,78,79,80,81,82].includes(parsed.mysticBaseVersion))throw Error('神秘学存档版本不匹配');
+      parsed={...parsed,version:parsed.mysticBaseVersion,schemaVersion:parsed.mysticBaseVersion};
+    }else if(WIS.Core.SaveCompatibility.adventurerFile(parsed.data??parsed)){
       if(parsed.schemaVersion!==84||parsed.version!==84||![76,77,78,79,80,81,82].includes(parsed.adventurerBaseVersion))throw Error('职业者存档版本不匹配');
       parsed={...parsed,version:parsed.adventurerBaseVersion,schemaVersion:parsed.adventurerBaseVersion};
     }else if(WIS.Core.SaveCompatibility.scienceFile(parsed.data??parsed)){
@@ -1135,7 +1257,7 @@
     if (pageFile !== WIS.Core.SaveCompatibility.needsNaturalPages(parsed.data??parsed))
       throw Error('天材地宝分页账本与存档版本不一致');
     const paidFile = fileVersion === 80 || pageFile;
-    const paidData = WIS.Core.SaveCompatibility.needsPaidReader(parsed.data??parsed);
+    const paidData = WIS.Core.SaveCompatibility.needsPaidReader(parsed.data??parsed,pageFile);
     if(paidData!==paidFile)throw Error('批量付款记录与存档版本不一致');
     const challengeFile = fileVersion === 79 || (paidFile && parsed.data?.meta?.challenges?.returnPoint !== undefined);
     const comboFile = fileVersion === 78 || ((challengeFile || paidFile) && parsed.pendingTrainingCombo === true);
@@ -1151,7 +1273,7 @@
     // at a complete, private load boundary; native model2/rule3 debt is retained.
     if (!Number.isInteger(schemaVersion) || schemaVersion < 36 || schemaVersion > WIS.Core.Config.saveVersion)throw Error('不支持的存档版本');
     if(schemaVersion>=76&&parsed.numericModelVersion!==2)throw Object.assign(Error('不支持的数值模型版本；原存档保持不变'),{code:'amount-model-version'});
-    if(schemaVersion>=76&&![4,5,WIS.Core.Config.fixedSettlement.version].includes(parsed.settlementRule))throw Error('当前存档结算规则不受支持，原存档保持不变');
+    if(schemaVersion>=76&&!WIS.Simulation.SettlementClock.supportedRule(parsed.settlementRule))throw Error('当前存档结算规则不受支持，原存档保持不变');
     const discardLegacyBacklog=WIS.Core.Config.saveVersion>=75&&(schemaVersion<75||schemaVersion===75&&parsed.numericModelVersion===1);
     const loadedAt=preparation?.loadedAt??Date.now();
     if(!discardLegacyBacklog&&WIS.Core.Config.saveVersion>=75&&WIS.Core.ClosedBatchMigration)WIS.Core.ClosedBatchMigration.recovery(parsed.offlineRecovery);
@@ -1170,12 +1292,17 @@
     yield ()=>WIS.Core.State.validateContainerShapes(data);
     yield ()=>WIS.Core.State.validateRankSchema(data,schemaVersion);
     if(parsed.encoding!=null) {
-      if(parsed.encoding!=='sparse-v1'||schemaVersion<61||!data?.core?.resources||!data.powerSystem||!data.cultivation||!data.meta)throw Error('稀疏存档格式无效');
+      if(!WIS.Core.SaveCompatibility.sparseEncoding(parsed.encoding)||schemaVersion<61||!data?.core?.resources||!data.powerSystem||!data.cultivation||!data.meta)throw Error('稀疏存档格式无效');
       const fresh=()=>{const create=()=>WIS.Core.State.toSerializable(WIS.Core.State.fresh());return WIS.Core.Amount?.enabled()&&schemaVersion<75?WIS.Core.Amount.withLegacy(create):create();};
       const defaults=yield ()=>schemaVersion<74&&WIS.Meta.BigNumbers?.withLegacyRanks?WIS.Meta.BigNumbers.withLegacyRanks(fresh):fresh();
       // Schema 70 introduced martial automation. Earlier archives receive the same
       // new-system defaults as their equivalent complete-domain saves.
-      if(WIS.Core.Config.saveVersion>=76 && fileVersion>=70)setHistoricalMartialDefaults(defaults,data,comboFile ? parsed.baseSchemaVersion : challengeFile ? 77 : fileVersion);
+      if(parsed.encoding==='sparse-v2'){
+        // v2 owns stable defaults even for files with an older inner schema.
+        defaults.core.preferences.buttonConfirmationEnabled=false;
+        defaults.core.preferences.martialAbilityAutomationEnabled=true;
+        for(const key of martialAutoKeys)defaults.cultivation.systems.martial.automation[key]=true;
+      }else if(WIS.Core.Config.saveVersion>=76 && fileVersion>=70)setHistoricalMartialDefaults(defaults,data,comboFile ? parsed.baseSchemaVersion : challengeFile ? 77 : fileVersion);
       // The source schema owns whether a precision context existed. Future
       // defaults must not fabricate metadata before legacy validation/migration.
       if(schemaVersion<74&&defaults.meta?.bigNumbers)delete defaults.meta.bigNumbers.rankBasis;
@@ -1183,6 +1310,7 @@
       // Missing shared rows may still live under the old producer. Let state
       // normalization choose the owner per row before it supplies zero fields.
       delete defaults.meta.universeCoefficients;
+      delete defaults.meta.ordinaryPrecisionVersion;
       // r17–r19 omitted the conversion marker when it equalled the default.
       // Either conversion flag or a shared ledger proves this save already
       // used event-based achievements. Older exports only have resource history.
@@ -1260,6 +1388,7 @@
     if(runtime.onlineCadenceRemaining!=null)
       runtime.onlineCadenceRemaining=WIS.Simulation.SettlementClock.restorePhase(runtime.onlineCadenceRemaining,parsed.settlementRule??3);
     WIS.Simulation.SettlementClock.inheritPricing(runtime,parsed.settlementRule);
+    WIS.Cultivation.Martial.restoreAutomation(candidate,parsed.settlementRule);
     const trainingComboPrefix=parsed.trainingComboPrefix;
     if(comboFile && (!Number.isSafeInteger(trainingComboPrefix) || trainingComboPrefix<0 || trainingComboPrefix>candidate.core.runtime.timeLedger.pendingContinuousTime.length))throw Error('无效的连击结算边界');
     return { schemaVersion: version, state: candidate, data, offlineRecovery, ...(comboFile?{pendingTrainingCombo:true,trainingComboPrefix}:{}), ...(legacyBacklogDiscarded?{legacyBacklogDiscarded}:{}) };
@@ -1278,7 +1407,7 @@
         // Large challenge files validate two sets of exact ledgers. Re-entering
         // a suspended proof can consume a short slice before its next operation.
         // Amortize that prefix while respecting the caller's hard operation cap.
-        if ((input.schemaVersion>=79&&input.schemaVersion<=84) && options?.deadline!==undefined && options.minimumOperations===undefined)
+        if ((input.schemaVersion>=79&&input.schemaVersion<=86) && options?.deadline!==undefined && options.minimumOperations===undefined)
           options={...options,minimumOperations:Math.min(32,options.maximumOperations??256)};
         try{const next=inner.advance(options);if(next.done)release();return next;}catch(error){release();throw error;}
       },
@@ -1399,6 +1528,8 @@
     loadError = snapshot.loadError;
     saveStatus = snapshot.saveStatus ? {...snapshot.saveStatus} : {unsaved:false,message:"",revision:saveStatus.revision};
     try {
+      if(receipt?.backup&&localStorage.getItem(backupKey())===receipt.backup.text)
+        replaceBackup(receipt.backup.text,receipt.backup.previous);
       if (receipt && !receipt.written) {
         // No successful transaction write: restore page authority only, never
         // write the earlier disk snapshot over another page's newer save.
@@ -1440,13 +1571,14 @@
     localStorage.setItem(key,text);
     if(localStorage.getItem(key)!==text)throw Error('修复前备份写入失败');
   }
-  function backup(state, options = {}) {
+  function prepareBackup(state, options = {}) {
     const current = assertStorageUnchanged();
     // A restore must not replace its own source before the new main save is
     // durable. Keeping the bytes also survives a second storage-write failure.
     // Protected sessions retain any earlier backup instead of copying bad data
     // over it. Ordinary imports still back up the current valid state.
-    if ((options.preserveExisting === true || loadError) && localStorage.getItem(backupKey()) !== null) return backupKey();
+    const previous=localStorage.getItem(backupKey());
+    if ((options.preserveExisting === true || loadError) && previous !== null) return null;
     const saved = WIS.Core.State.cloneForSimulation(state);
     const ledger = saved.core.runtime.timeLedger;
     // The caller captured this state and pending together before entering hold.
@@ -1458,7 +1590,27 @@
     const text = loadError ? localStorage.getItem(storageKey()) : checkedText(envelope(saved, false,
       { ...options, offlineRecoveryOverride: recovery ? { ...recovery, closedAt: capturedAt } : null }));
     assertStorageUnchanged(current);
-    localStorage.setItem(backupKey(), loadError?text:storageText(text));
+    const next=loadError?text:storageText(text);
+    return next===previous?null:Object.freeze({previous,text:next});
+  }
+  function replaceBackup(previous,text) {
+    const key=backupKey();
+    if(localStorage.getItem(key)!==previous)throw Error('导入前备份已变化，请重新检查');
+    if(text===null)localStorage.removeItem(key);
+    else localStorage.setItem(key,text);
+    if(localStorage.getItem(key)!==text)throw Error('导入前备份写入失败');
+  }
+  function installBackup(change) {
+    assertStorageUnchanged();
+    replaceBackup(change.previous,change.text);
+  }
+  function backup(state,options={}) {
+    const change=prepareBackup(state,options);
+    if(change){
+      const receipt=options.storageTransaction?.transaction;
+      if(receipt?.active)receipt.backup=change;
+      installBackup(change);
+    }
     return backupKey();
   }
 
@@ -1498,7 +1650,7 @@
       if(fromCheckedWorker)verifyBindings(unpackSave(JSON.parse(text)),true);
       else validateText(text);
       persistText(text);
-      if(options?.periodic&&fromCheckedWorker&&text.length>=compressionMin)queueHistory(text);
+      if(options?.periodic&&fromCheckedWorker&&sourceLength(text)>=compressionMin)queueHistory(text);
       else rememberVerified(text);
       saveStatus={unsaved:false,message:'',revision:saveStatus.revision+1};publishStatus();
     }catch(error){noteFailure(error);throw error;}
@@ -1558,16 +1710,13 @@
       return Object.fromEntries(Object.entries(value).filter(([key])=>!['closedLedger','closedProgress','stockRoundingSensitivity','batchesSensitivity','sensitivity','boundScope','policy','progressBefore','progressAfter','tailBoundary'].includes(key)).map(([k,v])=>[k,strip(v)]));
     };
     meta.treasureProgressStatus=strip(meta.treasureProgressStatus);
-    const martialAutomation = data.cultivation.systems?.martial?.automation;
     function prune(value,defaults,key='') {
-      // Older channels used opposite defaults for these five switches.
-      if(WIS.Core.Config.saveVersion>=76 && (key==='martialAbilityAutomationEnabled' ||
-          key==='automation' && value===martialAutomation)) return value;
       // Required numerical context must not be reconstructed from fresh defaults.
+      if(key==='mystic'&&value===data.cultivation.systems.mystic)return value;
       if(key==='adventurer'&&value===data.cultivation.systems.adventurer)return value;
-      if(key==='science'&&value===data.cultivation.systems.science)return rescue?value:WIS.Core.SaveCompatibility.scienceFileData(value);
+      if(key==='science'&&value===data.cultivation.systems.science)return value;
       if(key==='returnPoint' && value===meta.challenges.returnPoint)return value;
-      if(key==='martialConversionAchievementsVersion')return value;
+      if(key==='martialConversionAchievementsVersion'||key==='ordinaryPrecisionVersion')return value;
       if(key==='rankBasis'&&WIS.Core.Config.saveVersion>=74)return value;
       // This version discriminates legacy ledger arrays from finite records.
       // Keep the union intact: shape validation runs before sparse expansion.
@@ -1586,8 +1735,9 @@
     }
     // Empty root domains are still explicit WIS save identity markers.
     const sparse = Object.fromEntries(['core','powerSystem','cultivation','meta'].map(k=>[k,prune(data[k],rescue?undefined:persistenceDefaults[k])||{}]));
-    // Released readers default this switch to on when a sparse file omits it.
-    sparse.core.preferences = {...sparse.core.preferences, buttonConfirmationEnabled: state.buttonConfirmationEnabled === true};
+    // The preferences container is also the attachment point for an
+    // embedded original, even when every current setting has its default.
+    if(!sparse.core.preferences)sparse.core.preferences={};
     delete sparse.core.preferences.onlineOverloadDiscardEnabled;
     return sparse;
   }
@@ -1616,24 +1766,23 @@
     return JSON.stringify(file);
   }
   function composeFile(state,includeExportMetadata,options,bindings,offlineRecovery,rescue) {
-    const baseSchemaVersion = WIS.Core.Config.saveVersion === 76 && WIS.Core.SaveCompatibility.requiresNewReader(state, offlineRecovery)
-      ? 77 : WIS.Core.Config.saveVersion;
+    const {mystic,adv,sci,pooled,historyFile,pages,paid,needsNew}=WIS.Core.SaveCompatibility.fileFeatures(state,offlineRecovery);
+    const baseSchemaVersion = WIS.Core.Config.saveVersion===76&&needsNew?77:WIS.Core.Config.saveVersion;
     const pending = options.pendingTrainingCombo === true && (rescue||!WIS.Meta.Achievements.has(state,'lightningFiveWhip'));
     const point = state.meta.challenges.returnPoint;
     if (point !== undefined && (!point?.key || point.key !== state.activeChallenge || typeof point.text !== 'string'))
       throw Error('缺少当前挑战的恢复记录');
-    const adv=WIS.Core.SaveCompatibility.adventurerFile(state),sci=WIS.Core.SaveCompatibility.scienceFile(state);
-    const historyFile=WIS.Core.SaveCompatibility.needsChallengeHistory(state);
-    const fileVersion = WIS.Core.SaveCompatibility.needsNaturalPages(state) ? 81 :
-      WIS.Core.SaveCompatibility.needsPaidReader(state) ? 80 : point ? 79 : pending ? 78 : baseSchemaVersion;
+    const fileVersion = pages?81:paid?80:point?79:pending?78:baseSchemaVersion;
+    const innerVersion=mystic?85:adv?84:sci?83:historyFile?82:fileVersion;
     const trainingComboPrefix = options.trainingComboPrefix ?? state.core.runtime.timeLedger.pendingContinuousTime.length;
     if(pending && (!Number.isSafeInteger(trainingComboPrefix)||trainingComboPrefix<0||trainingComboPrefix>state.core.runtime.timeLedger.pendingContinuousTime.length))throw Error('无效的连击结算边界');
     return {
       game: "WIS-无限战力系统",
-      encoding: "sparse-v1",
-      schemaVersion: adv?84:sci?83:historyFile?82:fileVersion,
-      version: adv?84:sci?83:historyFile?82:fileVersion,
-      ...(adv?{adventurerBaseVersion:historyFile?82:fileVersion}:sci?{scienceBaseVersion:historyFile?82:fileVersion}:{}),
+      encoding: WIS.Core.Config.saveVersion>=76?"sparse-v2":"sparse-v1",
+      schemaVersion: pooled?86:innerVersion,
+      version: pooled?86:innerVersion,
+      ...(pooled?{incomePoolBaseVersion:innerVersion}:{}),
+      ...(mystic?{mysticBaseVersion:historyFile?82:fileVersion}:adv?{adventurerBaseVersion:historyFile?82:fileVersion}:sci?{scienceBaseVersion:historyFile?82:fileVersion}:{}),
       ...(historyFile?{challengeBaseVersion:fileVersion}:{}),
       ...(pending ? {pendingTrainingCombo:true,trainingComboPrefix,baseSchemaVersion} : {}),
       ...(WIS.Core.Amount?.enabled()?{numericModelVersion:state.meta.closedBatchModel===2?2:1,numericTailPolicyVersion:WIS.Core.AmountProducts.tailPolicy.version,numericEconomyPolicyVersion:WIS.Core.AmountProducts.economyPolicy.version,...(state.meta.closedBatchModel===2?{settlementRule:WIS.Core.Config.fixedSettlement.version,imprintPriceVersion:1,pricingRuleVersion:2,paymentReceiptVersion:2}:{})}:{}),
@@ -1722,5 +1871,5 @@
       pendingTrainingCombo:loaded.pendingTrainingCombo,trainingComboPrefix:loaded.trainingComboPrefix}));
     return {text:output,keys,rock};
   }
-  WIS.Core.Save = Object.freeze({ rowCodec,preferCompact,storageText,progressText,sourceLength,unpackSave,backupWork,compactBackup,expandBackup,repairCopy,rescueBackup,memoryText,diagnosticCode,towerBindings,verifyBindings,checkedText, verifiedBackups, historyStatus:()=>({...historyStatus}), clearVerifiedBackups, status:()=>({...saveStatus}), subscribeStatus, markPending, confirmExternal, noteFailure, diagnose, diagnostics:()=>diagnostics.map(d=>({...d})), prepare, prepareWork, readWork, validateRecovery, migrateRecovery, backup, backupKey, storageSnapshot, finishStorageTransaction, restoreStorage, persistLive, sessionPolicy, confirmSessionLoad, stageProtectedImport, getLoadError: () => loadError, acceptLoaded, read, readRaw, write, writePrepared, remove, envelope, unwrap, bindOfflineRecovery });
+  WIS.Core.Save = Object.freeze({ rowCodec,preferCompact,storageText,progressText,sourceLength,unpackSave,backupWork,compactBackup,expandBackup,repairCopy,rescueBackup,memoryText,diagnosticCode,towerBindings,verifyBindings,checkedText, verifiedBackups, historyStatus:()=>({...historyStatus}), clearVerifiedBackups, status:()=>({...saveStatus}), subscribeStatus, markPending, confirmExternal, noteFailure, diagnose, diagnostics:()=>diagnostics.map(d=>({...d})), prepare, prepareWork, readWork, validateRecovery, migrateRecovery, backup, prepareBackup, installBackup, replaceBackup, backupKey, storageSnapshot, finishStorageTransaction, restoreStorage, persistLive, sessionPolicy, confirmSessionLoad, stageProtectedImport, getLoadError: () => loadError, acceptLoaded, read, readRaw, write, writePrepared, remove, envelope, unwrap, bindOfflineRecovery });
 }(window.WIS));

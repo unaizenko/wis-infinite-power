@@ -181,7 +181,7 @@
   if(initial.count==='0'){
    const full=productionIncome(state,record,seconds,factor),funded=Budget.credit(record,full),probe=Budget.settle(funded,{limit:limit(rank,maximum,true)});
    if(probe.count==='0'){
-    if(I().has(state,'D8')){const gain=W.Core.Amount?.enabled()?M().treeConstructionQuantityGain(state,seconds,factor):M().treeConstructionGain(state,seconds);if(credits)credits.construction=gain;M().addTreeQuantity(t,'construction',gain);M().addTreeQuantity(t,'totalConstruction',gain);}
+    if(I().has(state,'D8')){const gain=W.Core.Amount?.enabled()?M().treeConstructionQuantityGain(state,seconds,factor):M().treeConstructionGain(state,seconds);if(credits)credits.construction=gain;M().creditConstruction(t,gain);}
     if(seconds)advanceElapsed(t,seconds,I().has(state,'D11-1')||own(t,'elapsedBudget'));
     syncTree(n,probe,maximum,false,rank);return probe;
    }
@@ -189,11 +189,11 @@
    used=Q.divide(Q.multiply(required,Q.decimal(String(seconds))),full);
    result=Budget.settle(Budget.credit(record,required),{limit:limit(rank,maximum,true)});
   }
-  if(I().has(state,'D8')){const gain=W.Core.Amount?.enabled()?M().treeConstructionQuantityGain(state,used,factor):M().treeConstructionGain(state,Q.project(used));if(credits)credits.construction=gain;M().addTreeQuantity(t,'construction',gain);M().addTreeQuantity(t,'totalConstruction',gain);}
+  if(I().has(state,'D8')){const gain=W.Core.Amount?.enabled()?M().treeConstructionQuantityGain(state,used,factor):M().treeConstructionGain(state,Q.project(used));if(credits)credits.construction=gain;M().creditConstruction(t,gain);}
   if(W.Core.Amount?.enabled())advanceElapsed(t,used,true);else t.superElapsedSeconds=B.add(t.superElapsedSeconds,Q.project(used));finishSingle(state,n,result,maximum,rank);
   if(t.phase==='explicit'){
    const remainder=Q.subtract(Q.decimal(String(seconds)),used),gain=W.Core.Amount?.enabled()?M().treeConstructionQuantityGain(state,remainder,factor):M().treeConstructionGain(state,Q.project(remainder));
-   if(credits)credits.construction=gain;M().addTreeQuantity(t,'construction',gain);M().addTreeQuantity(t,'totalConstruction',gain);M().addTreeQuantity(t,'sequenceWork',W.Core.Amount?.enabled()?M().treeSequenceQuantityGain(state,gain):M().treeSequenceGain(state,gain));
+   if(credits)credits.construction=gain;M().creditConstruction(t,gain);M().addTreeQuantity(t,'sequenceWork',W.Core.Amount?.enabled()?M().treeSequenceQuantityGain(state,gain):M().treeSequenceGain(state,gain));
   }
   return result;
  }

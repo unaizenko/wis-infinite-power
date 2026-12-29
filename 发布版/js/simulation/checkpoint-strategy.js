@@ -1,6 +1,6 @@
 (function(W){
   'use strict';
-  const B=W.Core.BigNum,C=()=>W.Simulation.LegacySettlementCheckpoints.predictor,H=()=>W.Core.Config.legacySettlementLimits.hierarchy,P=()=>W.Simulation.Profiler;
+  const C=()=>W.Simulation.LegacySettlementCheckpoints.predictor,H=()=>W.Core.Config.legacySettlementLimits.hierarchy;
   const fallbackLimits=Object.freeze({consecutiveMicro:256,microUsed:4096,calibrationUsed:64});
   function validateFallback(value){const v=value||{version:1,microUsed:0,consecutiveMicro:0};if(v.version!==1||!Number.isSafeInteger(v.microUsed)||v.microUsed<0||!Number.isSafeInteger(v.consecutiveMicro)||v.consecutiveMicro<0||v.consecutiveMicro>v.microUsed)throw Error('离线降级预算无效');if(v.calibrationUsed!=null&&(!Number.isSafeInteger(v.calibrationUsed)||v.calibrationUsed<0))throw Error('离线校准预算无效');return {...v};}
   function requireFallback(value,additional=1){const v=validateFallback(value);if(v.microUsed+additional>fallbackLimits.microUsed||v.consecutiveMicro+additional>fallbackLimits.consecutiveMicro){const e=Error('离线降级微步预算已耗尽；当前区域没有已验证宏步，剩余债务保留');e.code='offline-fallback-budget-exhausted';e.fallbackBudget=v;throw e;}return v;}

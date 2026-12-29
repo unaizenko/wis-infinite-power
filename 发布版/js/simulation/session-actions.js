@@ -142,6 +142,7 @@ const definitions={
     "Cultivation.ImmortalLogic",
     false
   ],
+  "mystic": [["perform"],"Cultivation.Mystic",true],
   "adventurer": [["perform"],"Cultivation.Adventurer",true],
   "science": [["perform"],"Cultivation.Science",true],
   "martial": [
@@ -200,10 +201,14 @@ const definitions={
 };
 function accepts(group,method){return Object.prototype.hasOwnProperty.call(definitions,group)&&definitions[group][0].includes(method);}
 function target(group){return definitions[group][1].split('.').reduce((x,k)=>x[k],W);}
-function allowed(state,group){if(state.cultivation.systems.adventurer?.heartRun)return group==='adventurer';return group==='science'||!W.Cultivation.ScienceReplay.isolated(state);}
+function allowed(state,group){
+ if(W.Cultivation.Mystic?.frozen(state))return group==='mystic';
+ return group==='science'||!W.Cultivation.ScienceReplay.isolated(state);
+}
 function invoke(command){const {group,method,args=[],manual}=command;if(!accepts(group,method)||!Array.isArray(args)||args.length>8)throw Error('unsupported resource command');
  // During an isolated reality trial the main run stays at its entry snapshot.
  if(!allowed(W.Core.Runtime.getState(),group))return false;
+ if(group==='mystic'&&(manual||args.length>3||!W.Cultivation.Mystic.validAction(args[0],args[1]??0,args[2])))return false;
  const run=()=>target(group)[method](...(definitions[group][2]?[W.Core.Runtime.getState(),...args]:args));
  const I=W.Cultivation.ImmortalLogic;
  if(manual?.kind==='realm')return I.recordManualRealmBreakthrough(run);

@@ -24,7 +24,7 @@
   }
   // Martial raw sources depend on current balances and purchased levels only;
   // they never read highestPower or a collection-specific context.
-  WIS.Core.Sources.register("martial",sources,{highestPowerIndependent:true,descriptorContextIndependent:true});
+  WIS.Core.Sources.register("martial",sources,{highestPowerIndependent:true,descriptorContextIndependent:true,stableTargets:true});
   WIS.Core.Effects.register("martial",effects,{highestPowerEffects:[],excludedTargets:["fitnessLevelCap","rockLevelCap"],targetQueries:{googolPenalty:M.googolEffects}});
   function install(state,martial,{reward=false,credit=null}={}) {
     WIS.Core.Runtime.assertMutable();
@@ -39,7 +39,7 @@
     WIS.Core.Registries.resources.register({id:`cultivation.martial.${shortName}`,kind:"cultivation",owner:"martial",shortName,snapshot:false,
       get:s=>entry(s).amount,
       getExact:s=>WIS.Core.Amount.field(entry(s)),
-      setExact(s,value){const A=WIS.Core.Amount,m=M.normalize(M.get(s)),e=m.resources[shortName];Object.assign(e,A.boundedFieldParts(value));if(A.compare(value,A.field(e,'peak'))>0)Object.assign(e,A.boundedFieldParts(value,'peak'));install(s,m);return value;},
+      setExact(s,value,exact=false){const A=WIS.Core.Amount,m=M.normalize(M.get(s)),e=m.resources[shortName];Object.assign(e,exact?A.fieldParts(value):A.boundedFieldParts(value));WIS.Core.IncomePool?.clear(e,'amount');if(A.compare(value,A.field(e,'peak'))>0)Object.assign(e,A.boundedFieldParts(value,'peak'));install(s,m);return value;},
       set(s,value) { WIS.Core.Runtime.assertMutable();const v=B.parseFinite(value);if(!v||B.lt(v,0))throw Error("武道资源非法"); const m=M.normalize(M.get(s)),e=m.resources[shortName];e.amount=v;e.peak=B.max(e.peak,v);install(s,m);return v; },
       add(s,delta,terms) {
         WIS.Core.Runtime.assertMutable();

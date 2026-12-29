@@ -1,7 +1,7 @@
 (function defineAdventurer(W){
   'use strict';
   const M=W.Cultivation.AdventurerModel,C=W.Cultivation.AdventurerConfig,N=W.Cultivation.AdventurerLevels;
-  const {active,get,fresh,has,trial,hist,autoGrowth,omniRace,growthRate,smartUnlocked,kinds,rank,view,profile,validIndex,F,maxLevel}=M;
+  const {active,get,heartLevel,fresh,has,trial,hist,autoGrowth,omniRace,growthRate,smartUnlocked,kinds,rank,view,profile,validIndex,F,maxLevel}=M;
   const {BigNum:B,Runtime:R,Effects:E}=W.Core;
   // Reuse the finite decimal ledger for spendable divinity. Project only for rates.
   const D=W.Cultivation.ScienceEconomy;
@@ -19,12 +19,28 @@
     }
   }
   const known=x=>[...new Set([...(x.learned||[]),...M.purchased(x)])];
-  const inheritance=s=>[18,17,16,15,14].find(i=>has(s,i))||13;
+  function inheritance(s){
+    for(let i=C.inheritanceTiers.length-1;i>=0;i--){
+      const tier=C.inheritanceTiers[i];
+      if(has(s,tier.id))return tier;
+    }
+    return null;
+  }
+  function rebirthLevel(s,x){
+    const tier=inheritance(s);
+    return tier&&!trial(s,4)?Math.max(1,Math.floor(x.high*tier.rate)):1;
+  }
+  function inheritedGrowth(s,x,quest){
+    const tier=inheritance(s);
+    if(!tier||!x||quest==='advQuest4')return 0;
+    return N.wide(x.growth)?tier.cap:Math.min(tier.cap,Math.floor(x.growth*tier.rate));
+  }
   function reset(old,id,keep=false,disable=false,source,quest){
     const x=fresh();x.freeRace=true;
     if(!old)return x;
     const ordinary=id==='challenge'||id==='cultivation';
-    for(const k of ['items','gates','plans','history','lockedRecord'])x[k]=copy(old[k]);
+    if(id!=='outer')x.items=old.items.slice();
+    for(const k of ['gates','plans','history','lockedRecord'])x[k]=copy(old[k]);
     x.sssRaces=(old.sssRaces||[]).slice();
     x.learned=known(old);x.hideOwned=!!old.hideOwned;
     if(!disable){x.autoLearn=!!old.autoLearn;x.autoSpecial=!!old.autoSpecial;}
@@ -36,11 +52,7 @@
       x.progress=old.progress.slice();x.races=old.races.slice();
       if(!disable){x.smart=old.smart;x.queue=old.queue.slice();}
     }
-    if(id==='challenge'&&source&&quest!=='advQuest4'){
-      const i=inheritance(source)-13;
-      const max=[0,100,2000,20000,100000,300000][i];
-      x.balance=x.growth=N.wide(old.growth)?max:Math.min(max,Math.floor(old.growth*[0,.05,.1,.2,.3,.4][i]));
-    }
+    if(id==='challenge'&&source)x.balance=x.growth=inheritedGrowth(source,old,quest);
     if(quest==='advQuest1')x.race=2;
     if(quest==='advQuest8')x.soloBest=0;
     return x;
@@ -66,7 +78,7 @@
   function check(s,x){
     const h=hist(x),n=kinds(x),c=wins(x);
     const tier=rank(x);
-    if(tier>=3)add(x.races,x.race);
+    if(tier>=3&&!trial(s,1))add(x.races,x.race);
     if(tier===6&&!trial(s,1))add(x.sssRaces,x.race);
     if(h>=8000&&x.sssRaces.length===C.races.length&&!has(s,23)){
       // Acquiring the elf's SSS talent preserves the fraction of the current fruit.
@@ -93,28 +105,36 @@
     if(x.items.slice(0,16).every(Boolean))record(s,12);
     check(s,x);
   }
-  function credit(x,n){
+  function credit(x,n,flow){
+    const before=x.balance;
     if(N.wide(n)?x.god!==4||!N.validWide(n):!Number.isSafeInteger(n)||n<0)throw Error('成长值超出可结算范围');
     const earned=N.add(x.growth,n);
     if(x.god!==4&&N.wide(earned))throw Error('成长值超出可结算范围');
-    x.growth=earned;x.balance=N.add(x.balance,n);
+    if(N.wide(earned)){
+      // Apply the same credited delta to both owners. Rounding the lifetime
+      // counter separately would erase past job payments and refund rights.
+      const balance=BigInt(W.Core.IncomePool.decimal(x,'balance',String(x.balance),n));
+      x.growth=N.pack(BigInt(x.growth)+balance-BigInt(x.balance));
+      x.balance=N.pack(balance);
+    }else{ x.growth=earned;x.balance=N.add(x.balance,n); }
+    if(flow)W.Simulation.RateReceipts.decimalCredit(flow,'growth',String(n),String(before),String(x.balance));
   }
-  function accrue(x,amount){
+  function accrue(x,amount,flow){
     if(N.wide(amount)){
       const split=N.splitWide(amount,x.carry);
-      if(split.whole)credit(x,split.whole);
+      if(split.whole)credit(x,split.whole,flow);
       x.carry=split.carry;
       return;
     }
     x.carry+=amount;
     const whole=Math.floor(x.carry);
     x.carry-=whole;
-    if(whole)credit(x,whole);
+    if(whole)credit(x,whole,flow);
   }
-  function claim(x,automatic=false){
+  function claim(x,automatic=false,flow){
     const whole=Math.floor(x.pending);
-    credit(x,whole);
-    if(automatic)accrue(x,x.pending-whole);
+    credit(x,whole,flow);
+    if(automatic)accrue(x,x.pending-whole,flow);
     x.pending=0;x.start=x.high;x.best=Math.max(x.best,x.high);
   }
   function clearCareer(x){
@@ -133,16 +153,16 @@
     x.history.unshift(entry);
     if(x.lockedRecord)x.history=[x.lockedRecord,...x.history.filter(v=>v!==x.lockedRecord)];
     x.history=x.history.slice(0,2);
-    const h=x.high;
+    const startLevel=rebirthLevel(s,x);
     if(!smartUnlocked(s,x)){
       x.smart=true;x.targets=[];
     }
     if(!status.settledFirst)claim(x);
     clearCareer(x);
-    const pct=trial(s,4)?0:[0,.05,.1,.2,.3,.4][inheritance(s)-13];
-    x.high=x.level=x.start=Math.max(1,Math.floor(h*pct));x.exp=0;x.rebirths++;changeRace(x,race);
-    // Route the power reset through the same rebirth transaction used by cultivation.
+    x.high=x.level=x.start=startLevel;x.exp=0;x.rebirths++;changeRace(x,race);
+    // Reset power and career resources without restarting the shared run clock.
     const next=W.Core.Reset.apply('reincarnation',s,()=>R.call('freshState'),{overrides:{
+      reincarnationElapsedSeconds:s.reincarnationElapsedSeconds,
       'cultivation.active':s.cultivation.active,...(s.cultivation.additional?{'cultivation.additional':s.cultivation.additional}:{}),
       ...(s.cultivation.paused?{'cultivation.paused':s.cultivation.paused}:{}),lastUpdateAt:Date.now()
     }});
@@ -177,14 +197,20 @@
     if(i>=6&&i<=8&&![[0,1],[3,4],[5,2]][i-6].every(o.d))return null;
     return C.divine[i][1];
   }
+  const affordable=(x,id,fee)=>fee!==null&&(id>=77?D.cmp(x.mana,fee)>=0:x.balance>=fee);
+  function canPurchaseAt(s,method,args=[]){
+    const [op,id]=args;
+    if(method!=='perform'||op!=='buy')return undefined;
+    if(!validIndex(id,90)||!active(s)||get(s).heartRun||W.Cultivation.ScienceReplay.isolated(s))return false;
+    const x=get(s);
+    return affordable(x,id,cost(s,x,id));
+  }
   function buy(s,x,id){
     const o=profile(s,x),fee=cost(s,x,id,o);
-    if(fee===null)return false;
+    if(!affordable(x,id,fee))return false;
     if(id>=77){
-      if(D.cmp(x.mana,fee)<0)return false;
       x.mana=D.sub(x.mana,fee);x.divine.push(id-77);
     }else{
-      if(x.balance<fee)return false;
       const paid=o.is(0,4)&&(id===10||id===11)?fee*.9:fee;
       x.balance-=paid;x.refund+=paid;
       if(id<35){x.jobs.push(id);x.enabled.push(id);}
@@ -210,7 +236,7 @@
         if(special(s,x,i))return;
       }else if(x.autoLearn&&!!x.god===(id>=77)){
         const fee=cost(s,x,id,o||(o=profile(s,x)));
-        if(fee!==null&&fee<lowest&&(x.god?D.cmp(x.mana,fee)>=0:x.balance>=fee)){
+        if(affordable(x,id,fee)&&fee<lowest){
           lowest=fee;choice=id;
         }
       }
@@ -273,7 +299,7 @@
     if(x.high>=x.cap&&x.fruit>=need&&!(trial(s,8)&&x.cap===6000)){x.fruit-=need;x.paid+=need;x.cap=next;}
   }
   const retrainFactor=o=>25*o.relic(3)*(o.is(0,2)?1.5:1)*(o.is(1,2)?1.3:1)*(o.j(13)?2:1);
-  function levelUp(s,x,o,exp){
+  function levelUp(s,x,o,exp,flow){
     const cap=maxLevel(x);
     if(N.full(x))return;
     if(cap===null&&(N.wide(o.need)||typeof x.exp!=='number'||!Number.isSafeInteger(Math.floor(x.exp+exp))))
@@ -283,6 +309,13 @@
     while((cap===null||x.level<cap)&&x.exp>=need){
       x.exp-=need;
       const l=++x.level;
+      // The old level used the whole party. Only the eligible share of the
+      // excess belongs to the remaining time after a challenge gate.
+      if(l===16&&trial(s,3)){
+        const spider=o.selected.find(row=>row.i===2);
+        x.exp=spider?.exp&&o.exp?x.exp*(spider.exp/o.exp):0;
+      }
+      if(l===51&&trial(s,5)&&!o.m)x.exp=0;
       if(l===100&&o.win(0))x.exp/=1.5;
       if(l===hist(x)){
         // Only the part above the old record loses the re-training bonuses.
@@ -296,14 +329,15 @@
         }
         x.high=l;
 
-        if(!x.god&&[1000,1500,3000,6000].includes(l)&&!x.claimed.includes(l)){claim(x,autoGrowth(s,x));x.claimed.push(l);}
+        if(!x.god&&[1000,1500,3000,6000].includes(l)&&!x.claimed.includes(l)){claim(x,autoGrowth(s,x),flow);x.claimed.push(l);}
       }
       need=x.god?10*l:profile(s,x).need;
     }
     if(N.full(x))x.exp=x.ascend=0;
   }
-  function tick(s,x,v,dt){
-    const post=x.god>0;
+  function tick(s,x,v,dt,deferAutomation,flow){
+    const post=x.god>0,T=W.Simulation.RateReceipts;
+    if(flow)T.income(flow,'growth',0);
     const black=x.god===4&&reached(s,'meta.universe.infiniteBoxCoefficient',10)&&
       W.Core.Amount.compare(W.Meta.UniverseCoefficients.quantity(s,'infiniteBoxCoefficient'),10)>0&&C.goddessRelics.every(i=>x.items[i]);
     for(const row of v.selected){
@@ -316,35 +350,39 @@
     if(v.k(25))for(const i of v.prey)if(!v.selected.some(y=>y.i===i))drop(x,i,v.passiveProgress*dt);
     if(post)x.after+=v.kills*dt;
     x.food+=v.food*dt;
-    levelUp(s,x,v,v.exp*dt);
+    levelUp(s,x,v,v.exp*dt,flow);
     if(!x.passive&&x.high>=1500&&reached(s,'core.power',2.24e31))x.passive=true;
     const automatic=autoGrowth(s,x),income=growthRate(s,x,v,dt);
     const settling=automatic&&x.pending>0;
-    if(settling)claim(x,true);
-    accrue(x,income);
+    if(settling)claim(x,true,flow);
+    accrue(x,income,flow);
     if(automatic&&(settling||income>0)&&v.j(22)&&!has(s,10))record(s,10);
     if(post&&x.godAuto&&!N.full(x))N.autoLevel(x,N.scaleRate(v.auto,dt));
     if(post){
-      const gain=v.mana*dt;
-      x.total=D.add(x.total,gain);x.mana=D.add(x.mana,gain);
+      const gain=v.mana*dt,before=x.mana;
+      const payment=W.Core.IncomePool.decimalPayment(x,'mana',x.mana,gain);
+      x.total=D.income(x.total,payment.received);x.mana=payment.balance;
+      if(D.cmp(x.total,x.mana)<0)x.total=x.mana;
+      if(flow)T.decimalCredit(flow,'divinity',gain,before,x.mana);
     }
-    orchard(s,x,v);check(s,x);autoBuy(s,x);
+    orchard(s,x,v);check(s,x);
+    if(!deferAutomation){
+      const {balance,mana}=x;
+      autoBuy(s,x);
+      if(flow){
+        T.decimalChange(flow,'growth',balance,x.balance);
+        T.decimalChange(flow,'divinity',mana,x.mana);
+      }
+    }
   }
   function settle(s,unit){
     if(!active(s))return;
     const x=get(s),dt=unit.seconds;
-    if(!dt||x.heartRun)return;
+    if(!dt)return;
+    if(x.heartRun){x.heartRun.seconds=W.Simulation.SettlementClock.add(x.heartRun.seconds,dt);return;}
     const v=view(unit.snapshot);
-    tick(s,x,v,dt);
+    tick(s,x,v,dt,unit.options?.deferAutomation,unit.flow);
   }
-  // Invert the accumulated level cost exactly at the integer boundary.
-  const heartTime=l=>(l-1)/10+(l-1)*(l-2)/20000;
-  function heartLevel(t){
-    let n=Math.floor(1+40000*t/(1999+Math.sqrt(1999**2+80000*t)));
-    if(heartTime(n)>t)n--;if(heartTime(n+1)<=t)n++;
-    return Math.max(1,n);
-  }
-  function advanceHeart(s,dt){get(s).heartRun.seconds+=dt;}
   function repeatCost(x,key){
     if(x[key]>1024)throw Error('神力强化次数超出范围');
     return String((key==='world'?100000n:50000n)*3n**BigInt(x[key]));
@@ -358,14 +396,33 @@
     else return toggle(x.targets,i,v.slots);
     return true;
   }
-  function heartBlock(s){
-    if(!active(s)||!has(s,20))return '需先取得「神化」';
+  function heartConflict(s){
     if(s.activeChallenge||s.meta.infinity.daluoPath||s.meta.infinity.ringChallengeActive||
        W.Cultivation.ScienceReplay.isolated(s))return '请先结束其他挑战';
     if(s.cultivation.systems.science?.remaining)return '请先结束科幻契约';
     return '';
   }
+  function heartBlock(s){
+    if(!active(s)||!has(s,20))return '需先取得「神化」';
+    return heartConflict(s);
+  }
+  // Files and active slots must agree after all systems and outer challenges load.
+  // An older build could pause the challenger itself. Rejoin only an explicitly
+  // paused partner. Do not run selection rewards, settle time or replace the run.
+  function restoreHeartMembership(s){
+    if(!get(s)?.heartRun)return;
+    if(heartConflict(s))throw Error('高贵的心灵挑战状态无效：与其他挑战或契约冲突');
+    if(active(s))return;
+    const c=s.cultivation;
+    if(!Array.isArray(c.paused)||!c.paused.includes('adventurer')||
+       !W.Core.Registries.cultivationSystems.get(c.active)||!W.Meta.Achievements.has(s,'systemMastery'))
+      throw Error('高贵的心灵挑战状态无效：缺少职业者体系');
+    c.additional=[...(c.additional||[]),'adventurer'];
+    c.paused=c.paused.filter(id=>id!=='adventurer');
+    if(!c.paused.length)delete c.paused;
+  }
   function perform(s,op,i,arg){
+    if(W.Cultivation.Mystic?.frozen(s))return false;
     if(!active(s)||W.Cultivation.ScienceReplay.isolated(s))return false;
     R.assertMutable();
     const x=get(s),o=profile(s,x),before=o.need,level=x.level;
@@ -474,14 +531,14 @@
       }
       case 'heart':
         if(heartBlock(s))return false;
-        x.heartRun={seconds:0};break;
+        x.heartRun={seconds:0};E.invalidate();return true;
       default:return false;
     }
     if(!x.god&&x.level===level)x.exp*=profile(s,x).need/before;
     check(s,x);E.invalidate();return true;
   }
   const unlockLevel=stage=>C.monsters.slice(2,15).find(row=>B.eq(stage.threshold,row[3]))?.[1];
-  const removes=(s,stage)=>active(s)&&hist(get(s))>=unlockLevel(stage);
-  W.Cultivation.Adventurer=Object.freeze({...M,select,reset,restore,goal,complete,perform,settle,advanceHeart,heartLevel,heartTime,
-    cost,jobPrice,seal,sealPrerequisites,sealFunds,feeFor,removes,unlockLevel,heartBlock,check,restoreMilestones,repeatCost});
+  const removes=(s,stage)=>active(s)&&M.unlockProgress(get(s))>=unlockLevel(stage);
+  W.Cultivation.Adventurer=Object.freeze({...M,select,reset,restore,goal,complete,perform,settle,inheritance,rebirthLevel,inheritedGrowth,
+    canPurchaseAt,cost,jobPrice,seal,sealPrerequisites,sealFunds,feeFor,removes,unlockLevel,heartBlock,restoreHeartMembership,check,restoreMilestones,repeatCost});
 }(window.WIS));

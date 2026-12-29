@@ -69,7 +69,7 @@
   const rank = value => Math.min(realms.length, Math.max(0, Math.floor(Number(value) || 0)));
   // Statistics are independent of current-run unlock/achievement qualification.
   const lifetimeRealmLevel = n => Math.max(rank(n.lifetimeHighestRealm), rank(n.highestRealm), rank(n.realm), rank(n.history?.realm));
-  const reachedInfiniteBox = state => WIS.Cultivation.ScienceUniverse?.stage(state)===3 || WIS.Cultivation.Adventurer?.stage(state)===4 || lifetimeRealmLevel(get(state)) >= tenthRealm || !!WIS.Cultivation.Martial?.level(state,'beyondDao');
+  const reachedInfiniteBox = state => WIS.Cultivation.ScienceUniverse?.stage(state)===3 || WIS.Cultivation.Adventurer?.stage(state)===4 || WIS.Cultivation.Mystic?.stage(state)===4 || lifetimeRealmLevel(get(state)) >= tenthRealm || !!WIS.Cultivation.Martial?.level(state,'beyondDao');
   // Lifetime scale is a display classification, independent of current-run activity.
   function statisticsScaleName(state, lifetime = true) {
     const n = get(state), level = lifetime ? lifetimeRealmLevel(n) : rank(n.realm);
@@ -121,6 +121,7 @@
     n.abilities = Object.fromEntries(abilities.filter(a => raw.abilities?.[a.key] === true).map(a => [a.key, true]));
     for (const key of resourceKeys) {
       const from = raw.resources?.[key] || {}, to = n.resources[key];
+      WIS.Core.IncomePool?.transfer(from,to);
       if(WIS.Core.Amount?.enabled()){for(const field of ["amount","total","spent","peak"])Object.assign(to,WIS.Core.Amount[field==='amount'||field==='spent'?'fieldParts':'boundedFieldParts'](WIS.Core.Amount.field(from,field),field));continue;}
       for (const k of ["amount", "total", "spent", "peak"]) to[k] = nonnegative(from[k]);
       for (const k of ["residual", "totalResidual", "spentResidual"]) to[k] = tails(from[k]);
@@ -203,7 +204,7 @@
   const resourceEntry=(s,k)=>U().shared(k)&&s.meta.universeCoefficients ? U().entry(s,k) : get(s).resources[k];
   function installPrepared(s,n) {U().install(s,n);U().bindLegacyView(s);}
   function amount(state, key) { return B.BN(resourceEntry(state,key).amount); }
-  const quantity=(state,key)=>WIS.Core.Amount.field(resourceEntry(state,key));
+  const quantity=(state,key)=>WIS.Core.Effects.productionStock(state,resourceEntry(state,key));
   const fullAmount=(state,key)=>WIS.Core.Amount?.enabled()?quantity(state,key):amount(state,key);
   const isQuantity=value=>WIS.Core.Amount?.enabled()&&WIS.Core.Amount.isAmount(value);
   const divided=(value,divisor)=>isQuantity(value)?WIS.Core.Amount.divide(value,divisor):B.div(value,divisor);
@@ -410,8 +411,9 @@
     });
     if (has(state,"emptyGate")) universeCoefficient = quote('universeCoefficientBase',()=>{
       // Fitted before the existing ability multipliers and stock decay. Targets use N=1e6.
-      const logStock = log1p10(fullAmount(state,"nieForce"));
-      return B.mul(.001922018,WIS.Core.Formulas.smoothPowerSoftcap(logStock,47.061424,3.926173,.932658619,8));
+      const stock=fullAmount(state,"nieForce"),batch=WIS.Core.Effects.rateBatch(state);
+      const curve=()=>B.mul(.001922018,WIS.Core.Formulas.smoothPowerSoftcap(log1p10(stock),47.061424,3.926173,.932658619,8));
+      return batch?batch.derive('emptyGate',[stock],curve):curve();
     });
     nieForce = quote('nieForce',()=>{
       const multiplier = B.mul(immortalAchievementMultiplier(state), nieTrainingMultiplier(state));
@@ -538,7 +540,7 @@
   function discreteYuanModel(){return WIS.Simulation.LegacySettlementCheckpoints.retired();}
   function plan(state, seconds) {
     if (!Number.isFinite(seconds) || seconds < 0) throw Error("修真道结算时长无效");
-    const r = WIS.Meta.UniverseCoefficients.rates(state),factor=WIS.Simulation.Compensation.factor();
+    const r = WIS.Meta.UniverseCoefficients.rates(state),factor=WIS.Simulation.Compensation.incomeFactor(state);
     if(WIS.Core.Amount?.enabled()){
       const A=WIS.Core.Amount,duration=A.scale(seconds,factor),quantities=Object.fromEntries(resourceKeys.map(k=>[k,A.multiply(r[k],duration)]));
       return {...Object.fromEntries(resourceKeys.map(k=>[k,A.project(quantities[k])])),quantities};
@@ -574,7 +576,7 @@
   function prepareOperation(state,gains){
     const perform=()=>prepare(state,gains);if(!WIS.Core.Amount?.enabled()||!gains)return perform;
     const Q=WIS.Core.Resources,C=WIS.Core.CertifiedRankMath,original=get(state),owner=state.cultivation.systems.immortal,source=owner.xiuzhen,resourceOwner=original.resources,quantityOwner=gains.quantities,repeatOwner=gains.repeat;
-    const gainCurrent=Q.numericInputCurrent(gains,resourceKeys),quantities=resourceKeys.map(k=>quantityOwner?.[k]),quantityChecks=quantities.map(value=>Q.quantityInputCurrent(value)),entries=resourceKeys.map(k=>resourceEntry(state,k)),entryChecks=entries.map(e=>Q.numericInputCurrent(e,['amount','residual','total','totalResidual','peak','peakResidual'])),repeats=resourceKeys.map(k=>repeatOwner?.[k]),repeatChecks=repeats.map(row=>row?Q.numericInputCurrent(row,['term','count']):()=>true);
+    const gainCurrent=Q.numericInputCurrent(gains,resourceKeys),quantities=resourceKeys.map(k=>quantityOwner?.[k]),quantityChecks=quantities.map(value=>Q.quantityInputCurrent(value)),entries=resourceKeys.map(k=>resourceEntry(state,k)),entryChecks=entries.map(e=>Q.numericInputCurrent(e,['amount','residual','total','totalResidual','peak','peakResidual','incomePool'])),repeats=resourceKeys.map(k=>repeatOwner?.[k]),repeatChecks=repeats.map(row=>row?Q.numericInputCurrent(row,['term','count']):()=>true);
     const current=()=>state.cultivation.systems.immortal===owner&&owner.xiuzhen===source&&original.resources===resourceOwner&&gains.quantities===quantityOwner&&gains.repeat===repeatOwner&&gainCurrent()&&resourceKeys.every((k,i)=>resourceEntry(state,k)===entries[i]&&entryChecks[i]()&&quantityOwner?.[k]===quantities[i]&&quantityChecks[i]()&&repeatOwner?.[k]===repeats[i]&&repeatChecks[i]());
     return Q.privateOperation(state,perform,()=>C.task('xiuzhen-resource-preparation',function*(){
       if(resourceKeys.some(k=>!B.isFiniteBN(gains[k]??0)||B.lt(gains[k]??0,0)))throw Error('修真道新增收益无效，未提交');
@@ -717,7 +719,7 @@
   }
   WIS.Cultivation.Xiuzhen = Object.freeze({ retainRecords, resourceRecord, normalizeStatistics, incompleteStatistics, lifetimeRealmLevel, resourceEntry,installPrepared,validate, realms, abilities, resourceKeys, labels, fresh, normalize, restoreCheckpointResources, get, statisticsRealmName, statisticsScaleName, reachedInfiniteBox, unlocked, available, active,
     sealed, qiPathSealed, yinYang, has, amount, quantity,words, availableWords, canSpend, fifthStepMinimum, meetsFifthStepMinimum, firstOrderGate, canBreakthrough, breakthrough,
-    canBuy, buy, tenthStepActive, fifthStepActive, highMultiverseRawRate, fourthStepActive, daoWuYaExponent, applyDaoWuYa, multiverseRate, abilityMultiplier, yuanCrystalMultiplier, thirdStepActive, thirdStepRates, originProgressGain, awardOrigin, shengIncome, captureSheng, awardSheng, rawRates, rates, intervalSupport, discreteYuanModel, plan, prepare, prepareOperation, commit, effects, abilityView, softcapRemoved, reset, automation,
+    canBuy, buy, tenthStepActive, fifthStepActive, highMultiverseRawRate, fourthStepActive, daoWuYaExponent, applyDaoWuYa, multiverseRate, abilityMultiplier, yuanCrystalMultiplier, thirdStepActive, thirdStepRates, nieTrainingMultiplier, originProgressGain, awardOrigin, shengIncome, captureSheng, awardSheng, rawRates, rates, intervalSupport, discreteYuanModel, plan, prepare, prepareOperation, commit, effects, abilityView, softcapRemoved, reset, automation,
     universeGainMultiplier,stockAdjustedRate,compressUniverseRate,
     universeStockMultiplier(state,key) { return B.div(1,universeStockDecay(fullAmount(state,key))); },
     spendMana(state, cost) { return transaction(state, () => debit(state, "mana", cost)); },

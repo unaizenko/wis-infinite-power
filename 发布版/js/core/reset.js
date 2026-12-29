@@ -49,6 +49,52 @@
     const r=WIS.Core.Runtime;
     return r?.has?.('legacyRewardReplay')&&r.call('legacyRewardReplay')===true;
   }
+  function legacyMahayanaReplay(){
+    const r=WIS.Core.Runtime;
+    return legacyRewardReplay() || (r?.has?.('legacyMahayanaReplay') && r.call('legacyMahayanaReplay')===true);
+  }
+  function mahayanaNotice(source,active){
+    if(!WIS.Meta.Achievements.has(source,"mahayana"))return "";
+    return active?"「大乘」生效，本轮转世 3/3，转世重修效果补齐至 3 层。":"启用仙道时，「大乘」自动补齐 3 层转世重修效果。";
+  }
+  function keepsChallengeTeam(s,key) {
+    return key!=="fiveMisfortunes" && !!s.cultivation.additional?.length && !s.meta.infinity.daluoPath;
+  }
+
+  function threeDeficienciesPower(source) {
+    return WIS.Meta.Achievements.has(source, "threeDeficiencies") ? 1000 : 0;
+  }
+
+  function initialPowerNotice(source) {
+    const power = threeDeficienciesPower(source);
+    return power ? "「三缺」提供 " + power + " 初始战力。" : "";
+  }
+
+  function grantThreeDeficienciesPower(next, { source = next, settle } = {}) {
+    const base = threeDeficienciesPower(source);
+    if (!base) return 0;
+    const gained = settle ? settle(base) : base;
+    if (WIS.Core.Amount?.enabled()) WIS.Core.Resources.creditExact("core.power", gained, next);
+    else WIS.Core.Resources.add("power", gained, next);
+    for (const key of ["totalPower", "lifetimeTotalPower", "currentRebirthTotalPower"])
+      WIS.Core.State.addStatistic(next, key, gained);
+    return gained;
+  }
+
+  // One credit per new life, before deriving its peaks and scale. A restored
+  // challenge snapshot never crosses this boundary. Old journals keep their
+  // original system-only award at the immortal action boundary.
+  function finalizeRebirth(next) {
+    const awarded = !legacyRewardReplay() && grantThreeDeficienciesPower(next);
+    if (awarded && next.activeChallenge === "blackHole") {
+      // A black hole deliberately disables the load-time base tier estimate.
+      // Use the new life's loss-adjusted requirement, never the old run's.
+      const balance = WIS.Core.Amount?.enabled() ? WIS.Core.Resources.readExact("core.power", next) : next.power;
+      next.highestScaleIndex = WIS.Core.Runtime.withState(next, () => WIS.Power.ScaleLogic.scaleIndexForPower(balance));
+    }
+    return WIS.Core.State.normalizeDomain(WIS.Core.State.toSerializable(next));
+  }
+
   function challengePlan(s,kind) {
     if(!['scatter','reincarnation','challenge','infinity','outer','cultivation'].includes(kind))
       throw Error('未登记挑战重置类型 '+kind);
@@ -100,6 +146,7 @@
     if(plan.preserved.length)text.push('保留完成 '+plan.preserved.join('、'));
     if(s.activeChallenge&&WIS.Core.Config.challenges[s.activeChallenge]?.manualCompletion)text.push('本次尚未退出结算的纪录不会计入');
     if(s.cultivation.systems.science?.remaining)text.push('本次操作将结束轮回之终末契约，不触发到期清算');
+    if(s.cultivation.systems.mystic)text.push(WIS.Cultivation.Mystic.retention(s,kind));
     if(kind==='outer')text.push('已获快速奖励、大罗胜利和永久解锁资格保留，一证永证不豁免此次入场');
     return text.join('。')+'。';
   }
@@ -186,6 +233,7 @@
     WIS.Cultivation.Xiuzhen.retainRecords(WIS.Cultivation.Xiuzhen.get(next),current);
     next.permanentRootLevel=current.permanentRootLevel;
     WIS.Cultivation.Adventurer.restore(next,live);
+    if(live.cultivation.systems.mystic)WIS.Cultivation.Mystic.restore(next,live);
     const science=live.cultivation.systems.science;
     if(science){
       const restored=next.cultivation.systems.science||WIS.Cultivation.Science.fresh();
@@ -194,7 +242,8 @@
       for(const k of ['elapsed','claimed','stock','history','prefs'])restored[k]=science[k];
       restored.milestoneLevel=Math.max(restored.milestoneLevel||0,science.milestoneLevel||0);
       if(science.rebuild){
-        // The challenge disables rebuilding. Its zero boundary/spent are not main-run progress.
+        // Keep the main run's boundary and timer, but honor a bonus toggled off inside the challenge.
+        if(restored.rebuild.enabled&&!science.rebuild.enabled)WIS.Cultivation.ScienceReplay.capCredit(restored,1);
         restored.rebuild.enabled=science.rebuild.enabled;
         if(science.archive)restored.archive=clone(science.archive);
       }
@@ -208,6 +257,7 @@
       }
     }
     preserveChallengeRecords(next,current);
+    WIS.Cultivation.ImmortalLogic.reconcileMahayanaReincarnationEffects(next);
     return next;
   }
 
@@ -215,6 +265,15 @@
     const profile = profiles.get(id);
     if (!profile) throw new Error(`未注册重置配置：${id}`);
     const currentDomain = WIS.Core.State.normalizeDomain(WIS.Core.State.toSerializable(currentState));
+    if(WIS.Cultivation.Mystic?.frozen(currentDomain))throw Error('请先退出神秘学独立挑战');
+    // Finish on the private reset input before applying challenge retention.
+    // A rejected reset or failed save leaves the running replay untouched.
+    if(id==='infinity'){
+      const science=currentDomain.cultivation.systems.science;
+      if(science?.replay&&!WIS.Cultivation.ScienceReplay.edit(currentDomain,science,'finish'))
+        throw Error('无法结算文明重演，已取消无限转生');
+    }
+    if(currentDomain.cultivation.systems.mystic)WIS.Cultivation.Mystic.recordOther(currentDomain);
     if(profile.rebirthLevel && !context.heartLossSettled) {
       const settled=WIS.Cultivation.Martial.prepareHeartLoss(currentDomain);
       if(settled)currentDomain.meta=settled;
@@ -266,11 +325,11 @@
       if (clear.includes(key)) {
         const container = ["joules", "power"].includes(key) ? result.core.resources : result.cultivation.systems.immortal.resources;
         container[`${key}GainResidualTail`] = [];
+        WIS.Core.IncomePool?.clear(container,key);
       }
     }
     // Dual membership survives a challenge reset, but neither system's run progress does.
-    if (id === "challenge" && overrides.activeChallenge !== "fiveMisfortunes" &&
-        currentDomain.cultivation.additional?.length && !currentDomain.meta.infinity.daluoPath) {
+    if (id === "challenge" && keepsChallengeTeam(currentDomain,overrides.activeChallenge)) {
       result.cultivation.active = currentDomain.cultivation.active;
       result.cultivation.additional = clone(currentDomain.cultivation.additional);
     }
@@ -288,6 +347,19 @@
       if (history) result.meta.statistics.martialHistory = history;
       result.cultivation.systems.martial = martial.fresh();
     }
+    const mystic=currentDomain.cultivation.systems.mystic;
+    if(mystic){
+      const mode=id==='challenge'?'run':context.mysticForced?'forced':'infinity';
+      // finalizeRebirth validates team membership before the challenge UI runs.
+      if(id==='challenge'&&WIS.Core.Config.challenges[overrides.activeChallenge]?.system==='mystic'){
+        result.cultivation.active='mystic';
+        delete result.cultivation.additional;
+        delete result.cultivation.paused;
+      }
+      result.cultivation.systems.mystic=['challenge','infinity'].includes(id)
+        ?WIS.Cultivation.Mystic.reset(mystic,mode,keepSystemChallenges,currentDomain.disableAutoOnCultivationReset===true)
+        :clone(mystic);
+    }
     const adv=currentDomain.cultivation.systems.adventurer;
     if(adv)result.cultivation.systems.adventurer=['challenge','infinity'].includes(id)
       ? WIS.Cultivation.Adventurer.reset(adv,id,keepSystemChallenges,false,currentDomain,overrides.activeChallenge) : clone(adv);
@@ -302,7 +374,10 @@
       if(science.wins)next.wins=science.wins.slice();
     }
     preservePlayerRecords(result, currentState);
-    const normalized = WIS.Core.State.normalizeDomain(WIS.Core.State.toSerializable(result));
+    const normalized = profile.rebirthLevel ? finalizeRebirth(result) : S.normalizeDomain(S.toSerializable(result));
+    // A challenge can still force a different system after this reset.
+    if(profile.rebirthLevel===REBIRTH_LEVEL.SYSTEM)
+      WIS.Cultivation.ImmortalLogic.reconcileMahayanaReincarnationEffects(normalized);
     // Match Save.finishMigration at this committed reset boundary.
     WIS.Cultivation.ExplorationProgress?.validate(normalized);
     return normalized;
@@ -374,5 +449,5 @@
     preservePaths: ["meta.infinity", "meta.martialQualifications"]
   });
 
-  WIS.Core.Reset = Object.freeze({ REBIRTH_LEVEL, register, describe, apply, legacyRewardReplay, challengePlan, applyChallengePlan, challengeSummary, preservePlayerRecords, preserveChallengeRecords, restoreChallenge, preservesContent });
+  WIS.Core.Reset = Object.freeze({ REBIRTH_LEVEL, register, describe, apply, legacyRewardReplay, legacyMahayanaReplay, mahayanaNotice, keepsChallengeTeam, threeDeficienciesPower, initialPowerNotice, grantThreeDeficienciesPower, finalizeRebirth, challengePlan, applyChallengePlan, challengeSummary, preservePlayerRecords, preserveChallengeRecords, restoreChallenge, preservesContent });
 }(window.WIS));

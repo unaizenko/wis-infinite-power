@@ -30,12 +30,12 @@
   }
   return bounds;
  }
- function imprintCurve(rule,n0,award,first){
-  const curve=C.geometric(first,B.ONE.div(rule.q).ln().mul(award));
+ function imprintCurve(rule,n0,award,first,knownStep=null){
+  const ratio=B.ONE.div(rule.q);
+  const curve=C.geometric(first,knownStep??ratio.ln().mul(award));
   const anchor=P.decadePrice(rule,n0);
   if(anchor&&!(award.eq(1)||award.eq(2)))return curve;
   if(!anchor){
-   const ratio=B.ONE.div(rule.q);
    const bounds=imprintBounds(rule.base,ratio,n0,award);
    curve.quoteBounds=(m,places)=>m.gt(0)&&m.layer===0&&!m.eq(1)?bounds(m,places):null;
    return curve;
@@ -151,6 +151,14 @@
   return storedFundingWords(stored,normalized);
  }
  function* initialFundingTail(stored,privateFunding,deadline){
+  // Only a detached restore owns this immutable raw input. The ordinary
+  // rational decoder can yield between leaves without changing the
+  // collection boundary or trusting a wire value as a prepared row.
+  const raw=stored.fundingTail;
+  if(!privateFunding&&!deadline&&restoredFunding.has(raw)&&W.Core.AmountProducts.wordKinds(raw)){
+   const normalized=yield* W.Core.AmountProducts.loadNormalizationSteps(raw,sourceBlock);
+   return yield ()=>storedFundingWords(stored,normalized);
+  }
   if((!privateFunding&&!deadline)||!(stored.fundingTail?.length>=64))return yield ()=>readFundingTail(stored);
   // Own the input across slices while preserving the row identities of a prepared tail.
   const normalize=yield ()=>W.Core.AmountLedger.prepareNormalization(
@@ -196,6 +204,10 @@
   if(memo)memo.delete(key);
   if(L.sign(words)<=0)return C.create({...record,funding:0,acc:L.value(words)});
   const total=A.fromParts(0,words);
+  if(activePricing&&!memo&&key&&A.wordView(total)===words){
+   const head=products.fundingHead(words);
+   if(head)return C.create({...record,funding:head,acc:head});
+  }
   const preparedTail=memo&&products.preparedView(tail),preparedWords=preparedTail&&products.positivePreparedView(words);
   let checkResidual=null;
   // The extended ledger normally calls this same value() operation. Capture
@@ -543,11 +555,40 @@
  // write. Ordinary synchronous postings update one key and qualification
  // flags. Retain those entries for rollback, including a suspended proof.
  // Paired postings, migrations and externally retained cursors stay atomic.
+ // The four linked body rewards publish together. A private reward
+ // target may reuse the maps detached by its first successful posting.
+ // Its pass belongs to the current synchronous pricing slice only.
+ function createImprintCandidate(source){
+  const state={...source,meta:{...source.meta}};
+  if(postingOwner?.current()===source&&W.Core.Runtime.getState()===source&&
+     W.Core.Runtime.isProjection()&&!W.Core.State.isDraftContainer(source.meta))
+   postingOwner.imprints={source,state,meta:null,maps:null};
+  return state;
+ }
  function draftPosting(state,key,run){
   const m=state.meta,S=W.Core.State,R=W.Core.Runtime;
-  if(!R.isProjection()||R.getState()!==state||!S.isDraftContainer?.(m)||
-     !treasureMaps.every(name=>S.isDraftContainer(m[name])&&mapShape(m[name]))||
-     !T.keys.every(k=>m.treasureBatch[k]))return atomic(state,run);
+  const group=postingOwner?.imprints;
+  const detached=group?.state===state&&group.source===R.getState()&&
+    group.source===postingOwner.current()&&m!==group.source.meta&&martialBalances.has(key);
+  if(!R.isProjection()||!detached&&R.getState()!==state)return atomic(state,run);
+  // A detached live candidate acquires its own eleven maps from the first
+  // atomic posting of this synchronous slice. A different branch, replaced
+  // map or suspension ends that ownership. Retain per-key rollback below.
+  const pass=!state.activeChallenge&&!m.infinity?.ringChallengeActive&&!m.infinity?.daluoPath?
+    (detached?group:postingOwner?.current()===state?postingOwner:null):null;
+  const owned=pass&&pass.meta===m&&treasureMaps.every((name,i)=>m[name]===pass.maps[i]);
+  if(!owned&&(!S.isDraftContainer?.(m)||
+     !treasureMaps.every(name=>S.isDraftContainer(m[name])&&mapShape(m[name])))){
+   if(!pass||S.isDraftContainer?.(m))return atomic(state,run);
+   return atomic(state,()=>{
+    const fresh=state.meta,result=run();
+    if(fresh===state.meta&&treasureMaps.every(name=>mapShape(fresh[name]))){
+     pass.maps=treasureMaps.map(name=>fresh[name]);pass.meta=fresh;
+    }
+    return result;
+   });
+  }
+  if(!T.keys.every(k=>m.treasureBatch[k]))return atomic(state,run);
   const old=treasureMaps.map(name=>name==='treasureQualifications'?{...m[name]}:
     hasOwn(m[name],key)?m[name][key]:absent);
   try{return run();}
@@ -575,6 +616,45 @@
  // Keep only a private copy of previously validated source words. Drafts may
  // wrap rows, and callers may replace or edit them after validation.
  const verifiedQueues=new WeakMap();
+ // Only a detached session restore owns these immutable copies. The
+ // save input, simulation clones and independently supplied rows stay
+ // mutable and continue to require the complete per-slice input check.
+ const restoredQueues=new WeakSet(),restoredFunding=new WeakSet();
+ const isRestoredInput=rows=>restoredQueues.has(rows)||restoredFunding.has(rows);
+ // This is only an immutable snapshot for resumable input checks. It
+ // carries no arithmetic certificate. Keep every word and run the usual
+ // normalization, funding and payment checks on first use.
+ function sealFunding(record){
+  const tail=record?.fundingTail;
+  if(!Array.isArray(tail)||tail.length<256||tail.length>4096||
+     restoredFunding.has(tail)||W.Core.AmountProducts.isPrepared(tail)||
+     Object.keys(tail).length!==tail.length)return;
+  const copy=new Array(tail.length);
+  for(let i=0;i<copy.length;i++){
+   const field=Object.getOwnPropertyDescriptor(tail,i);
+   if(!field?.enumerable||typeof field.value!=='string')return;
+   copy[i]=field.value;
+  }
+  restoredFunding.add(Object.freeze(copy));
+  record.fundingTail=copy;
+ }
+ function sealRestoredQueues(state){
+  if(!enabled(state))return;
+  const m=state.meta;
+  for(const key of martialBalances){
+   const rows=m.treasureProgressPending?.[key];
+   if(!Array.isArray(rows)||rows.length<32||m.treasureBatch?.[key]?.sourcePrefix||
+      m.treasureProgressStatus?.[key]?.code!=='closed-funding-capacity'||
+      Object.keys(rows).length!==rows.length||!rows.every(r=>r&&Object.keys(r).length===3&&
+       ['units','gain','award'].every(field=>Object.prototype.hasOwnProperty.call(r,field))&&
+       typeof r.gain==='string'&&typeof r.award==='string'&&Array.isArray(r.units)&&
+       Object.keys(r.units).length===r.units.length&&r.units.every(w=>typeof w==='string')))continue;
+   const owned=Object.freeze(rows.map(r=>Object.freeze({...r,units:Object.freeze(r.units.slice())})));
+   restoredQueues.add(owned);
+   m.treasureProgressPending[key]=owned;
+   if(W.Core.Amount?.enabled())sealFunding(m.treasureBatch?.[key]);
+  }
+ }
  const sourceSnapshot=row=>({units:row.units.slice(),gain:row.gain,award:row.award});
  function matchesQueue(pending,proof){
   if(!proof||proof.length!==pending.length)return false;
@@ -616,6 +696,11 @@
    });
   }};
  }
+ // Read-only restoration can decode a few short literals together.
+ // An expired slice advances exactly one item. Wide terms and all
+ // arithmetic, price and publication steps retain their own boundary.
+ const batchRead=Symbol('restored source reader');
+ function sourceBlock(read){read[batchRead]=true;return read;}
  function fundingCursor(steps){
   let pending=null;
   return {
@@ -624,7 +709,10 @@
     if(!pending)pending=steps.next();
     while(!pending.done){
      let result;
-     try{result=pending.value();}
+     try{
+      const operation=pending.value;
+      result=operation[batchRead]?operation(deadline===Infinity||deadline-performance.now()>1?8:1):operation();
+     }
      catch(error){
       if(W.Core.CertifiedRankMath.isSuspension(error))throw error;
       pending=null;
@@ -644,6 +732,60 @@
  // from that call on its newly published Decimal leaf; a reload has fresh leaves.
  const idleKeys=new Set(['willImprint','skyCrystalImprint',...martialBalances]);
  const idleReceipts=new WeakMap();
+ // Only a synchronous live settlement slice can opt in. Preview,
+ // historical replay, import and manual calls do not install a scope.
+ let activePricing=null,postingOwner=null;
+ function createOnlinePricingScope(){
+  const curves=new Map();
+  curves.owner=Symbol('live price scope');
+  const scope=Object.freeze({run(fn,current=null){
+   const prior=activePricing,outer=postingOwner;
+   activePricing=curves;
+   postingOwner=current?{current,meta:null,maps:null}:null;
+   try{return fn();}finally{activePricing=prior;postingOwner=outer;}
+  }});
+  return scope;
+ }
+ // Only the ordinary exponential cost depends solely on these scalar
+ // inputs. Each online owner retains at most 32 specs x two endpoints.
+ // The text fields take <=256 characters; eight coordinate triples fit
+ // in the other 768. No purse, mutable Decimal, closure or receipt escapes.
+ function standardPricing(key,spec,rule,award){
+  // read() copies the context to own data fields. A different schema,
+  // an old anchor rule or a change in award must use the ordinary path.
+  return rule.type==='exponential'&&spec.type===rule.type&&spec.key===key&&
+    spec.scale===null&&spec.exponent===null&&
+    (spec.award==='1'?award.eq(1):spec.award==='2'&&award.eq(2))&&
+    spec.base===String(rule.base)&&spec.q===String(rule.q)&&
+    Object.keys(spec).length===7;
+ }
+ function pricePair(key,r,award,curve=null){
+  const spec=r.context;
+  if(!activePricing||spec.type!=='exponential'||spec.key!==key||
+     typeof spec.base!=='string'||typeof spec.q!=='string'||
+     key.length+spec.base.length+spec.q.length>256||B.coordinateArithmetic.active())return null;
+  if(!curve){
+   const pair=activePricing.get(key);
+   return pair&&pair.version===r.version&&spec.base===pair.base&&spec.q===pair.q&&
+     sameCoordinates(award,pair.award)&&sameCoordinates(r.n0,pair.anchor)?pair:null;
+  }
+  if(curve.withFunding||curve.quoteWords||!curve.logStep)return null;
+  const pair={version:r.version,base:spec.base,q:spec.q,award:coordinates(award),
+    anchor:coordinates(r.n0),first:coordinates(curve.scale),step:coordinates(curve.logStep),
+    latest:null,prior:null};
+  if(activePricing.size>=32&&!activePricing.has(key))activePricing.delete(activePricing.keys().next().value);
+  activePricing.set(key,pair);
+  return pair;
+ }
+ function lookupPrice(pair,batches){
+  if(pair.latest&&sameCoordinates(batches,pair.latest.at))return restoreCoordinates(pair.latest.value);
+  if(pair.prior&&sameCoordinates(batches,pair.prior.at))return restoreCoordinates(pair.prior.value);
+ }
+ function rememberPrice(pair,batches,cost){
+  if(!B.isFiniteBN(cost)||cost.sign<=0||hasOwn(cost,'toJSON'))return;
+  pair.prior=pair.latest;
+  pair.latest={at:coordinates(batches),value:coordinates(cost)};
+ }
  const hasOwn=(object,key)=>Object.prototype.hasOwnProperty.call(object,key);
  const sameFields=(object,fields)=>object&&Object.keys(object).length===fields.length&&
   fields.every(([k,v])=>hasOwn(object,k)&&Object.is(object[k],v));
@@ -655,11 +797,11 @@
  // A published display leaf has the standard Decimal serializer. A same-value
  // replacement may carry the closed funding serializer and round differently.
  const samePublished=(value,prior,parts)=>value===prior&&!hasOwn(value,'toJSON')&&sameDecimal(value,parts);
- function idleReceipt(state,key,g,a,emptySource=false){
+ function idleReceipt(state,key,g,a,emptySource=false,opening=false,local=false){
   // The unit rate only prices a new row. Even on an empty source we still
   // check the queue, prefix, current award, inventory and the exact funds.
   const m=state.meta,b=m.treasureBatch?.[key],receipt=idleReceipts.get(b?.funding);
-  if(!receipt||receipt.key!==key||receipt.policy!==W.Core.Runtime.getMathPolicy()||(!emptySource&&!sameCoordinates(g,receipt.gain))||!sameCoordinates(a,receipt.award)||
+  if(!receipt||receipt.openingOnly&&(!local||receipt.pricing!==activePricing?.owner)||receipt.key!==key||receipt.policy!==W.Core.Runtime.getMathPolicy()||(!emptySource&&!opening&&!sameCoordinates(g,receipt.gain))||!sameCoordinates(a,receipt.award)||
      b.kind!=='wis-closed-batch'||b.version!==receipt.version||b.paidBatches!==receipt.paidBatches||
      Object.keys(b).length!==(receipt.tail.length?7:6)+(b.version===2?1:0)||
      b.n0!==receipt.origin||b.acc!==receipt.acc||!sameDecimal(b.n0,receipt.anchor)||!sameDecimal(b.funding,receipt.head)||!sameDecimal(b.acc,receipt.carry)||
@@ -669,9 +811,12 @@
      !samePublished(m.treasures[key],receipt.stockLeaf,receipt.count)||!samePublished(m.treasureProgress[key],receipt.balanceLeaf,receipt.balance)||
      !samePublished(m.treasureProgressResidual[key],receipt.residualLeaf,[0,0,0])||!sameFields(m.treasureProgressStatus[key],zeroStatus)||
      !Array.isArray(m.treasureProgressPending[key])||m.treasureProgressPending[key].length||
-     hasOwn(m.treasureStockResidual,key)||hasOwn(m.treasureProgressResidualTail,key)||
+     (receipt.stockWords?!opening||!hasOwn(m.treasureStockResidual,key)||
+       !Array.isArray(m.treasureStockResidual[key])||!sameWords(m.treasureStockResidual[key],receipt.stockWords)||
+       !samePrepared(m.treasureStockResidual[key],receipt.stockRows):hasOwn(m.treasureStockResidual,key))||
+     hasOwn(m.treasureProgressResidualTail,key)||
      hasOwn(m.treasureProgressFinite,key)||hasOwn(m.treasureCredits,key)||
-     hasOwn(b,'sourcePrefix')||(receipt.interval?b.fundingTail!==receipt.tail:!sameWords(b.fundingTail??[],receipt.tail)))return null;
+     hasOwn(b,'sourcePrefix')||(receipt.indexed?b.fundingTail!==receipt.tail:!sameWords(b.fundingTail??[],receipt.tail)))return null;
   return receipt;
  }
  // Mirror just the will account without the entry debit. All later credits
@@ -807,12 +952,16 @@
    function curveFor(award){
     if(cachedCurve&&curveAward.eq(award))return cachedCurve;
     lastSettlement=null;
-    const curve=model(state,key,r.n0,award,r.context);
+    // Rebuild every monetary predicate. Only the two numeric constants
+    // of the exact same exponential curve survive a change of funds.
+    let pair=livePricing?pricePair(key,r,award):null;
+    const curve=pair?imprintCurve(r.context,r.n0,award,restoreCoordinates(pair.first),restoreCoordinates(pair.step)):
+      model(state,key,r.n0,award,r.context);
+    if(!pair&&livePricing)pair=pricePair(key,r,award,curve);
     curveAward=award;
     // Adjacent affordable/unaffordable batch counts recur on both sides of a credit.
     const compute=curve.cost;
-    let lastBatches,lastCost,priorBatches,priorCost;
-    const quotes=new Map();
+    let lastBatches,lastCost,priorBatches,priorCost,quotes;
     curve.cost=batches=>{
      if(batches.sign===0)return B.ZERO;
      if(batches.eq(B.ONE))return curve.scale;
@@ -820,12 +969,31 @@
      if(priorBatches&&batches.eq(priorBatches))return priorCost;
      // Reuse only a completed pure price on this exact curve. The
      // funds-dependent withFunding comparison is rebuilt after each credit.
-     const coordinate=batches.sign+'|'+batches.layer+'|'+batches.mag;
-     let cost=quotes.get(coordinate);
+     // Most live purses only touch the same two neighbours. Allocate a
+     // lookup table only when we would otherwise evict one of them.
+     let cost,coordinate;
+     if(priorBatches){
+      if(!quotes){
+       quotes=new Map();
+       quotes.set(priorBatches.sign+'|'+priorBatches.layer+'|'+priorBatches.mag,priorCost);
+       quotes.set(lastBatches.sign+'|'+lastBatches.layer+'|'+lastBatches.mag,lastCost);
+      }
+      coordinate=batches.sign+'|'+batches.layer+'|'+batches.mag;
+      cost=quotes.get(coordinate);
+     }
      if(cost===undefined){
-      cost=compute(batches);
-      if(quotes.size>=64)quotes.delete(quotes.keys().next().value);
-      quotes.set(coordinate,cost);
+      // Only opening neighbours recur regularly. Keep a long search
+      // from evicting them with one-time intermediate estimates.
+      const reuse=pair&&!quotes;
+      if(reuse)cost=lookupPrice(pair,batches);
+      if(cost===undefined){
+       cost=compute(batches);
+       if(reuse)rememberPrice(pair,batches,cost);
+      }
+      if(quotes){
+       if(quotes.size>=64)quotes.delete(quotes.keys().next().value);
+       quotes.set(coordinate,cost);
+      }
      }
      priorBatches=lastBatches;priorCost=lastCost;
      lastBatches=batches;lastCost=cost;
@@ -858,12 +1026,25 @@
        words=prior.words;
       }
      }
+     if(!words&&shortOpening&&fundingTail.length&&fundingTail.length<32&&W.Core.AmountProducts.isPrepared(fundingTail)){
+      // Stock or the incoming rate may have changed. The sum is
+      // purely arithmetic, and has no authority over the next price.
+      const known=openingTail!==null&&!previousPrefix&&!pending.length&&idleReceipts.get(stored.funding)?.sumRows;
+      const header=[String(r.funding),String(r.acc)];
+      if(W.Core.AmountProducts.extended(fundingTail)===true)
+       words=W.Core.AmountProducts.sumView(header,fundingTail,false,known||null,true);
+     }
      if(!words)words=fundingWords(r,fundingTail,addWords);
      composedWords=words;composedRecord=r;composedTail=fundingTail;
     }
     return composedWords;
    }
-   const canCertify=A.enabled()&&(idleKeys.has(key)||(baseRule.immortal||coreImprints.has(key)&&fundingTail.length<32)&&!privateFunding&&!recovering);
+   const localPrices=!!activePricing&&A.enabled()&&!privateFunding&&!recovering&&!repriced&&
+    !state.activeChallenge&&!state.meta.infinity?.ringChallengeActive&&!state.meta.infinity?.daluoPath&&
+    !B.coordinateArithmetic.active()&&W.Core.Runtime.isProjection()&&
+    W.Core.Runtime.getMathPolicy()===W.Core.Runtime.MathPolicy.ONLINE_EXACT&&!W.Core.State.loadNormalizationId?.();
+   const canCertify=A.enabled()&&(idleKeys.has(key)||(baseRule.immortal||coreImprints.has(key)&&fundingTail.length<32)&&!privateFunding&&!recovering||
+    localPrices&&fundingTail.length<32);
    let settledFunds=null,idle=false;
    function* settle(allowCompaction=true,opening=null){
     if(A.enabled()&&fundingTail.length>=32)W.Core.AmountProducts.prepareFundingView(fundingTail);
@@ -876,6 +1057,7 @@
      const proof=receipt||opening;
      if(proof&&(fundingTail===proof.tail||sameWords(fundingTail,proof.tail))&&samePrepared(fundingTail,proof.tailRows)&&
         (!fundingTail.length||samePrepared(composedWords,proof.sumRows))&&
+       (!proof.sumWords||sameWords(composedWords,proof.sumWords))&&
         sameCoordinates(funds.funding,proof.effectiveHead)&&sameCoordinates(funds.acc,proof.effectiveCarry)){
       if(receipt){idle=true;return;}
       interval=proof.interval;
@@ -890,9 +1072,14 @@
       (curve.quoteBounds||curve.quoteWords)&&r.funding.gt(0))?
      yield currentFundingWords:null;
     // Constructing the curve invalidates the previous local settlement.
-    if(interval)lastSettlement={gained:B.ZERO,batches:restoreCoordinates(interval.batches),
+    // A later fixed-purse proposal revalidates this receipt with
+    // recordPayment, including the exact inventory checked by idleReceipt.
+    if(interval)lastSettlement={count:n,gained:B.ZERO,batches:restoreCoordinates(interval.batches),
      spent:restoreCoordinates(interval.spent),nextCost:restoreCoordinates(interval.nextCost)};
-    const options={previous:n,fullFunds,retainedDebt:!fundingTail.length&&n.eq(start)};
+    const options={previous:n,fullFunds,retainedDebt:!fundingTail.length&&n.eq(start),
+     checkOpeningPrice:livePricing&&!lastSettlement&&!curve.withFunding&&!curve.quoteWords&&fullFunds?.length<32,
+     allowNearSeed:livePricing&&r.context.type==='exponential',
+     keepOpening:shortPrice&&openingTail===null&&fundingTail.length<32};
     const resumable=privateFunding||fullFunds?.length>=64&&W.Core.CertifiedRankMath.isWorkActive();
     const retained=fullFunds&&lastSettlement?.nextCost&&!interval&&!W.Core.State?.loadNormalizationId?.();
     const solve=resumable||retained?C.prepareSolve(funds,curve,options):()=>C.solve(funds,curve,options);
@@ -928,6 +1115,9 @@
       });
 
       if(small){
+       // The opening header and residual form one rollback point, even
+       // if this proposal absorbs the entire tail before the first row.
+       if(openingTail!==null)openingPurse={record:r,balance};
        fundingTail=small.tail;archiveLength=fundingTail.length;
        r=small.head;settledFunds=null;balance=B.max(0,r.funding.sub(lastSettlement.spent));
        return;
@@ -998,25 +1188,97 @@
      if(periodic||tower)declined=!!(stalled||tower)&&fundingTail.length===archiveLength;
     }
    }
+   // A run is local to this private FIFO and this curve. Only a
+   // successfully priced row can replace it. On a miss the original
+   // path starts from the last accepted signed residual.
+   let run=null,priorHeader=null;
+   function creditHeader(record){
+    // Reuse only two immutable spellings. The new signed income and
+    // both funding comparisons still go through the posting cursor.
+    if(priorHeader&&sameCoordinates(record.funding,priorHeader.main)&&
+       sameCoordinates(record.acc,priorHeader.carry))return priorHeader.words;
+    const words=[String(record.funding),String(record.acc)];
+    if(sealedRun)priorHeader={main:coordinates(record.funding),carry:coordinates(record.acc),words:Object.freeze(words)};
+    return words;
+   }
+   function finishRun(){
+    if(run){fundingTail=run.tail();run=null;}
+    return fundingTail;
+   }
+   function openRun(){
+    if(!legacyArchiveChecked||!cachedCurve||!lastSettlement||
+       fundingTail.length<64||fundingTail.length>4080||
+       !curveAward.eq(B.BN(r.context.award)))return null;
+    const {batches,spent}=lastSettlement,upper=batches.add(1);
+    if(spent.layer>1||!upper.gt(batches)||upper.layer!==0||!Number.isSafeInteger(upper.mag))return null;
+    // A purchase has no retained nextCost. Quote the successor only
+    // for a reversible integer receipt with a distinct next inventory.
+    if(!lastSettlement.nextCost&&(!lastSettlement.gained.gt(0)||
+       ![r.n0,n,curveAward].every(v=>v.layer===0&&Number.isSafeInteger(v.mag))||
+       !Number.isSafeInteger(n.mag+curveAward.mag)||r.n0.mag+curveAward.mag*batches.mag!==n.mag||
+       !r.n0.add(curveAward.mul(upper)).floor().gt(n)||!C.paidCount(r,n).eq(batches)))return null;
+    const nextCost=lastSettlement.nextCost||cachedCurve.cost(upper);
+    if(!nextCost.gt(0)||!nextCost.isFinite()||nextCost.layer>1)return null;
+    function price(m,cost,side){
+     if(cost.eq(0))return [];
+     const bounds=cachedCurve.quoteBounds?.(m,64);
+     return A.wordView(A.fromParts(0,bounds?.[side]??C.quoteWords(cachedCurve,m,cost)));
+    }
+    const cursor=W.Core.AmountProducts.prepareFundingRun(currentFundingWords(),
+     price(batches,spent,'hi'),price(upper,nextCost,'lo'));
+    return cursor&&{post:cursor.post,nextCost};
+   }
    function* postExact(row,demand,compactAfter=true){
     const {income,target,anchor,tail}=yield ()=>exactCredit(state,key,row,r,n,balance,fundingTail,demand,curveFor);
     if(anchor){
      r=anchor;n=r.n0;fundingTail=tail;cachedCurve=null;lastSettlement=null;
     }else if(income){
      if(A.compare(income,0)>0){
-      const next=C.credit(r,A.project(income)).record;
+      const head=income===row.unitOwner?B.BN(String(row.units)):A.project(income);
+      const next=C.credit(r,head).record;
       // Preserve the persisted ordering when extended terms cancel into plain signed words.
-      const header=[String(next.funding),String(next.acc)];
+      const header=creditHeader(next);
+      if(runsAllowed&&compactAfter&&row.gain.lt(demand)){
+       const cursor=run||openRun();
+       let unpriced=null;
+       const posted=cursor&&(yield ()=>cursor.post(A.wordView(income),header,tail=>{unpriced=tail;}));
+       if(posted){
+        if(!lastSettlement.nextCost)lastSettlement={...lastSettlement,nextCost:cursor.nextCost,gained:B.ZERO};
+        run=posted;r=next;settledFunds=null;
+        balance=B.max(0,r.funding.sub(lastSettlement.spent));
+        return;
+       }
+       if(unpriced){
+        // Do not install the old price or replay this credit. Recompose
+        // the total and verify both price boundaries in the normal solver.
+        run=null;fundingTail=unpriced;r=next;
+        yield* settle(compactAfter);
+        return;
+       }
+      }
+      finishRun();
       const delayed=reuseWords&&!fundingMemo(key,next)&&fundingTail.length>=256?
        yield ()=>W.Core.AmountProducts.creditFundingTail(currentFundingWords(),A.wordView(income),header):null;
-      let funded;
+      let funded,split=null;
       if(delayed)fundingTail=delayed;
       else{
        funded=yield ()=>addWords(currentFundingWords(),reuseWords?A.wordView(income):A.words(income));
-       fundingTail=yield ()=>L.subtract(funded,header);
+       if(reuseWords&&livePricing&&shortPrice)
+        split=yield ()=>W.Core.AmountProducts.splitFundingHeader(funded,header);
+       fundingTail=split||(yield ()=>L.subtract(funded,header));
       }
       r=next;
-      if(!delayed&&reuseWords&&fundingMemo(key,r)&&fundingTail.length>=16){
+      if(split){
+       // The original sum and this exact signed residual are the two
+       // outputs of one split. Settlement still proves both price bounds.
+       composedWords=funded;composedRecord=r;composedTail=fundingTail;
+      }else if(!delayed&&reuseWords&&livePricing&&fundingTail.length&&fundingTail.length<=6&&
+         W.Core.AmountProducts.isPrepared(funded)&&W.Core.AmountProducts.extended(fundingTail)===true){
+       // Rejoin the actual signed tail with this credit's header. A sum
+       // is borrowed only if its freshly validated rows match exactly.
+       composedWords=yield ()=>W.Core.AmountProducts.sumView(header,fundingTail,false,funded);
+       composedRecord=r;composedTail=fundingTail;
+      }else if(!delayed&&reuseWords&&fundingMemo(key,r)&&fundingTail.length>=16){
        const products=W.Core.AmountProducts;
        const known=products.extended(fundingTail)===true&&products.isPrepared(funded)?
         products.sumView([String(r.funding),String(r.acc)],fundingTail,false,funded):
@@ -1031,6 +1293,7 @@
       fundingTail=yield ()=>L.subtract(target,[String(r.funding),String(r.acc)]);
      }
     }
+    finishRun();
     yield* settle(compactAfter);
    }
    function* postScalar(row,demand,income){
@@ -1055,6 +1318,37 @@
     unabsorbedSignificant+=x.unabsorbedSignificant;
     yield* settle();
    }
+   // A large signed cancellation can make the existing directed
+   // archive too coarse for the unspent remainder. Keep the largest
+   // decimals and every fraction intact. Only retry a linear credit on
+   // the same paid curve and within the existing archive error bound.
+   function* retryMixedCredit(row,demand,spent,tail,funds){
+    if(!martialBalances.has(key)||previousPrefix||recovering||repriced||
+       !row.gain.lt(demand)||tail.length<64)return false;
+    const quick=yield ()=>W.Core.AmountProducts.boundFundingArchive(tail,false,true);
+    if(!quick||quick.resultTerms>=tail.length)return false;
+    const curve=curveFor(row.award),paid=C.paidCount(r,n);
+    const debit=yield ()=>curve.quoteBounds?.(paid,64)?.hi??C.quoteWords(curve,paid,spent);
+    const reduced=yield* compactFundingTail(r,tail,funds,debit,null,quick,1,words=>{
+     const price=curve.withFunding?curve.withFunding(funds,()=>words):curve;
+     if(!C.coversLedger(words,price,paid,spent))return false;
+     const check=C.solve(funds,price,{previous:n,fullFunds:words});
+     return check.count.eq(n)&&check.batches.eq(paid)&&check.spent.eq(spent);
+    },true);
+    if(reduced===tail)return false;
+    fundingTail=reduced;
+    yield* postExact(row,demand,false);
+    // The true credited purse is between the posted lower bound and
+    // that amount plus the full archive error. Neither may buy more.
+    if(quick.errorWords.length){
+     const upper=yield ()=>L.add(currentFundingWords(),quick.errorWords);
+     const high=yield ()=>effective(r,upper,upper);
+     const check=yield ()=>C.solve(high,curve.withFunding?curve.withFunding(high,()=>upper):curve,
+      {previous:n,fullFunds:upper});
+     if(!check.count.eq(n)||!check.batches.eq(lastSettlement.batches)||!check.spent.eq(lastSettlement.spent))return false;
+    }
+    return true;
+   }
    // A reduced purse is private until this same FIFO source has actually posted.
    function* retryCapacity(row,demand,spent){
     try{
@@ -1062,7 +1356,7 @@
      const funds=yield ()=>effective(r,tail);
      const quick=ordinaryWords(tail)&&(yield ()=>W.Core.AmountProducts.boundFundingArchive(tail));
      fundingTail=yield* compactFundingTail(r,tail,funds,spent,recovering,quick,null);
-     if(fundingTail===tail)return false;
+     if(fundingTail===tail)return yield* retryMixedCredit(row,demand,spent,tail,funds);
      yield* postExact(row,demand,false);
      return true;
     }catch(error){
@@ -1071,6 +1365,9 @@
     }
    }
    const rows=[],pending=state.meta.treasureProgressPending[key]||[];let deferred=[],prefixRecord=null;
+   const runsAllowed=pending.length>=32&&reuseWords&&!privateFunding&&!recovering&&!repriced&&
+    !stored.sourcePrefix&&martialBalances.has(key)&&!W.Core.CertifiedRankMath.isWorkActive();
+   const sealedRun=runsAllowed&&restoredQueues.has(pending);
    let capacityBlocked=false;
    const unpaid=row=>({units:A.words(row.full),gain:String(row.gain),award:String(row.award)});
    const blockedStatus=()=>({state:'blocked',code:'closed-funding-capacity',message:'宝物资金项已满，未结算来源按顺序保留。'});
@@ -1081,8 +1378,44 @@
    const proof=!previousPrefix&&pending.length>1&&state.meta.treasureProgressStatus[key]?.code==='closed-funding-capacity'?
     verifiedQueues.get(stored.funding):null;
    const verified=matchesQueue(pending,proof);
-   const readSource=row=>({full:A.fromParts(0,row.units),units:L.value(row.units),gain:finite(row.gain,'pending gain'),award:finite(row.award??a,'pending award')});
-   if(!verified)for(const row of P.Pending.inputs(pending))rows.push(recovering?(yield ()=>readSource(row)):readSource(row));
+   const readSource=row=>{
+    // A full restored source already owns every slot. A synthetic zero
+    // header cannot consume a 4097th slot or hide a malformed unit.
+    const amount=row.units.length===4096?{full:A.addWords(0,row.units)}:{full:A.fromParts(0,row.units)};
+    amount.units=L.value(row.units);
+    amount.gain=sealedRun&&row.gain==='1'?B.BN(1):finite(row.gain,'pending gain');
+    amount.award=sealedRun&&(row.award==='1'||row.award==='2')?B.BN(+row.award):finite(row.award??a,'pending award');
+    // L.value already projected this exact unit. For a short positive
+    // normalized decimal the public head is BN(String(projection)).
+    // Its correction is bounded by the same small coefficient width.
+    // Pass the original word, including its last digit, to the ledger.
+    if(sealedRun&&amount.gain.eq(1)&&row.units.length===1&&
+       /^[1-9]\d{0,31}e(?:0|-?[1-9]\d{0,8})$/.test(row.units[0])){
+     const words=A.wordView(amount.full);
+     if(words.length===1&&words[0]===row.units[0]&&!W.Core.AmountProducts.isPrepared(words)&&
+        amount.units.sign===1&&amount.units.layer<=1)amount.unitOwner=amount.full;
+    }
+    return amount;
+   };
+   // The detached queue is frozen. Advance the private cursor only
+   // after a successful decode, even across a suspended proof.
+   if(!verified){
+    if(restoredQueues.has(pending)){
+     let at=0;
+     const read=sourceBlock((limit=1)=>{
+      for(let i=0;i<limit&&at<pending.length;i++){
+       const row=pending[at],small=row.units.length===1&&row.units[0].length<=64&&
+         row.gain.length<=64&&row.award?.length<=64&&!row.units[0].includes('@');
+       if(i&&!small)break;
+       rows.push(readSource(row));at++;
+       if(!small)break;
+      }
+     });
+     while(at<pending.length)yield read;
+    }else{
+     for(const row of P.Pending.inputs(pending))rows.push(recovering?(yield ()=>readSource(row)):readSource(row));
+    }
+   }
    function* retryQueue(){for(const row of pending)yield readSource(row);yield* rows;}
    let retryHead=verified,nextProof=null;
    let incoming=full;
@@ -1108,12 +1441,29 @@
     if(previousPrefix&&last&&last.gain.eq(g)&&last.award.eq(a)){last.full=A.add(last.full,incoming);last.units=A.project(last.full);}
     else rows.push({full:incoming,units:A.project(incoming),gain:g,award:a});
    }
-   let openingTail=fundingTail;
+   let openingTail=fundingTail,openingPurse=null;
    // Only the opening proof can carry over. A subsequent credit must
    // check both prices against the actual new purse.
-   const prior=canCertify&&!receipt&&!recovering&&!repriced&&rows.length===1&&!pending.length&&!previousPrefix&&
-    fundingTail===stored.fundingTail&&W.Core.AmountProducts.isIndexedTail(fundingTail)&&idleReceipt(state,key,g,a);
-   yield* settle(!(pending.length&&state.meta.treasureProgressStatus[key]?.code==='closed-funding-capacity'),prior);
+   // A short, published exponential purse is re-decoded in this owner.
+   // Reuse only its opening interval after comparison of both actual
+   // prepared sums and projections above. A new gain only prices the
+   // incoming row. Never reuse an opening interval
+   // through a queue, a challenge or a load.
+   const shortOpening=canCertify&&!privateFunding&&!recovering&&!repriced&&!state.activeChallenge&&
+    W.Core.Runtime.isProjection()&&W.Core.Runtime.getMathPolicy()===W.Core.Runtime.MathPolicy.ONLINE_EXACT&&
+    !W.Core.State.loadNormalizationId?.()&&fundingTail.length>0&&fundingTail.length<32;
+   const livePricing=!!activePricing&&!state.activeChallenge&&!state.meta.infinity?.ringChallengeActive&&
+    !state.meta.infinity?.daluoPath&&!recovering&&!repriced&&!pending.length&&!previousPrefix&&
+    rows.length===1&&!W.Core.State.loadNormalizationId?.()&&standardPricing(key,r.context,activeRule,a)&&
+    W.Core.Runtime.isProjection()&&W.Core.Runtime.getMathPolicy()===W.Core.Runtime.MathPolicy.ONLINE_EXACT;
+   // A successful purchase can finish with a different anchor. Carry
+   // only a price bracket from the final single row on the live curve.
+   const shortPrice=localPrices&&rows.length===1&&!pending.length&&!previousPrefix&&
+    (livePricing||r.context.type==='power'&&r.context.key===key)&&fundingTail.length<32;
+   const openingProof=canCertify&&!receipt&&!recovering&&!repriced&&rows.length===1&&!pending.length&&!previousPrefix&&
+    (shortPrice||shortOpening||fundingTail===stored.fundingTail&&W.Core.AmountProducts.isIndexedTail(fundingTail))&&
+    idleReceipt(state,key,g,a,false,shortPrice||shortOpening,shortPrice);
+   yield* settle(!(pending.length&&state.meta.treasureProgressStatus[key]?.code==='closed-funding-capacity'),openingProof);
    if(idle){
     // Preserve the exact normalized rows this work would publish, including
     // hidden prepared-row identity. The remaining published fields were checked.
@@ -1125,39 +1475,62 @@
     }
     return B.ZERO;
    }
+   // A sealed martial queue uses one fixed requirement rule. Inventory
+   // and award may change at every row, so keep only the last quote,
+   // never a decision about funding, stock or a posted credit.
+   const shareDemand=sealedRun&&
+    !baseRule.immortal&&baseRule.type==='exponential'&&Object.isFrozen(baseRule);
+   let quoted=null;
    for(const row of verified?retryQueue():rows){
     const firstRetry=retryHead;retryHead=false;
     if(capacityBlocked){deferred.push(unpaid(row));continue;}
     if(deferred.length){deferred=P.Pending.append(deferred,row.full,row.gain,row.award);continue;}
-    const committedRecord=r,committedTail=openingTail??fundingTail,committedCount=n,committedBalance=balance;
-    openingTail=null;
-    const committedSpent=lastSettlement.spent;
     const spec=context(state,key,row.award);
-    if(Object.keys(spec).some(k=>String(spec[k])!==String(r.context[k]))){
+    const rebased=Object.keys(spec).some(k=>String(spec[k])!==String(r.context[k]));
+    if(run&&rebased)finishRun();
+    const committedRecord=openingPurse?.record??r,committedCount=n,committedBalance=openingPurse?.balance??balance;
+    let committedTail=openingTail??fundingTail;
+    openingTail=null;openingPurse=null;
+    const committedSpent=lastSettlement.spent;
+    if(rebased){
      if(A.enabled()&&(fundingTail.length||r.version===2)&&n.gt(r.n0)){
       const carry=yield ()=>carryForward(state,key,r,n,fundingTail,spec);
       r=carry.record;fundingTail=carry.tail;balance=r.funding;
      }else r=C.create({n0:n,context:spec,funding:balance,acc:r.acc});
      cachedCurve=null;lastSettlement=null;
     }
-    const demand=P.requirement(key,n,state);
+    let demand;
+    if(quoted&&!rebased&&sameCoordinates(n,quoted.count)&&sameCoordinates(row.award,quoted.award)){
+     demand=restoreCoordinates(quoted.price);
+    }else{
+     demand=P.requirement(key,n,state);
+     if(shareDemand)quoted={count:coordinates(n),award:coordinates(row.award),price:coordinates(demand)};
+    }
+    if(run&&!row.gain.lt(demand))committedTail=finishRun();
     const cappedDecade=demand.layer===1&&demand.mag>=2**32&&row.gain.gte(demand)&&P.decadePrice(r.context,n);
-    if(row.full.tail.length||fundingTail.length||cappedDecade||A.enabled()&&row.gain.gte(demand)&&curveFor(row.award).quoteBounds){
+    const pricedTail=fundingTail.length&&row.unitOwner===row.full;
+    if(pricedTail||row.full.tail.length||fundingTail.length||cappedDecade||A.enabled()&&row.gain.gte(demand)&&curveFor(row.award).quoteBounds){
      // Preserve input words through cost comparison, persisting only the net
      // unfused residual of the two closed-batch funding coordinates.
-     const previousRecord=r,previousTail=fundingTail;
+     const previousRecord=r,previousBalance=balance,priorRun=run;
+     let previousTail=fundingTail;
      try{
       yield* postExact(row,demand);
       continue;
      }catch(error){
+      if(priorRun){run=null;previousTail=committedTail=priorRun.tail();}
       // Initial settlement already verified the published purse. Only the
       // attempted credit exceeds the independent-row budget; roll back its
       // anchor as well as its funds before keeping the original source.
       if(error.sumTermCapacity && (previousTail.length||committedTail.length)){
-       r=previousRecord;fundingTail=committedTail;n=committedCount;balance=committedBalance;
+       // A changed award can fold part of the old tail into a new
+       // anchor. Retry that anchor with its own residual. Only final
+       // rollback restores the published record and its original tail.
+       r=rebased?previousRecord:committedRecord;fundingTail=rebased?previousTail:committedTail;
+       n=committedCount;balance=rebased?previousBalance:committedBalance;
        cachedCurve=null;lastSettlement=null;
        if(error.capacityDiagnostic?.stage==='result'&&A.enabled()&&
-          (yield* retryCapacity(row,demand,r===committedRecord?committedSpent:B.ZERO)))continue;
+          (yield* retryCapacity(row,demand,rebased?B.ZERO:committedSpent)))continue;
        if(previousPrefix && row===rows[0]){
         const queue=pending.slice();
         if(g.gt(0)&&A.compare(full,0)>0)queue.push(unpaid({full,gain:g,award:a}));
@@ -1203,6 +1576,7 @@
     const rest=credits.sub(m).mul(B.min(row.gain,P.requirement(key,next,state))),curve=curveFor(row.award),total=C.paidCount(r,n).add(m),target=curve.cost(total).add(rest);
     yield* postScalar(row,demand,B.max(0,target.sub(r.funding)));
    }
+   finishRun();
    const published=storeTail(r,fundingTail);
    if(prefixRecord)published.sourcePrefix=prefixRecord;
    if(declined&&!capacityBlocked&&!prefixRecord&&fundingTail.length===stored.fundingTail?.length)
@@ -1214,24 +1588,40 @@
     const products=W.Core.AmountProducts;
     const indexed=canCertify&&fundingTail.length>=(baseRule.immortal?64:256)&&products.isIndexedTail(published.fundingTail)&&
       composedTail===fundingTail&&lastSettlement?.nextCost&&products.preparedView(composedWords);
-    if(gained.gt(0)){W.Core.Effects?.invalidate?.();P.rememberQualifications(state);}
-    else if(canCertify&&(idleKeys.has(key)||coreImprints.has(key)&&fundingTail.length<32||indexed)&&settledFunds&&lastSettlement?.gained.eq(0)&&!pending.length&&!previousPrefix&&!deferred.length&&
-            !capacityBlocked&&r.context.type==='exponential'&&(fundingTail.length<=256||indexed)&&
+    const next=shortPrice?C.openingCost(lastSettlement):lastSettlement?.nextCost;
+    const signed=!!next&&(shortOpening||shortPrice)&&!!fundingTail.length&&composedTail===fundingTail&&fundingTail.length<32&&
+      composedWords?.length<=32&&fundingTail.every(w=>w.length<=512)&&composedWords.every(w=>w.length<=512);
+    const plain=shortPrice&&r.context.type==='power'&&!fundingTail.length&&r.funding.layer===0&&r.acc.layer===0;
+    const short=next&&(plain||(shortOpening||shortPrice)&&signed);
+    const acquired=gained.gt(0);
+    if(acquired){W.Core.Effects?.invalidate?.();P.rememberQualifications(state);}
+    const continued=shortPrice&&short&&!cachedCurve?.withFunding&&!prefixRecord&&
+     (r.context.type==='power'||r.context.type==='exponential')&&lastSettlement.count.eq(n);
+    const stable=!acquired&&lastSettlement?.gained.eq(0)&&r.context.type==='exponential'&&
+     (idleKeys.has(key)||coreImprints.has(key)&&fundingTail.length<32||indexed||shortOpening&&short);
+    if(canCertify&&(continued||stable)&&settledFunds&&!pending.length&&!previousPrefix&&!deferred.length&&
+            !capacityBlocked&&(fundingTail.length<=256||indexed)&&
             Object.values(r.context).every(v=>v===null||['string','number','boolean'].includes(typeof v))){
-     const interval=indexed?{batches:coordinates(lastSettlement.batches),
-      spent:coordinates(lastSettlement.spent),nextCost:coordinates(lastSettlement.nextCost)}:null;
-     idleReceipts.set(published.funding,{key,version:published.version,paidBatches:published.paidBatches,policy:W.Core.Runtime.getMathPolicy(),gain:coordinates(g),award:coordinates(a),
+     const interval=indexed||short?{batches:coordinates(lastSettlement.batches),
+      spent:coordinates(lastSettlement.spent),nextCost:coordinates(next)}:null;
+     const stock=short&&state.meta.treasureStockResidual?.[key];
+     const retainStock=Array.isArray(stock)&&stock.length<=32&&stock.every(w=>typeof w==='string'&&w.length<=512);
+     if(short&&hasOwn(state.meta.treasureStockResidual,key)&&!retainStock)return gained;
+     idleReceipts.set(published.funding,{key,openingOnly:!stable,pricing:stable?null:activePricing?.owner,version:published.version,paidBatches:published.paidBatches,policy:W.Core.Runtime.getMathPolicy(),gain:coordinates(g),award:coordinates(a),
+      stockWords:retainStock?stock.slice():null,stockRows:retainStock?products.preparedView(stock):null,
       origin:r.n0,acc:r.acc,anchor:coordinates(r.n0),head:coordinates(r.funding),carry:coordinates(r.acc),spec:Object.entries(r.context),
       currentSpec:Object.entries(context(state,key,a)),count:coordinates(n),balance:coordinates(balance),
       stockLeaf:state.meta.treasures[key],balanceLeaf:state.meta.treasureProgress[key],residualLeaf:state.meta.treasureProgressResidual[key],
-      interval,tail:interval?published.fundingTail:fundingTail.slice(),tailRows:products.preparedView(fundingTail),sumRows:products.preparedView(composedWords),
+      interval,indexed:!!indexed,sumWords:short&&signed?composedWords.slice():null,
+      tail:indexed?published.fundingTail:fundingTail.slice(),tailRows:products.preparedView(fundingTail),sumRows:products.preparedView(composedWords),
       effectiveHead:coordinates(settledFunds.funding),effectiveCarry:coordinates(settledFunds.acc)});
     }
     return gained;
    }
    return receipt?draftPosting(state,key,finish):finish();
  }
- function write(state,key,words,isStock=false){
+ const shengOwner=Symbol('whole Sheng grant');
+ function write(state,key,words,isStock=false,owner=null){
   const A=W.Core.Amount,full=A.fromParts(0,words),main=A.project(full),stored=state.meta.treasureBatch[key],r=C.read(stored);
   if(isStock){
    if(A.compare(full,A.integerPart(full))!==0)throw Error('Noninteger closed stock');
@@ -1243,7 +1633,20 @@
      publish(state,key,storeTail(carry.record,carry.tail),main,carry.record.funding);
     }else publish(state,key,storeTail(C.create({n0:main,context:r.context,funding:balance,acc:r.acc}),tail),main,balance);
    }
+   // A whole Sheng grant at the very same published count changes only
+   // the exact stock residual. Rebind that field of a verified opening.
+   // The next posting still rechecks inventory, rule, funding and both
+   // payment boundaries. No transfer through a reanchor or a challenge.
+   const prior=owner===shengOwner&&activePricing&&main.eq(old)&&!state.activeChallenge&&
+    !state.meta.infinity?.ringChallengeActive&&!state.meta.infinity?.daluoPath&&
+    W.Core.Runtime.isProjection()&&W.Core.Runtime.getState()===state&&
+    state.meta.treasureBatch[key]===stored&&idleReceipts.get(stored.funding);
+   const retain=prior?.interval&&!prior.indexed&&prior.stockWords&&full.tail.length&&
+    full.tail.length<=32&&full.tail.every(word=>typeof word==='string'&&word.length<=512)&&
+    idleReceipt(state,key,restoreCoordinates(prior.gain),restoreCoordinates(prior.award),false,true,true);
    setStockResidual(state,key,full.tail);
+   if(retain)return {funding:stored.funding,prior,receipt:{...prior,stockWords:full.tail.slice(),
+    stockRows:W.Core.AmountProducts.preparedView(full.tail)}};
   }else{
    publish(state,key,storeTail(C.create({n0:state.meta.treasures[key],context:r.context,funding:main}),full.tail),state.meta.treasures[key],main);
   }
@@ -1253,7 +1656,8 @@
  function shengTransaction(state,run){
   W.Core.Runtime.assertMutable();
   if(!enabled(state)||!W.Core.Amount?.enabled())throw Error('Closed Sheng unavailable');
-  return L.transaction(state,()=>{
+  const retained=[];
+  const result=L.transaction(state,()=>{
    const A=W.Core.Amount,deltas=new Map();
    let initialized=false,active=true;
    function award(key,whole){
@@ -1266,12 +1670,18 @@
     }
     if(!initialized){ensure(state);initialized=true;}
     const next=A.add(T.quantity(state,key),delta);
-    write(state,key,A.words(next),true);
+    const receipt=write(state,key,A.wordView(next),true,shengOwner);
+    if(receipt)retained.push(receipt);
     W.Core.Effects?.invalidate?.();P.rememberQualifications(state);
     A.project(delta);
    }
    try{return run(award);}finally{active=false;}
   });
+  // Funding leaves may be shared with an earlier immutable snapshot.
+  // A failed grant must not displace its receipt, even for a single slice.
+  for(const {funding,prior,receipt} of retained)
+   if(idleReceipts.get(funding)===prior)idleReceipts.set(funding,receipt);
+  return result;
  }
  function external(state,key,amount,award,spend){
   W.Core.Runtime.assertMutable();if(!T.isTreasure(key))throw Error('Unknown treasure');
@@ -1368,12 +1778,29 @@
  // Only cache a successful numeric check. Read ownership, validate
  // receipts and count, and test the current challenge on every pass.
  const writerProofs=new WeakMap();
+ // This guards the already-paid batch only. Never post, normalize or grant
+ // pending units in a writer. Keep only an exact bounded string for plain
+ // ordered rows. Chunked queues and partially funded prefixes use the full path.
+ function writerQueue(rows){
+  if(rows==null)return '';
+  if(!Array.isArray(rows)||rows.length>8192)return null;
+  if(!rows.length)return '';
+  let size=0;
+  for(const row of rows){
+   if(!row||typeof row.gain!=='string'||typeof row.award!=='string'||
+      !Array.isArray(row.units)||!row.units.length||Object.keys(row).length!==3)return null;
+   size+=row.gain.length+row.award.length;
+   for(const word of row.units)if(typeof word!=='string'||(size+=word.length+3)>1048576)return null;
+  }
+  const text=JSON.stringify(rows);
+  return text.length<=1048576?text:null;
+ }
  function writerProof(writer,state,key,stored,r,n,batches,kind){
   const products=W.Core.AmountProducts,tail=stored.fundingTail,m=state.meta;
   if(!writer||typeof writer!=='object'||!Array.isArray(tail)||tail.length<64||tail.length>4096||
      !W.Core.Amount.enabled()||W.Core.CertifiedRankMath.hasMemoScope()||stored.sourcePrefix||
      !B.isFiniteBN(n)||!B.isFiniteBN(batches)||
-     m.treasureProgressPending?.[key]?.length||m.challenges?.returnPoint||state.activeChallenge||
+     m.challenges?.returnPoint||state.activeChallenge||
      r.context.key!==key||Object.values(r.context).some(v=>v!==null&&typeof v!=='string'&&
       typeof v!=='boolean'&&!Number.isFinite(v)))return null;
   // Prepared aliases can print like raw words. Only privately retained,
@@ -1385,11 +1812,13 @@
   const signature=JSON.stringify([m.closedBatchModel,r.version,r.paidBatches,r.context,
    ...[n,r.n0,r.funding,r.acc,batches].map(coordinates)]);
   if(signature.length>4096)return null;
+  const queue=writerQueue(m.treasureProgressPending?.[key]);
+  if(queue===null)return null;
   let cache=writerProofs.get(writer);
   if(!cache){cache=new Map();writerProofs.set(writer,cache);}
   const slot=kind+'|'+key+(prepared?'|indexed':'|raw'),prior=cache.get(slot);
-  return {hit:prior?.input===input&&prior.signature===signature,
-   remember:()=>cache.set(slot,{input,signature})};
+  return {hit:prior?.input===input&&prior.signature===signature&&prior.queue===queue,
+   remember:()=>cache.set(slot,{input,signature,queue})};
  }
  // Legacy files sometimes publish the next representable inventory above
  // a paid receipt. Reconcile only a private load, never a live purchase.
@@ -1496,5 +1925,5 @@
  function validate(state,legacyPricing=false,legacyReceipt=false,writer=null){
   return W.Core.State.normalizationTask('closed-treasure-validation',[state,legacyPricing,legacyReceipt,writer],()=>validateSteps(state,legacyPricing,legacyReceipt,writer));
  }
- W.Meta.ClosedTreasures=Object.freeze({enabled,model,advance,precisionDiagnostics:()=>({...precisionRecovery}),willRecord,installWill,recoverWill,longPosting,createPosting,progressWords,validateProgress,reconcilePaidStock,hasProgress,organizeArchives,ensure,adopt,down,external,write,validate,checkedBlockedQueue,ownsRecovery:key=>coreImprints.has(key),recoveryNeeded,recoverySteps,shengTransaction});
+ W.Meta.ClosedTreasures=Object.freeze({enabled,model,advance,createOnlinePricingScope,createImprintCandidate,precisionDiagnostics:()=>({...precisionRecovery}),willRecord,installWill,recoverWill,longPosting,createPosting,progressWords,validateProgress,reconcilePaidStock,hasProgress,organizeArchives,ensure,adopt,down,external,write,validate,checkedBlockedQueue,sealRestoredQueues,isRestoredInput,isRestoredQueue:rows=>restoredQueues.has(rows),ownsRecovery:key=>coreImprints.has(key),recoveryNeeded,recoverySteps,shengTransaction});
 }(window.WIS));

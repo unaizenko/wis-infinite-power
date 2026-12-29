@@ -69,6 +69,79 @@
     return Object.freeze({derive,integrate});
   }
 
+  // A rate may depend on counted towers and prepared rational stocks.
+  // Keep the same length limits. Prepared operands also need exact row
+  // equality on a hit. Results and integrated credits keep the plain gate.
+  function rateOperand(value) {
+    const words=A.wordView(value);
+    return words.length<=4&&words.every(w=>w.length<=256&&(
+      /^-?[1-9]\d*e-?\d{1,12}$/.test(w)||
+      /^-?ee-?\d{2,3}\.\d{1,17}(?:\*[1-9]\d{0,23})?$/.test(w)||
+      /^-?@ratio:1:/.test(w)&&WIS.Core.AmountProducts.isPrepared(words)));
+  }
+  // Decimal inputs and results are mutable. Store only their components.
+  function capture(value,operand=false) {
+    if(typeof value==='number')return Number.isFinite(value)?value:undefined;
+    if(value===null||typeof value==='boolean')return value;
+    if(typeof value==='string')return value.length<=128?value:undefined;
+    if(B.isDecimal(value))return B.isFiniteBN(value)
+      ? Object.freeze({sign:value.sign,layer:value.layer,mag:value.mag}) : undefined;
+    return A.isCanonicalAmount(value)&&(operand?rateOperand(value):portable(value))?value:undefined;
+  }
+  function matches(value,saved) {
+    if(Object.is(value,saved))return true;
+    if(!saved||typeof saved!=='object')return false;
+    if(B.isDecimal(value))return Object.is(value.sign,saved.sign)&&
+      Object.is(value.layer,saved.layer)&&Object.is(value.mag,saved.mag);
+    if(!A.isCanonicalAmount(value)||!A.isCanonicalAmount(saved))return false;
+    const x=A.wordView(value),y=A.wordView(saved);
+    if(x===y)return true;
+    if(x.length!==y.length||!x.every((w,i)=>w===y[i]))return false;
+    const P=WIS.Core.AmountProducts;
+    return !P.isPrepared(x)&&!P.isPrepared(y)||P.samePreparedSum(x,y);
+  }
+  function restore(value) {
+    return value&&typeof value==='object'&&!A.isCanonicalAmount(value)
+      ? B.Decimal.fromComponents_noNormalize(value.sign,value.layer,value.mag) : value;
+  }
+
+  // Keep committed history private to the simulation owner. A reservation
+  // can yield, be discarded or lose a race without publishing its results.
+  function createRateHistory(){
+    let committed=null;
+    function begin(policy) {
+      const nodes=new Map(committed?.policy===policy?committed.nodes:null);
+      let closed=false;
+      function derive(id,args,compute) {
+        if(closed||args.length>96||typeof id!=='string'||id.length>96)return compute();
+        const last=nodes.get(id);
+        if(last&&last.inputs.length===args.length&&args.every((v,i)=>matches(v,last.inputs[i])))
+          return restore(last.result);
+        if(!last&&nodes.size>=192)return compute();
+        const inputs=args.map(value=>capture(value,true));
+        if(inputs.includes(undefined))return compute();
+        const value=compute();
+        if(!closed){
+          // A single unprepared tower has no hidden rows or signed
+          // correction. Only the pure galaxy node can reuse it. Keep
+          // the separate integrated-credit gate decimal-only.
+          let result=capture(value);
+          if(result===undefined&&id.startsWith('galaxy:')&&A.isCanonicalAmount(value)){
+            const words=A.wordView(value);
+            if(words.length===1&&!WIS.Core.AmountProducts.isPrepared(words)&&
+               /^ee-?\d{2,3}\.\d{1,17}$/.test(words[0]))result=value;
+          }
+          if(result!==undefined)nodes.set(id,{inputs,result});
+        }
+        return value;
+      }
+      return Object.freeze({policy,derive,usable:()=>!closed,discard(){closed=true;},publish(){
+        if(!closed){closed=true;committed={policy,nodes};}
+      }});
+    }
+    return Object.freeze({begin});
+  }
+
   // Only the working estimate is approximate. Keep the exact owner for
   // settlement, including its signed correction and original representation.
   const owners=new WeakMap();
@@ -104,5 +177,5 @@
     continuous:value=>WIS.Core.Amount.boundContinuousGain(transaction(value)),
     display:value=>A.project(owners.has(value)?value.value:value)
   });
-  WIS.Simulation.ProductionWindow=Object.freeze({create,createHistory,precision});
+  WIS.Simulation.ProductionWindow=Object.freeze({create,createHistory,createRateHistory,precision});
 }(window.WIS));

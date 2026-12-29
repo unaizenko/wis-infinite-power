@@ -46,6 +46,64 @@
     factor("现实加成",reality);
     return rows;
   }
+  // A resource link asks for the whole shared ledger. Capture each producer
+  // in the same quote so a small source survives next to a much larger one.
+  function coefficientQuote(state,key){
+    const {UniverseCoefficients:U,HighMultiverse:H,Achievements:A}=WIS.Meta;
+    const high=key===H.key,box=key==="infiniteBoxCoefficient";
+    const index=high?2:box?3:U.keys.indexOf(key);
+    const p={key,index},inputs=[],process=[];
+    const final=high?H.rate(state,false,null,p):U.rates(state,null,null,false,p)[key];
+    const label=high?H.symbol(H.get(state).order):box?"N^N":index===1?"N²":"N";
+    const names={
+      immortal:"仙道 · "+["空门之力","踏天","第五步","第十步"][index],
+      martial:"武道 · "+["五境合一","一道之祖","路尽","祭道之上"][index],
+      science:"科幻 · 模拟宇宙",adventurer:"职业者 · 登神",mystic:"神秘学 · 世界书"
+    };
+    const contributing=id=>p[id]!=null&&B.gt(p[id],0);
+    const sources=Object.keys(names).filter(contributing);
+    const X=WIS.Cultivation.Xiuzhen;
+    if(contributing("immortal")){
+      if(index!==1)inputs.push({label:"仙道 · 持有涅力",parts:[display(X.amount(state,"nieForce"))]});
+      if(index===1||box)inputs.push({label:"仙道 · 持有 N",parts:[display(U.amount(state,"universeCoefficient"))]});
+      if(index===1)inputs.push({label:"踏天 · 双重对数压缩前",parts:["√(N ÷ 1k) = ",display(X.multiverseRate(state))]});
+      if(index===0){
+        const ability=X.universeGainMultiplier(state);
+        if(!B.eq(ability,1))inputs.push({label:"仙道 · 能力倍率",parts:["×",display(ability)]});
+      }
+      if(index<=1){
+        const decay=X.universeStockMultiplier(state,key);
+        if(!B.eq(decay,1))inputs.push({label:"仙道 · 库存衰减",parts:["×",display(decay)]});
+      }
+    }
+    for(const system of sources)
+      inputs.push({label:names[system],parts:[display(p[system])," "+label+"/秒"]});
+    const step=(label,op,value)=>{
+      if(value!=null&&!B.eq(value,1))process.push({label,op,value:display(value)});
+    };
+    const note=label=>process.push({op:"note",label});
+    const subtotal=sources.length>1;
+    if(!sources.length){
+      if(high&&!H.active(state))note("当前保留阶位，需恢复体系的高阶多元资格才会产出。");
+      else if(index===0&&X.thirdStepActive(state)&&!X.has(state,"emptyGate"))note("在修真道习得「空门之力」后，可从涅力生成 N。");
+      else if(index===1&&X.fourthStepActive(state)&&B.eq(U.amount(state,"universeCoefficient"),0))note("踏天已解锁。当前 N 为 0，积累 N 后才能从踏天获得 N²。");
+      else note("当前没有体系在产出 "+label+"。");
+    }else{
+      if(high)note("各体系先按当前阶位弱化高阶产量，再结算对应的能力加成与库存衰减。");
+      if(contributing("martial"))note("武道来源取决于气、体、心和神魂的有效库存。");
+      step("体系能力倍率","multiply",p.multiplier);
+      step("库存衰减","divide",p.decay);
+      const feedback=box?B.ONE:A.infiniteBoxExponent(state),penalty=WIS.Core.Penalties.cultivationGainExponent(state);
+      if(high||p.merge){
+        step("无限盒子指数","shiftedPower",feedback);
+        step("兼修收益指数","shiftedPower",penalty);
+      }else if(!B.eq(feedback,1)||penalty!==1){
+        if(!B.eq(feedback,1))inputs.push({label:"各项已含无限盒子指数",parts:["^",display(feedback)]});
+        if(penalty!==1)inputs.push({label:"各项已含兼修收益指数",parts:["^",display(penalty)]});
+      }
+    }
+    return {inputs,process,raw:p.raw??final,final,label,subtotal};
+  }
   // actionFinals may reuse only exact action results computed synchronously by
   // this caller for currentState. It is ignored for an unlock candidate.
   function query(ids, currentState = R.getState(), { assumeUnlocked = false, includeProcess = false, includeInputs = false, combined = "", actionFinals = null } = {}) {
@@ -170,7 +228,13 @@
               add("库存衰减", "multiply", WIS.Cultivation.Xiuzhen.universeStockMultiplier(state,resource));
             }
             if (B.gt(WIS.Meta.Achievements.infiniteBoxExponent(state),1)) note("无限盒子进一步提高最终收益");
-          } else googol();
+          } else {
+            if(resource!=="nieForce")googol();
+            if(["xianForce","yuanForce","nieForce"].includes(resource)){
+              const gain=WIS.Core.Penalties.cultivationGainExponent(state);
+              if(gain!==1)add("兼修收益指数","shiftedPower",gain);
+            }
+          }
           if (!steps.length) add("来源层之后无额外乘区", "multiply", 1);
         }
         return steps;
@@ -254,6 +318,28 @@
         }else if(id==="immortalPower"){
           const c=WIS.Core.Config.immortalPower;
           add("法力换算",c.baseMultiplier," × (",stock("mana",state)," ÷ ",c.manaScale,")^",c.manaExponent);
+        }else if(["xianForce","yuanForce","nieForce"].includes(id)){
+          const X=WIS.Cultivation.Xiuzhen;
+          if(B.eq(display(raw),0)){
+            add("产出条件",X.sealed(state)?"本次挑战封印修真道":id==="nieForce"?"突破第三步·空涅":"习得修真能力「"+X.labels[id]+"」");
+            return rows;
+          }
+          const ability=key=>factor(X.abilities.find(a=>a.key===key).name,X.abilityMultiplier(state,key));
+          if(id==="xianForce"){
+            add("仙灵力换算","20k × [1 + log₁₀(1 + ",stock("immortalPower",state)," ÷ 1e40)]");
+            ability("materialSpirit");ability("rules");
+          }else if(id==="yuanForce"){
+            add("仙力换算","1k + (1 + ",X.amount(state,"xianForce")," ÷ 1e8)^0.75");
+            ability("crystal");ability("worldAura");
+          }else{
+            add("元力换算","10k + (",X.amount(state,"yuanForce")," ÷ 1e16)^0.25");
+            for(const key of ["spiritualGod","mergeHeaven","eternalMultiverse","tierNie"])ability(key);
+            factor("第五步前修炼",X.nieTrainingMultiplier(state));
+          }
+          factor("大天尊",WIS.Meta.Achievements.greatHeavenlyVenerableMultiplier(state));
+          if(id==="yuanForce")factor("元晶",X.yuanCrystalMultiplier(state));
+          factor("道无涯",X.daoWuYaExponent(state),"^");
+          if(id==="nieForce")factor("煌天",X.abilityMultiplier(state,"huangTian"),"^");
         }else if(id==="martialQiJ"||id==="martialBodyPower"||id==="martialQiPower"){
           const M=WIS.Cultivation.Martial,qi=id!=="martialBodyPower",joules=id==="martialQiJ";
           const key=qi?"qi":"body",current=quantityModel()?M.quantity(state,key):M.amount(state,key);
@@ -280,6 +366,11 @@
           factor(joules?"烙印·源石":"烙印·帝经",M.imprintMultiplier(state,joules?"sourceStoneImprint":"emperorImprint",.4));
         }else if(id==="scienceJ"||id==="sciencePower"){
           return generatorInputs(state,WIS.Cultivation.Science.get(state),id==="scienceJ"?0:1);
+        }else if(id==="mysticjoules"||id==="mysticpower"){
+          const M=WIS.Cultivation.Mystic,o=M.context(state),dual=M.second(o),i=id==="mysticjoules"?0:1;
+          add("最高真实阶",o.R);add("普通知识",o.books.k);add("主仪式",o.j);add("合卷",o.F);
+          add("分封",M.crown(o).H);add("知识层",dual.K);
+          if(dual.q[i]>0)add("二次释读 q",dual.q[i]);
         }else if(id==="adventurerjoules"||id==="adventurerpower"){
           const a=WIS.Cultivation.Adventurer,x=a.get(state),v=a.view(state);
           add("职业者等级",x.level);add("累计成长值",x.growth);
@@ -299,7 +390,7 @@
           cultivation:display(WIS.Core.Penalties.cultivationGainExponent(state)),split:I.qiRefiningChallengeActive()};
       }
       function one(id) {
-        let raw = B.ZERO, final, resource = "power", unit = "秒", extra = [];
+        let raw = B.ZERO, final, resource = "power", unit = "秒", extra = [], coefficient;
         switch (id) {
           case "baseJ": raw = state.powerSystem.active === "scale" ? B.ONE : B.ZERO; resource = "joules"; break;
           case "fitness": raw = quantityModel()?S.fitnessJQuantityBonus():S.fitnessJBonus(); resource = "joules"; break;
@@ -337,12 +428,19 @@
             break;
           }
           case "immortalPower": raw = I.immortalPowerBasePerSecond(); final = quantityModel()?I.immortalPowerQuantityPerSecond():I.immortalPowerPerSecond(); resource = id; break;
+          case "infiniteBoxCoefficient":
+          case "highMultiverseCoefficient":
           case "xianForce":
           case "yuanForce":
           case "nieForce":
           case "universeCoefficient":
           case "multiverseCoefficient": {
             resource = id;
+            if(id==="highMultiverseCoefficient"||id==="infiniteBoxCoefficient"||includeInputs&&WIS.Meta.UniverseCoefficients.shared(id)){
+              coefficient=coefficientQuote(state,id);
+              ({raw,final}=coefficient);
+              break;
+            }
             const X = WIS.Cultivation.Xiuzhen;
             if (WIS.Meta.UniverseCoefficients.shared(id) && WIS.Core.Registries.isCultivationActive(state,"martial")) {
               const immortalRaw = WIS.Core.Registries.isCultivationActive(state,"immortal") ? X.rawRates(state)[id] : B.ZERO;
@@ -373,13 +471,16 @@
           const priced=id==='automaticExploration'||(quantityModel()&&['joules','power'].includes(resource));
           final=priced?compensation.preview(state,source,final):compensation.previewProduction(state,source,final);
         }
-        const process=includeProcess?processFor(id,resource):null;
+        const process=includeProcess?(coefficient?.process??processFor(id,resource)):null;
         if(process&&contract!==1)
           process.push({label:'轮回之终末',op:'multiply',value:B.BN(contract)});
+        const heart=compensation.heartFactor(state);
+        if(unit==='秒'&&heart!==1&&process)process.push({label:'高贵的心灵',op:'multiply',value:B.BN(heart)});
         if(boosted&&process)process.push({label:'在线补偿',op:'multiply',value:B.BN(2)});
-        return { id, name: names[id] || externalSources().find(s => s.id === id)?.name || id,
+        return { id, name: coefficient?"各体系产出":names[id] || externalSources().find(s => s.id === id)?.name || id,
+          ...(coefficient?{label:coefficient.label,inputs:coefficient.inputs,subtotal:coefficient.subtotal}:{}),
           ...(includeInputs && needsUnlock ? {projectedUnlock:true} : {}),
-          ...(includeInputs && (B.gt(display(raw),0)||["training","breathing","fitness","rock"].includes(id)) ? {inputs:inputsFor(id,raw)} : {}),
+          ...(!coefficient&&includeInputs && (B.gt(display(raw),0)||["training","breathing","fitness","rock","xianForce","yuanForce","nieForce"].includes(id)) ? {inputs:inputsFor(id,raw)} : {}),
           ...(includeInputs && resource==="power" && combined==="power" ?
             {contribution:display(S.challengeAdjustedPowerSource(display(raw),id))} : {}),
           ...(includeInputs && combined===resource && (id==="baseJ"||id==="focus") && state.powerSystem.active==="scale" ?

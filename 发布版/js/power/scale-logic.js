@@ -11,9 +11,9 @@
   const CONFIG = WIS.Core.Config;
   const TREASURE_RULES = WIS.Meta.TreasureRules;
   const {
-    BN, ZERO, ONE, add, sub, mul, div, pow: rawPow, pow10, sqrt, log10: rawLog10, abs,
+    BN, ZERO, ONE, add, sub, mul, div, pow: rawPow, pow10, sqrt, log10: rawLog10,
     max: maxBN, min: minBN, gt, gte, lt, lte, eq,
-    isFiniteBN, isNaNBN, sum: sumBN, product: productBN, toNumber
+    isFiniteBN, sum: sumBN, product: productBN, toNumber
   } = WIS.Core.BigNum;
   const pow=(a,b)=>WIS.Simulation?.Profiler?.enabled()?measure('BigNum.pow',()=>rawPow(a,b)):rawPow(a,b);
   const log10=a=>WIS.Simulation?.Profiler?.enabled()?measure('BigNum.log10',()=>rawLog10(a)):rawLog10(a);
@@ -59,7 +59,6 @@
   const SCALE_UNIFICATION_COST = POWER_COSTS.scaleUnification, SPACETIME_FRAMEWORK_COST = POWER_COSTS.spacetimeFramework;
   const ROCK_BASE_LEVEL_CAP = CONFIG.rockBaseLevelCap;
   const TRAINING_J_DECAY_SCALE = CONFIG.training.decayScale, TRAINING_J_DECAY_LOG_DIVISOR = CONFIG.training.decayLogDivisor, TRAINING_J_DECAY_POWER = CONFIG.training.decayPower;
-  const SCATTER_RETAINED_UPGRADE_TIERS = CONFIG.scatterRetainedUpgradeTiers;
   const SCALE_THRESHOLDS = CONFIG.scales;
   const RESOURCE_SOFTCAP_STAGES = CONFIG.softcaps;
   const RESOURCE_SOFTCAP_INTEGRATION_LOG_STEP = 0.01;
@@ -79,6 +78,17 @@
   const CONTINENT_REFERENCE_POWER = 8.368e22;
 
   const calculateSourceGain = (options) => WIS.Core.Formulas.source(options);
+  // These nodes have no implicit player inputs. Read the active providers
+  // first, then compare the actual ordered operands of the source formula.
+  // A change in a provider that yields the same number stops here.
+  function rateValue(id,inputs,compute) {
+    const batch=WIS.Core.Effects.rateBatch(state);
+    return batch?batch.derive(id,inputs,compute):compute();
+  }
+  function rateSource(id,base,multipliers=[],exponents=[]) {
+    return rateValue(id,[base,multipliers.length,...multipliers,...exponents],
+      ()=>calculateSourceGain({base,multipliers,exponents}));
+  }
   const calculateRegionGain = (sources, options) => WIS.Core.Formulas.region(sources, options);
   const multiplyEffectGroups = (groups) => WIS.Core.Formulas.multiply(Object.values(groups).flat());
   const updateLifetimeStatistics = (...args) => runtime.call("updateLifetimeStatistics", ...args);
@@ -177,10 +187,25 @@
 
   function resourceSoftcapStageActive(stage, realmLevel = resourceSoftcapRealmLevel(), normalLayer = true, sourceKind = "normal") {
     const martial = WIS.Cultivation.Martial;
-    if(normalLayer&&(WIS.Cultivation.Adventurer?.removes(state,stage)||WIS.Cultivation.Science?.removes(state,stage)))return false;
+    if(normalLayer&&(WIS.Cultivation.Mystic?.removes(state,stage)||WIS.Cultivation.Adventurer?.removes(state,stage)||WIS.Cultivation.Science?.removes(state,stage)))return false;
     if (normalLayer && sourceKind === "normal" && martial?.heartRemovesStage(state,stage)) return false;
     if (normalLayer && WIS.Cultivation.Xiuzhen?.softcapRemoved(state, stage)) return false;
     return stage.removedAtRealm === null || realmLevel < stage.removedAtRealm;
+  }
+
+  // Removal depends on the cultivation snapshot, not the stock being quoted.
+  // Keep the ordered stages only inside this immutable source calculation.
+  // A restored challenge still needs the removed list for its pressure.
+  function frozenSoftcapStages(realm, sourceKind = "normal") {
+    const E=WIS.Core.Effects;
+    const memo=E.rateBatch(state)?E.scopeMemo(state):E.fixedOnlineQuantityMemo?.(state);
+    if (!memo) return null;
+    const key = 'scale.activeStages|' + realm + '|' + sourceKind;
+    if (!memo.has(key)) {
+      const stages = RESOURCE_SOFTCAP_STAGES.filter(stage => resourceSoftcapStageActive(stage, realm, true, sourceKind));
+      memo.set(key, stages);
+    }
+    return memo.get(key);
   }
 
   function adjustedNormalStageExponent(currentAmount, stage, applySpaceQuake, sourceKind = "normal", retainedPressure = 1) {
@@ -205,23 +230,64 @@
     const amount = stockAmount(currentAmount);
     const realmLevel = resourceSoftcapRealmLevel();
     const restoreRemoved = applyRealmAdjustments && state.activeChallenge === "heavenlyFiveDeclines";
-    return RESOURCE_SOFTCAP_STAGES
-      .filter((stage) => stockAbove(amount, stage.threshold) && (restoreRemoved || resourceSoftcapStageActive(stage, realmLevel, applyRealmAdjustments, sourceKind)))
+    const active = applyRealmAdjustments && frozenSoftcapStages(realmLevel, sourceKind);
+    const stages = active && !restoreRemoved ? active : RESOURCE_SOFTCAP_STAGES;
+    return stages
+      .filter((stage) => stockAbove(amount, stage.threshold) && (restoreRemoved || active || resourceSoftcapStageActive(stage, realmLevel, applyRealmAdjustments, sourceKind)))
       .map((stage) => ({
         name: stage.name,
         exponent: applyRealmAdjustments
           ? adjustedNormalStageExponent(amount, stage, applySpaceQuake, sourceKind,
-            restoreRemoved && !resourceSoftcapStageActive(stage, realmLevel, true, sourceKind)
+            restoreRemoved && !(active ? active.includes(stage) : resourceSoftcapStageActive(stage, realmLevel, true, sourceKind))
               ? CONFIG.challenges.heavenlyFiveDeclines.softcapPressure : 1)
           : applySpaceQuake ? softcapStageExponent(amount, stage) : baseSoftcapStageExponent(amount, stage)
       }));
   }
 
-  function originalNormalResourceSoftcapExponent(currentAmount, applySpaceQuake, sourceKind = "normal", applyRealmAdjustments = true, omit = null) {
+  // Capture the stages that actually apply, not the identity of a system.
+  // A realm, technology, heart threshold or a second cultivation path can
+  // change the list. Restoration also needs the original removal mask.
+  function pressureInputs(kind,realmAdjustments,quake) {
+    const E=WIS.Core.Effects;
+    return E.memoFrozen('pressureInputs|'+kind+'|'+realmAdjustments+'|'+quake,()=>{
+      const M=WIS.Cultivation.Martial,I=WIS.Cultivation.ImmortalLogic;
+      const realm=resourceSoftcapRealmLevel();
+      const active=realmAdjustments&&frozenSoftcapStages(realm,kind);
+      const stages=active?RESOURCE_SOFTCAP_STAGES.map(stage=>active.includes(stage)):null;
+      const restored=realmAdjustments&&state.activeChallenge==='heavenlyFiveDeclines';
+      const martial=realmAdjustments&&kind==='normal'&&M.active(state);
+      const heart=martial&&M.heartReliefEnabled(state);
+      const immortal=realmAdjustments&&WIS.Core.Registries.isCultivationActive(state,'immortal');
+      const assimilation=immortal&&I.daoAncestorActive()&&state.daoAssimilationUnlocked;
+      const qi=immortal&&I.qiRefiningChallengeActive();
+      const space=quake&&state.spaceQuakePurchased;
+      return [realm,restored,martial,immortal,qi,heart?M.quantity(state,'heart'):null,
+        assimilation?WIS.Core.Resources.readExact('cultivation.immortal.immortalPower',state):null,
+        qi?state.currentQiLayer:null,space?M.huntianFactor(state,10):null,...(stages||[])];
+    },state);
+  }
+
+  function originalNormalResourceSoftcapExponent(currentAmount, applySpaceQuake, sourceKind = "normal", applyRealmAdjustments = true, omit = null, channel = '') {
     const amount = stockAmount(currentAmount);
-    const baseExponent = resourceSoftcapStageExponents(amount, sourceKind, applySpaceQuake, applyRealmAdjustments)
-      .filter(stage => !omit || !omit(stage.name))
-      .reduce((exponent, stage) => mul(exponent, stage.exponent), ONE);
+    // Focus with and without supernatural fire uses the same scalar stock.
+    // Exact quantities (including signed remainders) never key by projection.
+    const memo = !omit && !isQuantity(amount) && WIS.Core.Effects.fixedOnlineQuantityMemo?.(state);
+    const key = memo && ['scale.pressure', sourceKind, applySpaceQuake, applyRealmAdjustments,
+      amount.sign, amount.layer, amount.mag].join('|');
+    if (memo && memo.has(key)) return memo.get(key);
+    const calculate=()=>resourceSoftcapStageExponents(amount,sourceKind,applySpaceQuake,applyRealmAdjustments)
+      .filter(stage=>!omit||!omit(stage.name))
+      .reduce((exponent,stage)=>mul(exponent,stage.exponent),ONE);
+    const batch=WIS.Core.Effects.rateBatch(state);
+    let baseExponent;
+    if(batch){
+      const id=['pressure',channel,sourceKind,applySpaceQuake,applyRealmAdjustments,!!omit].join('|');
+      const inputs=pressureInputs(sourceKind,applyRealmAdjustments,applySpaceQuake);
+      // Infinity can omit the early or late stages with the same balance.
+      const excluded=omit?RESOURCE_SOFTCAP_STAGES.map(stage=>omit(stage.name)):[];
+      baseExponent=batch.derive(id,[amount,...inputs,...excluded],calculate);
+    }else baseExponent=calculate();
+    // Achievement and time-dependent recovery always use this segment's clock.
     const achievementAdjustedExponent = hasAchievement("scale10")
       ? sub(
         ONE,
@@ -231,7 +297,9 @@
         )
       )
       : baseExponent;
-    return utmostPuritySoftcapExponent(achievementAdjustedExponent);
+    const result = utmostPuritySoftcapExponent(achievementAdjustedExponent);
+    if (memo && typeof result === "number") memo.set(key, result);
+    return result;
   }
 
   function resourceSoftcapExponent(currentAmount, sourceKind = "normal") {
@@ -264,9 +332,10 @@
     ));
   }
 
-  function planetSuppressionRewardExponent(currentAmount) {
+  function planetSuppressionRewardExponent(currentAmount,resource='') {
     if (challengeCompletionCount("planetSuppression") < 1) return 1;
-    const softcapExponent = Math.max(0, Math.min(1, resourceSoftcapExponent(currentAmount)));
+    const pressure=originalNormalResourceSoftcapExponent(currentAmount,true,"normal",true,null,'planet:'+resource);
+    const softcapExponent = Math.max(0, Math.min(1, pressure));
     return 1 + STAR_SOFTCAP_ACHIEVEMENT_CONFIG.challengeRewardLossConversion
       * (1 - softcapExponent);
   }
@@ -450,7 +519,6 @@
       return add(normalRaw, manaRaw);
     }
     if (!gt(manaRaw, ZERO)) return normalRaw;
-    const normalExponent = resourceSoftcapExponent(currentAmount, "normal");
     const settled = add(
       infinitySoftcapGain(normalRaw, currentAmount),
       infinitySoftcapGain(manaRaw, currentAmount, "mana")
@@ -521,7 +589,9 @@
   }
 
   function effectiveResourceSoftcapStageActive(stage, realmLevel) {
-    return state.activeChallenge === "heavenlyFiveDeclines" || resourceSoftcapStageActive(stage,realmLevel);
+    if (state.activeChallenge === "heavenlyFiveDeclines") return true;
+    const active = frozenSoftcapStages(realmLevel);
+    return active ? active.includes(stage) : resourceSoftcapStageActive(stage,realmLevel);
   }
   function nextResourceSoftcapThreshold(currentAmount) {
     const amount = stockAmount(currentAmount);
@@ -663,12 +733,9 @@
     return maxBN(ZERO, estimate);
   }
 
-  function applyResourceSoftcapProgressive(rawGain, currentAmount, { googolResource = null } = {}) {
-    if(WIS.Core.Amount?.enabled())return applyQuantitySoftcapProgressive(rawGain,currentAmount,{googolResource});
-    // Manual training opts in. Other progressive callers keep their original law.
-    const penaltyAt = amount => googolResource
-      ? WIS.Core.Penalties.googolPenaltyMultiplier(googolResource, amount, state) : ONE;
-    const settle = (gain, amount) => mul(applyResourceSoftcapSettlement(gain, amount), penaltyAt(amount));
+  // The scalar and exact integrators cross the same boundaries. Keep
+  // all comparisons in the caller's number system, including equality.
+  function progressiveBoundaries(googolResource, {lt, gte, gt, minBN}) {
     const googol = WIS.Core.Config.googolPenalty.threshold;
     const nextStage = amount => {
       const normal = nextResourceSoftcapThreshold(amount);
@@ -690,6 +757,19 @@
       }
       return boundary;
     };
+    const stageCount = RESOURCE_SOFTCAP_STAGES.length + (googolResource ? 1 : 0);
+    const maximumSegments = RESOURCE_SOFTCAP_PROGRESSIVE_MAX_SEGMENTS + stageCount;
+    return {nextStage, varying, integrationBoundary, stageCount, maximumSegments};
+  }
+
+  function applyResourceSoftcapProgressive(rawGain, currentAmount, { googolResource = null } = {}) {
+    if(WIS.Core.Amount?.enabled())return applyQuantitySoftcapProgressive(rawGain,currentAmount,{googolResource});
+    // Manual training opts in. Other progressive callers keep their original law.
+    const penaltyAt = amount => googolResource
+      ? WIS.Core.Penalties.googolPenaltyMultiplier(googolResource, amount, state) : ONE;
+    const settle = (gain, amount) => mul(applyResourceSoftcapSettlement(gain, amount), penaltyAt(amount));
+    const {nextStage, varying, integrationBoundary, stageCount, maximumSegments} =
+      progressiveBoundaries(googolResource, {lt, gte, gt, minBN});
     let remainingRawGain = maxBN(ZERO, rawGain);
     const initialAmount = maxBN(ZERO, currentAmount);
     if (!gt(remainingRawGain, ZERO) || !isFiniteBN(initialAmount) || !isFiniteBN(remainingRawGain)) return ZERO;
@@ -698,8 +778,6 @@
     let settledGain = ZERO;
     let continuousSegments = 0;
     let exactStageSegments = 0;
-    const stageCount = RESOURCE_SOFTCAP_STAGES.length + (googolResource ? 1 : 0);
-    const maximumSegments = RESOURCE_SOFTCAP_PROGRESSIVE_MAX_SEGMENTS + stageCount;
     for (let segment = 0; segment < maximumSegments && gt(remainingRawGain, ZERO); segment += 1) {
       const projectedGain = settle(remainingRawGain, settledAmount);
       const projectedEnd = add(settledAmount, maxBN(ZERO, projectedGain));
@@ -779,17 +857,25 @@
   // When every ordinary softcap is gone, an adaptive step multiplies every
   // stock row by the same tower. Keep that product factored until a boundary
   // needs full rows. Only advance a prefix whose every rounding is certified.
-  function* towerTrainingPrefix(initial,raw,resource){
-    const {Amount:A,AmountFormulas:F,BigNum:B,CertifiedRankMath:C,Penalties:P}=WIS.Core;
+  function commonTrainingWeakening(resource){
     const I=WIS.Meta.Infinity;
-    if(resource!=='power'||!A.enabled()||B.coordinateArithmetic.active()||state.activeChallenge||
-       !I.has(state,'B6')||initial===raw)return null;
+    if(resource!=='power'||!WIS.Core.Amount.enabled()||WIS.Core.BigNum.coordinateArithmetic.active()||
+       state.activeChallenge||!I.has(state,'B6'))return null;
     const w=I.softcapWeakening(state,WIS.Meta.InfinityConfig.earlyLastStage);
     if(!(w>0&&w<1)||w!==I.softcapWeakening(state,'宇宙结构'))return null;
-    const base=A.wordView(initial),source=A.wordView(raw);
-    if(base.length<2||base.length>64||source.length!==1||!/^ee\d{2}\.\d+$/.test(source[0]))return null;
     const realm=resourceSoftcapRealmLevel();
-    if(RESOURCE_SOFTCAP_STAGES.some(s=>resourceSoftcapStageActive(s,realm)))return null;
+    const active=frozenSoftcapStages(realm);
+    return (active?active.length:RESOURCE_SOFTCAP_STAGES.some(s=>resourceSoftcapStageActive(s,realm)))?null:w;
+  }
+  function* towerTrainingPrefix(initial,raw,resource){
+    const {Amount:A,AmountFormulas:F,BigNum:B,CertifiedRankMath:C,Penalties:P}=WIS.Core;
+    const w=commonTrainingWeakening(resource);
+    if(!w||initial===raw)return null;
+    const base=A.wordView(initial),source=A.wordView(raw);
+    if(base.length<2||base.length>64||source.length!==1)return null;
+    const tower=/^ee\d{2}\.\d+$/.test(source[0]);
+    if(!tower&&(!/^[1-9]\d{0,23}e\d{1,7}$/.test(source[0])||!base.some(x=>x.length>2048)))return null;
+    if(!tower)return yield* decimalTrainingPrefix(initial,raw,resource,w);
     // At least two distinct positive high factors keep all stock expressions
     // on the full logarithm path. Small signed decimal tails remain included.
     const factors=new Set();
@@ -908,8 +994,131 @@
       batch.rest=yield ()=>A.multiply(g,final);
     return batch;
   }
+  // Both modes use the same directed bounds for the adaptive grid, midpoint
+  // and inverse. Exact callers keep a factored ledger. Training starts the next
+  // step from its newly bounded stock. An uncertain step resumes the general loop.
+  function* decimalTrainingPrefix(initial,raw,resource,w,bound=null){
+    const {Amount:A,AmountProducts:P,BigNum:B,CertifiedRankMath:C,Penalties:penalties}=WIS.Core;
+    const base=A.wordView(initial);
+    if(P.isPrepared(base)||(bound?base.length!==1:base.length<2||base.length>24))return null;
+    const c=C.context(32),scalar=/^([1-9]\d{0,23})e(-?\d{1,7})$/;
+    const first=scalar.exec(base[0]);
+    if(!first)return null;
+    const order=Number(first[2])+first[1].length;
+    if(order<10000)return null;
+    for(let i=1;i<base.length;i++){
+      const m=/^([1-9]\d*)e(-?\d{1,7})$/.exec(base[i]);
+      if(!m||m[1].length>4096||Number(m[2])+m[1].length>order-8192)return null;
+    }
+    const ln10=c.logFraction(10n,1n);
+    const termLog=m=>{
+      const n=BigInt(m[1]);
+      return c.add(c.fraction(BigInt(m[2])),c.div((bound?c.coefficientLog(n):null)??c.logFraction(n,1n),ln10));
+    };
+    const log=value=>{
+      const a=A.wordView(value);
+      const m=a.length===1&&!P.isPrepared(a)&&scalar.exec(a[0]);
+      return m?termLog(m):null;
+    };
+    // The other 23 positive words together change log10(stock) by
+    // less than one 32-place unit. All factors multiply the entire stock.
+    const top=yield ()=>termLog(first);
+    let stock=bound?top:{lo:top.lo,hi:top.hi+1n};
+    const limit=RESOURCE_SOFTCAP_PROGRESSIVE_MAX_SEGMENTS;
+    const ledger=bound?null:WIS.Core.SignedLedger.decimalStepLedger(base);
+    let count=0,remaining=raw,balance=initial,credited=A.from(0);
+    for(;count<limit-1;count++){
+      // B6 must put both endpoints in the same ten-decade bucket.
+      const multiplier=yield ()=>penalties.multiplierForTowerInterval(resource,stock,c.scale,state);
+      if(!multiplier)break;
+      // With no ordinary stages both weakening endpoints are the exact
+      // raw remainder. Retain the existing intermediate Decimal rounding.
+      // Identical endpoints still need the original weighted Decimal
+      // rounding. Prove a tailed single decimal's logarithm once for both.
+      const enclosed=bound&&remaining.tail.length?yield ()=>log(remaining):null;
+      const coordinate=enclosed&&c.roundScalarComponent(enclosed);
+      const softened=Number.isFinite(coordinate)&&coordinate>=10000
+        ?pow10(add(mul(BN(coordinate),1-w),mul(BN(coordinate),w)))
+        :yield ()=>quantityInterpolate(remaining,remaining,w);
+      const rate=yield ()=>log(softened),decay=yield ()=>log(multiplier);
+      if(!rate||!decay)break;
+      const end=c.add(rate,decay);
+      if(end.lo<=stock.hi+100n*c.scale||end.hi>10000000n*c.scale)break;
+      // The projected end exceeds the gain by < 1e-100 in relative
+      // terms. The sum needs the certified multiword path. A single
+      // untailed opening amount keeps the original Decimal logarithm.
+      const endLog=c.roundScalarComponent({lo:end.lo,hi:end.hi+1n});
+      const scalarStock=bound&&!balance.tail.length;
+      const startLog=scalarStock?toNumber(log10(A.project(balance))):c.roundScalarComponent(stock);
+      if(!Number.isFinite(endLog)||!Number.isFinite(startLog))break;
+      const span=toNumber(sub(BN(endLog),BN(startLog)),0);
+      const step=span/(limit-count);
+      if(!(step>2300&&step>RESOURCE_SOFTCAP_INTEGRATION_LOG_STEP))break;
+      const factor=pow10(step),delta=yield ()=>log(factor);
+      if(!delta||delta.lo<=2200n*c.scale)break;
+      const next=c.add(stock,delta);
+      if(next.hi>=end.lo)break;
+      // The midpoint rounds sqrt(factor) first and the stock product
+      // second. A factor is the exact decimal spelling used by Amount.
+      const boundary=bound?yield ()=>A.multiply(balance,factor):null;
+      let midpoint;
+      if(scalarStock){
+        // Untailed inputs can use the engine's atom arithmetic in either
+        // intermediate rounding. Retain that exact evaluation order.
+        midpoint=yield ()=>logarithmicAmountInterpolation(balance,boundary,.5);
+      }else{
+        const root=c.roundLayerOneExponent(c.times(delta,1n,2n));
+        if(!Number.isFinite(root))break;
+        const rounded=yield ()=>log(B.Decimal.fromComponents(1,1,root));
+        if(!rounded)break;
+        const mid=c.roundLayerOneExponent(c.add(stock,rounded));
+        if(!Number.isFinite(mid))break;
+        midpoint=A.from(B.Decimal.fromComponents(1,1,mid));
+      }
+      const price=yield ()=>log(penalties.googolPenaltyMultiplier(resource,midpoint,state));
+      if(!price)break;
+      // The normal exponent is one. Both inverse endpoints equal
+      // log10(stock * (factor - 1) / price). Subtracting one changes
+      // log10(factor) by less than one unit here. The 2200-decade
+      // difference divided by a <=24 digit price cannot reduce to a
+      // single 2048-digit decimal row, even after removing trailing zeros.
+      const cost=c.sub(next,price);
+      const roundedCost=c.roundScalarComponent({lo:cost.lo-1n,hi:cost.hi});
+      if(!Number.isFinite(roundedCost))break;
+      const hi=BN(roundedCost);
+      if(hi.layer!==0||!eq(div(add(hi,hi),2),hi))break;
+      const debit=yield ()=>A.from(pow10(hi));
+      if(yield ()=>A.compare(remaining,debit)<=0)break;
+      if(bound){
+        const nextBalance=yield ()=>bound(boundary,balance);
+        const start=yield ()=>log(nextBalance);
+        if(!start)break;
+        const increment=yield ()=>A.subtract(boundary,balance);
+        credited=yield ()=>bound(A.add(credited,increment),credited);
+        remaining=yield ()=>bound(A.subtract(remaining,debit));
+        balance=nextBalance;
+        stock=start;
+      }else{
+        if(!(yield ()=>ledger.step(A.wordView(factor)[0])))break;
+        remaining=yield ()=>A.subtract(remaining,debit);
+        stock=next;
+      }
+    }
+    if(!count)return null;
+    if(bound)return {count,amount:balance,gain:credited,remaining};
+    const [a,b]=yield ()=>ledger.finish();
+    // Continuing the normal loop requires exactly the same grouping, not
+    // just an equal total. Decline the prefix if decoding regrouped a word.
+    const amount=yield ()=>A.fromParts(0,a),gain=yield ()=>A.fromParts(0,b);
+    if(JSON.stringify(A.words(amount))!==JSON.stringify(a)||JSON.stringify(A.words(gain))!==JSON.stringify(b))return null;
+    return {count,amount,gain,remaining};
+  }
   let quantityCurveSequence=0n;
-  function applyQuantitySoftcapProgressive(rawGain,currentAmount,{googolResource=null}={}) {
+  function applyQuantitySoftcapProgressive(rawGain,currentAmount,{googolResource=null,training=false}={}) {
+    // Only a training curve owns these virtual balances. Keep the initial J
+    // eligibility, actual stock, prices and other progressive callers exact.
+    const bounded=training&&WIS.Core.ResourcePrecision?.active();
+    const limit=bounded?WIS.Core.ResourcePrecision.quantity:null;
     const A=WIS.Core.Amount,C=WIS.Core.CertifiedRankMath;
     rawGain=A.from(rawGain);currentAmount=A.from(currentAmount);
     return C.withWork(()=>{
@@ -924,7 +1133,7 @@
         stateKey=['immutable-scope',owner.id,owner.roots.get(domain)];
       }else stateKey=WIS.Core.State.toSerializable(domain);
       const identity=value=>WIS.Core.AmountProducts.numericIdentity('quantity-progressive-inputs',value,()=>WIS.Core.AmountProducts.inputKey(A.wordView(value))??JSON.stringify(A.wordView(value)));
-      const key='quantity-progressive|'+JSON.stringify([identity(rawGain),identity(currentAmount),googolResource,runtime.getMathPolicy(),stateKey]);
+      const key='quantity-progressive|'+JSON.stringify([identity(rawGain),identity(currentAmount),googolResource,!!bounded,runtime.getMathPolicy(),stateKey]);
       return C.task(key,function*(){
       const prefix='quantity-curve|'+String(++quantityCurveSequence)+'|',ZERO=A.from(0),ONE=A.from(1);
       const add=A.add,sub=A.subtract,mul=A.multiply,div=A.divide;
@@ -941,22 +1150,19 @@
         }
         return estimate;
       });
-      const googol=WIS.Core.Config.googolPenalty.threshold;
-      const nextStage=amount=>{const normal=nextResourceSoftcapThreshold(amount);return googolResource&&lt(amount,googol)?(normal?minBN(normal,googol):googol):normal;};
-      const varying=amount=>hasStartedUnremovedResourceSoftcap(amount)||(googolResource&&gte(amount,googol));
-      const integrationBoundary=amount=>{
-        const normal=nextResourceSoftcapIntegrationBoundary(amount),stage=nextStage(amount);let boundary=normal&&stage?minBN(normal,stage):normal||stage;
-        const penaltyBoundary=googolResource?WIS.Core.Penalties.nextGoogolPenaltyBoundary(googolResource,amount,state):null;
-        if(penaltyBoundary)boundary=boundary?minBN(boundary,penaltyBoundary):penaltyBoundary;
-        if(googolResource&&gte(amount,googol)){const index=resourceSoftcapIntegrationLogIndex(amount);if(index!==null){const logarithmic=resourceSoftcapLogBoundary(index+1);if(gt(logarithmic,amount))boundary=boundary?minBN(boundary,logarithmic):logarithmic;}}
-        return boundary;
-      };
+      const {nextStage, varying, integrationBoundary, stageCount, maximumSegments} =
+        progressiveBoundaries(googolResource, {lt, gte, gt, minBN});
       let remainingRawGain=yield ()=>maxBN(ZERO,rawGain);const initialAmount=yield ()=>maxBN(ZERO,currentAmount);
       if(yield ()=>!gt(remainingRawGain,ZERO))return ZERO;
       let settledAmount=initialAmount,settledGain=ZERO,continuousSegments=0,exactStageSegments=0;
-      const stageCount=RESOURCE_SOFTCAP_STAGES.length+(googolResource?1:0),maximumSegments=RESOURCE_SOFTCAP_PROGRESSIVE_MAX_SEGMENTS+stageCount;
       let batch;
-      try{batch=yield* towerTrainingPrefix(initialAmount,remainingRawGain,googolResource);}
+      try{
+        if(bounded){
+          const w=commonTrainingWeakening(googolResource);
+          if(w&&initialAmount!==remainingRawGain)
+            batch=yield* decimalTrainingPrefix(initialAmount,remainingRawGain,googolResource,w,limit);
+        }else batch=yield* towerTrainingPrefix(initialAmount,remainingRawGain,googolResource);
+      }
       catch(error){
         if(!['amount-unresolved','amount-formula-unresolved','rank-cost-unresolved','ledger-capacity'].includes(error?.code))throw error;
       }
@@ -991,10 +1197,27 @@
         const requiredBeforeNormal=yield ()=>rawGainForSoftcappedActualGain(requiredBeforePenalty,weakened?planetSuppressionSoftcapExponent(evaluationAmount):exponent);
         const neededRawGain=weakened?(yield ()=>infinitySoftcapInverse(requiredBeforeNormal,evaluationAmount)):requiredBeforeNormal;
         if(!neededRawGain||(yield ()=>lt(remainingRawGain,neededRawGain))){const rest=yield ()=>refine(remainingRawGain,settledAmount);settledGain=yield ()=>add(settledGain,rest);remainingRawGain=ZERO;break;}
-        settledAmount=nextBoundary;settledGain=yield ()=>add(settledGain,neededActualGain);remainingRawGain=yield ()=>maxBN(ZERO,sub(remainingRawGain,neededRawGain));continuousSegments++;
+        if(bounded){
+          // Preserve exact affordability through the inverse. Round the three
+          // running quantities once per paid step, independently of host yields.
+          const nextStock=yield ()=>limit(nextBoundary,settledAmount);
+          if(yield ()=>!gt(nextStock,settledAmount)){
+            const rest=yield ()=>refine(remainingRawGain,settledAmount);
+            settledGain=yield ()=>add(settledGain,rest);remainingRawGain=ZERO;break;
+          }
+          settledAmount=nextStock;
+          settledGain=yield ()=>limit(add(settledGain,neededActualGain),settledGain);
+          remainingRawGain=yield ()=>limit(maxBN(ZERO,sub(remainingRawGain,neededRawGain)));
+          continuousSegments++;
+        }else{
+          settledAmount=nextBoundary;settledGain=yield ()=>add(settledGain,neededActualGain);remainingRawGain=yield ()=>maxBN(ZERO,sub(remainingRawGain,neededRawGain));continuousSegments++;
+        }
         if(nextStageBoundary&&(yield ()=>eq(nextBoundary,nextStageBoundary)))exactStageSegments++;
       }
       if(yield ()=>gt(remainingRawGain,ZERO)){const rest=yield ()=>refine(remainingRawGain,settledAmount);settledGain=yield ()=>add(settledGain,rest);}
+      // The last partial step is consumed immediately by martialFinalRate.
+      // Round that combined result once, so a multiplier can still carry
+      // into the 24th digit. Only balances carried to another step use limit.
       return yield ()=>maxBN(ZERO,settledGain);
     });});
   }
@@ -1229,7 +1452,6 @@
   }
 
   function gymPotentialMultiplier(source = state) {
-    const currentPower = dynamicResource(source, "power");
     return mul(
       add("1.25", mul("0.5", resourceMagnitudeAt(source,"power"))),
       breathingMethodGymMultiplier(source)
@@ -1237,9 +1459,13 @@
   }
 
   function gymMultiplier(source = state) {
-    return source.gymPurchased
-      ? mul(gymPotentialMultiplier(source), sonicMovementMultiplier(source))
-      : ONE;
+    if(!source.gymPurchased)return ONE;
+    const calculate=()=>mul(gymPotentialMultiplier(source),sonicMovementMultiplier(source));
+    const E=WIS.Core.Effects,batch=E.rateBatch(state);
+    // Martial abilities read body and qi in addition to the power stock.
+    if(!batch||WIS.Cultivation.Martial.active(source))return calculate();
+    return batch.derive('gym',[E.dynamicResourceQuantity(source,'power'),source.breathingMethodPurchased,
+      source.sonicMovementPurchased,source.godspeedPurchased],calculate);
   }
 
   function sonicMovementMultiplierForExponent(exponent) {
@@ -1259,7 +1485,6 @@
   }
 
   function godspeedPotentialExponent(source = state) {
-    const currentPower = dynamicResource(source, "power");
     const d = resourceMagnitudeAt(source,"power","3.033e15");
     const dEff = WIS.Core.Formulas.smoothPowerSoftcap(d, 300, 1, 0.35, 6);
     return add(ONE, mul("0.05", dEff));
@@ -1503,18 +1728,18 @@
   }
 
   function exercisePotentialMultiplier(source = state) {
-    const currentJoules = dynamicResource(source, "joules");
     return add("1.1", mul("0.1", resourceMagnitudeAt(source,"joules")));
   }
 
   function exerciseMultiplier(source = state) {
-    return source.exercisePurchased
-      ? mul(exercisePotentialMultiplier(source), extremeExerciseEffectMultiplier(source))
-      : ONE;
+    if(!source.exercisePurchased)return ONE;
+    const calculate=()=>mul(exercisePotentialMultiplier(source),extremeExerciseEffectMultiplier(source));
+    const E=WIS.Core.Effects,batch=E.rateBatch(state);
+    if(!batch||WIS.Cultivation.Martial.active(source))return calculate();
+    return batch.derive('exercise',[E.dynamicResourceQuantity(source,'joules'),source.extremeExercisePurchased],calculate);
   }
 
   function transcendentPotentialMultiplier(source = state) {
-    const currentPower = dynamicResource(source, "power");
     return add(ONE, mul("0.15", resourceMagnitudeAt(source,"power")));
   }
 
@@ -1536,7 +1761,6 @@
   }
 
   function naturalStrengthPotentialMultiplier(source = state) {
-    const currentJoules = dynamicResource(source, "joules");
     return add(ONE, mul("0.15", resourceMagnitudeAt(source,"joules")));
   }
 
@@ -1546,7 +1770,8 @@
 
   function powerMultiplier(){return snapshotMemo("powerMultiplier",powerMultiplierUncached);}
   function powerMultiplierUncached() {
-    return multiplyEffectGroups(powerMultiplierGroups());
+    const E=WIS.Core.Effects;
+    return E.rateBatch(state)?E.regionMultiplier('power',state):multiplyEffectGroups(powerMultiplierGroups());
   }
 
   function challengeCompletionCount(key) {
@@ -1649,7 +1874,8 @@
 
   function jMultiplier(){return snapshotMemo("jMultiplier",jMultiplierUncached);}
   function jMultiplierUncached() {
-    return multiplyEffectGroups(jMultiplierGroups());
+    const E=WIS.Core.Effects;
+    return E.rateBatch(state)?E.regionMultiplier('joules',state):multiplyEffectGroups(jMultiplierGroups());
   }
 
   function automaticJPerSecond() {
@@ -1675,13 +1901,13 @@
     return A.from(lt(log,'1e-8')?mul(log,Math.LN10):F.powerOnePlusMinusOne(gain,e));
   }
   function quantityInterpolate(softened,raw,w){const A=WIS.Core.Amount,F=WIS.Core.AmountFormulas;if(w<=0)return A.from(softened);if(w>=1)return A.from(raw);if(A.compare(raw,0)<=0||A.compare(softened,0)<=0)return A.from(0);return A.from(pow10(add(mul(F.log10(softened),1-w),mul(F.log10(raw),w))));}
-  function quantityInfinitySoftcapGain(gain,amount,kind='normal',special=false,prepared=null){
+  function quantityInfinitySoftcapGain(gain,amount,kind='normal',special=false,prepared=null,channel=''){
     const once=(key,compute)=>{if(!prepared)return compute();if(!prepared.has(key))prepared.set(key,compute());return prepared.get(key);};
     const A=WIS.Core.Amount,I=WIS.Meta.Infinity,C=WIS.Meta.InfinityConfig,early=I.softcapWeakening(state,C.earlyLastStage),late=I.softcapWeakening(state,'宇宙结构');
-    const base=quantitySoftcapExponent(gain,once('baseExponent',()=>originalNormalResourceSoftcapExponent(amount,true,kind,!special)));
+    const base=quantitySoftcapExponent(gain,once('baseExponent',()=>originalNormalResourceSoftcapExponent(amount,true,kind,!special,null,channel)));
     if((!early&&!late)||A.compare(gain,0)<=0)return base;
     const cutoff=CONFIG.scales.findIndex(x=>x.name===C.earlyLastStage),isEarly=name=>CONFIG.scales.findIndex(x=>x.name===name)<=cutoff;
-    const shared=Math.min(early,late),strongest=Math.max(early,late),scoped=strongest>shared?quantitySoftcapExponent(gain,once('scopedExponent',()=>originalNormalResourceSoftcapExponent(amount,true,kind,!special,name=>isEarly(name)?early>late:late>early))):base;
+    const shared=Math.min(early,late),strongest=Math.max(early,late),scoped=strongest>shared?quantitySoftcapExponent(gain,once('scopedExponent',()=>originalNormalResourceSoftcapExponent(amount,true,kind,!special,name=>isEarly(name)?early>late:late>early,channel))):base;
     const partial=quantityInterpolate(base,scoped,shared<1?(strongest-shared)/(1-shared):0);return quantityInterpolate(partial,gain,shared);
   }
   function createQuantityInverseComparator(amount,prepared){
@@ -1711,8 +1937,11 @@
       return direction;
     });
   }
-  function quantitySoftcapComponents(normal,mana,amount){const A=WIS.Core.Amount;normal=A.from(normal);mana=A.from(mana);const split=WIS.Cultivation.ImmortalLogic.qiRefiningChallengeActive?.()===true;
-    const settled=split?A.add(quantityInfinitySoftcapGain(normal,amount),quantityInfinitySoftcapGain(mana,amount,'mana')):quantityInfinitySoftcapGain(A.add(normal,mana),amount);
+  function quantitySoftcapComponents(normal,mana,amount,channel=''){
+    const A=WIS.Core.Amount;normal=A.from(normal);mana=A.from(mana);
+    const split=WIS.Cultivation.ImmortalLogic.qiRefiningChallengeActive?.()===true;
+    const apply=(value,kind)=>quantityInfinitySoftcapGain(value,amount,kind,false,null,channel);
+    const settled=split?A.add(apply(normal,'normal'),apply(mana,'mana')):apply(A.add(normal,mana),'normal');
     return quantitySoftcapExponent(settled,planetSuppressionSoftcapExponent(amount));
   }
   function quantityPreSoftcap(values,kind){
@@ -1750,14 +1979,41 @@
     once.steps=(key,factory)=>once(key,()=>{if(!stepKeys.has(key))stepKeys.set(key,Symbol(key));return WIS.Core.Effects.runFrozenSteps(interval?null:state,stepKeys.get(key),factory);});
     return once;
   }
+  // Each source profile keeps its own input snapshot and memo. The wrapper
+  // only selects the balance and settles its normal and mana components.
+  function automaticRateProfile(key, quantityOnce, componentQuantities, componentRates) {
+    const resource='core.'+key;
+    const rawQuantity=()=>quantityOnce('raw',()=>{
+      const q=componentQuantities();
+      return WIS.Core.Amount.add(q.normal,q.mana);
+    });
+    const settledQuantity=()=>quantityOnce('settled',()=>{
+      const split=WIS.Cultivation.ImmortalLogic.qiRefiningChallengeActive?.()===true;
+      const q=componentQuantities(split);
+      return quantitySoftcapComponents(q.normal,q.mana,WIS.Core.Resources.readExact(resource,state),key);
+    });
+    return {
+      rawQuantity,settledQuantity,
+      rawRate(){
+        if(WIS.Core.Amount?.enabled())return WIS.Core.Amount.project(rawQuantity());
+        const {normalRaw,manaRaw}=componentRates();
+        return add(normalRaw,manaRaw);
+      },
+      settledRate(){
+        if(WIS.Core.Amount?.enabled())return WIS.Core.Amount.project(settledQuantity());
+        const {normalRaw,manaRaw}=componentRates();
+        return resourceSoftcapSettlementForComponents(normalRaw,manaRaw,state[key]);
+      }
+    };
+  }
+
   function createAutomaticJRateProfile({interval=false}={}) {
     const quantityOnce=quantityStageMemo(interval);
-    const fixedSources = {
-      achievement: achievementJBonus(),
-      registered: WIS.Core.Sources.collect("joules", state)
-    };
-    const normalDescriptors=fixedSources.registered.filter(source=>source.id!=="manaJ");
-    const manaDescriptors=fixedSources.registered.filter(source=>source.id==="manaJ");
+    const fixed=WIS.Core.Amount?.enabled()&&!interval;
+    const achievement=achievementJBonus(),sources=WIS.Core.Sources;
+    const registered=fixed?sources.fixedQuantities("joules",state):sources.collect("joules",state);
+    const normalDescriptors=[],manaDescriptors=[];
+    for(const source of registered)(source.id==='manaJ'?manaDescriptors:normalDescriptors).push(source);
     const sourceValue=source=>interval&&source.dynamicResources.length?source.valueAt(state):source.value;
     const componentRates = () => {
         const normalRegistered=normalDescriptors.map(sourceValue);
@@ -1765,7 +2021,7 @@
         const normalSources = [
           1,
           fitnessJBonus(),
-          fixedSources.achievement,
+          achievement,
           killingIntentJBonus(),
           elementalizationJSource(),
           ...normalRegistered
@@ -1777,11 +2033,12 @@
     const componentQuantities=(splitMana=true)=>quantityOnce(splitMana?'components':'combined',()=>{
       const A=WIS.Core.Amount;
       const value=source=>interval&&source.dynamicResources.length?source.quantityAt(state):source.quantity;
-      const normalSources=quantityOnce('normalSources',()=>Object.freeze([
-        1,fitnessJQuantityBonus(),fixedSources.achievement,killingIntentJBonus(),
-        elementalizationJSource(),...normalDescriptors.map(value)
-      ]));
-      const mana=manaDescriptors.map(value);
+      const normalSources=quantityOnce('normalSources',()=>{
+        const terms=[1,fitnessJQuantityBonus(),achievement,killingIntentJBonus(),elementalizationJSource()];
+        for(const source of normalDescriptors)terms.push(value(source));
+        return Object.freeze(terms);
+      });
+      const mana=quantityOnce('manaSources',()=>manaDescriptors.map(value));
       const total=quantityOnce.steps('total',function*(){
         const region=yield* quantityRegionSteps([...normalSources,...mana],'joules');
         return {region,amount:yield* quantityAfterRegionSteps(region)};
@@ -1809,24 +2066,7 @@
       });
       return Object.freeze({normal,mana:A.subtract(total.amount,normal)});
     });
-    const rawQuantity=()=>quantityOnce('raw',()=>{const q=componentQuantities();return WIS.Core.Amount.add(q.normal,q.mana);});
-    const settledQuantity=()=>quantityOnce('settled',()=>{const q=componentQuantities(WIS.Cultivation.ImmortalLogic.qiRefiningChallengeActive?.()===true);return quantitySoftcapComponents(q.normal,q.mana,WIS.Core.Resources.readExact('core.joules',state));});
-    return {rawQuantity,settledQuantity,
-      rawRate() {
-        if(WIS.Core.Amount?.enabled())return WIS.Core.Amount.project(rawQuantity());
-        const components = componentRates();
-        return add(components.normalRaw, components.manaRaw);
-      },
-      settledRate() {
-        if(WIS.Core.Amount?.enabled())return WIS.Core.Amount.project(settledQuantity());
-        const components = componentRates();
-        return resourceSoftcapSettlementForComponents(
-          components.normalRaw,
-          components.manaRaw,
-          state.joules
-        );
-      }
-    };
+    return automaticRateProfile('joules',quantityOnce,componentQuantities,componentRates);
   }
 
   function martialFinalRate(value,training=false) {
@@ -1836,9 +2076,11 @@
     if(!sci||!sci.get(owner))return rate;
     return sci.scaleGain(sci.finalGain(owner,rate,training),sci.contractMultiplier(sci.get(owner)));
   }
-  function quantityRateAt(key,value,profile,settled){
+  function quantityRateAt(key,value,profile,settled,stockOwner=null){
     const A=WIS.Core.Amount,S=WIS.Core.State,Q=WIS.Core.Resources,base=runtime.getState(),q=A.from(value),id='core.'+key;
-    const current=Q.readExact(id,base),highest=key==='power'?S.readStatistic(base,'highestPower'):null;
+    // Only evaluateScaleRates passes a just-read stock and its exact owner.
+    // Hypothetical balances and other evaluation owners still reread the base.
+    const current=stockOwner===base?q:Q.readExact(id,base),highest=key==='power'?S.readStatistic(base,'highestPower'):null;
     const continuation=WIS.Core.Effects.continuationMemo?.(base),profileKey='quantity-scale-profile|'+key;
     let rateProfile=profile||continuation?.get(profileKey);
     if(!rateProfile){rateProfile=key==='joules'?createAutomaticJRateProfile():createAutomaticPowerRateProfile();continuation?.set(profileKey,rateProfile);}
@@ -1926,12 +2168,11 @@
   function elementalizationJSource(){return snapshotMemo("elementalizationJSource",elementalizationJSourceUncached);}
   function elementalizationJSourceUncached() {
     if (!state.elementalizationPurchased) return ZERO;
-    const base = huntian(8,mul("1e12", pow(div(maxBN(ZERO, fitnessJBonus()), "1e12"), 1.4)),0);
-    return calculateSourceGain({
-      base,
-      multipliers: WIS.Core.Effects.values("elementalization", "sourceMultiplier", state),
-      exponents: WIS.Core.Effects.values("elementalization", "sourceExponent", state)
-    });
+    const fitness=fitnessJBonus();
+    const raw=rateValue('elementalBase',[fitness],()=>mul("1e12",pow(div(maxBN(ZERO,fitness),"1e12"),1.4)));
+    return rateSource('elementalization',huntian(8,raw,0),
+      WIS.Core.Effects.values("elementalization", "sourceMultiplier", state),
+      WIS.Core.Effects.values("elementalization", "sourceExponent", state));
   }
 
   function planetWillElementalizationMultiplier(
@@ -2016,12 +2257,47 @@
   }
 
   function fitnessJBonus(){return snapshotMemo("fitnessJBonus",fitnessJBonusUncached);}
-  function fitnessJQuantityBonus(){return snapshotMemo('fitnessJQuantityBonus',()=>{
-    const A=WIS.Core.Amount;
-    return WIS.Core.Formulas.sourceQuantity({base:effectiveFitnessLevel()*2,multipliers:[A.add(mul(longevityFitnessMultiplier(),WIS.Core.Effects.product('fitness','baseMultiplier',state)),A.add(carbonLimitFitnessBonus(),WIS.Meta.Treasures.affineQuantity(state,'fitnessMembershipCard',.002))),WIS.Core.Effects.product('fitness','sourceMultiplier',state)],exponents:[fitnessSourceExponent()]});
-  });}
+  function fitnessJQuantityBonus(){
+    const {Amount:A,Effects:E,Formulas:F}=WIS.Core;
+    return snapshotMemo('fitnessJQuantityBonus',()=>{
+      const calculate=()=>E.runFrozenSteps(state,'fitness-j',function*(){
+        // Seventh-form martial strength can suspend while reading exact qi.
+        const base=yield ()=>effectiveFitnessLevel()*2;
+        const multiplier=yield ()=>mul(longevityFitnessMultiplier(),E.product('fitness','baseMultiplier',state));
+        const cards=yield ()=>WIS.Meta.Treasures.affineQuantity(state,'fitnessMembershipCard',.002);
+        const combined=yield ()=>A.add(multiplier,A.add(carbonLimitFitnessBonus(),cards));
+        const bonus=yield ()=>E.product('fitness','sourceMultiplier',state);
+        const exponent=yield ()=>fitnessSourceExponent();
+        return yield* F.sourceQuantitySteps({base,multipliers:[combined,bonus],exponents:[exponent]});
+      });
+      const batch=E.rateBatch(state);
+      if(!batch)return calculate();
+      // Test the inputs BEFORE combining the membership card and the J
+      // bonuses. All external effects use their evaluated value this tick.
+      const M=WIS.Cultivation.Martial;
+      const inputs=[effectiveFitnessLevel(),state.lifePowerPurchased,state.myStylePurchased,
+        state.carbonLimitPurchased,state.enduranceEnhancementPurchased,state.regenerationPurchased,
+        state.hyperRegenerationPurchased,WIS.Meta.Treasures.quantity(state,'fitnessMembershipCard'),
+        state.myStylePurchased||state.carbonLimitPurchased?E.dynamicResourceQuantity(state,'joules'):null,
+        E.product('fitness','baseMultiplier',state),E.product('fitness','sourceMultiplier',state),
+        fitnessSourceExponent()];
+      if(M.active(state)){
+        if(state.lifePowerPurchased)inputs.push(M.huntianFactor(state,2));
+        if(state.myStylePurchased||state.carbonLimitPurchased)inputs.push(M.huntianFactor(state,3));
+        if(state.enduranceEnhancementPurchased)inputs.push(M.huntianFactor(state,4));
+        if(state.regenerationPurchased){
+          inputs.push(M.huntianFactor(state,5));
+          if(state.hyperRegenerationPurchased)inputs.push(M.huntianFactor(state,6));
+        }
+      }
+      return batch.derive('fitness',inputs,calculate);
+    });
+  }
   function fitnessJBonusUncached() {
-    if(WIS.Core.Amount?.enabled())return WIS.Core.AmountFormulas.power(fitnessJQuantityBonus(),1);
+    if(WIS.Core.Amount?.enabled()){
+      const fitness=fitnessJQuantityBonus();
+      return rateValue('fitnessBonus',[fitness],()=>WIS.Core.AmountFormulas.power(fitness,1));
+    }
     return calculateSourceGain({
       base: effectiveFitnessLevel() * 2,
       multipliers: [
@@ -2072,7 +2348,11 @@
 
   function baseConversionGain(){return snapshotMemo("baseConversionGain",baseConversionGainUncached);}
   function baseConversionGainUncached() {
-    if(WIS.Core.Amount?.enabled()){const value=WIS.Core.Resources.readExact('core.joules',state);if(WIS.Core.Amount.compare(value,10)<0)return ZERO;return WIS.Core.AmountFormulas.floorPowerRatio(value,10,.75);}
+    if(WIS.Core.Amount?.enabled()){
+      const value=WIS.Core.Resources.readExact('core.joules',state);
+      return rateValue('baseConversion',[value],()=>WIS.Core.Amount.compare(value,10)<0
+        ? ZERO : WIS.Core.AmountFormulas.floorPowerRatio(value,10,.75));
+    }
     if (lt(state.joules, 10)) return ZERO;
     return pow(div(state.joules, 10), 0.75).floor();
   }
@@ -2080,10 +2360,10 @@
   function trainingPowerDecayMultiplier() {
     if (lte(baseConversionGain(), ONE)) return ONE;
     const jDecades = resourceMagnitudeAt(state,"joules",TRAINING_J_DECAY_SCALE);
-    return pow(
+    return rateValue('trainingDecay',[jDecades],()=>pow(
       add(ONE, div(jDecades, TRAINING_J_DECAY_LOG_DIVISOR)),
       -TRAINING_J_DECAY_POWER
-    );
+    ));
   }
 
   function trainingPowerSource() { return snapshotMemo("trainingPowerSource", trainingPowerSourceUncached); }
@@ -2112,8 +2392,9 @@
     const source=yield ()=>quantityPowerSource(trainingPowerSource(),'training');
     const raw=yield ()=>quantityPreSoftcap([source],'power');
     const stock=yield ()=>WIS.Core.Resources.readExact('core.power',state);
-    const gain=yield ()=>applyResourceSoftcapProgressive(raw,stock,{googolResource:'power'});
-    return yield ()=>martialFinalRate(gain,true);
+    const gain=yield ()=>applyQuantitySoftcapProgressive(raw,stock,{googolResource:'power',training:true});
+    const result=yield ()=>martialFinalRate(gain,true);
+    return WIS.Core.ResourcePrecision?.active()?yield ()=>WIS.Core.ResourcePrecision.quantity(result):result;
   }));}
   function conversionGainUncached() {
     if(WIS.Core.Amount?.enabled())return WIS.Core.Amount.project(conversionGainQuantity());
@@ -2129,8 +2410,10 @@
   function ghostBrainPotentialPowerBonus() {
     if(WIS.Core.Amount?.enabled()){
       const A=WIS.Core.Amount,F=WIS.Core.AmountFormulas,highest=WIS.Core.Effects.dynamicResourceQuantity(state,'highestPower');if(A.compare(highest,0)===0)return ZERO;
-      const attenuation=F.powerRatio(A.add(highest,GHOST_BRAIN_CONFIG.attenuationScale),GHOST_BRAIN_CONFIG.attenuationScale,GHOST_BRAIN_CONFIG.attenuationExponent);
-      return F.productQuotient([F.power(highest,GHOST_BRAIN_CONFIG.highestPowerExponent)],[GHOST_BRAIN_CONFIG.divisor,attenuation]);
+      return rateValue('ghostPotential',[highest],()=>{
+        const attenuation=F.powerRatio(A.add(highest,GHOST_BRAIN_CONFIG.attenuationScale),GHOST_BRAIN_CONFIG.attenuationScale,GHOST_BRAIN_CONFIG.attenuationExponent);
+        return F.productQuotient([F.power(highest,GHOST_BRAIN_CONFIG.highestPowerExponent)],[GHOST_BRAIN_CONFIG.divisor,attenuation]);
+      });
     }
     const highestPower = maxBN(ZERO, state.highestPower);
     const attenuation = pow(
@@ -2166,10 +2449,7 @@
 
   function ghostBrainPowerSource(){return snapshotMemo("ghostBrainPowerSource",ghostBrainPowerSourceUncached);}
   function ghostBrainPowerSourceUncached() {
-    return calculateSourceGain({
-      base: ghostBrainPowerBonus(),
-      exponents: [brainDomainDevelopmentExponent()]
-    });
+    return rateSource('ghostBrain',ghostBrainPowerBonus(),[],[brainDomainDevelopmentExponent()]);
   }
 
   function brainDomainDevelopmentPotentialExponent(source = state) {
@@ -2211,10 +2491,8 @@
 
   function rawFocusPowerPerSecond() {
     if (!state.focusPurchased || lt(baseConversionGain(), ONE)) return ZERO;
-    return calculateSourceGain({
-      base: baseConversionGain(),
-      multipliers: [trainingPowerDecayMultiplier(), ...WIS.Core.Effects.values("focus", "sourceMultiplier", state)]
-    });
+    return rateSource('rawFocus',baseConversionGain(),
+      [trainingPowerDecayMultiplier(),...WIS.Core.Effects.values("focus","sourceMultiplier",state)]);
   }
 
   function applyFocusSmoothSoftcap(gain) {
@@ -2334,11 +2612,10 @@
   function rockPowerPerSecond(){return snapshotMemo("rockPowerPerSecond",rockPowerPerSecondUncached);}
   function rockPowerPerSecondUncached() {
     if (state.rockLevel <= 0) return ZERO;
-    return calculateSourceGain({
-      base: mul(16, pow(effectiveRockLevel(), 1.2)),
-      multipliers: WIS.Core.Effects.values("rock", "sourceMultiplier", state),
-      exponents: WIS.Core.Effects.values("rock", "sourceExponent", state)
-    });
+    const level=effectiveRockLevel();
+    const base=rateValue('rockBase',[level],()=>mul(16,pow(level,1.2)));
+    return rateSource('rock',base,WIS.Core.Effects.values("rock","sourceMultiplier",state),
+      WIS.Core.Effects.values("rock","sourceExponent",state));
   }
 
   function rockLevelDetails() {
@@ -2375,6 +2652,14 @@
     return createAutomaticPowerRateProfile().rawRate();
   }
 
+  // Science uses the same registered source values as the power quote.
+  // Retain the rows only in this immutable evaluation. The challenge layer
+  // and the generator's share are priced independently, in the original order.
+  function registeredPowerSources(fitnessSource) {
+    const collect=()=>WIS.Core.Sources.collect("power",state,{fitnessJBonus:fitnessSource});
+    return WIS.Core.Effects.rateBatch(state)?snapshotMemo('registeredPowerSources',collect):collect();
+  }
+
   function currentAutomaticPowerSourceGains() {
     const fitnessSource = fitnessJBonus();
     const dynamicSources = [
@@ -2383,7 +2668,7 @@
       [ghostBrainPowerSource(), "ghostBrain"],
       [ultimateIntentPowerSource(), "ultimateIntent"]
     ].map(([value, id]) => challengeAdjustedPowerSource(value, id));
-    const registeredSources = WIS.Core.Sources.collect("power", state, { fitnessJBonus: fitnessSource })
+    const registeredSources = registeredPowerSources(fitnessSource)
       .map((source) => challengeAdjustedPowerSource(source.value, source.id));
     return [...dynamicSources, ...registeredSources];
   }
@@ -2391,7 +2676,9 @@
   function createAutomaticPowerRateProfile({interval=false,fast=false,policy="STRICT",prunedSources=[]}={}) {
     const quantityOnce=quantityStageMemo(interval);
     const fitnessSource = fitnessJBonus();
-    let registeredSources = WIS.Core.Sources.collect("power", state, { fitnessJBonus: fitnessSource });
+    // Science and power retain one shared descriptor set in a rate batch.
+    const fixed=WIS.Core.Amount?.enabled()&&!interval&&!WIS.Core.Effects.rateBatch(state);
+    let registeredSources=fixed?WIS.Core.Sources.fixedQuantities('power',state,{fitnessJBonus:fitnessSource}):registeredPowerSources(fitnessSource);
     if(fast&&!WIS.Core.Amount?.enabled()&&!state.activeChallenge&&WIS.Core.Config.coupledFastProfile.policies[policy].additive){
       // daoPower is monotone in IP. A resource-only interval has no spending;
       // fixed addends invisible at this lower bound stay invisible as IP grows.
@@ -2405,8 +2692,8 @@
       }
     }
     if(!WIS.Core.Amount?.enabled()||interval)registeredSources=registeredSources.map(source=>({...source,valueAt:interval&&source.dynamicResources.length?source.valueAt:null}));
-    const normalDescriptors=registeredSources.filter(source=>source.id!=="qiManaPower");
-    const manaDescriptors=registeredSources.filter(source=>source.id==="qiManaPower");
+    const normalDescriptors=[],manaDescriptors=[];
+    for(const source of registeredSources)(source.id==='qiManaPower'?manaDescriptors:normalDescriptors).push(source);
     const componentRates = () => {
         const dynamicSources = [
           [focusPowerPerSecond(), "focus"],
@@ -2423,27 +2710,21 @@
         const normalRaw = manaSources.some(value=>!eq(value,ZERO)) ? preSoftcapPowerGainFromSources(normalSources) : totalRaw;
         return { normalRaw, manaRaw: maxBN(ZERO, sub(totalRaw, normalRaw)) };
     };
-    const componentQuantities=(splitMana=true)=>quantityOnce(splitMana?'components':'combined',()=>{const A=WIS.Core.Amount,context=interval?{fitnessJBonus:fitnessJBonus()}:null,value=source=>quantityPowerSource(interval&&source.dynamicResources.length?source.quantityAt(state,context):source.quantity,source.id),normalSources=quantityOnce('normalSources',()=>Object.freeze([...[[focusPowerPerSecond(),'focus'],[rockPowerPerSecond(),'rock'],[ghostBrainPowerSource(),'ghostBrain'],[ultimateIntentPowerSource(),'ultimateIntent']].map(([v,id])=>quantityPowerSource(v,id)),...normalDescriptors.map(value)])),mana=manaDescriptors.map(value),total=quantityOnce.steps('total',()=>quantityPreSoftcapSteps([...normalSources,...mana],'power'));
+    const componentQuantities=(splitMana=true)=>quantityOnce(splitMana?'components':'combined',()=>{
+      const A=WIS.Core.Amount,context=interval?{fitnessJBonus:fitnessJBonus()}:null;
+      const value=source=>quantityPowerSource(interval&&source.dynamicResources.length?source.quantityAt(state,context):source.quantity,source.id);
+      const normalSources=quantityOnce('normalSources',()=>{
+        const focus=focusPowerPerSecond(),rock=rockPowerPerSecond(),brain=ghostBrainPowerSource(),intent=ultimateIntentPowerSource();
+        const terms=[quantityPowerSource(focus,'focus'),quantityPowerSource(rock,'rock'),
+          quantityPowerSource(brain,'ghostBrain'),quantityPowerSource(intent,'ultimateIntent')];
+        for(const source of normalDescriptors)terms.push(value(source));
+        return Object.freeze(terms);
+      });
+      const mana=quantityOnce('manaSources',()=>manaDescriptors.map(value));
+      const total=quantityOnce.steps('total',()=>quantityPreSoftcapSteps([...normalSources,...mana],'power'));
       if(!splitMana&&!WIS.Core.AmountProducts.preparedView(A.wordView(total)))return {normal:total,mana:A.from(0)};
       const normal=quantityOnce.steps('normal',function*(){const hasMana=yield ()=>mana.some(v=>A.compare(v,0)>0);return hasMana?yield* quantityPreSoftcapSteps(normalSources,'power'):total;});return Object.freeze({normal,mana:A.subtract(total,normal)});});
-    const rawQuantity=()=>quantityOnce('raw',()=>{const q=componentQuantities();return WIS.Core.Amount.add(q.normal,q.mana);});
-    const settledQuantity=()=>quantityOnce('settled',()=>{const q=componentQuantities(WIS.Cultivation.ImmortalLogic.qiRefiningChallengeActive?.()===true);return quantitySoftcapComponents(q.normal,q.mana,WIS.Core.Resources.readExact('core.power',state));});
-    return {rawQuantity,settledQuantity,
-      rawRate() {
-        if(WIS.Core.Amount?.enabled())return WIS.Core.Amount.project(rawQuantity());
-        const components = componentRates();
-        return add(components.normalRaw, components.manaRaw);
-      },
-      settledRate() {
-        if(WIS.Core.Amount?.enabled())return WIS.Core.Amount.project(settledQuantity());
-        const components = componentRates();
-        return resourceSoftcapSettlementForComponents(
-          components.normalRaw,
-          components.manaRaw,
-          state.power
-        );
-      }
-    };
+    return automaticRateProfile('power',quantityOnce,componentQuantities,componentRates);
   }
 
   function automaticPowerRawPerSecondAt(powerAmount, profile = null) {
@@ -2537,17 +2818,13 @@
 
   function powerMultiplierWithoutSupernaturalFire(){return snapshotMemo("powerMultiplierWithoutSupernaturalFire",powerMultiplierWithoutSupernaturalFireUncached);}
   function powerMultiplierWithoutSupernaturalFireUncached() {
-    return WIS.Core.Formulas.multiply(
-      WIS.Core.Effects.collect("power", "regionMultiplier", state, {
-        excludeIds: ["supernaturalFire"]
-      })
-    );
+    return WIS.Core.Effects.regionMultiplier('power',state,'supernaturalFire');
   }
 
   function focusPowerGainStages(regionMultiplier = powerMultiplier()) {
     const sourceLayer = challengeAdjustedPowerSource(focusPowerPerSecond(), "focus");
     const afterRegion = preSoftcapPowerGainFromSources([sourceLayer], regionMultiplier);
-    const evaluationPower = resourceSoftcapIntegrationEvaluationAmount(state.power);
+    const evaluationPower = snapshotMemo('focusEvaluationPower',()=>resourceSoftcapIntegrationEvaluationAmount(state.power));
     const afterNormalSoftcap = applyResourceSoftcapSettlement(afterRegion, evaluationPower);
     const afterGoogolPenalty = WIS.Core.Penalties.applyGoogolPenalty(
       "power",
@@ -2629,15 +2906,20 @@
     return decayingChance(config.baseChance, config.chanceDecay, count, treasureChanceMultiplier());
   }
 
+  function stoneSource(target,exponent,base){
+    const count=WIS.Meta.Treasures.quantity(runtime.getState(),'fiveSpiritStone');
+    return rateValue('fiveSpiritStone:'+target,[count,exponent,base],()=>
+      WIS.Core.Amount.scale(WIS.Core.AmountFormulas.powerOnePlusMinusOne(count,exponent),base));
+  }
   function fiveSpiritStoneJSource() {
     const config = SCALE_TREASURE_CONFIG.fiveSpiritStone;
-    if(WIS.Core.Amount?.enabled())return WIS.Core.Amount.scale(WIS.Core.AmountFormulas.powerOnePlusMinusOne(WIS.Meta.Treasures.quantity(runtime.getState(),'fiveSpiritStone'),config.joulesExponent),config.joulesBase);
+    if(WIS.Core.Amount?.enabled())return stoneSource('joules',config.joulesExponent,config.joulesBase);
     return mul(config.joulesBase, sub(pow(add(fiveSpiritStoneCount(), ONE), config.joulesExponent), ONE));
   }
 
   function fiveSpiritStonePowerSource() {
     const config = SCALE_TREASURE_CONFIG.fiveSpiritStone;
-    if(WIS.Core.Amount?.enabled())return WIS.Core.Amount.scale(WIS.Core.AmountFormulas.powerOnePlusMinusOne(WIS.Meta.Treasures.quantity(runtime.getState(),'fiveSpiritStone'),config.powerExponent),config.powerBase);
+    if(WIS.Core.Amount?.enabled())return stoneSource('power',config.powerExponent,config.powerBase);
     return mul(config.powerBase, sub(pow(add(fiveSpiritStoneCount(), ONE), config.powerExponent), ONE));
   }
 
@@ -2874,6 +3156,8 @@
   }
 
   function achievementJBonus() {
+    const count = WIS.Meta.Achievements?.completedCountForJ;
+    if (count) return count() * 0.1;
     const achievements = achievementStates();
     if (!achievements.brick) return 0;
     return Object.values(achievements).filter(Boolean).length * 0.1;
@@ -2888,33 +3172,71 @@
       WIS.Core.Effects.invalidate();return result;
     });
   }
-  function createTrainingActionWork(original=runtime.getState(),manualClick=false,{worker=false}={}){
+  function createTrainingActionWork(original=runtime.getState(),manualClick=false,{worker=false}={}) {
     const S=WIS.Core.State,R=runtime,C=WIS.Core.CertifiedRankMath;
     if(!WIS.Core.Amount?.enabled())throw Object.assign(Error('完整锻炼模型未启用'),{code:'amount-model-disabled'});
-    const inputKey=owner=>{const copy=S.toSerializable(owner);delete copy.core.runtime.timeLedger;delete copy.core.preferences;return JSON.stringify(copy);},key=inputKey(original),snapshot=S.cloneForSimulation(original),effects=WIS.Core.Effects.createFrozenScope(snapshot);
-    let status='pending',gain=null;
-    const valid=()=>status!=='cancelled'&&R.getState()===original,current=()=>valid()&&inputKey(original)===key;
-    const check=()=>{if(!current())throw Object.assign(Error('锻炼候选输入改变，未提交'),{code:'rank-work-stale'});};
-    const local=()=>C.createWork(()=>R.withState(snapshot,()=>effects.run(()=>({gain:conversionGainQuantity()}))),{isCurrent:valid});
-    const math=worker&&WIS.Simulation.MathWorker?WIS.Simulation.MathWorker.createWork('training-gain',snapshot,{}, {local,isCurrent:valid}):local();
-    return Object.freeze({advance(deadline=Infinity,options={}){if(status!=='pending')return {done:status==='ready'};if(!valid())check();const next=math.advance({deadline,maximumOperations:256,...options});if(next.done){check();gain=math.result().gain;if(!WIS.Core.Amount.isAmount(gain))throw Error('锻炼计算结果无效');status='ready';effects.cancel();}return next;},
-      commit(){if(status!=='ready')throw Error('锻炼候选尚未完成或已提交/取消');check();const candidate=S.cloneForSimulation(original),power=WIS.Power.Scale.snapshotTreasureTransient(),cultivation=WIS.Cultivation.Immortal.snapshotTreasureTransient();
-        try{const result=R.atomic(()=>{const value=R.withState(candidate,()=>performTrain(manualClick,gain));R.setState(candidate);return value;});status='committed';math.cancel();return result;}
-        catch(error){R.setState(original);WIS.Power.Scale.restoreTreasureTransient(power);WIS.Cultivation.Immortal.restoreTreasureTransient(cultivation);WIS.Core.Effects.invalidate();throw error;}
-      },cancel(){if(status==='committed')return;status='cancelled';gain=null;math.cancel();effects.cancel();},waiting:()=>math.waiting?.()===true,onReady:fn=>math.onReady?.(fn),valid});
+    const snapshot=S.cloneForSimulation(original);
+    let gain=null,effects=WIS.Core.Effects.createFrozenScope(snapshot);
+    const action=R.createManualAction(original,'锻炼',{prepare,install,release,staleCode:'rank-work-stale'});
+    const isCurrent=action.valid;
+    const local=()=>C.createWork(()=>R.withState(snapshot,()=>effects.run(()=>({gain:conversionGainQuantity()}))),{isCurrent});
+    const math=worker&&WIS.Simulation.MathWorker
+      ?WIS.Simulation.MathWorker.createWork('training-gain',snapshot,{}, {local,isCurrent}):local();
+
+    function prepare(deadline,options) {
+      const next=math.advance({deadline,maximumOperations:256,...options});
+      if(next.done){
+        gain=math.result().gain;
+        if(!WIS.Core.Amount.isAmount(gain))throw Error('锻炼计算结果无效');
+        effects.cancel();
+        effects=null;
+      }
+      return next;
+    }
+    function install() {
+      const candidate=S.cloneForSimulation(original);
+      const result=R.withState(candidate,()=>performTrain(manualClick,gain));
+      R.setState(candidate);
+      return result;
+    }
+    function release() {
+      gain=null;
+      math.cancel();
+      effects?.cancel();
+    }
+    return Object.freeze({...action,waiting:()=>math.waiting?.()===true,onReady:fn=>math.onReady?.(fn)});
+  }
+  function trainingCanRetainJ(s){
+    return WIS.Core.ResourcePrecision?.active()&&!WIS.Cultivation.Science?.active(s)&&
+      !WIS.Cultivation.Martial.hasCoreGainRewards(s)&&
+      !WIS.Cultivation.Martial.essenceUnlocked(s,'phoenixEssence');
   }
   function performTrain(manualClick = false,preparedGain=null) {
     if(WIS.Cultivation.ScienceReplay?.isolated(state))return;
     const whole=WIS.Core.Amount?.enabled(),gained=preparedGain??(whole?conversionGainQuantity():conversionGain());
     if(whole?WIS.Core.Amount.compare(gained,1)<0:lt(gained,ONE))return;
+    const precision=WIS.Core.ResourcePrecision;
+    // Science training and imprints have independent rewards. A pure
+    // conversion, however, must increase stored power before consuming J.
+    if(trainingCanRetainJ(state)){
+      const current=WIS.Core.Resources.readExact('core.power',state);
+      if(WIS.Core.Amount.compare(precision.increase(current,gained),0)===0){
+        if(manualClick)showNotice('本次锻炼不足以增加战力，已保留 J');
+        return;
+      }
+    }
 
     const previousAchievements = achievementStates();
     WIS.Cultivation.Science?.train(state,gained);
-    WIS.Core.Resources.set("joules", 0);
+    WIS.Core.Resources.consumeJoules(state);
+    const pool=whole&&WIS.Core.IncomePool;
+    const opening=pool&&pool.opening(state.core.resources,'power');
     if(whole)WIS.Core.Resources.creditExact('core.power',gained,state);else WIS.Core.Resources.add('power',gained);
-    WIS.Core.State.addStatistic(state,"totalPower",gained);
-    WIS.Core.State.addStatistic(state,"lifetimeTotalPower",gained);
-    WIS.Core.State.addStatistic(state,"currentRebirthTotalPower",gained);
+    const posted=pool?pool.settled(state.core.resources,'power',opening,gained):gained;
+    WIS.Core.State.addStatistic(state,"totalPower",posted);
+    WIS.Core.State.addStatistic(state,"lifetimeTotalPower",posted);
+    WIS.Core.State.addStatistic(state,"currentRebirthTotalPower",posted);
+    // Unpaid production from an earlier action is not part of this attempt.
     WIS.Core.State.maxStatistic(state,"maxSinglePowerGain",gained);
     if(WIS.Cultivation.Martial.essenceUnlocked(state,'phoenixEssence'))
       WIS.Meta.TreasureProgress.advance(state,'phoenixEssence',1);
@@ -2942,7 +3264,7 @@
 
   function buyRunning() {
     const cost = runningCost();
-    if (!upgradesUnlocked() || state.runningLevel >= fitnessLevelCap() || !WIS.Core.Resources.canAfford("power", cost)) return;
+    if (!upgradesUnlocked() || state.runningLevel >= fitnessLevelCap() || !WIS.Core.Resources.canAfford("power", cost)) return false;
     if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spend("power", cost)) return false;
     state.runningLevel += 1;
@@ -2976,7 +3298,7 @@
 
   function buyRock() {
     const cost = rockCost();
-    if (!state.wallUnlocked || state.rockLevel >= rockLevelCap() || !WIS.Core.Resources.canAfford("power", cost)) return;
+    if (!state.wallUnlocked || state.rockLevel >= rockLevelCap() || !WIS.Core.Resources.canAfford("power", cost)) return false;
     if (inspectingPurchase) return true;
     if (!WIS.Core.Resources.spend("power", cost)) return false;
     state.rockLevel += 1;
@@ -3229,14 +3551,21 @@
   function evaluateScaleRates(factor=ONE,profiles=null,income=null){
     if(WIS.Core.Amount?.enabled()){
       const A=WIS.Core.Amount,Q=WIS.Core.Resources,continuation=!profiles?WIS.Core.Effects.continuationMemo?.(state):null;
-      const rate=key=>{const cacheKey='quantity-scale-rate|'+String(factor)+'|'+key;if(continuation?.has(cacheKey))return continuation.get(cacheKey);const amount=Q.readExact('core.'+key,state),value=A.scale(key==='joules'?automaticJSettledQuantityAt(amount,profiles?.joules):automaticPowerSettledQuantityAt(amount,profiles?.power),factor);continuation?.set(cacheKey,value);return value;};
+      const rate=key=>{
+        const cacheKey='quantity-scale-rate|'+String(factor)+'|'+key;
+        if(continuation?.has(cacheKey))return continuation.get(cacheKey);
+        const owner=state,amount=Q.readExact('core.'+key,owner);
+        const value=A.scale(quantityRateAt(key,amount,profiles?.[key],true,owner),factor);
+        continuation?.set(cacheKey,value);
+        return value;
+      };
       const quote=key=>income?income(key,()=>rate(key)):rate(key);
       return {joules:quote('joules'),power:state.activeChallenge==='sciForest'?A.from(0):quote('power')};
     }
     return {joules:mul(automaticJSettledPerSecondAt(state.joules,profiles?.joules),factor),
       power:state.activeChallenge==='sciForest'?ZERO:mul(automaticPowerSettledPerSecondAt(state.power,profiles?.power),factor)};
   }
-  const api = Object.freeze({ createTrainingActionWork,previewSourceQuantity,fitnessJQuantityBonus,
+  const api = Object.freeze({ trainingCanRetainJ,createTrainingActionWork,previewSourceQuantity,fitnessJQuantityBonus,
     upgradePreview, withScaleState, automaticJRawQuantityAt,automaticJSettledQuantityAt,automaticPowerRawQuantityAt,automaticPowerSettledQuantityAt,isScaleState: current => state === current, evaluateScaleRates,
     brainDomainDevelopmentPotentialExponent, killingIntentWavePotentialExponent,
     resourceSoftcapExponent, resourceSoftcapBaseExponent, specialResourceSoftcapExponent,

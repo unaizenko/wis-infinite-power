@@ -50,7 +50,11 @@
     organizeCatalogGroups(view,"成就");
     updateCatalogGroupCounts(view,"成就");
     container.className=view.className;
-    container.replaceChildren(...view.children);
+    if (container.replaceChildren) container.replaceChildren(...view.children);
+    else {
+      container.textContent = "";
+      container.append(...view.children);
+    }
   }
 
   function organizeCatalogGroups(container, contentName) {

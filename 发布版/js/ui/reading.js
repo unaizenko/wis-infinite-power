@@ -55,8 +55,8 @@
   }
   function challenge(heading, read) {
     link(heading,()=>{
-      const {target,rule,reward,status,notes=[]}=read();
-      return {title:heading.textContent+" · 挑战规则",lead:target,refresh:true,
+      const {target,rule,reward,status,links,notes=[]}=read();
+      return {title:heading.textContent+" · 挑战规则",lead:target,refresh:true,links,
         rows:[status,rule,...notes],detailTitle:"挑战奖励",detail:reward?[reward]:[]};
     },"查看挑战目标、限制与奖励");
   }
@@ -125,9 +125,11 @@
     old?.cancel();
   }
   function identity() {
-    const s = state();
+    const s = state(),mx=s.cultivation.systems.mystic;
     return [ui.owner(),s.meta.infinity.rebirthCount,s.activeChallenge,s.cultivation.active,
-      String(s.cultivation.additional),!!s.cultivation.systems.science?.trial,!!s.cultivation.systems.science?.replay];
+      mx?.birth,mx?.reading,mx?.trial,
+      String(s.cultivation.additional),s.cultivation.systems.science?.trial?.id,!!s.cultivation.systems.science?.replay,
+      !!s.cultivation.systems.adventurer?.heartRun,s.meta.infinity.daluoPath,s.meta.infinity.ringChallengeActive];
   }
   function valid(mark) {
     return mark && identity().every((v,i) => v === mark[i]);
@@ -140,8 +142,12 @@
   function close() {
     stop();
     trail = [];
+    const fromResource=origin?.classList?.contains("resource-row");
     screen = current = origin = null;
     WIS.UI.Dialog.close(panel);
+    // A rotation can collapse the very row that opened the dialog.
+    if(fromResource&&!document.hidden&&(document.activeElement===document.body||panel.contains(document.activeElement)))
+      $("toggle-resource-panel")?.focus({preventScroll:true});
     content.textContent = "";
   }
   function explainNotation(){
@@ -157,7 +163,16 @@
     content.textContent = "";
     $("reading-back").hidden = !trail.length;
     $("reading-refresh").hidden = !spec.refresh;
-    if (spec.lead) el(content, "strong", spec.lead, "reading-lead");
+    if (spec.lead) {
+      const lead=el(content,"strong",spec.lead,"reading-lead");
+      // Keep short rate units together when a long subtraction wraps.
+      const unit=spec.receipt&&spec.lead.match(/ (\S{1,12}\/秒)$/)?.[1];
+      if(unit){
+        lead.textContent=spec.lead.slice(0,-unit.length);
+        lead.classList.add("reading-rate");
+        el(lead,"span",unit,"reading-unit");
+      }
+    }
     lines(content, spec.rows);
     for (const [title,rows] of spec.sections || []) {
       if (rows?.length) lines(section(content,title),rows);
@@ -167,6 +182,7 @@
       const box = section(content, spec.sourceTitle || "产出计算");
       preview(spec.sources,el(box, "div"),spec.assumeUnlocked,spec.combined,spec.sourceCard);
     }
+    if(spec.afterSources?.length)lines(section(content,"用途与条件"),spec.afterSources);
     for (const step of spec.links || []) {
       if (step) button(content,step[0],() => {
         if (step[1]?.page) return jump(step[1],origin);
@@ -212,14 +228,20 @@
   }
   function clearReturn() {
     if (previous) {
-      previous.target?.classList.remove("reading-highlight");
-      previous.undo?.();
-      previous = null;
+      const entry=previous;
+      previous=null;
+      entry.target?.classList.remove("reading-highlight");
+      for(const fold of entry.opened||[])fold.open=false;
+      entry.undo?.();
     }
     if(backToPage&&!backToPage.hidden){
       backToPage.hidden=true;
       panel.before(backToPage);
     }
+  }
+  function focusTarget(target) {
+    target.focus({preventScroll:true});
+    target.scrollIntoView({block:"center"});
   }
   function jump(route, from) {
     if (!ui) return;
@@ -229,8 +251,19 @@
       open({title:route.label || "尚未开放",rows:[route.why || "达到开放条件后，可前往此处查看。"]},from);
       return;
     }
+    // Repeated hints should not turn the destination into its own return address.
+    const repeat=previous&&previous.from===from&&previous.selector===route.selector&&valid(previous.mark)
+      ? previous : null;
+    if(repeat){
+      const target=repeat.target;
+      if(!target)return; // First jump is still waiting for its animation frame.
+      if(!target.closest("[hidden]")&&target.getClientRects().length){
+        focusTarget(target);
+        return;
+      }
+    }
     clearReturn();
-    const entry = {from,mark:identity(),here:ui.location(),scroll:window.scrollY};
+    const entry = {from,selector:route.selector,mark:identity(),here:repeat?.here||ui.location(),scroll:repeat?.scroll??window.scrollY};
     previous = entry;
     ui.visit(route);
     const undo = route.reveal?.();
@@ -239,8 +272,19 @@
     back.textContent = "← 返回" + entry.here.label;
     requestAnimationFrame(() => {
       if (entry !== previous) return;
-      const target = document.querySelector(route.selector);
-      if (!target || target.closest("[hidden]")) {
+      if(!valid(entry.mark)){clearReturn();return;}
+      let target = document.querySelector(route.selector);
+      if(route.expand){
+        // A disabled purchase cannot receive keyboard focus. Highlight its card instead.
+        if(target?.closest("[hidden]") || !target)target=route.fallback && document.querySelector(route.fallback);
+        if(!route.focusControl||target?.disabled)
+          target=target?.closest("article") || target?.closest(".mys-tools") || target;
+        entry.opened=[];
+        for(let el=target;el;el=el.parentElement){
+          if(el.tagName==="DETAILS"&&!el.open){el.open=true;entry.opened.push(el);}
+        }
+      }
+      if (!target || target.closest("[hidden]") || (route.expand&&!target.getClientRects().length)) {
         restore();
         ui.notice(route.why || "当前无法查看这项内容");
         return;
@@ -253,8 +297,7 @@
       back.hidden=false;
       target.classList.add("reading-highlight");
       if (!target.hasAttribute("tabindex") && !target.matches("button,input,select,a")) target.tabIndex = -1;
-      target.focus({preventScroll:true});
-      target.scrollIntoView({block:"center"});
+      focusTarget(target);
     });
   }
   function restore() {
@@ -329,16 +372,16 @@
     }
     lines(sources,[["来源小计",expr+unit]]);
     const region=section(slot,"合并计算");
-    const after=p=>p.op==="softcap"||/古戈尔|仙三斩道|终末|在线补偿/.test(p.label);
+    const after=p=>p.op==="softcap"||/古戈尔|仙三斩道|终末|高贵的心灵|在线补偿/.test(p.label);
     factors(region,process.filter(p=>!after(p)));
     if(!B.eq(sum,total.region))lines(region,[["区域计算后",amount(total.region)+unit]]);
     const cap=process.filter(p=>p.op==="softcap");
     if(total.split)lines(region,["炼气挑战中，法力来源和普通来源分别计算软上限。"]);
     factors(region,cap);
     if(!B.eq(total.region,total.capped))lines(region,[["软上限后",amount(total.capped)+unit]]);
-    factors(region,process.filter(p=>after(p)&&p.op!=="softcap"&&!/终末|在线补偿/.test(p.label)));
+    factors(region,process.filter(p=>after(p)&&p.op!=="softcap"&&!/终末|高贵的心灵|在线补偿/.test(p.label)));
     if(!B.eq(total.cultivation,1))lines(region,[["兼修收益指数","^"+factor(total.cultivation)]]);
-    factors(region,process.filter(p=>/终末|在线补偿/.test(p.label)));
+    factors(region,process.filter(p=>/终末|高贵的心灵|在线补偿/.test(p.label)));
     lines(region,[["最终获取",amount(total.final)+unit]]);
   }
   // Cards retain the confirmed result. Open one fresh, independent quote
@@ -422,18 +465,19 @@
         }
         note.textContent = !shown.length ? "这些来源当前没有产出。" :
           assumeUnlocked ? "按解锁后的状态单独试算。" : shown.length>1 ? "各来源按当前状态独立试算。共享软上限时，合计请以上方实际结算为准。" : "按当前状态单独试算。";
-        if(sourceCard&&shown.length===1){
+        const shared=shown.length===1&&/Coefficient$/.test(shown[0].resource);
+        if((sourceCard||shared)&&shown.length===1){
           if(shown[0].projectedUnlock)note.textContent="按解锁后的状态试算。";
           else note.remove();
         }
         for (const row of shown) {
           const label = row.label || labels[row.resource] || "";
-          const line=sourceCard&&shown.length===1?slot:section(slot,row.name);
+          const line=(sourceCard||shared)&&shown.length===1?slot:section(slot,row.name);
           const show=systemSources.has(row.id)?F.systemValue:amount;
           const unit = " "+label+"/"+row.unit;
           inputs(line,row);
           const explainedZero=row.inputs?.length&&B.eq(row.raw,0)&&B.eq(row.final,0);
-          lines(line,[!explainedZero&&[sourceCard?"原始获取":"基础值",show(row.raw)+unit],
+          lines(line,[!explainedZero&&(!shared||row.subtotal)&&[shared?"来源小计":sourceCard?"原始获取":"基础值",show(row.raw)+unit],
             !row.inputs?.length&&row.effectiveLevel!=null && ["有效等级",row.effectiveLevel]]);
           factors(line,[...(row.process||[]),...(row.extraProcess||[])]);
           for(const ex of row.extra||[])lines(line,[[ex.rawLabel,amount(ex.raw)+"/"+ex.unit],[ex.label,amount(ex.final)+"/"+ex.unit]]);
@@ -443,7 +487,7 @@
         explainNotation();
         stop();
       } catch (error) {
-        slot.replaceChildren();
+        slot.textContent = "";
         el(slot,"p","暂时无法核实分项，可稍后刷新。","reading-note");
         WIS.Core.Save.diagnose?.("reading-preview",error);
         stop();
@@ -453,12 +497,11 @@
   }
   const labels = {joules:"J",power:"战力",mana:"法力",immortalPower:"仙灵力",
     xianForce:"仙力",yuanForce:"元力",nieForce:"涅力",universeCoefficient:"N",multiverseCoefficient:"N²",
-    token:"Token",construction:"树构造点",graham:"超分形"};
+    token:"Token",construction:"树构造点",graham:"超分形",infiniteBoxCoefficient:"N^N",
+    martialQi:"气",martialBody:"体",martialHeart:"心",martialSoul:"神魂"};
   const notes = {
     mana:"周天、炼化虚空与自动探寻属于自动产出。手动吐纳和探寻按次结算。",
     immortalPower:"由法力持续产生，不消耗法力。仙窍和境界会影响产量。",
-    construction:"构造点用于推进树序。自动构造的消耗已计入净变化。",
-    graham:"百分比表示本阶进度。跨阶后下一阶的需求会改变。",
     "adventurer-growth":"转生或阶段结算后可使用成长值。习得自我进化后自动结算。学习技能和就职会消耗可用余额。",
     "adventurer-level":"升级需求随职业和兼职变化。经验来自当前讨伐目标。",
     "adventurer-fruit":"在特殊页种树后，讨伐低级怪物损失的基础经验转为养分。成熟收获金苹果，满级时自动消耗并突破上限。",
@@ -473,11 +516,12 @@
       if (WIS.Core.Registries.isCultivationActive(s,"immortal")) ids.push(...(j ? ["manaJ","spiritDomain"] : ["magicTreasure","brahmaDemonArt","daoPower","qiManaPower"]));
       if (a.Martial.active(s)) ids.push(...(j?["martialQiJ"]:["martialBodyPower","martialQiPower"]));
       if (a.Science.active(s)) ids.push(j?"scienceJ":"sciencePower");
-      if (a.Adventurer.active(s) && !a.Adventurer.get(s).heartRun) ids.push("adventurer"+key);
+      if (a.Adventurer.active(s)) ids.push("adventurer"+key);
+      if (a.Mystic?.enabled(s)) ids.push("mystic"+key);
       return ids;
     }
     if (key==="mana") return ["circulation","refineTheVoid","automaticExploration"];
-    if (["immortalPower","xianForce","yuanForce","nieForce"].includes(key)) return [key];
+    if (["immortalPower","xianForce","yuanForce","nieForce"].includes(key)||/Coefficient$/.test(key)) return [key];
     return [];
   }
   function resourceTitle(group) {
@@ -487,45 +531,75 @@
     const key=id==='high-multiverse'?'highMultiverseCoefficient':id;
     const node=$(key);
     const group=node?.closest(".resource-value");
-    if(group && !group.closest(".resource-row").hidden)return resource(group);
-    if(/Coefficient$/.test(key)) {
-      const s=state(),U=WIS.Meta.UniverseCoefficients,H=WIS.Meta.HighMultiverse;
-      const title=key===H.key?"高阶多元 · "+H.symbol(H.get(s).order):resourceTitle(group);
-      const stock=key===H.key?H.amount(s):U.amount(s,key);
-      const status=ui.publication(),field=key+"PerSecond";
-      const rate=status.published?.rates?.[field],cost=status.published?.consumed?.[field],net=status.published?.net?.[field];
-      return {title,lead:amount(stock),rows:[["持有",amount(stock)],rate!=null&&["已确认产出",amount(rate)+"/秒"],
-        cost!=null&&["自动消耗",amount(cost)+"/秒"],net!=null&&["净变化",amount(net)+"/秒"],
-        "各体系共用库存，已获得的阶位与余额分开计算。"],refresh:true};
-    }
     return group?resource(group):null;
+  }
+  function coefficientReading(s,key){
+    const H=WIS.Meta.HighMultiverse,U=WIS.Meta.UniverseCoefficients;
+    const high=key===H.key,box=key==="infiniteBoxCoefficient";
+    const symbol=high?H.symbol(H.get(s).order):labels[key];
+    const row=high?H.get(s):WIS.Cultivation.Xiuzhen.resourceRecord(s,key);
+    const show=v=>amount(WIS.Core.Amount?.isAmount(v)?WIS.Core.Amount.project(v):v);
+    const rows=[["持有",show(U.amount(s,key))+" "+symbol],
+      [high?"本阶累计":"本轮累计",show(row.total)],["库存峰值",show(row.peak)]];
+    const detail=[];
+    if(high||key==="multiverseCoefficient"&&!H.unlocked(s)){
+      const v=H.preview(s);
+      detail.push(["升至 "+v.toSymbol,v.allowed?"条件已满足":
+        !v.prerequisite?"需 C6 体系高阶多元":!v.eligible?"需体系升阶资格":!v.enoughCoefficient?"系数不足":"无限点数不足"],
+        ["所需系数",v.fromSymbol+" ≥ "+show(v.threshold)],["升阶费用",show(v.cost)+" 无限点数"],
+        v.eligible&&["升阶后系数",show(v.nextAmount)+" "+v.toSymbol],
+        "升阶保留 N 和 N²，费用从无限点数中扣除。");
+    }else if(box){
+      const exp=WIS.Meta.Achievements.infiniteBoxExponent(s);
+      detail.push(["无限盒子指数","^"+factor(exp)],"提升单体、多元和高阶多元获取。该指数不作用于无限盒子自身。");
+    }else if(key==="universeCoefficient"){
+      detail.push("达到第四步·踏天后，仙道按持有的 N 生成 N²，不消耗 N。");
+    }else detail.push("N² 可用于学习修真能力。升至高阶多元后仍保留这笔库存。");
+    return {rows,detail,symbol};
   }
   function martialReading(s,key){
     const M=WIS.Cultivation.Martial;
     const value=k=>WIS.Core.Amount?.enabled()?WIS.Core.Amount.project(M.quantity(s,k)):M.amount(s,k);
-    const stock=F.systemValue(value(key)),rows=[],detail=[];
-    if(M.automaticUnlocked(s,key)){
-      const on=M.get(s).automation[key]!==false;
-      rows.push(["自动兑换",on?"已开启":"已关闭"]);
-    }
-    if(key==="qi"&&M.level(s,"changSheng")){
-      const n=M.innerCount(s);
-      detail.push(["长生诀",n+" 种内功 · "+n+"² = "+n*n]);
-    }
-    if(key==="qi"||key==="body"){
+    const stock=F.systemValue(value(key)),rows=[],detail=[],exchange=[];
+    const basic=key==="qi"||key==="body",blocked=key==="soul"&&M.soulBlocked(s);
+    const free=M.freeConversion(s,key),on=M.get(s).automation[key]!==false;
+    const gate=basic?"需达到"+WIS.Core.Config.scales[3].name:key==="heart"?"需完成盗天机":"需达成内三合";
+    rows.push(["自动兑换",blocked?"无龙心法中暂停":!M.automaticUnlocked(s,key)?gate:on?"已开启":"已关闭"]);
+    if(B.gte(value(key),1e6))rows.push("武道库存达到 100 万后，新增收益按整点处理。");
+    if(blocked)return {stock,rows,sections:[["获取限制",["无龙心法挑战期间无法获得神魂，被动产出与兑换均暂停。"]]]};
+    if(basic){
+      const qi=key==="qi",input=ui.balance(qi?"joules":"power"),divisor=qi?10000:1000;
+      exchange.push(["持有"+(qi?" J":"战力"),amount(input)],["基础投入",formula([input," ÷ ",divisor," = ",B.div(input,divisor)])]);
+      if(qi&&M.level(s,"changSheng")){
+        const n=M.innerCount(s);
+        detail.push(["长生诀",n+" 种内功 · "+n+"² = "+n*n]);
+      }
       const level=M.level(s,"mindPlanet");
-      const heart=M.heartDisabled(s)?B.ZERO:value("heart");
-      if(level)detail.push(["识海星球","2 × "+level+" × √(1 + "+amount(heart)+")"]);
-    }else if(M.level(s,"innerWorld")&&!(key==="soul"&&M.soulBlocked(s))){
-      const qi=value("qi"),body=value("body");
-      detail.push(["体内世界","min("+amount(qi)+", "+amount(body)+") × "+(key==="heart"?"0.5":"0.05")]);
+      if(level){
+        const heart=M.heartDisabled(s)?B.ZERO:value("heart");
+        detail.push(["识海星球",formula(["2 × ",level," × √(1 + ",heart,") = ",B.mul(2*level,B.sqrt(B.add(1,heart)))])]);
+      }
+    }else{
+      const qi=value("qi"),body=value("body"),heart=value("heart");
+      exchange.push(["气 / 体",amount(qi)+" / "+amount(body)]);
+      if(key==="heart"){
+        if(!free&&M.harmony(s))exchange.push("内三合生效，先从气、体中各留出相当于当前有效心的数量。");
+        exchange.push("可用气、体的调和平均值除以 5，作为炼心的基础投入。");
+      }else exchange.push(["心",amount(heart)],"将气、体各除以 10，再与心比较。取三者最小值和调和平均值的平均数。");
+      if(M.level(s,"innerWorld")){
+        const ratio=key==="heart"?.5:.05;
+        detail.push(["体内世界",formula(["min(",qi,", ",body,") × ",ratio," = ",B.mul(B.min(qi,body),ratio)])]);
+      }
     }
+    exchange.push(["兑换效率","×"+factor(M.efficiency(s,key))],
+      free?"免消耗，按当前原料计算上限，仅补足高于库存的差额。":"实际到账后才消耗原料。手动兑换不计入每秒收支。");
     if(detail.length){
       const boost=M.acquisitionMultiplier(s,key);
       if(!B.eq(boost,1))detail.push(["获取倍率","×"+factor(boost)]);
-      detail.push("以上是每秒基础投入。库存、功法和挑战会影响实际到账。");
+      detail.push("每秒基础投入还会受当前库存和功法影响，实际到账见上方收支。");
     }
-    return {stock,rows,detail};
+    return {stock,rows,sections:[["被动产出 · 基础投入",detail],
+      [{qi:"凝气",body:"锻体",heart:"炼心",soul:"神魂"}[key]+" · 每次兑换",exchange]]};
   }
   // The confirmed net is authoritative even when the rounded amounts
   // appear identical. In that case show it directly above the breakdown.
@@ -536,62 +610,117 @@
     const equation=formula([gross," − ",cost,B.lt(net,0)?" = −":" = ",B.abs(net)],show);
     return equation.length<=34?equation+unit+"/秒":"";
   }
-  function rateHeadline(view,show) {
+  function rateHeadline(view,show,symbol) {
     const {resource,unit}=view.receipt;
     const value=netEquation(view.receipt,show)||view.text.replace(/^（|）$/g,"");
-    return unit||!labels[resource]?value:value.replace(/\/秒$/," "+labels[resource]+"/秒");
+    const name=symbol||labels[resource];
+    return unit||!name?value:value.replace(/\/秒$/," "+name+"/秒");
+  }
+  function depositHint(receipt){
+    const A=WIS.Core.Amount;
+    try{
+      const balance=WIS.Simulation.RateReceipts.settlementBalance(state(),receipt.resource);
+      const gap=WIS.Core.ResourcePrecision.nextCredit(balance);
+      if(!gap)return null;
+      // An integer-only owner cannot accept a fractional step.
+      const whole=receipt.resource==="growth"||receipt.resource.startsWith("martial")&&A.compare(balance,1e6)>=0;
+      const amount=A.project(gap);
+      if(!B.isFiniteBN(amount)||!B.gt(amount,0))return null;
+      return ["当前入账门槛",F.readout(whole?B.max(1,amount):amount)+(receipt.unit||"")+"/次"];
+    }catch(_){return null;}
+  }
+  function receiptRows(receipt,show,perGameSecond=false) {
+    const {gross,theoretical=gross,cost=B.ZERO,net=gross,unit="",source,stale}=receipt;
+    const per=v=>show(v)+unit+"/秒";
+    const loss=B.lt(net,0),zero=B.eq(net,0);
+    const rows=[
+      ["统计范围",(stale?"上次":"最近确认")+" · "+source+(perGameSecond?" · 每游戏秒":"自动收支")],
+      ["理论产出","+"+per(theoretical)],
+      ["实际入账","+"+per(gross)],
+      ["自动消耗",(B.gt(cost,0)?"−":"")+per(cost)],
+      [zero?"收支持平":loss?"净减少":"净增加",per(B.abs(net))]
+    ];
+    let pending;
+    try{pending=WIS.Simulation.RateReceipts.pendingBalance(state(),receipt.resource);}catch(_){}
+    if(pending)rows.push(["当前待入账",F.readout(WIS.Core.Amount.project(pending),show)+unit]);
+    if(B.gt(gross,theoretical))rows.push("实际入账含此前累计的收益，补发部分已计入本次收支。");
+    if(pending||B.gt(theoretical,gross)){
+      rows.push(depositHint(receipt));
+      if(B.gt(theoretical,gross))rows.push(B.eq(gross,0)?"单次产出低于当前库存的入账精度。":"部分产出低于当前库存的入账精度。");
+      rows.push("余额保留 24 位有效数字。正收益因精度未到账的部分会限量累计，包括部分到账后的尾数。待入账金额不能消费，凑足门槛后随正收益入账。");
+    }
+    return rows;
+  }
+  function confirmed(resource,unit="",show=F.number){
+    const view=ui?.readResourceRate?.({resource,unit,show});
+    if(!view?.receipt)return null;
+    return {text:view.text.replace(/^（|）$/g,""),receipt:view.receipt,
+      get rows(){return receiptRows(view.receipt,v=>F.readout(v,show));}};
   }
   function resource(group) {
     const stock=group.querySelector("strong"),rate=group.querySelector("small");
-    const field=rateFields.get(rate), view=field&&ui.readResourceRate(field), receipt=view?.receipt;
+    // The header may still show the previous rank or resource. Select the
+    // unit, balance and preview from the current confirmed state on refresh.
+    let field=rateFields.get(rate);
+    const dominant=stock.id==="big-number-dominant",s=state();
+    const big=(dominant||field?.resource==="construction")?ui.bigNumber(!dominant):null;
+    if(big)field={resource:big.resource,unit:big.unit||"",show:dominant?F.quantity:F.number};
+    if(stock.id==="context-amount"&&!field)return ui.infinity();
+    // Lower-tier balances remain accessible on the infinity page even
+    // while only the highest unit has a visible row in the resource bar.
+    if(/Coefficient$/.test(stock.id)&&!field)field={resource:stock.id,show:F.number,unit:""};
+    const view=field&&ui.readResourceRate(field),receipt=view?.receipt;
     const key=field?.resource || (stock.id==="immortal-power"?"immortalPower":stock.id);
     const combined=["joules","power"].includes(key)?key:"";
-    const title=resourceTitle(group),s=state(), rows=[];
+    const coefficient=/Coefficient$/.test(key)?coefficientReading(s,key):null;
+    const label=key==="highMultiverseCoefficient"?"高阶多元 · "+coefficient.symbol:big?.title||resourceTitle(group);
+    const rows=big?.rows||coefficient?.rows||[];
+    if(stock.id==="mystic-stock"){
+      const mystic=ui.mystic?.(stock.id);
+      if(mystic)return mystic;
+    }
     if(stock.id.startsWith("adventurer-")){
       const view=ui.adventurer?.(stock.id);
       if(view)return view;
     }
     const martial=stock.id.startsWith("martial-summary-")&&WIS.Cultivation.Martial.active(s)
       ?martialReading(s,stock.id.slice("martial-summary-".length)):null;
-    const label=key==="construction"&&stock.id==="big-number-dominant"?"树构造点":title;
-    if (stock.id==="big-number-dominant") rows.push(["当前",stock.textContent]);
-    else rows.push(["持有",martial?.stock??(["joules","power","mana","immortalPower"].includes(key)?amount(ui.balance(key)):stock.textContent)]);
+    if(!big&&!coefficient){
+      const value=["joules","power","mana","immortalPower"].includes(key)?amount(ui.balance(key)):
+        ["xianForce","yuanForce","nieForce"].includes(key)?amount(WIS.Cultivation.Xiuzhen.amount(s,key)):stock.textContent;
+      rows.push(["持有",martial?.stock??value]);
+    }
     const show=v=>F.readout(v,field?.show);
     if (receipt) {
-      const {gross,cost,net,unit,source,stale}=receipt;
-      const per=v=>show(v)+unit+"/秒";
-      rows.push(["统计范围",(stale?"上次":"最近确认")+" · "+source+"自动收支"]);
-      rows.push(["产出","+"+per(gross)]);
-      if (cost!=null && net!=null) {
-        const loss=B.lt(net,0),zero=B.eq(net,0);
-        rows.push(["自动消耗", (B.gt(cost,0)?"−":"")+per(cost)]);
-        rows.push([zero?"收支持平":loss?"净减少":"净增加",per(B.abs(net))]);
-        if(loss)rows.push(key==="token"?"可在「科幻 · 自动化」检查设备升级和研发预算。":
-          "可在「设置 · 自动化管理」检查消耗。");
-      }
+      const {gross,net}=receipt;
+      rows.push(...receiptRows(receipt,show,!!(big||coefficient)));
+      if(net!=null&&B.lt(net,0)&&!big)rows.push(key==="token"?"可在「科幻 · 自动化」检查设备升级和研发预算。":
+        "可在「设置 · 自动化管理」检查消耗。");
+      if(big&&show(gross)!==show(big.projectedRate))
+        rows.push("上方是已结算的产出。下方按当前等级和加成试算，数值可能不同。");
       if (receipt.hint) rows.push(["相对速率",receipt.hint],"相对速率按当前库存计算，不代表一秒后的库存倍率。");
     } else if(rate&&!rate.hidden){
       const message=view?.text??rate.textContent;
       if(message&&message!=="更新中…")rows.push(message);
     }
-    let detail=martial?.detail,detailTitle="被动产出 · 基础投入";
+    let detail,detailTitle;
     if (key==="token") {
       const x=WIS.Cultivation.ScienceReplay.view(s),D=WIS.Cultivation.ScienceEconomy;
       if (x) {
-        const show=v=>amount(B.BN(D.project(v)))+" Token";
-        rows[0]=["持有",amount(D.project(x.token))];
+        const show=v=>amount(D.projectBalance(v))+" Token";
+        rows[0]=["持有",amount(D.projectBalance(x.token))];
         rows.push(["研发预留",show(x.reserved)],["未预留",show(D.sub(x.token,x.reserved))]);
         detailTitle="当前产出试算";
         detail=WIS.UI.Science.tokenSteps(s,x);
       }
     }
     if (notes[key]&&!combined) rows.push(notes[key]);
-    if(martial)rows.push(...martial.rows,"自动收支含被动产出和自动兑换。手动兑换按次结算。");
-    if (/Coefficient$/.test(key)) rows.push("多个体系共享这笔库存。阶位、持有量与累计获得分开记录。");
-    if (receipt && !combined) rows.push("按最近结算的游戏秒数折算。");
-    return {title:label+" · "+(receipt?"收支":"详情"),lead:receipt?rateHeadline(view,show):"",rows,
-      detail,detailTitle,
-      sources:sources(key,s),sourceTitle:combined?"当前产出试算":"产出来源与计算",combined,refresh:true};
+    if(martial)rows.push(...martial.rows);
+    if (receipt && !combined&&!big&&!coefficient)rows.push(martial?"按结算游戏时间折算，含被动产出和自动兑换。":"按最近结算的游戏秒数折算。");
+    return {title:label+" · "+(receipt?"收支":"详情"),lead:receipt?rateHeadline(view,show,big?.symbol||coefficient?.symbol):"",receipt,rows,
+      detail,detailTitle,sections:big?.sections||martial?.sections,links:big?.links,
+      sources:sources(key,s),sourceTitle:combined||coefficient?"当前产出试算":"产出来源与计算",
+      afterSources:coefficient?.detail,combined,refresh:true};
   }
   function attachResource(group) {
     // On narrow layouts the value wrapper uses display:contents. The row
@@ -639,5 +768,5 @@
       node.click();
     });
   }
-  WIS.UI.Reading=Object.freeze({init,link,unlink,groupTitle,challenge,button,open,record,jump,sync,clearReturn,amount,factor,formula,balance,sourceLink});
+  WIS.UI.Reading=Object.freeze({init,link,unlink,groupTitle,challenge,button,open,record,jump,sync,clearReturn,amount,factor,formula,balance,sourceLink,confirmed});
 }(window.WIS));

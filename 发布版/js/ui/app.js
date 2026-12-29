@@ -169,7 +169,7 @@
     }
     const actionFacade=(group,value)=>session?session.facade(group,value):value;
     const {
-      BN, ZERO, ONE, add: addBN, sub: subBN, mul: mulBN, div: divBN, pow: powBN, log10: log10BN,
+      BN, ZERO, ONE, add: addBN, sub: subBN, mul: mulBN, div: divBN, pow: powBN,
       max: maxBN, abs: absBN, sum: sumBN, gt: gtBN, gte: gteBN, lt: ltBN, eq: eqBN,
       isFiniteBN, isNaNBN, toNumber: bnToNumber
     } = WIS.Core.BigNum;
@@ -197,7 +197,17 @@
     const manaQuote=cost=>({key:"mana",cost});
     const immortalPowerQuote=cost=>({key:"immortalPower",cost});
 
-    const { saveState, simulateOfflineProgress, cancelCatchUp, retryCatchUp, acknowledgeCatchUp, getCatchUpStatus, subscribeCatchUpStatus, notifyNewAchievements, freshDefaultState, formatCompact, format, formatCost, multiplyEffects, multiplierEffectValue, multiplyEffectGroups, calculateSourceGain, calculateRegionGain, formatMultiplierGroups, formatElapsedTime, formatGameCalendar, resourceSoftcapExponent, planetSuppressionSoftcapExponent, formatSoftcapExponent: formatSoftcapExponentWith, activeSoftcapStages, removedSoftcapStages, achievementDefinitions, achievementsUnlocked, upgradesUnlocked, cultivationUnlocked, treasuresUnlocked, challengesUnlocked, statisticsUnlocked, hasAchievement, startChallenge, exitChallenge, setLastTickAt, beginImportTransaction, commitImportTransaction, rollbackImportTransaction, captureForegroundTime } = context;
+    const {
+      saveState, cancelCatchUp, retryCatchUp, acknowledgeCatchUp, getCatchUpStatus, subscribeCatchUpStatus,
+      notifyNewAchievements, freshDefaultState, format, formatCost, multiplyEffectGroups,
+      calculateSourceGain, formatMultiplierGroups, formatElapsedTime, formatGameCalendar,
+      resourceSoftcapExponent, planetSuppressionSoftcapExponent,
+      formatSoftcapExponent: formatSoftcapExponentWith, activeSoftcapStages, removedSoftcapStages,
+      achievementDefinitions, achievementsUnlocked, upgradesUnlocked, cultivationUnlocked,
+      treasuresUnlocked, challengesUnlocked, statisticsUnlocked, hasAchievement, startChallenge,
+      exitChallenge, setLastTickAt, beginImportTransaction, commitImportTransaction,
+      rollbackImportTransaction, captureForegroundTime
+    } = context;
   const CONFIG = WIS.Core.Config;
   const BUILD = WIS.Core.Build;
   let appDistribution = null;
@@ -220,70 +230,9 @@
   const POWER_COSTS = CONFIG.costs.power;
   const IMMORTAL_COSTS = CONFIG.costs.immortal;
   const GAME_VERSION = CONFIG.gameVersion;
-  const GYM_COST = POWER_COSTS.gym, EXERCISE_COST = POWER_COSTS.exercise, TRANSCENDENT_COST = POWER_COSTS.transcendent;
-  const FOCUS_COST = POWER_COSTS.focus, BREATHING_METHOD_COST = POWER_COSTS.breathingMethod, EXTREME_EXERCISE_COST = POWER_COSTS.extremeExercise;
-  const WATER_COST = POWER_COSTS.water, GHOST_BRAIN_COST = POWER_COSTS.ghostBrain, NATURAL_STRENGTH_COST = POWER_COSTS.naturalStrength;
-  const MENTAL_POWER_COST = POWER_COSTS.mentalPower, LIFE_POWER_COST = POWER_COSTS.lifePower, MY_STYLE_COST = POWER_COSTS.myStyle;
-  const INTUITION_COST = POWER_COSTS.intuition, GHOST_BACK_COST = POWER_COSTS.ghostBack;
-  const SONIC_MOVEMENT_COST = POWER_COSTS.sonicMovement, CARBON_LIMIT_COST = POWER_COSTS.carbonLimit;
-  const KILLING_INTENT_COST = POWER_COSTS.killingIntent, ROCK_STRIKE_COST = POWER_COSTS.rockStrike, HIGH_SPEED_METABOLISM_COST = POWER_COSTS.highSpeedMetabolism;
-  const ENDURANCE_ENHANCEMENT_COST = POWER_COSTS.enduranceEnhancement, BULLET_TIME_COST = POWER_COSTS.bulletTime, DYNAMIC_FOCUS_COST = POWER_COSTS.dynamicFocus;
-  const SUPER_PERCEPTION_COST = POWER_COSTS.superPerception, INVULNERABLE_COST = POWER_COSTS.invulnerable, REGENERATION_COST = POWER_COSTS.regeneration;
-  const SUPERPOWER_COST = POWER_COSTS.superpower, SUPER_SPEED_THINKING_COST = POWER_COSTS.superSpeedThinking, MOUNTAIN_COLLAPSE_COST = POWER_COSTS.mountainCollapse;
-  const HYPER_REGENERATION_COST = POWER_COSTS.hyperRegeneration, MENTAL_DOMAIN_COST = POWER_COSTS.mentalDomain;
-  const EARTH_SPLIT_COST = POWER_COSTS.earthSplit, GODSPEED_COST = POWER_COSTS.godspeed, SUPERPOWER_EVOLUTION_COST = POWER_COSTS.superpowerEvolution;
-  const SUBTLE_COST = POWER_COSTS.subtle, SKY_SPLIT_COST = POWER_COSTS.skySplit;
-  const BIOLOGICAL_QUANTIFICATION_COST = POWER_COSTS.biologicalQuantification, GHOST_MAN_TRANSFORMATION_COST = POWER_COSTS.ghostManTransformation;
-  const DESTROY_COUNTRY_COST = POWER_COSTS.destroyCountry, HUMAN_GHOST_TRANSFORMATION_COST = POWER_COSTS.humanGhostTransformation;
-  const KILLING_INTENT_SUBSTANCE_COST = POWER_COSTS.killingIntentSubstance, ENERGY_CYCLE_COST = POWER_COSTS.energyCycle;
-  const MOUNTAIN_SHATTER_COST = POWER_COSTS.mountainShatter, BIOENERGY_COST = POWER_COSTS.bioenergy;
-  const ELEMENTALIZATION_COST = POWER_COSTS.elementalization, KILLING_INTENT_PERCEPTION_COST = POWER_COSTS.killingIntentPerception;
-  const KILLING_INTENT_WAVE_COST = POWER_COSTS.killingIntentWave, ULTIMATE_INTENT_COST = POWER_COSTS.ultimateIntent;
-  const BRAIN_DOMAIN_DEVELOPMENT_COST = POWER_COSTS.brainDomainDevelopment, CONTINENT_SPLIT_COST = POWER_COSTS.continentSplit;
-  const CONTINENT_COLLAPSE_COST = POWER_COSTS.continentCollapse;
-  const WAVE_EYE_COST = POWER_COSTS.waveEye, ELEMENTAL_AWAKENING_COST = POWER_COSTS.elementalAwakening;
-  const MOONFALL_COST = POWER_COSTS.moonfall, FLOW_STATE_COST = POWER_COSTS.flowState;
-  const SELFHOOD_COST = POWER_COSTS.selfhood, FREEDOM_COST = POWER_COSTS.freedom;
-  const CHICXULUB_METEORITE_COST = POWER_COSTS.chicxulubMeteorite;
-  const PLANET_WILL_COST = POWER_COSTS.planetWill, STAR_SPIRIT_COST = POWER_COSTS.starSpirit;
-  const STAR_SHATTER_COST = POWER_COSTS.starShatter, SPACE_QUAKE_COST = POWER_COSTS.spaceQuake;
-  const SELFLESS_COST = POWER_COSTS.selfless, SUPERNATURAL_FIRE_COST = POWER_COSTS.supernaturalFire;
-  const FIVE_SPIRIT_STONE_COST = POWER_COSTS.fiveSpiritStone, SELF_SUPPRESSION_COST = POWER_COSTS.selfSuppression;
-  const STELLAR_FURNACE_COST = POWER_COSTS.stellarFurnace, STELLAR_TREASURE_SEEKING_COST = POWER_COSTS.stellarTreasureSeeking;
-  const GRAVITATIONAL_COLLAPSE_COST = POWER_COSTS.gravitationalCollapse, GALACTIC_RETURN_COST = POWER_COSTS.galacticReturn;
-  const STELLAR_SEA_GIFT_COST = POWER_COSTS.stellarSeaGift, STELLAR_RESONANCE_COST = POWER_COSTS.stellarResonance;
-  const GREAT_ATTRACTOR_COST = POWER_COSTS.greatAttractor, LARGE_SCALE_ADAPTATION_COST = POWER_COSTS.largeScaleAdaptation;
-  const SUPERCLUSTER_COLLAPSE_COST = POWER_COSTS.superclusterCollapse, COSMIC_WEB_COST = POWER_COSTS.cosmicWeb;
-  const SCALE_UNIFICATION_COST = POWER_COSTS.scaleUnification, SPACETIME_FRAMEWORK_COST = POWER_COSTS.spacetimeFramework;
-  const QI_REFINING_COST = IMMORTAL_COSTS.qiRefining;
   const ADVANCED_REALMS = CONFIG.realms;
-  const IMMORTAL_LIFE_COST = IMMORTAL_COSTS.immortalLife, CIRCULATION_COST = IMMORTAL_COSTS.circulation, MINOR_TECHNIQUE_COST = IMMORTAL_COSTS.minorTechnique;
-  const FLYING_ESCAPE_COST = IMMORTAL_COSTS.flyingEscape, MATERIAL_CONTROL_COST = IMMORTAL_COSTS.materialControl, DIVINE_SENSE_COST = IMMORTAL_COSTS.divineSense;
-  const GREAT_CULTIVATOR_COST = IMMORTAL_COSTS.greatCultivator, SPIRIT_WORLD_ASCENSION_COST = IMMORTAL_COSTS.spiritWorldAscension, AURA_CONTROL_COST = IMMORTAL_COSTS.auraControl;
-  const EQUAL_HEAVEN_LONGEVITY_COST = IMMORTAL_COSTS.equalHeavenLongevity, FIVE_ELEMENTS_COST = IMMORTAL_COSTS.fiveElements;
-  const BRAHMA_DEMON_ART_COST = IMMORTAL_COSTS.brahmaDemonArt;
-  const VOID_REFINING_TO_QI_COST = IMMORTAL_COSTS.voidRefiningToQi, SPIRIT_REFINING_ART_COST = IMMORTAL_COSTS.spiritRefiningArt;
-  const SECOND_NASCENT_SOUL_COST = IMMORTAL_COSTS.secondNascentSoul, ABUNDANT_AURA_COST = IMMORTAL_COSTS.abundantAura;
-  const SILVER_TADPOLE_SCRIPT_COST = IMMORTAL_COSTS.silverTadpoleScript, IMMORTAL_REALM_DIVINE_ABILITY_COST = IMMORTAL_COSTS.immortalRealmDivineAbility;
-  const PERFECTED_TECHNIQUE_COST = IMMORTAL_COSTS.perfectedTechnique, HEAVEN_EARTH_AURA_COST = IMMORTAL_COSTS.heavenEarthAura;
-  const DIVINE_ABILITY_MASTERY_COST = IMMORTAL_COSTS.divineAbilityMastery, DUAL_INFANT_UNITY_COST = IMMORTAL_COSTS.dualInfantUnity;
-  const AURA_INTO_BODY_COST = IMMORTAL_COSTS.auraIntoBody;
-  const EXTERNAL_INCARNATION_COST = IMMORTAL_COSTS.externalIncarnation, DEMON_REALM_JOURNEY_COST = IMMORTAL_COSTS.demonRealmJourney;
-  const RETURN_TO_ORIGIN_COST = IMMORTAL_COSTS.returnToOrigin;
-  const NATAL_MAGIC_TREASURE_COST = IMMORTAL_COSTS.natalMagicTreasure;
-  const PERFECTED_TECHNIQUE_COMPLETION_COST = IMMORTAL_COSTS.perfectedTechniqueCompletion;
-  const ROAM_SPIRIT_WORLD_COST = IMMORTAL_COSTS.roamSpiritWorld, DESCEND_REALM_COST = IMMORTAL_COSTS.descendRealm;
-  const MYSTIC_HEAVENLY_TREASURE_COSTS = IMMORTAL_COSTS.mysticHeavenlyTreasure;
-  const NASCENT_SOUL_COMPLETION_COST = IMMORTAL_COSTS.nascentSoulCompletion;
-  const SPIRIT_TRAVEL_VOID_COST = IMMORTAL_COSTS.spiritTravelVoid, GOLDEN_SEAL_SCRIPT_COST = IMMORTAL_COSTS.goldenSealScript;
   const IMMORTAL_POWER_CONFIG = CONFIG.immortalPower;
   const ADVANCED_IMMORTAL_ABILITY_COSTS = IMMORTAL_POWER_CONFIG.abilityCosts;
-  const UNDYING_PRIMORDIAL_SPIRIT_COST = IMMORTAL_POWER_CONFIG.abilityCosts.undyingPrimordialSpirit;
-  const XUAN_IMMORTAL_BODY_COST = IMMORTAL_POWER_CONFIG.abilityCosts.xuanImmortalBody;
-  const LAW_COST = IMMORTAL_POWER_CONFIG.abilityCosts.law;
-  const MANA_LIQUEFACTION_COST = IMMORTAL_COSTS.manaLiquefaction;
-  const MANA_SOLIDIFICATION_COST = IMMORTAL_COSTS.manaSolidification;
-  const TECHNIQUE_COST = IMMORTAL_COSTS.technique, MAGIC_TREASURE_COST = IMMORTAL_COSTS.magicTreasure;
   const EXPLORATION_BASE_MANA = CONFIG.exploration.baseMana, EXPLORATION_MINIMUM_POWER_COST = CONFIG.exploration.minimumPowerCost;
   const EXPLORATION_MANA_CURVE_CONFIG = CONFIG.exploration.manaCurve;
   const MAGIC_TREASURE_MANA_CURVE_CONFIG = CONFIG.magicTreasure.manaCurve;
@@ -312,86 +261,82 @@
   };
   const Scale = actionFacade('scale',WIS.Power.ScaleLogic);
   const {
-    gymPotentialMultiplier, gymMultiplier, sonicMovementMultiplier, godspeedExponent,
-    godspeedPotentialExponent, breathingMethodGymMultiplier, scaleIndexForPower, updateScaleProgress,
-    rollFitnessMembershipCardAttempts, exercisePotentialMultiplier, exerciseMultiplier,
+    gymPotentialMultiplier, gymMultiplier, sonicMovementMultiplier, godspeedPotentialExponent,
+    breathingMethodGymMultiplier, exercisePotentialMultiplier, exerciseMultiplier,
     transcendentPotentialMultiplier, transcendentMultiplier, extremeExerciseEffectMultiplier,
     naturalStrengthPotentialMultiplier, powerMultiplierGroups, powerMultiplier, challengeCompletionCount,
-    challengeRewardExponent, challengeRewardMultiplier, longevityChallengeRewardMultiplier,
-    fiveMisfortunesRewardExponent, activeChallengeLimitExponent, jGainExponent, powerGainExponent,
-    currentPowerMilestone, reachedPowerMilestone, superpowerExponent, fitnessSourceExponent,
-    trainingSourceExponent, applyGainExponent, additiveLevelMultiplier, jMultiplierGroups, jMultiplier,
-    automaticJPerSecond, jSourceGains, finalJPerSecondFromSources, preSoftcapJGainFromSources,
-    resourceSoftcapIntegrationEvaluationAmount, getResourceSoftcapBreakdown,
-    continentPowerMagnitude, elementalizationJSource, longevityFitnessMultiplier,
-    lifePowerFitnessMultiplier, myStylePotentialFitnessMultiplier,
-    myStyleFitnessMultiplier, carbonLimitPotentialFitnessBonus, carbonLimitFitnessBonus,
-    regenerationFitnessMultiplier, enduranceEnhancementFitnessMultiplier, fitnessMembershipCardCount,
-    fitnessMembershipCardFitnessBonus, fitnessMembershipCardChance, fitnessJBonus, effectiveFitnessLevel,
-    waterPotentialJMultiplier, runningCost, fitnessLevelCap, rockLevelCap,
-    baseConversionGain, trainingPowerDecayMultiplier, trainingPowerSource, highSpeedMetabolismMultiplier,
-    conversionGain, ghostBrainPotentialPowerBonus, ghostBrainPowerBonus, mentalDomainMultiplier,
-    skySplitPotentialMultiplier, skySplitMultiplier, ghostBrainPowerSource, brainDomainDevelopmentExponent,
-    ghostBrainActualPowerPerSecond, joulesForNextBasePower,
-    focusPowerPerSecond, subtleFocusExponent, rawFocusPowerPerSecond, dynamicFocusMultiplier,
-    focusSoftcapExponent, actualFocusPowerPerSecond, focusPowerGainStages, killingIntentJBonus,
-    rawKillingIntentPotentialJBonus, killingIntentExtractionRatio, killingIntentWaveExponent, superSpeedThinkingMultiplier, killingIntentPotentialJBonus,
-    focusPercent, intuitionPotentialFocusMultiplier, intuitionFocusMultiplier, rockCost,
-    rockPowerPerSecond, effectiveRockLevel, rockStrikeMultiplier, mountainCollapseExponent,
-    automaticPowerPerSecond, flowUltimateIntentMultiplier, challengeAdjustedPowerSource, ultimateIntentPowerSource,
-    finalPowerGainFromSources, preSoftcapPowerGainFromSources, mindDivisionCost,
-    superLollipopCount, superLollipopChance, superLollipopTrainingMultiplier,
-    skyCrystalCount, skyCrystalChance, skyCrystalRockMultiplier,
-    cosmicFiberCount, cosmicFiberDecayedChance, cosmicFiberChance,
-    cosmicWillCount, cosmicWillDecayedChance, cosmicWillChance, galaxyEffectiveExponent,
-    scaleRequirementDetails, blackHoleGainLossDetails,
-    completedChallengeLayers, treasureChanceMultiplier,
-    planetWillElementalizationMultiplier, starShatterRockMultiplier,
-    supernaturalFirePowerMultiplier, resourceSoftcapBaseExponent,
-    selfSuppressionJExponentFromBase, selfSuppressionJExponent,
-    fiveSpiritStoneCount, fiveSpiritStoneChance, fiveSpiritStoneJSource, fiveSpiritStonePowerSource,
-    manualScaleUpgradeHistory, hasManuallyUpgradedScale, autoUpgradeEnhancements, achievementJBonus,
-    train, buyRunning, buyGym, buyExercise, buyTranscendent, buyFocus, buyBreathingMethod,
-    buyExtremeExercise, buyRock, buyWater, buyGhostBrain, buyNaturalStrength, buyMentalPower,
-    buyLifePower, buyMyStyle, buyIntuition, buyGhostBack, buySonicMovement, buyCarbonLimit, buyKillingIntent,
-    buyRockStrike, buyHighSpeedMetabolism, buyEnduranceEnhancement, buyBulletTime, buyDynamicFocus,
-    buySuperPerception, buyInvulnerable, buyRegeneration, buySuperpower, buySuperSpeedThinking,
-    buyMountainCollapse, buyMindDivision, toggleGhostBack
-  } = Scale;
-  const {
-    sonicMovementMultiplierForExponent, sonicMovementPotentialMultiplier,
+    challengeRewardExponent, longevityChallengeRewardMultiplier, activeChallengeLimitExponent,
+    jGainExponent, powerGainExponent, superpowerExponent, applyGainExponent, additiveLevelMultiplier,
+    jMultiplierGroups, preSoftcapJGainFromSources, resourceSoftcapIntegrationEvaluationAmount,
+    getResourceSoftcapBreakdown, elementalizationJSource, longevityFitnessMultiplier,
+    lifePowerFitnessMultiplier, myStylePotentialFitnessMultiplier, myStyleFitnessMultiplier,
+    carbonLimitPotentialFitnessBonus, carbonLimitFitnessBonus, regenerationFitnessMultiplier,
+    enduranceEnhancementFitnessMultiplier, fitnessMembershipCardCount, fitnessMembershipCardFitnessBonus,
+    fitnessJBonus, effectiveFitnessLevel, waterPotentialJMultiplier, runningCost, fitnessLevelCap,
+    rockLevelCap, trainingPowerDecayMultiplier, trainingPowerSource, ghostBrainPotentialPowerBonus,
+    skySplitPotentialMultiplier, ghostBrainPowerSource, brainDomainDevelopmentExponent,
+    joulesForNextBasePower, focusPowerPerSecond, focusSoftcapExponent, focusPowerGainStages,
+    killingIntentJBonus, killingIntentExtractionRatio, killingIntentWaveExponent, focusPercent,
+    intuitionPotentialFocusMultiplier, rockCost, rockPowerPerSecond, effectiveRockLevel,
+    mountainCollapseExponent, flowUltimateIntentMultiplier, challengeAdjustedPowerSource,
+    ultimateIntentPowerSource, preSoftcapPowerGainFromSources, mindDivisionCost, superLollipopCount,
+    skyCrystalCount, skyCrystalRockMultiplier, cosmicFiberCount, cosmicWillCount, galaxyEffectiveExponent,
+    scaleRequirementDetails, blackHoleGainLossDetails, supernaturalFirePowerMultiplier,
+    resourceSoftcapBaseExponent, selfSuppressionJExponentFromBase, selfSuppressionJExponent,
+    fiveSpiritStoneCount, manualScaleUpgradeHistory, achievementJBonus, train, buyRunning, buyGym,
+    buyExercise, buyTranscendent, buyFocus, buyBreathingMethod, buyExtremeExercise, buyRock, buyWater,
+    buyGhostBrain, buyNaturalStrength, buyMentalPower, buyLifePower, buyMyStyle, buyIntuition,
+    buyGhostBack, buySonicMovement, buyCarbonLimit, buyKillingIntent, buyRockStrike,
+    buyHighSpeedMetabolism, buyEnduranceEnhancement, buyBulletTime, buyDynamicFocus, buySuperPerception,
+    buyInvulnerable, buyRegeneration, buySuperpower, buySuperSpeedThinking, buyMountainCollapse,
+    buyMindDivision, toggleGhostBack, sonicMovementPotentialMultiplier,
     brainDomainDevelopmentPotentialExponent, killingIntentWavePotentialExponent,
     continentCollapsePotentialExponent
   } = Scale;
   const Immortal = actionFacade('immortal',WIS.Cultivation.ImmortalLogic);
   const {
-    celestialDeclineActive, celestialDeclineExponent, immortalApertureCost, immortalApertureCap,
-    immortalPowerUnlocked, nextImmortalPowerRealmCost, immortalPowerProgressRatio, immortalPowerManaSuppressionExponent,
-    immortalPowerBasePerSecond, immortalPowerMultiplierGroups, immortalPowerMultiplier,
-    immortalPowerBeforeGoogolPenaltyPerSecond, immortalPowerPerSecond,
-    immortalApertureLevelMultiplier, immortalApertureMilestoneMultiplier,
-    immortalApertureMultiplier, lawImmortalPowerExponent, lawImmortalPowerActualExponent, lawImmortalPowerMultiplier,
-    spiritCaptureReturnMultiplier, spiritDomainJSource, soulQualitativeChangeMultiplier,
-    immortalPowerRegionExponent, selfCorpseImmortalPowerLimitExponent,
-    daoAncestorActive, daoAncestorRequirement, daoImmortalPowerRatio, daoTimeLawExponent, applyDaoTimeLaw,
-    daoPowerSource, daoAssimilationQ, daoDomainExponent,
-    qiRefiningChallengeActive, circulationEffective, qiLayerRequirement, qiLayerManaMultiplier,
-    qiLayerManaSourceMultiplier, qiGlobalSoftcapQ, qiManaSoftcapQ, qiChallengeReward,
-    trinityImmortalPowerMultiplier, unityWithDaoExponent, lawCrystalFilamentDetails,
-    celestialFiveDeclineBaseExponent, celestialFiveDeclineExponent,
-    fiveElementsTreasureCount, fiveElementsTreasureRawMultiplier,
-    fiveElementsTreasureInternalExponent, fiveElementsTreasureMultiplierBeforeDecline,
-    fiveElementsTreasureChance, applyCelestialFiveDeclineToMultiplier,
-    immortalCrystalCount, immortalCrystalChance, immortalCrystalIncrement, immortalCrystalMultiplier,
-    automaticManaBeforeSuppressionPerSecond, automaticManaBeforeGoogolPenaltyPerSecond,
-    advancedRealmResource, nextRealmResource,
-    immortalCultivationActive, cultivationRealmLevel, cultivationRealmName, qiSpellPowerMultiplier, foundationSpellPowerMultiplier, greatCultivatorJMultiplier, immortalFitnessBaseMultiplier, equalHeavenLongevityFitnessMultiplier, baLingChiCount, baLingChiFitnessMultiplier, manaLiquefactionManaJMultiplier, manaJBonus, spiritRefiningArtExponent, reincarnationManaJExponent, manaJRawBonus, magicTreasurePotentialPowerBonus, magicTreasureManaExponent, magicTreasureManaCurve, materialControlMultiplier, magicTreasurePowerBonus, magicTreasurePowerSource, brahmaDemonArtPowerSource, trueSpiritTransformationMultiplier, rollTianNiPearlAttempts, minorTribulationPowerExponent, minorTribulationExplorationBaseExponent, minorTribulationExplorationMinimumExponent, minorTribulationExplorationDecayCoefficient, minorTribulationExplorationManaExponent, baLingChiChance, immortalTreasureChanceMultiplier, activeRootRequirementMultiplier, realmRequirementMultiplier, activeRootName, permanentRootDefinition, effectiveScatterRebuildLevel, nextRealmRequirementStackCount, foundationCost, goldenCoreCost, goldenCoreBaseCost, advancedRealmCost, advancedRealmBaseCost, nextRealmCost, breathingRealmConfig, breathingManaDecayMultiplier, baseBreathingManaGain, breathingJCurveExponent, breathingManaGain, breathingManaSource, voidRefiningToQiExponent, auraControlPotentialMultiplier, auraControlMultiplier, immortalRealmDivineAbilityPotentialMultiplier, immortalRealmDivineAbilityMultiplier, manaMultiplierGroups, bottleneckManaMultiplier, cultivationBottleneckManaMultiplier, scatterRebuildManaMultiplier, naturalTreasureManaMultiplier, naturalTreasureUpgradeChance, naturalTreasureLevelCap, xuTianDingCount, xuTianDingMultiplier, xuTianDingChance, wanYaoFanCount, wanYaoFanMultiplier, wanYaoFanChance, phantomHeavenMirrorCount, phantomHeavenMirrorChance, phantomHeavenMirrorLoadMultiplier, mysticHeavenSacredTreeCount, mysticHeavenSacredTreeChance, mysticHeavenSpiritSlayingSwordCount, mysticHeavenSpiritSlayingSwordChance, mysticHeavenSpiritSlayingSwordExponent, tianNiPearlCount, tianNiPearlManaMultiplier, tianNiPearlChance, mysteriousGreenBottleCount, mysteriousGreenBottleMultiplier, mysteriousGreenBottleChance, fuBaoCount, fuBaoChance, fuBaoManaRatio, fuBaoExplorationManaBonus, formatProbability, joulesForNextBaseMana, automaticManaPerSecond, automaticExplorationAmountPerSecond, automaticExplorationManaPerSecond, circulationManaSource, circulationManaPerSecond, circulationPercent, explorationManaGain, explorationPotentialManaGain, silverTadpoleScriptExplorationExponent, minorTribulationTriggerLoad, spiritWorldAscensionExplorationMultiplier, finalManaGainFromSources, flyingEscapeMultiplier, explorationPowerCost, rawExplorationAmountForCost, explorationAmountForCost, explorationManaAmount, divineSenseMultiplier, explorationBaseMana, rollMysteriousGreenBottleAttempts, rollFuBaoAttempts, rollNaturalTreasureAttempts, rollXuTianDingAttempts, rollWanYaoFanAttempts, rollBaLingChiAttempts, rollSeizeFoundationAttempts, processExplorationJudgements, addExplorationProgress, tryTianNiPearl, longevityCost, qiSpellCost, foundationSpellCost, goldenCoreLongevityCost, longevity800Cost, heavenlyTreasureCost, trueSpiritTransformationCost, mysticHeavenlyTreasureCost, manualImmortalAbilityHistory, hasManuallyUpgradedImmortalAbility, recordManualProgress, recordManualRealmBreakthrough, autoUpgradeImmortalAbilities, autoBreakthroughImmortalRealms, chooseCultivation, grantMahayanaReincarnationEffects, unlockQiRefining, breathe, minorTribulationPreviewForExploration, registerSuccessfulExploration, unlockFoundation, unlockGoldenCore, unlockAdvancedRealm, unlockImmortalLife, buyQiSpell, unlockCirculation, unlockManaLiquefaction, unlockTechnique, buyFoundationSpell, buyLongevity, buyGoldenCoreLongevity, unlockManaSolidification, unlockMagicTreasure, unlockMinorTechnique, unlockFlyingEscape, unlockMaterialControl, unlockDivineSense, unlockGreatCultivator, unlockSecondNascentSoul, buyLongevity800, unlockManaAbility, unlockVoidRefinementAbility, buyHeavenlyTreasure, buyTrueSpiritTransformation, buyMysticHeavenlyTreasure, unlockMahayanaAbility, grantThreeDeficienciesResetReward, explore, scatterAndRebuild, reincarnate
-  } = Immortal;
-  const {
-    lawImmortalPowerPotentialMultiplier,
-    descendRealmPotentialTreasureMultiplier
-  } = Immortal;
-  const {
+    celestialDeclineExponent, immortalApertureCap, immortalPowerUnlocked, nextImmortalPowerRealmCost,
+    immortalPowerProgressRatio, immortalPowerManaSuppressionExponent, immortalPowerBasePerSecond,
+    immortalPowerMultiplierGroups, immortalPowerBeforeGoogolPenaltyPerSecond,
+    immortalApertureLevelMultiplier, immortalApertureMilestoneMultiplier, immortalApertureMultiplier,
+    lawImmortalPowerExponent, lawImmortalPowerActualExponent, lawImmortalPowerMultiplier,
+    spiritCaptureReturnMultiplier, soulQualitativeChangeMultiplier, immortalPowerRegionExponent,
+    selfCorpseImmortalPowerLimitExponent, daoAncestorActive, daoAncestorRequirement,
+    daoImmortalPowerRatio, daoTimeLawExponent, applyDaoTimeLaw, daoAssimilationQ, daoDomainExponent,
+    qiRefiningChallengeActive, circulationEffective, qiLayerRequirement, qiLayerManaSourceMultiplier,
+    qiChallengeReward, trinityImmortalPowerMultiplier, unityWithDaoExponent, lawCrystalFilamentDetails,
+    celestialFiveDeclineBaseExponent, celestialFiveDeclineExponent, fiveElementsTreasureCount,
+    fiveElementsTreasureRawMultiplier, fiveElementsTreasureInternalExponent,
+    fiveElementsTreasureMultiplierBeforeDecline, applyCelestialFiveDeclineToMultiplier,
+    immortalCrystalCount, immortalCrystalMultiplier, automaticManaBeforeSuppressionPerSecond,
+    automaticManaBeforeGoogolPenaltyPerSecond, advancedRealmResource, nextRealmResource,
+    immortalCultivationActive, cultivationRealmLevel, cultivationRealmName, qiSpellPowerMultiplier,
+    foundationSpellPowerMultiplier, greatCultivatorJMultiplier, immortalFitnessBaseMultiplier,
+    baLingChiCount, manaLiquefactionManaJMultiplier, reincarnationManaJExponent, manaJRawBonus,
+    magicTreasureManaExponent, magicTreasureManaCurve, trueSpiritTransformationMultiplier,
+    minorTribulationPowerExponent, minorTribulationExplorationManaExponent, activeRootName,
+    permanentRootDefinition, effectiveScatterRebuildLevel, nextRealmRequirementStackCount, foundationCost,
+    goldenCoreCost, advancedRealmCost, breathingManaDecayMultiplier, baseBreathingManaGain,
+    breathingJCurveExponent, auraControlPotentialMultiplier,
+    immortalRealmDivineAbilityPotentialMultiplier, manaMultiplierGroups, bottleneckManaMultiplier,
+    scatterRebuildManaMultiplier, naturalTreasureManaMultiplier, xuTianDingCount, wanYaoFanCount,
+    wanYaoFanMultiplier, phantomHeavenMirrorCount, phantomHeavenMirrorLoadMultiplier,
+    mysticHeavenSacredTreeCount, mysticHeavenSpiritSlayingSwordCount,
+    mysticHeavenSpiritSlayingSwordExponent, tianNiPearlCount, tianNiPearlManaMultiplier,
+    mysteriousGreenBottleCount, mysteriousGreenBottleMultiplier, fuBaoCount, fuBaoManaRatio,
+    fuBaoExplorationManaBonus, joulesForNextBaseMana, circulationManaPerSecond, circulationPercent,
+    silverTadpoleScriptExplorationExponent, minorTribulationTriggerLoad, explorationPowerCost,
+    rawExplorationAmountForCost, explorationManaAmount, divineSenseMultiplier, longevityCost, qiSpellCost,
+    foundationSpellCost, goldenCoreLongevityCost, longevity800Cost, heavenlyTreasureCost,
+    trueSpiritTransformationCost, mysticHeavenlyTreasureCost, manualImmortalAbilityHistory,
+    recordManualProgress, recordManualRealmBreakthrough, chooseCultivation, unlockQiRefining,
+    minorTribulationPreviewForExploration, unlockFoundation, unlockGoldenCore, unlockAdvancedRealm,
+    unlockImmortalLife, buyQiSpell, unlockCirculation, unlockManaLiquefaction, unlockTechnique,
+    buyFoundationSpell, buyLongevity, buyGoldenCoreLongevity, unlockManaSolidification,
+    unlockMagicTreasure, unlockMinorTechnique, unlockFlyingEscape, unlockMaterialControl,
+    unlockDivineSense, unlockGreatCultivator, unlockSecondNascentSoul, buyLongevity800, unlockManaAbility,
+    unlockVoidRefinementAbility, buyHeavenlyTreasure, buyTrueSpiritTransformation, scatterAndRebuild,
+    reincarnate, lawImmortalPowerPotentialMultiplier, descendRealmPotentialTreasureMultiplier,
     naturalTreasureRawManaMultiplier, naturalTreasureManaDiminishingExponent,
     tianNiPearlRawManaMultiplier, tianNiPearlManaDiminishingExponent
   } = Immortal;
@@ -447,6 +392,7 @@
       Object.freeze({ key: "immortal", label: "仙道" }),
       Object.freeze({ key: "martial", label: "武道" }),
       Object.freeze({ key: "adventurer", label: "职业者" }),
+      Object.freeze({ key: "mystic", label: "神秘学" }),
       Object.freeze({ key: "numbers", label: "大数" }),
       Object.freeze({ key: "challenge", label: "挑战" }),
       Object.freeze({ key: "other", label: "其他" })
@@ -538,6 +484,18 @@
         isDisabled:()=>!!getCatchUpStatus().locked||!!WIS.Cultivation.Adventurer.get(state)?.heartRun,
         setEnabled:value=>advPage.setAutomation(key,value)
       })),
+      ...[["enabled","神秘学自动化总开关","暂停时保留当前设置。"],...WIS.Cultivation.Mystic.taskDefinitions].map(([key,name,description])=>Object.freeze({
+        id:"mystic-"+key,name,group:"mystic",description,
+        isUnlocked:()=>{
+          const M=WIS.Cultivation.Mystic;
+          if(!M.enabled(state))return false;
+          const o={x:M.get(state),s:state};
+          return M.canTask(o,key)&&(key!=="enabled"||M.hasTasks(o));
+        },
+        isEnabled:()=>WIS.Cultivation.Mystic.taskOn(state.cultivation.systems.mystic,key),
+        isDisabled:()=>!!getCatchUpStatus().locked||WIS.Cultivation.Mystic.frozen(state),
+        setEnabled:value=>mysticPage.setAutomation(key,value)
+      })),
       ...["qi", "body", "heart", "soul"].map((key, index) => Object.freeze({
         id: "martial-" + key,
         name: ["自动凝气", "自动锻体", "自动炼心", "自动神魂"][index],
@@ -588,6 +546,20 @@
       return WIS.Core.Resources.canAfford("core.power",cost,state)?"":"等待 "+formatCost(cost)+" 战力";
     }
     if(group==="immortal"&&!immortalCultivationActive())return "需先启用仙道";
+    if(group==="mystic"){
+      const x=state.cultivation.systems.mystic,a=x?.auto;
+      if(!a)return "需先启用神秘学";
+      if(id!=="mystic-enabled"&&!a.enabled)return "自动化已暂停";
+      if(id==="mystic-read"&&!a.studyAll&&a.read&&!x.queue.length&&!a.known&&!a.chapters&&!a.dependencies&&!a.collate)return "书单为空";
+      if(id==="mystic-enter"&&x.r.every(Boolean))return "已掌握全部原理";
+      if(id==="mystic-ritual"&&x.ritual===13)return "本轮主仪式已完成";
+      if(id==="mystic-common"&&x.ritual<2)return "等待本轮结绳";
+      if(id==="mystic-arts"&&!x.library)return "重修时生效";
+      if(id==="mystic-repeat"&&x.world.stage>=x.h.world)return "已重建至最高记录";
+      if(id==="mystic-world"&&!x.world.stage)return "等待本轮创世";
+      if(id==="mystic-write"&&x.world.stage<4)return "等待本轮造盒";
+      if(id==="mystic-inheritSubs")return "重修时生效";
+    }
     if(group==="adventurer"){
       const x=WIS.Cultivation.Adventurer.get(state);
       if(id==="adventurer-autoSpecial"&&x?.god)return "登神后暂停";
@@ -596,7 +568,7 @@
     if(id==="martial-abilities"){
       const M=WIS.Cultivation.Martial;
       if(!M.active(state))return "需先启用武道";
-      if(!Object.values(M.get(state).history.unlockedAbilities).some(Boolean))return "需先手动解锁能力";
+      if(!Object.values(M.get(state).history?.unlockedAbilities || {}).some(Boolean))return "需先手动解锁能力";
     }
     if(id==="high-multiverse"){
       if(!WIS.Meta.Infinity.has(state,"C6"))return "需先获得 C6";
@@ -704,7 +676,7 @@
           toggle.className = "automation-toggle";
           if(definition.kind==='selection') {
             toggle.id='cultivation-automation-target';toggle.setAttribute('aria-label','转生后自动选择体系');
-            for(const [value,label] of [['','关闭'],['immortal','仙道'],['martial','武道'],['science','科幻'],['adventurer','职业者']]){const option=document.createElement('option');option.value=value;option.textContent=label;toggle.append(option);}
+            for(const [value,label] of [['','关闭'],['immortal','仙道'],['martial','武道'],['science','科幻'],['adventurer','职业者'],['mystic','神秘学']]){const option=document.createElement('option');option.value=value;option.textContent=label;toggle.append(option);}
             toggle.addEventListener('change',async()=>{
               if(!definition.isUnlocked()||definition.isDisabled())return;
               const saved=await savePreference('cultivationAutomationTarget',toggle.value);
@@ -826,25 +798,25 @@
   function awaitingOfflineChoice(status) {
     return status?.awaitingStart === true && status.startReason === "reward-selection";
   }
-  function renderOfflineCatchUpStatus(status) {
-    renderOnlineCompensation();
-    const source=status?.sessionSource||'unknown';
-    const online=source==='online',offline=source==='offline',mixed=source==='mixed';
-    const activity=online?'在线进度追赶':offline?'离线收益结算':'游戏进度恢复';
-    const setText=(id,text)=>{const el=rawById(id);if(el)el.textContent=text;};
-    setText('offline-progress-total-label',online?'本次追赶时间':offline?'本次离线时间':'本次恢复时间');
-    setText('offline-progress-pending-label',online?'待追赶':offline?'待结算':'待恢复');
-    setText('offline-pause-title',activity+'已暂停');
+  const setRecoveryText=(id,text)=>{const el=rawById(id);if(el)el.textContent=text;};
+  const pendingRecoveryTime = seconds => seconds > 0 && seconds < 1
+    ? `${Number(seconds).toPrecision(3)}秒` : formatElapsedTime(seconds);
+
+  function renderRecoveryLabels(status, mode) {
+    const {online, offline, mixed, activity, foreground} = mode;
+    setRecoveryText('offline-progress-total-label',online?'本次追赶时间':offline?'本次离线时间':'本次恢复时间');
+    setRecoveryText('offline-progress-pending-label',online?'待追赶':offline?'待结算':'待恢复');
+    setRecoveryText('offline-pause-title',activity+'已暂停');
     const retryLabel=online?'重试追赶':'重试结算';
-    setText('retry-offline-progress',status?.retrySkip?retryLabel+'（仍失败则跳过 '+status.retrySkip.clock+' 秒）':retryLabel);
+    setRecoveryText('retry-offline-progress',status?.retrySkip?retryLabel+'（仍失败则跳过 '+status.retrySkip.clock+' 秒）':retryLabel);
     const intro = online ? '正在处理此前积压的前台在线时间。'
       : offline ? '按离开时的速率结算离线资源与宝物进度。新增宝物效果在返回后生效。'
       : mixed ? '本次包含在线积压和实际离线时间，每段按各自的规则结算。'
       : '部分历史时间的来源无法完整确认，按存档中的任务恢复。';
-    const foreground = foregroundClockDescription(status);
-    setText('offline-progress-intro', intro + (status?.phase === 'completed' ? '' : foreground));
-    const pendingTime = seconds => seconds > 0 && seconds < 1
-      ? `${Number(seconds).toPrecision(3)}秒` : formatElapsedTime(seconds);
+    setRecoveryText('offline-progress-intro', intro + (status?.phase === 'completed' ? '' : foreground));
+  }
+
+  function renderConversionActions(status) {
     for (const id of ["convert-offline-progress", "convert-quiet-catch-up"]) {
       const button = rawById(id);
       if (button) {
@@ -852,16 +824,18 @@
         button.hidden = !(status?.convertibleClockSeconds > 0);
         if(!button.hidden){
           const seconds=status.convertibleClockSeconds;
-          const credit=seconds%60===0&&seconds>=60&&seconds<3600?seconds/60+" 分钟":pendingTime(seconds);
-          const lost=status.onlinePendingGameSeconds>0?"，同时放弃在线积压 "+pendingTime(status.onlinePendingGameSeconds):"";
+          const credit=seconds%60===0&&seconds>=60&&seconds<3600?seconds/60+" 分钟":pendingRecoveryTime(seconds);
+          const lost=status.onlinePendingGameSeconds>0?"，同时放弃在线积压 "+pendingRecoveryTime(status.onlinePendingGameSeconds):"";
           button.textContent="放弃离线结算，换 "+credit+"在线双倍"+lost;
         }
       }
     }
     const conversionHelp=rawById('offline-conversion-help');
     if(conversionHelp)conversionHelp.hidden=!(status?.convertibleClockSeconds>0);
-    const progress = Math.max(0, Math.min(1, Number(status?.progress) || 0));
-    const wallTime = rawById("offline-progress-wall-time");
+    return conversionHelp;
+  }
+
+  function renderRecoverySpeed(status, wallTime) {
     if (wallTime) {
       const throughput=Number(status?.actualThroughput), wait=status?.estimatedWaitSeconds;
       wallTime.textContent = "本次恢复耗时 " + Math.max(0, Number(status?.recoveryElapsedSeconds) || 0).toFixed(1) + " 秒" +
@@ -869,6 +843,110 @@
           (Number.isFinite(wait)&&wait>=0 ? ` · 预计等待 ${formatElapsedTime(wait)}` : " · 等待时间估算中") +
           (status?.recentFastForward?.noEffectiveMerge ? " · 近期无有效合并，正在按原帧结算" : "") : "");
     }
+  }
+
+  function renderRecoveryTimes(status, mode, elements) {
+    const {activity, online, offline, mixed, source} = mode;
+    const {progressBar, percent, remaining, originalTotal, originalProcessed, originalPending} = elements;
+    const progress = Math.max(0, Math.min(1, Number(status?.progress) || 0));
+    progressBar.setAttribute("aria-label",activity+"进度");
+    progressBar.value = status?.phase === "completed" ? 1 : progress;
+    percent.textContent = status?.phase === "completed" ? "100%" : `${Math.min(99.9,progress*100).toFixed(1)}%`;
+    remaining.textContent = status?.phase === "completed"
+      ? (online?"在线积压已追赶完成":offline?"全部离线时间已结算":"本次游戏进度已恢复")
+      : (mixed ? `在线待追赶 ${pendingRecoveryTime(status?.onlinePendingGameSeconds||0)} · 离线待结算 ${pendingRecoveryTime(status?.offlinePendingGameSeconds||0)}` : source==='unknown' ? `待恢复时间 ${pendingRecoveryTime(status?.pendingGameSeconds||0)}（部分历史来源未知）`
+        : `${online?'待追赶时间':'待结算游戏时间'} ${pendingRecoveryTime(Math.max(0, Number(status?.pendingGameSeconds) || 0))}`);
+    originalTotal.textContent = formatElapsedTime(Math.max(0, Number(status?.originalClockSeconds) || 0));
+    originalProcessed.textContent = formatElapsedTime(
+      Math.max(0, Number(status?.originalProcessedClockSeconds) || 0)
+    );
+    originalPending.textContent = pendingRecoveryTime(
+      Math.max(0, Number(status?.originalPendingClockSeconds) || 0)
+    );
+  }
+
+  function renderRecoveryActions(status, awaitingStart, abandonActions, abandonButton) {
+    const skip=rawById("skip-online-head");
+    if(skip){
+      skip.hidden=!status?.skipOnline;
+      if(status?.skipOnline)skip.textContent="仅跳过 "+status.skipOnline.clock+" 秒异常在线积压";
+    }
+    if(status?.phase!=="paused")rawById("offline-pause-reason").textContent="";
+    if (abandonActions) abandonActions.hidden = status?.protectedBatchRetry === true || (!awaitingStart && !["running", "paused"].includes(status?.phase));
+    if (abandonButton) {
+      abandonButton.disabled = status?.convertibleClockSeconds > 0 || status?.protectedBatchRetry === true || offlineAbandonPending || typeof context.abandonCatchUp !== "function";
+      abandonButton.hidden = status?.convertibleClockSeconds > 0;
+      abandonButton.textContent = "放弃剩余在线积压";
+    }
+  }
+
+  function renderRecoveryPause(status, {activity, source}, title, detail) {
+    title.textContent = activity+"已暂停";
+    detail.textContent = (status.pauseOrigin==="player"||status.playerRetained
+      ? "暂停进度保存成功后，重新打开游戏或导入该存档仍可继续结算。"
+      : "待结算时间已暂停。可重试，或检查存档副本。关闭提示不会继续结算。")+(status?.convertibleClockSeconds>0?"仅尚未处理的实际离线时间可以转换为两倍在线收益。":"");
+    if(status.skipOnline)detail.textContent='可以单独跳过本次异常在线片段。之后还有 '+Number((status.skipOnline.remaining-status.skipOnline.clock).toFixed(6))+' 秒，确认跳过后继续结算。';
+    if(status.retrySkip)detail.textContent='重试成功会正常发放收益。同一片段再次出现相同错误时，自动跳过 '+status.retrySkip.clock+' 秒并继续结算。跳过的时间不发收益，也不增加双倍额度。';
+    if(status.skipBlockedReason)detail.textContent+=' '+status.skipBlockedReason+'，暂不可跳过。';
+    if(status.protectedBatchRetry)detail.textContent='宝物付款尚未核实，不能舍弃或转换。可先导出检查点，再检查副本或重试。';
+    else if(status.pauseReason?.error?.code==='closed-form-batch')detail.textContent='宝物付款记录未通过校验。放弃剩余时间无法修复已有记录，请使用修复与导出。';
+    rawById("offline-pause-reason").textContent = offlinePauseDescription(status.pauseReason,status.pauseOrigin,source);
+  }
+
+  function renderRecoveryPhase(status, choosing, mode, controls) {
+    const {online, offline, activity, foreground} = mode;
+    const {title, detail, percent, remaining, progressBar, conversionHelp, wallTime, pauseButton, abandonActions, abandonButton} = controls;
+    if(choosing){
+      title.textContent = "选择离线收益";
+      percent.textContent = pendingRecoveryTime(status.convertibleClockSeconds);
+      remaining.textContent = "可转换的离线时间";
+      setRecoveryText("offline-progress-intro",foreground);
+      detail.textContent = "双倍只加快自动产出和自然进度。计时与操作频率不变。";
+      if(WIS.Cultivation.Science.get(state)?.remaining)
+        detail.textContent += "终末契约按现实时间倒计时，转为双倍收益也会计时。若在离线期间到期，将强制清算，结算后的剩余离线时间自动转为双倍在线收益。";
+      if(status.onlinePendingGameSeconds>0)
+        detail.textContent += "放弃的在线积压不计入双倍时长。";
+      if(conversionHelp)conversionHelp.hidden=true;
+    } else if(status?.treasureRecovery?.active){
+      const recovery=status.treasureRecovery;
+      title.textContent='正在整理宝物进度';
+      const compacting=recovery.phase==='compact';
+      const done=compacting?recovery.processed:recovery.blocks-recovery.remainingBlocks;
+      const total=compacting?recovery.total:recovery.blocks;
+      progressBar.setAttribute('aria-label','宝物进度整理');progressBar.value=total?done/total:0;
+      percent.textContent=`${compacting?'整理':'结算'} ${done} / ${total}`;
+      setRecoveryText('offline-progress-intro','正在恢复历史宝物来源。游戏时间、补偿额度和原有收益均保留，整理完成后自动继续。');
+      detail.textContent=compacting?'正在按原始获取和奖励倍率整理连续来源。':`剩余 ${recovery.remainingBlocks} 个结算段。`;
+      if(wallTime)wallTime.textContent=foreground;
+      if(abandonActions)abandonActions.hidden=false;
+      if(abandonButton)abandonButton.hidden=true;
+      if(pauseButton)pauseButton.hidden=false;
+      for(const id of ['convert-offline-progress','offline-conversion-help']){const element=rawById(id);if(element)element.hidden=true;}
+    } else if (status?.phase === "paused") {
+      renderRecoveryPause(status, mode, title, detail);
+    } else if (status?.phase === "completed") {
+      title.textContent = activity+"完成";
+      detail.textContent = "";
+    } else {
+      title.textContent = online?"正在追赶在线进度":offline?"正在结算离线收益":"正在恢复游戏进度";
+      detail.textContent = online?"在线积压按当前可安全结算区间追赶；系统会在境界、自动化、宝物等状态变化点自动切段。在线时间不可转换为离线补偿。":
+        "系统正在结算上方所列的恢复时间和收益。";
+    }
+    if(status.pendingDiscardClockSeconds>0)
+      detail.textContent+=" 另有 "+Number(status.pendingDiscardClockSeconds.toFixed(3))+" 秒已标记舍弃，不计入可转换时间。";
+  }
+
+  function renderOfflineCatchUpStatus(status) {
+    renderOnlineCompensation();
+    const source=status?.sessionSource||'unknown';
+    const online=source==='online',offline=source==='offline',mixed=source==='mixed';
+    const activity=online?'在线进度追赶':offline?'离线收益结算':'游戏进度恢复';
+    const foreground = foregroundClockDescription(status);
+    const mode = {source, online, offline, mixed, activity, foreground};
+    renderRecoveryLabels(status, mode);
+    const conversionHelp = renderConversionActions(status);
+    const wallTime = rawById("offline-progress-wall-time");
+    renderRecoverySpeed(status, wallTime);
     const awaitingStart = status?.awaitingStart === true;
     const choosing = awaitingOfflineChoice(status);
     const settleButton = rawById("settle-offline-progress");
@@ -889,85 +967,15 @@
     const originalPending = rawById("offline-progress-original-pending");
     if (!title || !detail || !pausePanel || !progressBar || !percent ||
         !remaining || !originalTotal || !originalProcessed || !originalPending) return;
-
-    progressBar.setAttribute("aria-label",activity+"进度");
-    progressBar.value = status?.phase === "completed" ? 1 : progress;
-    percent.textContent = status?.phase === "completed" ? "100%" : `${Math.min(99.9,progress*100).toFixed(1)}%`;
-    remaining.textContent = status?.phase === "completed"
-      ? (online?"在线积压已追赶完成":offline?"全部离线时间已结算":"本次游戏进度已恢复")
-      : (mixed ? `在线待追赶 ${pendingTime(status?.onlinePendingGameSeconds||0)} · 离线待结算 ${pendingTime(status?.offlinePendingGameSeconds||0)}` : source==='unknown' ? `待恢复时间 ${pendingTime(status?.pendingGameSeconds||0)}（部分历史来源未知）`
-        : `${online?'待追赶时间':'待结算游戏时间'} ${pendingTime(Math.max(0, Number(status?.pendingGameSeconds) || 0))}`);
-    originalTotal.textContent = formatElapsedTime(Math.max(0, Number(status?.originalClockSeconds) || 0));
-    originalProcessed.textContent = formatElapsedTime(
-      Math.max(0, Number(status?.originalProcessedClockSeconds) || 0)
-    );
-    originalPending.textContent = pendingTime(
-      Math.max(0, Number(status?.originalPendingClockSeconds) || 0)
-    );
+    renderRecoveryTimes(status, mode, {progressBar, percent, remaining, originalTotal, originalProcessed, originalPending});
     pausePanel.hidden = status?.phase !== "paused";
-    const skip=rawById("skip-online-head");
-    if(skip){
-      skip.hidden=!status?.skipOnline;
-      if(status?.skipOnline)skip.textContent="仅跳过 "+status.skipOnline.clock+" 秒异常在线积压";
-    }
-    if(status?.phase!=="paused")rawById("offline-pause-reason").textContent="";
-    if (abandonActions) abandonActions.hidden = status?.protectedBatchRetry === true || (!awaitingStart && !["running", "paused"].includes(status?.phase));
-    if (abandonButton) {
-      abandonButton.disabled = status?.convertibleClockSeconds > 0 || status?.protectedBatchRetry === true || offlineAbandonPending || typeof context.abandonCatchUp !== "function";
-      abandonButton.hidden = status?.convertibleClockSeconds > 0;
-      abandonButton.textContent = "放弃剩余在线积压";
-    }
-
+    renderRecoveryActions(status, awaitingStart, abandonActions, abandonButton);
     progressBar.hidden = choosing;
     const times = rawById("offline-progress-times");
     if (times) times.hidden = choosing;
-    if(choosing){
-      title.textContent = "选择离线收益";
-      percent.textContent = pendingTime(status.convertibleClockSeconds);
-      remaining.textContent = "可转换的离线时间";
-      setText("offline-progress-intro",foreground);
-      detail.textContent = "双倍只加快自动产出和自然进度。计时与操作频率不变。";
-      if(WIS.Cultivation.Science.get(state)?.remaining)
-        detail.textContent += "终末契约按现实时间倒计时，转为双倍收益也会计时。若在离线期间到期，将强制清算，结算后的剩余离线时间自动转为双倍在线收益。";
-      if(status.onlinePendingGameSeconds>0)
-        detail.textContent += "放弃的在线积压不计入双倍时长。";
-      if(conversionHelp)conversionHelp.hidden=true;
-    } else if(status?.treasureRecovery?.active){
-      const recovery=status.treasureRecovery;
-      title.textContent='正在整理宝物进度';
-      const compacting=recovery.phase==='compact';
-      const done=compacting?recovery.processed:recovery.blocks-recovery.remainingBlocks;
-      const total=compacting?recovery.total:recovery.blocks;
-      progressBar.setAttribute('aria-label','宝物进度整理');progressBar.value=total?done/total:0;
-      percent.textContent=`${compacting?'整理':'结算'} ${done} / ${total}`;
-      setText('offline-progress-intro','正在恢复历史宝物来源。游戏时间、补偿额度和原有收益均保留，整理完成后自动继续。');
-      detail.textContent=compacting?'正在按原始获取和奖励倍率整理连续来源。':`剩余 ${recovery.remainingBlocks} 个结算段。`;
-      if(wallTime)wallTime.textContent=foreground;
-      if(abandonActions)abandonActions.hidden=false;
-      if(abandonButton)abandonButton.hidden=true;
-      if(pauseButton)pauseButton.hidden=false;
-      for(const id of ['convert-offline-progress','offline-conversion-help']){const element=rawById(id);if(element)element.hidden=true;}
-    } else if (status?.phase === "paused") {
-      title.textContent = activity+"已暂停";
-      detail.textContent = (status.pauseOrigin==="player"||status.playerRetained
-        ? "暂停进度保存成功后，重新打开游戏或导入该存档仍可继续结算。"
-        : "待结算时间已暂停。可重试，或检查存档副本。关闭提示不会继续结算。")+(status?.convertibleClockSeconds>0?"仅尚未处理的实际离线时间可以转换为两倍在线收益。":"");
-      if(status.skipOnline)detail.textContent='可以单独跳过本次异常在线片段。之后还有 '+Number((status.skipOnline.remaining-status.skipOnline.clock).toFixed(6))+' 秒，确认跳过后继续结算。';
-      if(status.retrySkip)detail.textContent='重试成功会正常发放收益。同一片段再次出现相同错误时，自动跳过 '+status.retrySkip.clock+' 秒并继续结算。跳过的时间不发收益，也不增加双倍额度。';
-      if(status.skipBlockedReason)detail.textContent+=' '+status.skipBlockedReason+'，暂不可跳过。';
-      if(status.protectedBatchRetry)detail.textContent='宝物付款尚未核实，不能舍弃或转换。可先导出检查点，再检查副本或重试。';
-      else if(status.pauseReason?.error?.code==='closed-form-batch')detail.textContent='宝物付款记录未通过校验。放弃剩余时间无法修复已有记录，请使用修复与导出。';
-      rawById("offline-pause-reason").textContent = offlinePauseDescription(status.pauseReason,status.pauseOrigin,source);
-    } else if (status?.phase === "completed") {
-      title.textContent = activity+"完成";
-      detail.textContent = "";
-    } else {
-      title.textContent = online?"正在追赶在线进度":offline?"正在结算离线收益":"正在恢复游戏进度";
-      detail.textContent = online?"在线积压按当前可安全结算区间追赶；系统会在境界、自动化、宝物等状态变化点自动切段。在线时间不可转换为离线补偿。":
-        "系统正在结算上方所列的恢复时间和收益。";
-    }
-    if(status.pendingDiscardClockSeconds>0)
-      detail.textContent+=" 另有 "+Number(status.pendingDiscardClockSeconds.toFixed(3))+" 秒已标记舍弃，不计入可转换时间。";
+    renderRecoveryPhase(status, choosing, mode, {
+      title, detail, percent, remaining, progressBar, conversionHelp, wallTime, pauseButton, abandonActions, abandonButton
+    });
   }
 
   function offlineDialogWaitMs(status) {
@@ -1124,6 +1132,7 @@
   }
 
   function handleOfflineCatchUpStatus(status, force=true) {
+    const wasLocked = offlineCatchUpStatus.locked === true;
     offlineCatchUpStatus = status || Object.freeze({ phase: "idle", locked: false });
     if (offlineAcknowledgement && (status?.phase !== "completed" ||
         offlineAcknowledgement.owner !== completionAcknowledgementOwner() ||
@@ -1154,8 +1163,10 @@
       !(status.convertibleClockSeconds>0)&&!rawById("offline-progress-dialog")?.open;
     if(idle)renderOnlineCompensation();
     else renderOfflineCatchUpStatus(offlineCatchUpStatus);
-    // Publish the post-reset scale, resources and receipt together even before the next tick.
-    if(offlineCatchUpStatus.phase==="completed"&&WIS.Cultivation.Science.get(state)?.offlineSettlement)
+    // Show newly spendable expansion credit and any contract settlement before the next tick.
+    const unlockScienceActions=wasLocked&&!settlementLocked&&activePage==="actions"&&
+      actionTab==="ordinary-actions"&&WIS.Cultivation.Science.active(state);
+    if(unlockScienceActions||(offlineCatchUpStatus.phase==="completed"&&WIS.Cultivation.Science.get(state)?.offlineSettlement))
       runtime.call("renderAfterAction",activePage);
     scheduleAutomaticConversion(offlineCatchUpStatus);
     scheduleRecoveryAfterPaint(offlineCatchUpStatus);
@@ -1268,21 +1279,7 @@
     return true;
   }
 
-  function renderVerifiedHistory() {
-    // Formatting the first local time may load locale data. Only the
-    // expanded recovery tools show it. Save warnings stay independent.
-    if(!rawById("settings-dialog")?.hasAttribute("open") || !rawById("save-recovery-tools")?.open)return;
-    const info=WIS.Core.Save.historyStatus?.(),label=rawById("verified-save-status");
-    if(label&&info){
-      const warning=info.mode==='legacy'?'空间不足，仍用旧格式轮换备份。':
-        info.mode==='failed'?'本次校验备份未更新，请另行导出存档。':'';
-      setHiddenIfChanged(label,!warning&&!info.updatedAt);
-      setTextIfChanged(label,warning+(info.updatedAt?'本次运行最近更新于 '+new Date(info.updatedAt).toLocaleTimeString():''));
-    }
-  }
-
   function renderSaveStatus(status=WIS.Core.Save.status()) {
-    renderVerifiedHistory();
     const releaseFailed=importTransaction?.phase==="release-failed";
     setHiddenIfChanged(byId("save-failure-panel"),!status.unsaved&&!releaseFailed);
     setTextIfChanged(byId("save-failure-message"),releaseFailed
@@ -1346,15 +1343,15 @@
     const compact=kind==="save" && WIS.Core.Save.preferCompact(text);
     const formatName={
       79:"挑战前进度",80:"大数批购",81:"天材地宝账本",82:"挑战历史",
-      83:"科幻进度或自动选择",84:"职业者进度或自动选择"
+      83:"科幻进度或自动选择",84:"职业者进度或自动选择",85:"神秘学进度或自动选择",86:"含待入账余量"
     }[fileVersion];
-    const hint=compact?"紧凑档需新版":"请用兼容版本导入";
+    const hint=compact?"紧凑档需新版":"请用新版导入";
     byId("save-export-status").textContent=fileVersion==="78"
       ? hint+" · 格式 78。闪电五连鞭将在本次结算结束后入账，届时可重新导出。"
       : Number(fileVersion)>=77 ? [hint,formatName,"格式 "+fileVersion].filter(Boolean).join(" · ")
       : compact ? hint : "备份内容已固定，可保存、分享或查看完整文本。";
     packed.hidden=kind!=="save" || text.length>16*1024*1024;
-    // The fixed text remains available unchanged for support and legacy readers.
+    // Keep the confirmed text unchanged for copying and the plain JSON download.
     packed.textContent=compact?"保存紧凑档":"压缩备份（新版）";
     plain.textContent=compact?"普通 JSON":"保存到文件";
     packed.classList.toggle("secondary-button",!compact);
@@ -1411,6 +1408,8 @@
       } else if (WIS.UI.NativePlatform?.isNative()) {
         const result = await WIS.UI.NativePlatform.saveText(text, filename, kind === "generic", exportKind);
         status.textContent = result.status === "cancelled" ? "已取消保存，仍可重试或复制文本。" : "文件已保存并读回校验通过。";
+      } else if (window.wisSaveHarmonyText && window.location.origin === "https://wis.invalid") {
+        status.textContent = await window.wisSaveHarmonyText(text);
       } else {
         const url = URL.createObjectURL(new Blob([text], {type:"application/json"}));
         const anchor = document.createElement("a"); anchor.href = url; anchor.download = filename; anchor.click();
@@ -1665,6 +1664,128 @@
     };
   }
 
+  function backupBeforeImport(previous, transaction, file) {
+    // Back up the confirmed old state before replacing either progress or pending time.
+    const backupOptions={offlineRecoveryOverride: previous.recovery, pendingTrainingCombo: previous.pendingTrainingCombo, trainingComboPrefix: previous.trainingComboPrefix,
+      capturedAt: transaction.startedAt, preserveExisting: file?.preserveBackup === true};
+    try{
+      if(session)return WIS.Core.Save.prepareBackup(previous.state,backupOptions);
+      WIS.Core.Save.backup(previous.state,{...backupOptions,storageTransaction:previous.storage});
+    }
+    catch(error){
+      if(!session||!['Ambiguous legacy paid batches','打岩等级超过已购强化的历史上限'].includes(error.message))throw error;
+      if(!file?.fromRecovery&&!window.confirm('当前进度不能正常保存。是否先保留一份未经校验的修复前备份，再导入所选存档？取消可保留当前进度。'))throw error;
+      WIS.Core.Save.rescueBackup(previous.state,backupOptions);
+    }
+  }
+
+  function presentImportedSession(imported, prepared, migrationNotice) {
+    const {mirrorSaved} = imported;
+    if (imported.presentationPending) {
+      WIS.UI.Dialog.close(byId("settings-dialog"));
+      showNotice("新存档已写入，界面尚未恢复。请重试保存以载入新进度。",6000);
+      return;
+    }
+    markCostGroupsDirty();markGlobalDirty();markPagesDirty();applyTheme();
+    ensureImportedPageUnlocked();
+    WIS.UI.Dialog.close(byId("settings-dialog"));handleOfflineCatchUpStatus(getCatchUpStatus());render({forceGlobal:true,forcePage:true});
+    const restoredStatus=getCatchUpStatus();
+    const notice=restoredStatus.phase==="paused"?"存档已导入，剩余时间已保留，可手动重试。":
+      restoredStatus.pendingGameSeconds>0&&prepared.offlineRecovery?.paused?"存档已导入，正在继续上次未完成的结算。":"存档已导入";
+    showNotice((mirrorSaved?notice:"存档已导入，本地存档副本尚未确认。请重试保存")+migrationNotice,mirrorSaved&&!migrationNotice?1400:6000);
+  }
+
+  function installLocalImport(prepared, previous, timer) {
+    // Retires any previous import/recovery session: generation bump, queue
+    // clear, runner/promise release and the awaiting-start gate all reset, so
+    // no old runner or wait state can be inherited by the new save.
+    cancelCatchUp();
+    runtime.setState(prepared.state);
+    WIS.Meta.TreasureProgress.ensure(runtime.getState());
+    resetAchievementPresentation();
+    WIS.Core.Save.acceptLoaded(previous.storage);
+    configureBuildControlledUI();
+    runtime.call("resetTransientAccumulators");
+    markCostGroupsDirty();
+    markAchievementsDirty();
+    markGlobalDirty();
+    markPagesDirty();
+    timer.step("install");
+    // The installed state now owns its unsettled time. Registering the
+    // recovery task and the foreground gate has to happen in this same
+    // synchronous step: as soon as control returns to the host, the live loop
+    // would otherwise credit that same time again as new online income.
+    // This registers debt ONLY. Settlement waits for transaction commit and
+    // a real paint of the recovery window in a later host task.
+    context.prepareImportRecovery(prepared.offlineRecovery, prepared.pendingTrainingCombo === true);
+    timer.step("prepareRecovery");
+    setLastTickAt(Date.now());
+    context.completePlayerAction();
+    saveState({ importCommit: true, storageTransaction: previous.storage });
+    timer.step("save");
+  }
+
+  function presentLocalImport(timer, migrationNotice) {
+    applyTheme();
+    ensureImportedPageUnlocked();
+    // Settings must not stay stacked over the recovery window. Present the
+    // lightweight recovery modal before any potentially expensive full page render.
+    WIS.UI.Dialog.close(byId("settings-dialog"));
+    const status = getCatchUpStatus();
+    const pending = status.pendingGameSeconds > 0;
+    const paused = status.phase === "paused";
+    handleOfflineCatchUpStatus(status);
+    if (shouldPresentRecoveryBeforeStart(status)) openOfflineProgressDialog();
+    const awaitingPaintOrPaused = status.awaitingStart === true || status.phase === "paused";
+    if (awaitingPaintOrPaused) {
+      markGlobalDirty();
+      markPagesDirty();
+    } else {
+      render({ forceGlobal: true, forcePage: true });
+    }
+    timer.step("render");
+    showNotice((!pending ? "存档已导入"
+      : paused ? "存档已读取，离线结算保留为暂停状态，可在离线窗口重试"
+      : "存档已读取，正在恢复离线进度")+migrationNotice, pending||migrationNotice ? 6000 : 1400);
+    if (!paused) notifyNewAchievements();
+    timer.step("present");
+    timer.finish();
+  }
+
+  function reportImportFailure(error, transaction, stage, switched, inputText, installed, mirrorSaved) {
+    const detail = error?.message || error;
+    if (installed) {
+      // Never roll back a committed state for a presentation failure.
+      const copyStatus = mirrorSaved ? "" : "本地存档副本尚未确认，请重试保存。";
+      showNotice(`存档已导入，但界面更新失败：${detail}。${copyStatus}`, 6000);
+    } else if (error?.code === "import-restore-unconfirmed") {
+      transaction.phase = "release-failed";
+      transaction.rollbackError = error;
+      WIS.Core.Save.noteFailure(error, error.message);
+      showNotice(error.message, 6000);
+    } else {
+      rollbackUIImportTransaction(transaction, switched ? "import-install-failed" : `import-${stage}-failed`);
+      if (!session) achievementPresentation.reset();
+      if (transaction.rollbackError) showNotice("导入失败，原进度已恢复到内存，但存档恢复失败，存在未保存进度：" + (transaction.rollbackError.message || transaction.rollbackError), 6000);
+      else if(stage==="prepare"&&inputText&&saveRescue?.offer&&
+              (error?.code==='recovery-invalid'||['Ambiguous legacy paid batches','打岩等级超过已购强化的历史上限'].includes(error?.message))){
+        saveRescue.offer(inputText,error);
+      }
+      else if(stage==="prepare"&&error?.code==="legacy-payment-deficit"){
+        const name=WIS.Meta.Treasures.definitions[error.treasureKey]?.name||"宝物";
+        showNotice(`${name}的历史付款与余额不一致，未替换当前进度。请保留原文件。`,8000);
+      }
+      else if (switched) showNotice(`导入失败，存档未完成安装，原进度和待结算时间已保留：${detail}`, 6000);
+      else if (error?.code === "import-backup-pending") showNotice("导入失败，原进度已保留。旧备份已单独保护，请恢复存储写入后重新打开游戏。",8000);
+      else if (error?.code === "import-backup") showNotice(`导入失败，导入前备份写入失败。原进度已保留。详情：${detail}`,6000);
+      else if (stage === "install") showNotice(`导入失败，本地活动存档写入失败。原进度已保留，可以重试。详情：${detail}`, 6000);
+      else if (stage === "backup") showNotice(`导入失败，原进度的本地备份写入失败。原进度已保留，可以重试。详情：${detail}`, 6000);
+      else if (stage === "hold") showNotice(`暂时无法开始导入，请重试。详情：${detail}`, 6000);
+      else if (stage === "read") showNotice(`导入失败，无法读取存档文件，原进度未改变：${detail}`, 6000);
+      else showNotice(`导入失败，存档格式或内容无效，原进度未改变：${detail}`, 6000);
+    }
+  }
+
   async function importSave(file) {
     if (importSave.pending || ["releasing","release-failed"].includes(importTransaction?.phase)) { showNotice("正在导入，请等待当前操作完成。"); return; }
     // A preflight candidate has no authority over the live session. Only
@@ -1683,6 +1804,7 @@
     traceImportLifecycle("read-start", { token: transaction.token });
     try {
       progress = openImportProgress(transaction);
+      const active = () => !progress.cancelled && transaction === importTransaction && !transaction.committed;
       if (session&&!lateHold) {
         const ready=await progress.wait(transaction.ready);
         if(progress.cancelled)return;
@@ -1692,17 +1814,17 @@
       }
       stage = "read";
       let text = await progress.wait(readSaveFileText(file));
-      if (progress.cancelled || transaction !== importTransaction || transaction.committed) return;
+      if (!active()) return;
       timer.step("read");
       stage = "parse";
       progress.advance(1);
       // Let the dialog paint and accept cancellation before synchronous JSON parsing.
       await new Promise(resolve => window.setTimeout(resolve, 0));
-      if (progress.cancelled || transaction !== importTransaction || transaction.committed) return;
+      if (!active()) return;
       let parsed;
       const decode=WIS.Core.Save.backupWork('expand',text);
       try{text=await progress.wait(decode.result);}finally{decode.cancel();}
-      if(progress.cancelled||transaction!==importTransaction||transaction.committed)return;
+      if (!active()) return;
       inputText=text;
       try { parsed = JSON.parse(text); } catch (error) {
         throw Error(`存档不是有效的JSON文本（${error?.message || error}）`);
@@ -1710,12 +1832,12 @@
       timer.step("parse");
       stage = "prepare";
       progress.advance(2);
-      const work=WIS.Core.Save.prepareWork(parsed,{isCurrent:()=>importTransaction===transaction&&!transaction.committed&&!progress.cancelled});
+      const work=WIS.Core.Save.prepareWork(parsed,{isCurrent:active});
       let prepared;
       try{while(!work.advance({maximumOperations:512,deadline:performance.now()+3}).done){
         if(work.phase?.()==="organizing")progress.advance(3);
         await new Promise(resolve=>window.setTimeout(resolve,0));
-        if(progress.cancelled||transaction!==importTransaction||transaction.committed)return;
+        if (!active()) return;
       }prepared=work.result();}
       finally{work.cancel();}
       timer.step("prepare");
@@ -1737,16 +1859,8 @@
         stage = "hold";
         protectedOwner = await context.acquireProtectedImportOwner();
       }
-      // Back up the confirmed old state before replacing either progress or pending time.
       stage = "backup";
-      const backupOptions={offlineRecoveryOverride: previous.recovery, pendingTrainingCombo: previous.pendingTrainingCombo, trainingComboPrefix: previous.trainingComboPrefix,
-        capturedAt: transaction.startedAt, preserveExisting: file?.preserveBackup === true};
-      try{WIS.Core.Save.backup(previous.state,backupOptions);}
-      catch(error){
-        if(!session||!['Ambiguous legacy paid batches','打岩等级超过已购强化的历史上限'].includes(error.message))throw error;
-        if(!file?.fromRecovery&&!window.confirm('当前进度不能正常保存。是否先保留一份未经校验的修复前备份，再导入所选存档？取消可保留当前进度。'))throw error;
-        WIS.Core.Save.rescueBackup(previous.state,backupOptions);
-      }
+      const backup=backupBeforeImport(previous, transaction, file);
       timer.step("backup");
       stage = "install";
       if (protectedOwner) {
@@ -1761,119 +1875,31 @@
         return;
       }
       if(session){
-        const imported=await session.importPrepared(prepared);
+        const imported=await session.importPrepared(prepared,backup);
         mirrorSaved=imported.mirrorSaved;
         transaction.committed=true;importTransaction=null;installed=true;
         stage = "present";
         progress.close();
-        if (imported.presentationPending) {
-          WIS.UI.Dialog.close(byId("settings-dialog"));
-          showNotice("新存档已写入，界面尚未恢复。请重试保存以载入新进度。",6000);
-          return;
-        }
-        markCostGroupsDirty();markGlobalDirty();markPagesDirty();applyTheme();
-        ensureImportedPageUnlocked();
-        WIS.UI.Dialog.close(byId("settings-dialog"));handleOfflineCatchUpStatus(getCatchUpStatus());render({forceGlobal:true,forcePage:true});
-        const restoredStatus=getCatchUpStatus();
-        const notice=restoredStatus.phase==="paused"?"存档已导入，剩余时间已保留，可手动重试。":
-          restoredStatus.pendingGameSeconds>0&&prepared.offlineRecovery?.paused?"存档已导入，正在继续上次未完成的结算。":"存档已导入";
-        showNotice((mirrorSaved?notice:"存档已导入，兼容副本尚未确认。请重试保存")+migrationNotice,mirrorSaved&&!migrationNotice?1400:6000);return;
+        presentImportedSession(imported, prepared, migrationNotice);
+        return;
       }
       switched = true;
-      // Retires any previous import/recovery session: generation bump, queue
-      // clear, runner/promise release and the awaiting-start gate all reset, so
-      // no old runner or wait state can be inherited by the new save.
-      cancelCatchUp();
-      runtime.setState(prepared.state);
-      WIS.Meta.TreasureProgress.ensure(runtime.getState());
-      resetAchievementPresentation();
-      WIS.Core.Save.acceptLoaded(previous.storage);
-      configureBuildControlledUI();
-      runtime.call("resetTransientAccumulators");
-      markCostGroupsDirty();
-      markAchievementsDirty();
-      markGlobalDirty();
-      markPagesDirty();
-      timer.step("install");
-      // The installed state now owns its unsettled time. Registering the
-      // recovery task and the foreground gate has to happen in this same
-      // synchronous step: as soon as control returns to the host, the live loop
-      // would otherwise credit that same time again as new online income.
-      // This registers debt ONLY. Settlement waits for transaction commit and
-      // a real paint of the recovery window in a later host task.
-      context.prepareImportRecovery(prepared.offlineRecovery, prepared.pendingTrainingCombo === true);
-      timer.step("prepareRecovery");
-      setLastTickAt(Date.now());
-      context.completePlayerAction();
-      saveState({ importCommit: true, storageTransaction: previous.storage });
-      timer.step("save");
+      installLocalImport(prepared, previous, timer);
       commitUIImportTransaction(transaction);
       installed = true;
       window.WIS_BOOT?.ready({mode:WIS.Core.Save.sessionPolicy().mode});
       stage = "present";
       progress.close();
       // --- import transaction ends here; settlement is its own lifecycle ---
-      applyTheme();
-      ensureImportedPageUnlocked();
-      // Settings must not stay stacked over the recovery window. Present the
-      // lightweight recovery modal before any potentially expensive full page render.
-      WIS.UI.Dialog.close(byId("settings-dialog"));
-      const status = getCatchUpStatus();
-      const pending = status.pendingGameSeconds > 0;
-      const paused = status.phase === "paused";
-      handleOfflineCatchUpStatus(status);
-      if (shouldPresentRecoveryBeforeStart(status)) openOfflineProgressDialog();
-      const awaitingPaintOrPaused = status.awaitingStart === true || status.phase === "paused";
-      if (awaitingPaintOrPaused) {
-        markGlobalDirty();
-        markPagesDirty();
-      } else {
-        render({ forceGlobal: true, forcePage: true });
-      }
-      timer.step("render");
-      showNotice((!pending ? "存档已导入"
-        : paused ? "存档已读取，离线结算保留为暂停状态，可在离线窗口重试"
-        : "存档已读取，正在恢复离线进度")+migrationNotice, pending||migrationNotice ? 6000 : 1400);
-      if (!paused) notifyNewAchievements();
-      timer.step("present");
-      timer.finish();
+      presentLocalImport(timer, migrationNotice);
     } catch (error) {
       // Notices are hosted by the active dialog. Close progress before reporting the outcome.
       progress?.close();
       if (!installed && (transaction !== importTransaction || transaction.committed)) return;
-      const detail = error?.message || error;
       timer.step(stage);
       timer.finish();
       WIS.Core.Save.diagnose(`import-${stage}`, error);
-      if (installed) {
-        // Never roll back a committed state for a presentation failure.
-        const copyStatus = mirrorSaved ? "" : "兼容副本尚未确认，请重试保存。";
-        showNotice(`存档已导入，但界面更新失败：${detail}。${copyStatus}`, 6000);
-      } else if (error?.code === "import-restore-unconfirmed") {
-        transaction.phase = "release-failed";
-        transaction.rollbackError = error;
-        WIS.Core.Save.noteFailure(error, error.message);
-        showNotice(error.message, 6000);
-      } else {
-        rollbackUIImportTransaction(transaction, switched ? "import-install-failed" : `import-${stage}-failed`);
-        if (!session) achievementPresentation.reset();
-        if (transaction.rollbackError) showNotice("导入失败，原进度已恢复到内存，但存档恢复失败，存在未保存进度：" + (transaction.rollbackError.message || transaction.rollbackError), 6000);
-        else if(stage==="prepare"&&inputText&&saveRescue?.offer&&
-                (error.code==='recovery-invalid'||['Ambiguous legacy paid batches','打岩等级超过已购强化的历史上限'].includes(error?.message))){
-          progress.close();
-          saveRescue.offer(inputText,error);
-        }
-        else if(stage==="prepare"&&error?.code==="legacy-payment-deficit"){
-          const name=WIS.Meta.Treasures.definitions[error.treasureKey]?.name||"宝物";
-          showNotice(`${name}的历史付款与余额不一致，未替换当前进度。请保留原文件。`,8000);
-        }
-        else if (switched) showNotice(`导入失败，存档未完成安装，原进度和待结算时间已保留：${detail}`, 6000);
-        else if (stage === "install") showNotice(`导入失败，本地活动存档写入失败。原进度已保留，可以重试。详情：${detail}`, 6000);
-        else if (stage === "backup") showNotice(`导入失败，原进度的本地备份写入失败。原进度已保留，可以重试。详情：${detail}`, 6000);
-        else if (stage === "hold") showNotice(`暂时无法开始导入，请重试。详情：${detail}`, 6000);
-        else if (stage === "read") showNotice(`导入失败，无法读取存档文件，原进度未改变：${detail}`, 6000);
-        else showNotice(`导入失败，存档格式或内容无效，原进度未改变：${detail}`, 6000);
-      }
+      reportImportFailure(error, transaction, stage, switched, inputText, installed, mirrorSaved);
     } finally {
       progress?.close();
       if (protectedOwner && !installed) protectedOwner.close();
@@ -1956,6 +1982,8 @@
       rawById(id + "-name").textContent=names;
       if(id==="achievement-notice"){
         const effects={"战力 1":"已开放强化","闪电五连鞭":"可长按锻炼","体系大成":"已开放兼修",
+          "爆城":"已开放强化自动升级","真爆国":"已开放健身和打岩自动升级","高武时代":"已开放武道能力自动升级",
+          "真宇宙结构":"战力达到 1e100 可开启大数","树":"在行动页查看无限转生","兼修":"已开放大罗兼修挑战",
           "体系精通":"不同体系首次达到单体可叠加","练起来":"已开放统计","爆砖":"每项成就 +0.1 J/秒","真爆砖":"健身等级上限 +20"};
         const info=rawById("achievement-notice-effect");
         const rewards=names.split("、").map(name=>effects[name]).filter(Boolean);
@@ -2026,6 +2054,9 @@
     if (!wins) return;
     observedChallengeNotice = notice?.serial || 0;
     challengeNotices.push(wins.map(challengeNoticeName));
+    // A win can be confirmed before the next throttled resource paint.
+    // Refresh just the existing hint so its text matches the live click target.
+    if(wins.length&&rawById("next-scale-progress")?.hasAttribute("data-reading"))renderScaleGoal();
   }
 
   function showScaleNotice(names) {
@@ -2064,6 +2095,7 @@
     const bar = document.querySelector(".game-bar");
     const sidebar = document.querySelector(".sidebar");
     const panel = document.querySelector(".resource-panel");
+    const focused = panel.contains(document.activeElement) ? document.activeElement : null;
     // The shared bar's ResizeObserver measures the full desktop stack.
     if (wide) {
       sidebar.appendChild(panel);
@@ -2075,6 +2107,13 @@
     const info = rawById("portrait-settings-info");
     const links = document.querySelector(".version-actions");
     if (info && links && links.parentElement !== info) info.appendChild(links);
+    syncResourceMode();
+    // Moving the panel detaches its active control. A delayed width change
+    // can also hide the row that just regained focus after a dialog closed.
+    if (focused && !document.hidden && document.activeElement === document.body) {
+      const target = focused.getClientRects().length ? focused : byId("toggle-resource-panel");
+      target.focus({preventScroll:true});
+    }
   }
 
   function scrollKey() {
@@ -2208,7 +2247,7 @@
   const navItems = document.querySelectorAll(".nav-item");
   const systemPanelButtons = document.querySelectorAll("[data-system-panel]");
   const systemChoices = [
-    ["仙道","immortal"],["武道","martial"],["科幻","science"],["职业者","adventurer"]
+    ["仙道","immortal"],["武道","martial"],["科幻","science"],["职业者","adventurer"],["神秘学","mystic"]
   ].map(([name,id]) => {
     const card = document.querySelector(`[data-cultivation-card="${name}"]`);
     return {name,id,card,button:card.querySelector("button")};
@@ -2523,30 +2562,30 @@
               <div class="purchase-control"><span id="spirit-refining-art-preview">解锁后：法力 J 来源 ^1.06</span><small>消耗 2e15 法力</small><button id="unlock-spirit-refining-art" class="primary-button" type="button">解锁</button></div>
             </article>` : "";
       const bodyIntegrationAbilities = realm.key === "bodyIntegration" ? `
-            <article class="item-row" id="perfected-technique-ability" data-sort-cost="${PERFECTED_TECHNIQUE_COST}"><div class="item-content"><h2>功法大成</h2><p>使周天最终比例 ×1.5。</p></div><div class="purchase-control"><span id="perfected-technique-preview">解锁后：周天比例 ×1.5</span><small>消耗 ${formatCost(PERFECTED_TECHNIQUE_COST)} 法力</small><button id="unlock-perfected-technique" class="primary-button" type="button">解锁</button></div></article>
-            <article class="item-row" id="heaven-earth-aura-ability" data-sort-cost="${HEAVEN_EARTH_AURA_COST}"><div class="item-content"><h2>天地元气</h2><p>使吐纳 J 曲线指数 +0.25。</p></div><div class="purchase-control"><span id="heaven-earth-aura-preview">解锁后：吐纳 J 曲线指数 +0.25</span><small>消耗 ${formatCost(HEAVEN_EARTH_AURA_COST)} 法力</small><button id="unlock-heaven-earth-aura" class="primary-button" type="button">解锁</button></div></article>
-            <article class="item-row" id="divine-ability-mastery-ability" data-sort-cost="${DIVINE_ABILITY_MASTERY_COST}"><div class="item-content"><h2>神通通神</h2><p>使全部法力获取 ×2.5。</p></div><div class="purchase-control"><span id="divine-ability-mastery-preview">解锁后：全部法力 ×2.5</span><small>消耗 ${formatCost(DIVINE_ABILITY_MASTERY_COST)} 法力</small><button id="unlock-divine-ability-mastery" class="primary-button" type="button">解锁</button></div></article>
-            <article class="item-row" id="dual-infant-unity-ability" data-sort-cost="${DUAL_INFANT_UNITY_COST}"><div class="item-content"><h2>双婴合一</h2><p>使周天法力来源 ^1.08。</p></div><div class="purchase-control"><span id="dual-infant-unity-preview">解锁后：周天法力来源 ^1.08</span><small>消耗 ${formatCost(DUAL_INFANT_UNITY_COST)} 法力</small><button id="unlock-dual-infant-unity" class="primary-button" type="button">解锁</button></div></article>
-            <article class="item-row" id="aura-into-body-ability" data-sort-cost="${AURA_INTO_BODY_COST}"><div class="item-content"><h2>元气入体</h2><p>使健身 J 来源 ×20，并提高40级健身上限。</p></div><div class="purchase-control"><span id="aura-into-body-preview">解锁后：健身 J ×20；健身上限 +40</span><small>消耗 ${formatCost(AURA_INTO_BODY_COST)} 法力</small><button id="unlock-aura-into-body" class="primary-button" type="button">解锁</button></div></article>
-            <article class="item-row" id="external-incarnation-ability" data-sort-cost="${EXTERNAL_INCARNATION_COST}"><div class="item-content"><h2>身外化身</h2><p>使梵圣真魔功的独立战力来源 ×5。</p></div><div class="purchase-control"><span id="external-incarnation-preview">解锁后：梵圣真魔功 ×5</span><small>消耗 ${formatCost(EXTERNAL_INCARNATION_COST)} 法力</small><button id="unlock-external-incarnation" class="primary-button" type="button">解锁</button></div></article>
-            <article class="item-row" id="demon-realm-journey-ability" data-sort-cost="${DEMON_REALM_JOURNEY_COST}"><div class="item-content"><h2>魔界之游</h2><p>使普通探寻法力来源 ×5，并使仙道宝物进度获取 ×3。</p></div><div class="purchase-control"><span id="demon-realm-journey-preview">解锁后：普通探寻 ×5；仙道宝物进度获取 ×3</span><small>消耗 ${formatCost(DEMON_REALM_JOURNEY_COST)} 法力</small><button id="unlock-demon-realm-journey" class="primary-button" type="button">解锁</button></div></article>
-            <article class="item-row" id="return-to-origin-ability" data-sort-cost="${RETURN_TO_ORIGIN_COST}"><div class="item-content"><h2>返本归元</h2><p>使 J 区域结果 ^1.02。</p></div><div class="purchase-control"><span id="return-to-origin-preview">解锁后：J 区域 ^1.02</span><small>消耗 ${formatCost(RETURN_TO_ORIGIN_COST)} 法力</small><button id="unlock-return-to-origin" class="primary-button" type="button">解锁</button></div></article>` : "";
+            <article class="item-row" id="perfected-technique-ability" data-sort-cost="${IMMORTAL_COSTS.perfectedTechnique}"><div class="item-content"><h2>功法大成</h2><p>使周天最终比例 ×1.5。</p></div><div class="purchase-control"><span id="perfected-technique-preview">解锁后：周天比例 ×1.5</span><small>消耗 ${formatCost(IMMORTAL_COSTS.perfectedTechnique)} 法力</small><button id="unlock-perfected-technique" class="primary-button" type="button">解锁</button></div></article>
+            <article class="item-row" id="heaven-earth-aura-ability" data-sort-cost="${IMMORTAL_COSTS.heavenEarthAura}"><div class="item-content"><h2>天地元气</h2><p>使吐纳 J 曲线指数 +0.25。</p></div><div class="purchase-control"><span id="heaven-earth-aura-preview">解锁后：吐纳 J 曲线指数 +0.25</span><small>消耗 ${formatCost(IMMORTAL_COSTS.heavenEarthAura)} 法力</small><button id="unlock-heaven-earth-aura" class="primary-button" type="button">解锁</button></div></article>
+            <article class="item-row" id="divine-ability-mastery-ability" data-sort-cost="${IMMORTAL_COSTS.divineAbilityMastery}"><div class="item-content"><h2>神通通神</h2><p>使全部法力获取 ×2.5。</p></div><div class="purchase-control"><span id="divine-ability-mastery-preview">解锁后：全部法力 ×2.5</span><small>消耗 ${formatCost(IMMORTAL_COSTS.divineAbilityMastery)} 法力</small><button id="unlock-divine-ability-mastery" class="primary-button" type="button">解锁</button></div></article>
+            <article class="item-row" id="dual-infant-unity-ability" data-sort-cost="${IMMORTAL_COSTS.dualInfantUnity}"><div class="item-content"><h2>双婴合一</h2><p>使周天法力来源 ^1.08。</p></div><div class="purchase-control"><span id="dual-infant-unity-preview">解锁后：周天法力来源 ^1.08</span><small>消耗 ${formatCost(IMMORTAL_COSTS.dualInfantUnity)} 法力</small><button id="unlock-dual-infant-unity" class="primary-button" type="button">解锁</button></div></article>
+            <article class="item-row" id="aura-into-body-ability" data-sort-cost="${IMMORTAL_COSTS.auraIntoBody}"><div class="item-content"><h2>元气入体</h2><p>使健身 J 来源 ×20，并提高40级健身上限。</p></div><div class="purchase-control"><span id="aura-into-body-preview">解锁后：健身 J ×20；健身上限 +40</span><small>消耗 ${formatCost(IMMORTAL_COSTS.auraIntoBody)} 法力</small><button id="unlock-aura-into-body" class="primary-button" type="button">解锁</button></div></article>
+            <article class="item-row" id="external-incarnation-ability" data-sort-cost="${IMMORTAL_COSTS.externalIncarnation}"><div class="item-content"><h2>身外化身</h2><p>使梵圣真魔功的独立战力来源 ×5。</p></div><div class="purchase-control"><span id="external-incarnation-preview">解锁后：梵圣真魔功 ×5</span><small>消耗 ${formatCost(IMMORTAL_COSTS.externalIncarnation)} 法力</small><button id="unlock-external-incarnation" class="primary-button" type="button">解锁</button></div></article>
+            <article class="item-row" id="demon-realm-journey-ability" data-sort-cost="${IMMORTAL_COSTS.demonRealmJourney}"><div class="item-content"><h2>魔界之游</h2><p>使普通探寻法力来源 ×5，并使仙道宝物进度获取 ×3。</p></div><div class="purchase-control"><span id="demon-realm-journey-preview">解锁后：普通探寻 ×5；仙道宝物进度获取 ×3</span><small>消耗 ${formatCost(IMMORTAL_COSTS.demonRealmJourney)} 法力</small><button id="unlock-demon-realm-journey" class="primary-button" type="button">解锁</button></div></article>
+            <article class="item-row" id="return-to-origin-ability" data-sort-cost="${IMMORTAL_COSTS.returnToOrigin}"><div class="item-content"><h2>返本归元</h2><p>使 J 区域结果 ^1.02。</p></div><div class="purchase-control"><span id="return-to-origin-preview">解锁后：J 区域 ^1.02</span><small>消耗 ${formatCost(IMMORTAL_COSTS.returnToOrigin)} 法力</small><button id="unlock-return-to-origin" class="primary-button" type="button">解锁</button></div></article>` : "";
       const mahayanaAbilities = realm.key === "mahayana" ? `
-            <article class="item-row" id="natal-magic-treasure-ability" data-sort-cost="${NATAL_MAGIC_TREASURE_COST}"><div class="item-content"><h2>本命法宝</h2><p>将法宝法力曲线的前期边际由0.65提高至0.80，并随法力提高平滑衰减至后期边际0.76。</p></div><div class="purchase-control"><span id="natal-magic-treasure-preview">解锁后：前期边际 ^0.80，平滑衰减至 ^0.76</span><small>消耗 ${formatCost(NATAL_MAGIC_TREASURE_COST)} 法力</small><button id="unlock-natal-magic-treasure" class="primary-button" type="button">解锁</button></div></article>
-            <article class="item-row" id="perfected-technique-completion-ability" data-sort-cost="${PERFECTED_TECHNIQUE_COMPLETION_COST}"><div class="item-content"><h2>功法圆满</h2><p>使周天最终比例 ×1.5。</p></div><div class="purchase-control"><span id="perfected-technique-completion-preview">解锁后：周天比例 ×1.5</span><small>消耗 ${formatCost(PERFECTED_TECHNIQUE_COMPLETION_COST)} 法力</small><button id="unlock-perfected-technique-completion" class="primary-button" type="button">解锁</button></div></article>
-            <article class="item-row" id="roam-spirit-world-ability" data-sort-cost="${ROAM_SPIRIT_WORLD_COST}"><div class="item-content"><h2>纵横灵界</h2><p>每秒获得当前一次完整探寻收益的0.02%，包括法力、有效探寻量与宝物判定，不消耗战力。</p></div><div class="purchase-control"><span id="roam-spirit-world-preview">解锁后：每5000秒等效完成1次当前探寻</span><small>消耗 ${formatCost(ROAM_SPIRIT_WORLD_COST)} 法力</small><button id="unlock-roam-spirit-world" class="primary-button" type="button">解锁</button></div></article>
-            <article class="item-row" id="descend-realm-ability" data-sort-cost="${DESCEND_REALM_COST}"><div class="item-content"><h2>降界</h2><p>根据当前战力提高仙道宝物进度获取，最高 ×10。</p></div><div class="purchase-control"><span id="descend-realm-preview">解锁后：仙道宝物进度获取随战力提高</span><small>消耗 ${formatCost(DESCEND_REALM_COST)} 法力</small><button id="unlock-descend-realm" class="primary-button" type="button">解锁</button></div></article>
-            <article class="item-row" id="mystic-heavenly-treasure-ability" data-sort-cost="${MYSTIC_HEAVENLY_TREASURE_COSTS[0]}"><div class="item-content"><h2>玄天灵宝</h2><p>可升3级，依次解锁永久烙印：仙道·幻天镜、仙道·玄天圣树、仙道·玄天斩灵剑。</p></div><div class="purchase-control"><span id="mystic-heavenly-treasure-level">当前：0/3级</span><small id="mystic-heavenly-treasure-cost">消耗 ${formatCost(MYSTIC_HEAVENLY_TREASURE_COSTS[0])} 法力</small><button id="buy-mystic-heavenly-treasure" class="primary-button" type="button">升级</button></div></article>
-            <article class="item-row" id="nascent-soul-completion-ability" data-sort-cost="${NASCENT_SOUL_COMPLETION_COST}"><div class="item-content"><h2>元婴大成</h2><p>使周天法力来源额外 ^1.08。</p></div><div class="purchase-control"><span id="nascent-soul-completion-preview">解锁后：周天法力来源 ^1.08</span><small>消耗 ${formatCost(NASCENT_SOUL_COMPLETION_COST)} 法力</small><button id="unlock-nascent-soul-completion" class="primary-button" type="button">解锁</button></div></article>
-            <article class="item-row" id="spirit-travel-void-ability" data-sort-cost="${SPIRIT_TRAVEL_VOID_COST}"><div class="item-content"><h2>神游太虚</h2><p>将强化小天劫负荷门槛由1500提高至150000。</p></div><div class="purchase-control"><span id="spirit-travel-void-preview">解锁后：强化小天劫门槛 1500 → 150000</span><small>消耗 ${formatCost(SPIRIT_TRAVEL_VOID_COST)} 法力</small><button id="unlock-spirit-travel-void" class="primary-button" type="button">解锁</button></div></article>
-            <article class="item-row" id="golden-seal-script-ability" data-sort-cost="${GOLDEN_SEAL_SCRIPT_COST}"><div class="item-content"><h2>金篆文</h2><p>使法力区域获取 ×8。</p></div><div class="purchase-control"><span id="golden-seal-script-preview">解锁后：法力区域 ×8</span><small>消耗 ${formatCost(GOLDEN_SEAL_SCRIPT_COST)} 法力</small><button id="unlock-golden-seal-script" class="primary-button" type="button">解锁</button></div></article>` : "";
+            <article class="item-row" id="natal-magic-treasure-ability" data-sort-cost="${IMMORTAL_COSTS.natalMagicTreasure}"><div class="item-content"><h2>本命法宝</h2><p>将法宝法力曲线的前期边际由0.65提高至0.80，并随法力提高平滑衰减至后期边际0.76。</p></div><div class="purchase-control"><span id="natal-magic-treasure-preview">解锁后：前期边际 ^0.80，平滑衰减至 ^0.76</span><small>消耗 ${formatCost(IMMORTAL_COSTS.natalMagicTreasure)} 法力</small><button id="unlock-natal-magic-treasure" class="primary-button" type="button">解锁</button></div></article>
+            <article class="item-row" id="perfected-technique-completion-ability" data-sort-cost="${IMMORTAL_COSTS.perfectedTechniqueCompletion}"><div class="item-content"><h2>功法圆满</h2><p>使周天最终比例 ×1.5。</p></div><div class="purchase-control"><span id="perfected-technique-completion-preview">解锁后：周天比例 ×1.5</span><small>消耗 ${formatCost(IMMORTAL_COSTS.perfectedTechniqueCompletion)} 法力</small><button id="unlock-perfected-technique-completion" class="primary-button" type="button">解锁</button></div></article>
+            <article class="item-row" id="roam-spirit-world-ability" data-sort-cost="${IMMORTAL_COSTS.roamSpiritWorld}"><div class="item-content"><h2>纵横灵界</h2><p>每秒获得当前一次完整探寻收益的0.02%，包括法力、有效探寻量与宝物判定，不消耗战力。</p></div><div class="purchase-control"><span id="roam-spirit-world-preview">解锁后：每5000秒等效完成1次当前探寻</span><small>消耗 ${formatCost(IMMORTAL_COSTS.roamSpiritWorld)} 法力</small><button id="unlock-roam-spirit-world" class="primary-button" type="button">解锁</button></div></article>
+            <article class="item-row" id="descend-realm-ability" data-sort-cost="${IMMORTAL_COSTS.descendRealm}"><div class="item-content"><h2>降界</h2><p>根据当前战力提高仙道宝物进度获取，最高 ×10。</p></div><div class="purchase-control"><span id="descend-realm-preview">解锁后：仙道宝物进度获取随战力提高</span><small>消耗 ${formatCost(IMMORTAL_COSTS.descendRealm)} 法力</small><button id="unlock-descend-realm" class="primary-button" type="button">解锁</button></div></article>
+            <article class="item-row" id="mystic-heavenly-treasure-ability" data-sort-cost="${IMMORTAL_COSTS.mysticHeavenlyTreasure[0]}"><div class="item-content"><h2>玄天灵宝</h2><p>可升3级，依次解锁永久烙印：仙道·幻天镜、仙道·玄天圣树、仙道·玄天斩灵剑。</p></div><div class="purchase-control"><span id="mystic-heavenly-treasure-level">当前：0/3级</span><small id="mystic-heavenly-treasure-cost">消耗 ${formatCost(IMMORTAL_COSTS.mysticHeavenlyTreasure[0])} 法力</small><button id="buy-mystic-heavenly-treasure" class="primary-button" type="button">升级</button></div></article>
+            <article class="item-row" id="nascent-soul-completion-ability" data-sort-cost="${IMMORTAL_COSTS.nascentSoulCompletion}"><div class="item-content"><h2>元婴大成</h2><p>使周天法力来源额外 ^1.08。</p></div><div class="purchase-control"><span id="nascent-soul-completion-preview">解锁后：周天法力来源 ^1.08</span><small>消耗 ${formatCost(IMMORTAL_COSTS.nascentSoulCompletion)} 法力</small><button id="unlock-nascent-soul-completion" class="primary-button" type="button">解锁</button></div></article>
+            <article class="item-row" id="spirit-travel-void-ability" data-sort-cost="${IMMORTAL_COSTS.spiritTravelVoid}"><div class="item-content"><h2>神游太虚</h2><p>将强化小天劫负荷门槛由1500提高至150000。</p></div><div class="purchase-control"><span id="spirit-travel-void-preview">解锁后：强化小天劫门槛 1500 → 150000</span><small>消耗 ${formatCost(IMMORTAL_COSTS.spiritTravelVoid)} 法力</small><button id="unlock-spirit-travel-void" class="primary-button" type="button">解锁</button></div></article>
+            <article class="item-row" id="golden-seal-script-ability" data-sort-cost="${IMMORTAL_COSTS.goldenSealScript}"><div class="item-content"><h2>金篆文</h2><p>使法力区域获取 ×8。</p></div><div class="purchase-control"><span id="golden-seal-script-preview">解锁后：法力区域 ×8</span><small>消耗 ${formatCost(IMMORTAL_COSTS.goldenSealScript)} 法力</small><button id="unlock-golden-seal-script" class="primary-button" type="button">解锁</button></div></article>` : "";
       const trueImmortalAbilities = realm.key === "trueImmortal" ? `
             <article class="item-row purchased" id="ascend-immortal-world-ability" data-sort-cost="0"><div class="item-content"><h2>飞升仙界</h2><p>真仙自带。小天劫完全失效并清空负荷；仙道宝物进度获取 ×3。</p></div><div class="purchase-control"><span id="ascend-immortal-world-preview">等待真仙</span><button class="primary-button" type="button" disabled>真仙自带</button></div></article>
             <article class="item-row" id="immortal-spirit-power-ability" data-sort-cost="0"><div class="item-content"><h2>仙灵力</h2><p>根据当前法力自动获得仙灵力，不消耗法力。</p></div><div class="purchase-control"><span id="immortal-spirit-power-preview">等待真仙</span><small>费用：免费</small><button id="immortal-spirit-power-state" class="primary-button" type="button" disabled>等待真仙</button></div></article>
-            <article class="item-row" id="undying-primordial-spirit-ability" data-sort-cost="${UNDYING_PRIMORDIAL_SPIRIT_COST}"><div class="item-content"><h2>不灭元神</h2><p>使周天法力来源额外 ^1.03。</p></div><div class="purchase-control"><span id="undying-primordial-spirit-preview">解锁后：周天法力来源 ^1.03</span><small>消耗 ${formatCost(UNDYING_PRIMORDIAL_SPIRIT_COST)} 仙灵力</small><button id="unlock-undying-primordial-spirit" class="primary-button" type="button">解锁</button></div></article>
+            <article class="item-row" id="undying-primordial-spirit-ability" data-sort-cost="${ADVANCED_IMMORTAL_ABILITY_COSTS.undyingPrimordialSpirit}"><div class="item-content"><h2>不灭元神</h2><p>使周天法力来源额外 ^1.03。</p></div><div class="purchase-control"><span id="undying-primordial-spirit-preview">解锁后：周天法力来源 ^1.03</span><small>消耗 ${formatCost(ADVANCED_IMMORTAL_ABILITY_COSTS.undyingPrimordialSpirit)} 仙灵力</small><button id="unlock-undying-primordial-spirit" class="primary-button" type="button">解锁</button></div></article>
             <article class="item-row" id="immortal-aperture-ability" data-sort-cost="${IMMORTAL_POWER_CONFIG.immortalAperture.baseCost}"><div class="item-content"><h2>仙窍</h2><p>可升36级；每级使仙灵力 ×1.10，每6级额外 ×1.25。</p></div><div class="purchase-control"><span id="immortal-aperture-level">当前：0/36级</span><small id="immortal-aperture-cost">消耗 ${formatCost(IMMORTAL_POWER_CONFIG.immortalAperture.baseCost)} 仙灵力</small><button id="buy-immortal-aperture" class="primary-button" type="button">升级</button></div></article>
-            <article class="item-row" id="xuan-immortal-body-ability" data-sort-cost="${XUAN_IMMORTAL_BODY_COST}"><div class="item-content"><h2>玄仙之躯</h2><p>使梵圣真魔功最终独立来源 ^1.40。</p></div><div class="purchase-control"><span id="xuan-immortal-body-preview">解锁后：梵圣真魔功 ^1.40</span><small>消耗 ${formatCost(XUAN_IMMORTAL_BODY_COST)} 仙灵力</small><button id="unlock-xuan-immortal-body" class="primary-button" type="button">解锁</button></div></article>
-            <article class="item-row" id="law-ability" data-sort-cost="${LAW_COST}"><div class="item-content"><h2>法则</h2><p>当前法力越多，法则对仙灵力获取的加成越高。法力极高时，加成的增长指数逐渐接近 0.80。法则之丝与法则亲和可加强此效果。</p></div><div class="purchase-control"><span id="law-preview">解锁后：根据法力提高仙灵力</span><small>消耗 ${formatCost(LAW_COST)} 仙灵力</small><button id="unlock-law" class="primary-button" type="button">解锁</button></div></article>` : "";
+            <article class="item-row" id="xuan-immortal-body-ability" data-sort-cost="${ADVANCED_IMMORTAL_ABILITY_COSTS.xuanImmortalBody}"><div class="item-content"><h2>玄仙之躯</h2><p>使梵圣真魔功最终独立来源 ^1.40。</p></div><div class="purchase-control"><span id="xuan-immortal-body-preview">解锁后：梵圣真魔功 ^1.40</span><small>消耗 ${formatCost(ADVANCED_IMMORTAL_ABILITY_COSTS.xuanImmortalBody)} 仙灵力</small><button id="unlock-xuan-immortal-body" class="primary-button" type="button">解锁</button></div></article>
+            <article class="item-row" id="law-ability" data-sort-cost="${ADVANCED_IMMORTAL_ABILITY_COSTS.law}"><div class="item-content"><h2>法则</h2><p>当前法力越多，法则对仙灵力获取的加成越高。法力极高时，加成的增长指数逐渐接近 0.80。法则之丝与法则亲和可加强此效果。</p></div><div class="purchase-control"><span id="law-preview">解锁后：根据法力提高仙灵力</span><small>消耗 ${formatCost(ADVANCED_IMMORTAL_ABILITY_COSTS.law)} 仙灵力</small><button id="unlock-law" class="primary-button" type="button">解锁</button></div></article>` : "";
       const goldenImmortalAbilities = realm.key === "goldenImmortal" ? `
             <article class="item-row" id="immortal-aperture-ii-ability" data-sort-cost="${ADVANCED_IMMORTAL_ABILITY_COSTS.immortalApertureII}"><div class="item-content"><h2>仙窍Ⅱ</h2><p>将仙窍等级上限由36提高至60。</p></div><div class="purchase-control"><span>仙窍上限 36 → 60</span><small>消耗 ${formatCost(ADVANCED_IMMORTAL_ABILITY_COSTS.immortalApertureII)} 仙灵力</small><button id="unlock-immortal-aperture-ii" class="primary-button" type="button">解锁</button></div></article>
             <article class="item-row" id="spirit-domain-ability" data-sort-cost="${ADVANCED_IMMORTAL_ABILITY_COSTS.spiritDomain}"><div class="item-content"><h2>灵域</h2><p>根据当前仙灵力形成独立J来源，正常经过J区域结算。</p></div><div class="purchase-control"><span id="spirit-domain-preview">解锁后：独立来源 +0 J/秒</span><small>消耗 ${formatCost(ADVANCED_IMMORTAL_ABILITY_COSTS.spiritDomain)} 仙灵力</small><button id="unlock-spirit-domain" class="primary-button" type="button">解锁</button></div></article>
@@ -2625,7 +2664,7 @@
       rows:[["累计秒数",seconds.toLocaleString("zh-CN",{maximumFractionDigits:3})+" 秒"],
         ["游戏历", (years?years.toLocaleString("zh-CN")+"年":"")+formatGameCalendar(whole%year)],
         "每推进 1 秒，游戏历前进 1 分钟。每月 30 天，每年 12 个月。",
-        current && "本轮从最近一次重置起算。散功、轮回、挑战重置和无限转生会重置本轮用时与通用资源记录。",
+        current && "散功、仙道轮回、挑战重置和无限转生会重置本轮用时与通用资源记录。冒险者转生不重置本轮用时。",
         current && "修真资源和宇宙系数按本次无限转生统计，高阶多元只统计当前阶。"],refresh:true};
   }
   function achievementSummary(a) {
@@ -2639,12 +2678,42 @@
     if(a.key==="systemProficiency")return tip+(a.reward.match(/当前 .+$/)?.[0]||"");
     return tip||a.reward;
   }
+  function achievementRewardDetails(entry) {
+    const detail=[entry.reward];
+    if(entry.key==="mahayana"){
+      detail.push("补齐转世次数、转世效果、永久灵根和法力 J 奖励。不会额外获得散功的强化保留。");
+      if(entry.completed)detail.push(["当前仙道",WIS.Core.Registries.isCultivationActive(state,"immortal")?"已生效":"未生效，启用时补齐"]);
+    }else if(entry.key==="adv7"){
+      detail.push("冒险者主动转生保留世界树。无限转生或挑战入场重置世界树后，需要重新种植。");
+    }else if(entry.key==="adv9"){
+      detail.push("冒险者主动转生保留回廊。重置职业者进度后，需要重新满足等级和战力条件。",
+        "回廊与 5000 级的自我进化共用持续成长收入，不重复计算。");
+    }else if(entry.key==="adv10"){
+      detail.push("两种达成方式都要求★魔王在结算时生效。达成后，击败量加成不再要求启用该职业。");
+    }else if(WIS.Cultivation.AdventurerConfig.inheritanceTiers.some(t=>entry.key==="adv"+t.id)){
+      const A=WIS.Cultivation.Adventurer,C=WIS.Cultivation.AdventurerConfig;
+      const tier=A.inheritance(state),x=A.get(state);
+      detail.push(["当前传承",tier?C.achievements[tier.id][0]+" · "+tier.percent+"%":"尚未获得传承比例"]);
+      if(tier&&x&&!x.heartRun){
+        if(A.trial(state,4))detail.push(["本关传承","禁用，转生从 1 级开始"]);
+        else{
+          if(A.active(state)&&A.rebirthStatus(state,x).visible)
+            detail.push(["主动转生起点",x.high+" 级 × "+tier.percent+"% → "+A.rebirthLevel(state,x)+" 级"]);
+          detail.push(["普通挑战可继承",A.inheritedGrowth(state,x)+" 成长值"]);
+        }
+      }
+      detail.push("传承只取已获得的最高档，不叠加。等级和成长值均向下取整。",
+        "主动转生按本次冒险最高等级计算，最低 1 级。普通挑战从 1 级开始，累计成长值包含已花费的部分。",
+        "无限挑战和「空白的履历」不继承成长值。「空白的履历」内主动转生也从 1 级开始。");
+    }
+    return detail;
+  }
   function attachAchievementReading(achievement,card) {
     const body=card.querySelector(".achievement-reward strong");
     WIS.UI.Reading.link(body,()=>{
       const entry=achievementDefinitions().find(a=>a.key===achievement.key)||achievement;
       return {title:entry.name,lead:entry.completed?"已达成":"未达成",rows:[["条件",entry.description]],
-        detailTitle:"奖励",detail:[entry.reward],resources:entry.key==="brick"?["joules"]:[],refresh:true};
+        detailTitle:"奖励",detail:achievementRewardDetails(entry),resources:entry.key==="brick"?["joules"]:[],refresh:true};
     },"查看"+achievement.name+"的完整条件与奖励");
   }
   function renderAchievements() {
@@ -2698,21 +2767,18 @@
       rows:[["通关","保留挑战中取得的进度"],["放弃并恢复","只恢复入场时重置的项目"],
         "六项基础科幻挑战也适用。旧存档若没有恢复点，退出后保留本轮进度。",
         ["退出并结算","无龙心法、炼气十万年"],["现实挑战","退出回到主线"],
-        ["文明重演","手动结算才记录成绩"],["无限挑战","退出不恢复"]],
+        ["文明重演","可手动结算，无限转生前自动结算"],["无限挑战","退出不恢复"]],
       detailTitle:"纪录保留",
       detail:["历史最高与有效纪录分开保存。奖励按有效纪录计算。",
         "普通无限转生、洗点和快速入场需要「一证永证」才保留体系挑战。圆环和大罗入场会重置有效纪录。"]};
   }
   function challengeTarget(key,card) {
-    const def=CHALLENGE_DEFINITIONS[key];
-    if(!def)return "";
-    const target=card?.querySelector('[id$="-target"]')?.textContent;
-    if(target)return target.replace(/^(本次|下次)?目标[： ·]+(达到)?/,"");
-    if(def.requiredScaleIndices)return SCALE_THRESHOLDS[challengeRequiredScaleIndex(key)]?.name||"";
-    if(def.requiredScaleIndex!=null)return SCALE_THRESHOLDS[def.requiredScaleIndex]?.name||"";
-    const detail=card?.querySelector(".item-content")?.textContent || "";
-    const goal=detail.match(/目标[： ]+([^。\n]+)/)?.[1]||"";
-    return goal.replace(/^挑战内/,"").replace(/([^\d])1级/,"$1 1 级");
+    // Read only the target line. Adjacent hidden unlock notes are not part of the goal.
+    const line=card?.querySelector('[id$="-target"], .item-content > p');
+    const text=line?.textContent.trim();
+    if(text&&/^(?:本次|下次)?目标[： ·]/.test(text))
+      return text.replace(/^(?:本次|下次)?目标[： ·]+/,"").replace(/。$/,"");
+    return WIS.UI.ProgressGoal.challengeGoal(state,key);
   }
   function initChallengeReading(reading) {
     reading.link(rawById("challenge-rules"),challengeRules);
@@ -2922,11 +2988,12 @@
     infinityPage.renderChallenges(isolateCard);
     xiuzhenPage.renderChallenges(isolateCard);
     martialPage.renderChallenges(isolateCard);
-    sciencePage.renderChallenges();advPage.renderChallenges();
+    sciencePage.renderChallenges();advPage.renderChallenges();mysticPage.renderChallenges();
     const realityTrial=state.cultivation.systems.science?.trial;
     const challengeKey=state.activeChallenge;
     const currentCard=challengeKey&&rawById("challenge-list").querySelector('[data-challenge-key="'+challengeKey+'"]');
-    const activeText=state.cultivation.systems.adventurer?.heartRun?"当前挑战 · 高贵的心灵":state.cultivation.systems.science?.replay ? "当前挑战 · 文明重演" : realityTrial
+    const mx=state.cultivation.systems.mystic;
+    const activeText=mx?.reading?"当前挑战 · 万象归一":mx?.trial>=0?"当前试验 · "+WIS.Cultivation.MysticConfig.trials[mx.trial][0]:state.cultivation.systems.adventurer?.heartRun?"当前挑战 · 高贵的心灵":state.cultivation.systems.science?.replay ? "当前挑战 · 文明重演" : realityTrial
       ? '当前挑战 · '+WIS.Cultivation.RealityConfig.trials[realityTrial.id][0].split('\n')[0]
       : state.activeChallenge
       ? CHALLENGE_DEFINITIONS[state.activeChallenge].name
@@ -2962,9 +3029,10 @@
       });
     });
     const list=byId("challenge-list");
-    const activeGroup=currentCard?.closest?.("details");
-    if(challengeKey!==openedChallenge){
-      openedChallenge=challengeKey;
+    const currentSpecial=mx?.reading?'mysticRead':mx?.trial>=0?'mysticTest'+mx.trial:null;
+    const activeGroup=(currentSpecial?list.querySelector('[data-challenge-key="'+currentSpecial+'"]'):currentCard)?.closest?.("details");
+    if((currentSpecial||challengeKey)!==openedChallenge){
+      openedChallenge=currentSpecial||challengeKey;
       if(activeGroup&&!activeGroup.hidden)activeGroup.open=true;
     }
     const target=challengeKey?challengeTarget(challengeKey,currentCard):"";
@@ -2990,8 +3058,9 @@
       setTextIfChanged(byId("big-number-dominant"), v.phase === 'tree' ? `TREE(${rankText(v.treeRank)})` : v.phase === 'g'
         ? `G${rankText(v.gIndex)}` : `${f(v.amount)} ${v.symbol}`);
       const key=v.phase==='tree'?'construction':v.phase==='g'?'graham':'fractal'+(v.dominantOrder+1);
-      const prefix=v.phase==='tree'?'树构造点 ':v.phase==='g'?`超分形 ${f(v.progress)}% `:'';
-      const text=committedRateText('big-number',null,published?.rates?.[key+'PerSecond'],rateStatus,key,f,v.phase==='g'?'%':'');
+      const unit=v.phase==='g'?WIS.UI.BigNumbers.progressUnit(WIS.Meta.Infinity.gRequirement(state,v.gIndex)):'';
+      const prefix=v.phase==='tree'?'树构造点 ':v.phase==='g'?`超分形 ${f(v.progress)}${unit} `:'';
+      const text=committedRateText('big-number',null,published?.rates?.[key+'PerSecond'],rateStatus,key,f,unit);
       const duplicate=v.phase==="tree"&&actionTab==="tree"&&activePage==="actions"&&!rawById("context-resource").hidden;
       setHiddenIfChanged(byId("big-number-rate"),duplicate);
       setTextIfChanged(byId("big-number-rate"),prefix+text);
@@ -3009,7 +3078,6 @@
     // Ordinary short online work is not a recovery session. Completed reports
     // may retain blocking presentation, so remaining debt is also required.
     const recovering=status.pendingGameSeconds>0 && (status.presentation==="blocking" || status.offlinePendingGameSeconds>0);
-    const paused = status.phase === "paused";
     const H=WIS.Meta.HighMultiverse;
     const universeKeys=["infiniteBoxCoefficient",H.key,"multiverseCoefficient","universeCoefficient"];
     const eligibleUniverse=WIS.Meta.UniverseCoefficients.infiniteBoxActive(state) ? "infiniteBoxCoefficient" : H.highestVisible(state);
@@ -3029,8 +3097,8 @@
           : committedRateText(key, stock, rate, recovering?{...status,clockSuspended:true}:status));
       }
     }
-    const adventurer = advPage.renderSummary(state);
-    setHiddenIfChanged(byId("special-resources"), !martial && !adventurer && ["mana", "immortal-power", ...X.resourceKeys.filter(key => !universeKeys.includes(key))]
+    const adventurer = advPage.renderSummary(state),mystic=mysticPage.renderSummary(state);
+    setHiddenIfChanged(byId("special-resources"), !martial && !adventurer && !mystic && ["mana", "immortal-power", ...X.resourceKeys.filter(key => !universeKeys.includes(key))]
       .every(key => byId(key + "-resource").hidden));
   }
 
@@ -3046,13 +3114,14 @@
       return {text:globalRateText(rate,status,show)};
     const magnitude=value=>WIS.UI.Format.readout(value,show);
     const field=resource+'PerSecond',cost=status.published?.consumed?.[field],net=status.published?.net?.[field];
+    const theoretical=status.published?.theoretical?.[field]??rate;
     const rateText=magnitude(rate),gross='+'+rateText+unit+'/秒';
     const compactNet=net==null?"":(ltBN(net,ZERO)?"净 −":gtBN(net,ZERO)?"净 +":"净 ")+magnitude(absBN(net))+unit+"/秒";
     const breakdown=cost!=null&&net!=null
       ?`产出 ${gross} · 自动消耗 ${magnitude(cost)}${unit}/秒 · 净增 ${ltBN(net,ZERO)?'-':'+'}${magnitude(absBN(net))}${unit}/秒`:'';
     const source=status?.rateSource==='offline'?'离线':'在线';
     return {text:globalRateText(rate,status,()=>rateText,"",compactNet,unit),rateText,gross,breakdown,
-      receipt:{resource,gross:rate,cost,net,unit,source,stale:status.rateStale}};
+      receipt:{resource,gross:rate,theoretical,cost,net,unit,source,stale:status.rateStale}};
   }
   // A confirmed receipt may arrive before the next throttled header paint.
   // Opening and refreshing must sample one publication, without triggering a render.
@@ -3081,6 +3150,8 @@
       relativeGrowthHint(key,current,rate,byId(key).textContent,rateText);
     const title=`最近一次已确认的${source}自动产出，按实际结算的游戏秒数计算。\n`+
       (breakdown||`产出 ${gross} · 自动消耗 0${unit}/秒 · 净增 ${gross}`)+
+      (gtBN(receipt.theoretical,rate)?'\n理论产出 +'+WIS.UI.Format.readout(receipt.theoretical,show)+unit+'/秒，受库存精度限制。':
+        gtBN(rate,receipt.theoretical)?'\n理论产出 +'+WIS.UI.Format.readout(receipt.theoretical,show)+unit+'/秒，实际入账含此前累计的收益。':'')+
       (status?.rateStale?'\n当前尚无更新结果，显示上次速率。':'')+
       (hint?'\n相对速率＝该速率 / 当前库存，不代表1秒后的库存倍率。':'');
     if(element.title!==title)element.title=title;
@@ -3169,9 +3240,13 @@
       activePage==="actions" && actionTab==="ordinary-actions" && (!showToken || state.cultivation.active==="adventurer") ||
       activePage==="cultivation" && displayedCultivation()==="adventurer" ||
       activePage==="treasures" && state.cultivation.active==="adventurer");
-    if(showAdventurer)preferred=["adventurer-level","adventurer-growth","adventurer-fruit","adventurer-divinity","power"];
+    const showMystic=!rawById("mystic-stock-resource").hidden&&
+      (WIS.Cultivation.Mystic.frozen(state)||activePage==="cultivation"&&displayedCultivation()==="mystic"||
+       activePage==="actions"&&state.cultivation.active==="mystic");
+    if(showMystic)preferred=["mystic-stock","power","joules"];
+    else if(showAdventurer)preferred=["adventurer-level","adventurer-growth","adventurer-fruit","adventurer-divinity","power"];
     else if(showToken)preferred=["joules","power","token"];
-    const three = showAdventurer ? !adventurer.heartRun : showToken;
+    const three = showMystic || (showAdventurer ? !adventurer.heartRun : showToken);
     const next=[];
     for(const id of [...preferred,"joules","power"]){
       const value=rawById(id);
@@ -3220,8 +3295,7 @@
     setTextIfChanged(byId("contract-time"),"距清算 "+WIS.UI.Format.contractRemaining(main.remaining));
     if(!effect.open)return;
     setTextIfChanged(byId("contract-terms"),"签约现实 "+tier.hours+" 小时 · 全局正常收益 ×"+tier.multiplier);
-    // Isolated challenges end before eligibility is checked at expiry.
-    let preview="到期先退出临时挑战，再按主线进度清算。";
+    let preview=main.replay?"到期先自动结算文明重演，再按主线进度清算。":"到期先退出临时挑战，再按主线进度清算。";
     if(!WIS.Cultivation.ScienceReplay.isolated(state)){
       const v=WIS.Meta.Infinity.previewRebirth(state);
       preview=v.allowed?"当前符合转生条件，预计获得 "+format(v.points)+" 无限点，转生次数 +1。"
@@ -3230,38 +3304,85 @@
     setTextIfChanged(byId("contract-preview"),preview);
   }
 
-  // Read the current displayed balance only on demand. Advancement continues
-  // to use the exact ledger and the rules in the scale system.
-  function gateRoute(key, science) {
-    // The page heading disappears after the first selection. Link to an
-    // active control instead, and restore the player's tabs on return.
-    if (key !== "C1" || !science) return {
-      page:"cultivation", selector:"#cultivation-page > :not([hidden])"
-    };
-    return {page:"cultivation", selector:"#science-universe", reveal() {
-      const previous = displayedCultivation();
-      if (previous !== "science") showSystemPanel("science", false);
-      const undo = sciencePage.showUniverse();
-      return () => {
-        undo();
-        if (previous !== "science" && WIS.Core.Registries.isCultivationActive(state,previous)) {
-          showSystemPanel(previous, false);
-        }
-      };
-    }};
+  // Resolve again on activation. A settlement, challenge or slot switch can
+  // change the available destination between paint and the player's click.
+  const scaleNames={box:"无限盒子",C8:"高阶多元",C6:"多元宇宙",C5:"单体宇宙"};
+  function scaleGate(){
+    const U=WIS.Meta.UniverseCoefficients;
+    return U.infiniteBoxActive(state)?"box":WIS.Meta.HighMultiverse.active(state)?"C8":
+      U.multiverseActive(state)?"C6":U.singleUniverseActive(state)?"C5":
+      SCALE_THRESHOLDS[state.highestScaleIndex+1]?null:"C1";
   }
-  function scaleReading() {
-    const goal = rawById("next-scale-progress");
-    const key = goal.dataset.gate;
-    if (key) {
-      const owned = WIS.Meta.Infinity.has(state,key), node = WIS.Meta.InfinityConfig.nodes[key];
-      const science = WIS.Cultivation.Science.active(state);
-      return {title:"下一量级",lead:goal.textContent,rows:[
-        [key+" "+node.name,owned?"已持有":format(node.price)+" 无限点数"],
-        key==="C1"&&science?"科幻需研发 E3，再用 1e49 未预留的 Token 创建单体宇宙。":"",
-        node.description,owned?"资格已满足。各体系还需达到本次突破条件。":""],
-        links:owned?[[key==="C1"&&science?"前往宇宙工程":"前往体系",gateRoute(key,science)]]:
-          [["前往无限强化 · "+key,infinityPage.route(key)]]};
+  function nextGoal(gate=scaleGate()){
+    return WIS.UI.ProgressGoal.resolve(state,gate,displayedCultivation(),format);
+  }
+  function revealSystem(id,tab){
+    const previous=displayedCultivation();
+    if(previous!==id)showSystemPanel(id,false);
+    let undo;
+    if(id==="science")undo=sciencePage.showGoal(tab);
+    if(id==="adventurer")undo=advPage.showGoal(tab);
+    if(id==="mystic")undo=mysticPage.showGoal(tab);
+    if(id==="martial"){
+      const before=martialPage.family();
+      martialPage.switchFamily(tab);
+      undo=()=>martialPage.switchFamily(before);
+    }
+    if(id==="immortal"&&activeCultivationPage!==tab){
+      const before=activeCultivationPage;
+      switchCultivationPage(tab);
+      undo=()=>switchCultivationPage(before);
+    }
+    return ()=>{
+      if(WIS.Core.Registries.isCultivationActive(state,id))undo?.();
+      if(previous!==id&&WIS.Core.Registries.isCultivationActive(state,previous))showSystemPanel(previous,false);
+    };
+  }
+  function goalRoute(goal){
+    if(goal.node)return infinityPage.route(goal.node);
+    const route={...goal,expand:true};
+    if(goal.system)route.reveal=()=>revealSystem(goal.system,goal.tab);
+    if(goal.challenge)route.fallback="#challenge-active-state:not([hidden])";
+    return route;
+  }
+  function boxReading(){
+    const paths=WIS.Meta.Achievements.proficiencyNames(state);
+    const cfg=WIS.Meta.InfinityConfig,inf=WIS.Meta.Infinity.get(state);
+    const remaining=cfg.daluoPaths.filter(id=>!inf.daluoVictories.includes(id)).map(resetSystemName);
+    const links=[];
+    if(hasAchievement("systemMastery")&&(paths.length<cfg.daluoPaths.length||!hasAchievement("dualCultivation")))
+      links.push(["查看体系管理",goalRoute({page:"cultivation",selector:"#system-tools"})]);
+    if(hasAchievement("dualCultivation")&&remaining.length)
+      links.push(["查看大罗兼修",goalRoute({page:"challenges",selector:'[data-challenge-key="daluoCultivation"]'})]);
+    if(WIS.Meta.BigNumbers.treeUnlocked(state))
+      links.push(["查看当前 TREE 进度",goalRoute({page:"actions",tab:"tree",selector:"#tree-super:not([hidden]), #tree-explicit:not([hidden]) .tree-entry, #tree-complete:not([hidden])"})]);
+    return {title:"无限盒子",lead:"已达当前版本量级上限",rows:[
+      ["体系精通",paths.join("、")||"尚未获得"],
+      paths.length<cfg.daluoPaths.length&&"其他体系首次抵达单体宇宙也会加快分形、G 和 TREE。",
+      !hasAchievement("dualCultivation")?"同时修行两个体系可开启大罗兼修。兼修会降低收益指数。":
+        remaining.length?"大罗兼修尚未通关 · "+remaining.join("、")+"。入场会重置进度。":"大罗兼修已全部通关。"
+    ],links};
+  }
+  function challengeProgressLinks(id){
+    if(!["daluoCultivation","infinityRing"].includes(id)||nextGoal()?.challenge!==id)return [];
+    const gate=scaleGate();
+    if(!gate)return [["查看下一量级",scaleReading]];
+    if(gate==="box")return [];
+    const step=WIS.UI.ProgressGoal.progression(state,gate,displayedCultivation(),format);
+    if(!step)return [];
+    return [[step.text,step.details?()=>scaleReading(step):goalRoute(step)]];
+  }
+  function scaleReading(goal=nextGoal()) {
+    if(goal?.details==="box")return boxReading();
+    if(goal?.details==="apple")return advPage.summaryReading("adventurer-fruit");
+    if(goal?.details==="science"){
+      const x=WIS.Cultivation.Science.get(state),tech=WIS.Cultivation.ScienceConfig.byId;
+      const missing=tech.E3[2].filter(k=>!x.tech[k]).map(k=>k+" 需 "+tech[k][2].join("、"));
+      const entry=WIS.UI.ProgressGoal.engineeringEntry(state);
+      return {title:"单体宇宙 · 递归宇宙",rows:[missing.join("，")+"。",
+        "研发 E3 后，使用 1e49 未预留的 Token 创建单体宇宙。"],
+        links:[[entry.text,goalRoute(entry)],
+          ["前往宇宙工程",goalRoute({page:"cultivation",system:"science",tab:"space",selector:"#science-universe"})]]};
     }
     const index = state.highestScaleIndex + 1, target = SCALE_THRESHOLDS[index];
     if (!target) return null;
@@ -3282,11 +3403,58 @@
     const factors = [];
     if (!eqBN(rewardMultiplier,ONE)) factors.push(["黑洞奖励","×"+WIS.UI.Reading.factor(rewardMultiplier)]);
     if (!eqBN(blackHoleMultiplier,ONE)) factors.push(["黑洞挑战","×"+WIS.UI.Reading.factor(blackHoleMultiplier)]);
+    const links=[],inf=WIS.Meta.Infinity.get(state);
+    if(!goal&&inf.upgradesUnlocked&&!WIS.Meta.Infinity.has(state,"C1")){
+      const price=WIS.Meta.InfinityConfig.nodes.C1.price,gap=WIS.UI.ProgressGoal.pointGap(state,price);
+      if(gap)rows.push("体系无限 C1 · 已有 "+(price-gap)+"/"+price+" 点。下次无限转生可继续累积。");
+      else links.push(["查看体系无限 C1",infinityPage.route("C1")]);
+    }else if(!goal&&index>=5){
+      const key="trueScale"+state.highestScaleIndex;
+      const unlock=!hasAchievement(key)&&Object.values(CHALLENGE_DEFINITIONS).find(d=>d.unlockAchievementKey===key);
+      if(index>=6&&!state.cultivation.active&&cultivationUnlocked()){
+        links.push(["选择修行体系",goalRoute({page:"cultivation",selector:"#system-tools"})]);
+      }else if(unlock&&hasAchievement("scale4")){
+        const last=SCALE_THRESHOLDS[state.highestScaleIndex];
+        rows.push("单次锻炼获得 "+format(last.power,3)+" 战力，达成「真"+last.name+"」并开启"+unlock.name+"挑战。");
+        links.push(["前往锻炼",goalRoute({page:"actions",tab:"ordinary-actions",selector:".training-row"})]);
+      }else if(index>=6&&!hasAchievement("scale6")){
+        rows.push("抵达爆城后，可自动升级曾手动购买过的强化。");
+      }else if(index>=6&&!hasAchievement("trueScale7")){
+        rows.push("真爆国 · 单次锻炼获得 "+format(SCALE_THRESHOLDS[7].power,3)+" 战力，开启健身和打岩自动升级。");
+        links.push(["前往锻炼",goalRoute({page:"actions",tab:"ordinary-actions",selector:".training-row"})]);
+      }else if(index>=6&&state.highestScaleIndex<10){
+        rows.push("强化只会自动复购手动升过的项目。可在设置中查看自动化管理。");
+      }
+    }
     return {
-      title:"下一量级 · "+target.name, rows, refresh:true, resources:["power"],
+      title:"下一量级 · "+target.name, rows, links, refresh:true, resources:["power"],
       detailTitle:"门槛计算", detail:factors.length ?
         [["基础门槛",amount(baseRequirement)],...factors,["实际门槛",amount(need)]] : []
     };
+  }
+
+  function renderScaleGoal() {
+    const gate=scaleGate(),goal=nextGoal(gate);
+    const scale=byId("current-scale");
+    setTextIfChanged(scale,scaleNames[gate]||SCALE_THRESHOLDS[state.highestScaleIndex].name);
+    // While the challenge owns the hint, keep the original threshold and modifiers accessible.
+    if(!gate&&goal){
+      if(!scale.hasAttribute("data-reading"))WIS.UI.Reading.link(scale,scaleReading,"查看下一量级的战力门槛与差额");
+    }else if(scale.hasAttribute("data-reading"))WIS.UI.Reading.unlink(scale);
+    const node=rawById("next-scale-progress");
+    let target=goal?.text;
+    if(!target){
+      const index=state.highestScaleIndex+1,next=SCALE_THRESHOLDS[index];
+      target=next?"下一量级 · "+next.name+"　需 "+format(scaleRequirementDetails(index,state).actualRequirement,0)+" 战力":"已达当前版本量级上限";
+    }
+    setTextIfChanged(node,target);
+    if(!node.hasAttribute("data-reading"))WIS.UI.Reading.link(node,scaleReading,"查看量级门槛与进度");
+    const direct=!!goal&&!goal.details;
+    if(direct===node.hasAttribute("aria-haspopup")){
+      if(direct)node.removeAttribute("aria-haspopup");
+      else node.setAttribute("aria-haspopup","dialog");
+      node.setAttribute("aria-description",direct?"定位到目标，不执行操作":"查看进度与条件");
+    }
   }
 
   function renderGlobal() {
@@ -3300,33 +3468,7 @@
     const passiveImmortalPowerGain = published?.rates?.immortalPowerPerSecond ?? null;
     setTextIfChanged(byId("joules"), formatStock(balanceValue("joules")));
     setTextIfChanged(byId("power"), formatStock(balanceValue("power")));
-    const singleUniverseScale = WIS.Meta.UniverseCoefficients.singleUniverseActive(state);
-    const fourthStepScale = WIS.Meta.UniverseCoefficients.multiverseActive(state);
-    const highMultiverseScale = WIS.Meta.HighMultiverse.active(state);
-    const infiniteBoxScale = WIS.Meta.UniverseCoefficients.infiniteBoxActive(state);
-    setTextIfChanged(byId("current-scale"), infiniteBoxScale ? "无限盒子" : highMultiverseScale ? "高阶多元" : fourthStepScale ? "多元宇宙" : singleUniverseScale ? "单体宇宙" : SCALE_THRESHOLDS[state.highestScaleIndex].name);
-    const nextScale = SCALE_THRESHOLDS[state.highestScaleIndex + 1];
-    let target,goalKey=null;
-    if (infiniteBoxScale) target = "已达当前版本量级上限";
-    else if (highMultiverseScale || fourthStepScale || singleUniverseScale || !nextScale) {
-      const [name, key] = highMultiverseScale ? ["无限盒子", "C8"]
-        : fourthStepScale ? ["高阶多元", "C6"] : singleUniverseScale ? ["多元宇宙", "C5"] : ["单体宇宙", "C1"];
-      goalKey=key;
-      const needs = WIS.Meta.Infinity.has(state,key)
-        ? key==="C1"&&WIS.Cultivation.Science.active(state)?"科幻 · 宇宙工程":key==="C6"?"查看突破条件":"前往体系突破"
-        : "需"+WIS.Meta.InfinityConfig.nodes[key].name+(key==="C8"?"强化":"")+" "+key;
-      target = "下一量级 · " + name + "　"+needs;
-    } else {
-      const actual = scaleRequirementDetails(state.highestScaleIndex + 1, state).actualRequirement;
-      target = "下一量级 · " + nextScale.name + "　需 " + format(actual, 0) + " 战力";
-    }
-    setTextIfChanged(byId("next-scale-progress"), target);
-    const goal=rawById("next-scale-progress");
-    if (goalKey && goal.dataset.gate !== goalKey) goal.dataset.gate = goalKey;
-    if (!goalKey && goal.dataset.gate) delete goal.dataset.gate;
-    if (!infiniteBoxScale && !goal.hasAttribute("data-reading")) {
-      WIS.UI.Reading.link(goal, scaleReading, "查看量级门槛与进度");
-    } else if (infiniteBoxScale && goal.hasAttribute("data-reading")) WIS.UI.Reading.unlink(goal);
+    renderScaleGoal();
     setTextIfChanged(byId("joules-rate"), committedRateText("joules",state.joules,gain,rateStatus));
     setTextIfChanged(byId("power-rate"), committedRateText("power",state.power,passivePowerGain,rateStatus));
     setHiddenIfChanged(byId("power-rate"), false);
@@ -3334,7 +3476,7 @@
     const sci=science.active(state)&&WIS.Cultivation.ScienceReplay.view(state);
     setHiddenIfChanged(byId("token-resource"),!sci);
     if(sci){
-      const tokens=BN(WIS.Cultivation.ScienceEconomy.project(sci.token));
+      const tokens=WIS.Cultivation.ScienceEconomy.projectBalance(sci.token);
       setTextIfChanged(byId("token"),formatStock(tokens));
       if(sci.trial){byId('token-rate').title='';WIS.UI.Reading.record(rawById("token-rate"),null);}
       setTextIfChanged(byId("token-rate"),sci.trial?"现实挑战中暂停":committedRateText("token",tokens,published?.rates?.tokenPerSecond??null,rateStatus));
@@ -3918,7 +4060,13 @@
       setTextIfChanged(byId("next-power-j"), cachedTraining?.error ? "暂时无法计算下一档需求。" :
         nextPowerJ === undefined ? "正在计算下一档需求…" : `下一点基础战力所需：${format(nextPowerJ, 0)} J`);
       const busy = context.isDeferredActionPending?.() === true;
-      const view = WIS.UI.ActionView.training({ enough: trainingBaseReady || enoughByWindow("joules",10), busy, waitingForHistory: busy && offlineCatchUpStatus.historicalOnlinePending, previewGain: cachedTraining?.records?.[0]?.final, geneAvailable: WIS.Cultivation?.Science?.geneAvailable?.(state) });
+      const previewGain = cachedTraining?.records?.[0]?.final;
+      const view = WIS.UI.ActionView.training({
+        enough: trainingBaseReady || enoughByWindow("joules",10), busy,
+        waitingForHistory: busy && offlineCatchUpStatus.historicalOnlinePending, previewGain,
+        geneAvailable: WIS.Cultivation?.Science?.geneAvailable?.(state),
+        guardedPower: previewGain != null && state.power?.layer > 0 && WIS.Power.ScaleLogic.trainingCanRetainJ(state) ? state.power : null
+      });
       renderTrainingControl(view);
   }
   // The latest installed balance can change before the next page render.
@@ -3986,12 +4134,21 @@
     const button = rawById("train-button");
     if (!button || trainingBaseAffordable === null) return;
     const enough = canTrainFromConfirmedBalance() || enoughByWindow("joules",10);
-    if (!rawById("training-goal").hidden) renderFirstTrainingMeter(enough);
+    if (!rawById("training-goal").hidden) {
+      // The first-use meter refreshes on each confirmation, even between full renders.
+      setTextIfChanged(rawById("joules"),formatStock(balanceValue("joules")));
+      renderFirstTrainingMeter(enough);
+    }
     if (button.disabled === enough || button.getAttribute("aria-busy") === "true")
       renderTrainingControl(WIS.UI.ActionView.training({enough, busy:false}));
   }
   // Between ticks the resource bar can show a newer balance than state.joules.
   // Use its display value here too. Eligibility still comes from the exact quote.
+  function renderTrainingGoal(trainingBaseReady) {
+    const first = state.highestScaleIndex === 0 && !hasAchievement("powerOne");
+    setHiddenIfChanged(byId("training-goal"), !first);
+    if (first) renderFirstTrainingMeter((trainingBaseReady ?? canTrainFromConfirmedBalance()) || enoughByWindow("joules",10));
+  }
   function renderFirstTrainingMeter(enough) {
     const balance=balanceValue("joules"), meter=byId("training-meter");
     const amount=enough?10:WIS.Core.BigNum.min(balance,10).toNumber();
@@ -4009,7 +4166,8 @@
     // A cost and its exceptional state share a fixed slot next to the name.
     // The first-use meter already states the minimum. Keep its accessible description.
     const low = view.enabled && !!view.reason;
-    const status = low ? "消耗全部 J · 上次不足 1 战力" : needJ && !first ? "消耗全部 J · 需 10 J" : view.reason;
+    const status = view.reasonCode === "tiny-power" ? "增幅极小，可能保留 J" :
+      low ? "消耗全部 J · 上次不足 1 战力" : needJ && !first ? "消耗全部 J · 需 10 J" : view.reason;
     const hint = low ? view.reason : "";
     if (reason.title !== hint) reason.title = hint;
     setTextIfChanged(reason,status);
@@ -4100,9 +4258,7 @@
       // The action's cooperative work proves final gain before spending;
       // automatic first previews continue to yield to online debt.
       const trainingBaseReady = syncTrainingPreviewBoundary(byId("conversion-preview"));
-      const first=state.highestScaleIndex===0&&!hasAchievement("powerOne");
-      setHiddenIfChanged(byId("training-goal"),!first);
-      if(first)renderFirstTrainingMeter(trainingBaseReady || enoughByWindow("joules",10));
+      renderTrainingGoal(trainingBaseReady);
       writeSourcePreview("conversion-preview", "training", false);
       renderTrainingPreviewControls(trainingBaseReady);
     }
@@ -4164,18 +4320,18 @@
     if(upgradeGroup("normal")){
       setPreviewText(byId("gym-preview"), () => `${state.gymPurchased ? "当前：" : "试算 "}J 获取 ×${format(state.gymPurchased ? gymMultiplier() : mulBN(gymPotentialMultiplier(), sonicMovementMultiplier()), 2)}`);
       setPreviewText(byId("exercise-preview"), () => `${state.exercisePurchased ? "当前：" : "解锁后："}J 获取 ×${format(state.exercisePurchased ? exerciseMultiplier() : mulBN(exercisePotentialMultiplier(), extremeExerciseEffectMultiplier()), 2)}`);
-      updateOneTimeUpgrade("exercise-upgrade", "buy-exercise", state.exercisePurchased, EXERCISE_COST);
-      updateOneTimeUpgrade("gym-upgrade", "buy-gym", state.gymPurchased, GYM_COST);
+      updateOneTimeUpgrade("exercise-upgrade", "buy-exercise", state.exercisePurchased, POWER_COSTS.exercise);
+      updateOneTimeUpgrade("gym-upgrade", "buy-gym", state.gymPurchased, POWER_COSTS.gym);
     }
     if(upgradeGroup("brick",state.brickUnlocked || state.scatterRetentionLevel >= 2)){
       setPreviewText(byId("transcendent-preview"), () => `${state.transcendentPurchased ? "当前：" : "解锁后："}战力获取 ×${format(WIS.Cultivation.Martial.huntianValue(state,1,state.transcendentPurchased ? transcendentMultiplier() : transcendentPotentialMultiplier()), 2)}`);
       writeSourcePreview("focus-preview", "focus", true);
       renderBaseMultiplier("breathing-method", "跑步", state.breathingMethodPurchased, "kuHai");
       renderBaseMultiplier("extreme-exercise", "运动", state.extremeExercisePurchased, "mingQuan");
-      updateOneTimeUpgrade("transcendent-upgrade", "buy-transcendent", state.transcendentPurchased, TRANSCENDENT_COST, state.brickUnlocked);
-      updateOneTimeUpgrade("focus-upgrade", "buy-focus", state.focusPurchased, FOCUS_COST, state.brickUnlocked);
-      updateOneTimeUpgrade("breathing-method-upgrade", "buy-breathing-method", state.breathingMethodPurchased, BREATHING_METHOD_COST, state.brickUnlocked);
-      updateOneTimeUpgrade("extreme-exercise-upgrade", "buy-extreme-exercise", state.extremeExercisePurchased, EXTREME_EXERCISE_COST, state.brickUnlocked);
+      updateOneTimeUpgrade("transcendent-upgrade", "buy-transcendent", state.transcendentPurchased, POWER_COSTS.transcendent, state.brickUnlocked);
+      updateOneTimeUpgrade("focus-upgrade", "buy-focus", state.focusPurchased, POWER_COSTS.focus, state.brickUnlocked);
+      updateOneTimeUpgrade("breathing-method-upgrade", "buy-breathing-method", state.breathingMethodPurchased, POWER_COSTS.breathingMethod, state.brickUnlocked);
+      updateOneTimeUpgrade("extreme-exercise-upgrade", "buy-extreme-exercise", state.extremeExercisePurchased, POWER_COSTS.extremeExercise, state.brickUnlocked);
     }
     if(upgradeGroup("wall",state.wallUnlocked || state.scatterRetentionLevel >= 3)){
       setPreviewText(byId("water-preview"), () => `${state.waterPurchased ? "当前：" : "解锁后："}J 获取 ×${format(huntian(2,waterPotentialJMultiplier()), 2)}`);
@@ -4183,11 +4339,11 @@
       setPreviewText(byId("natural-strength-preview"), () => `${state.naturalStrengthPurchased ? "当前：" : "解锁后："}战力获取 ×${format(huntian(2,naturalStrengthPotentialMultiplier()), 2)}`);
       setPreviewText(byId("mental-power-preview"), () => `${state.mentalPowerPurchased ? "当前：集中比例" : "解锁后：集中比例"} ${state.mentalPowerPurchased ? `${(focusPercent() * 100).toFixed(1)}%` : "+"+format(huntian(2,1,0),2)+"个百分点"}`);
       setPreviewText(byId("life-power-preview"), () => `${state.lifePowerPurchased ? "当前：" : "解锁后："}健身倍率 ×${format(huntian(2,1.50),3)}`);
-      updateOneTimeUpgrade("water-upgrade", "buy-water", state.waterPurchased, WATER_COST, state.wallUnlocked);
-      updateOneTimeUpgrade("ghost-brain-upgrade", "buy-ghost-brain", state.ghostBrainPurchased, GHOST_BRAIN_COST, state.wallUnlocked);
-      updateOneTimeUpgrade("natural-strength-upgrade", "buy-natural-strength", state.naturalStrengthPurchased, NATURAL_STRENGTH_COST, state.wallUnlocked);
-      updateOneTimeUpgrade("mental-power-upgrade", "buy-mental-power", state.mentalPowerPurchased, MENTAL_POWER_COST, state.wallUnlocked);
-      updateOneTimeUpgrade("life-power-upgrade", "buy-life-power", state.lifePowerPurchased, LIFE_POWER_COST, state.wallUnlocked);
+      updateOneTimeUpgrade("water-upgrade", "buy-water", state.waterPurchased, POWER_COSTS.water, state.wallUnlocked);
+      updateOneTimeUpgrade("ghost-brain-upgrade", "buy-ghost-brain", state.ghostBrainPurchased, POWER_COSTS.ghostBrain, state.wallUnlocked);
+      updateOneTimeUpgrade("natural-strength-upgrade", "buy-natural-strength", state.naturalStrengthPurchased, POWER_COSTS.naturalStrength, state.wallUnlocked);
+      updateOneTimeUpgrade("mental-power-upgrade", "buy-mental-power", state.mentalPowerPurchased, POWER_COSTS.mentalPower, state.wallUnlocked);
+      updateOneTimeUpgrade("life-power-upgrade", "buy-life-power", state.lifePowerPurchased, POWER_COSTS.lifePower, state.wallUnlocked);
     }
     if(upgradeGroup("house",state.highestScaleIndex >= 3)){
       setPreviewText(byId("my-style-preview"), () => `${state.myStylePurchased ? "当前：" : "解锁后："}健身倍率 ×${format(huntian(3,myStylePotentialFitnessMultiplier()), 2)}`);
@@ -4196,12 +4352,12 @@
       setPreviewText(byId("sonic-movement-preview"), () => `${state.sonicMovementPurchased ? "当前：" : "解锁后："}跑步倍率 ×${format(state.sonicMovementPurchased ? sonicMovementMultiplier() : sonicMovementPotentialMultiplier(), 2)}`);
       setPreviewText(byId("carbon-limit-preview"), () => `${state.carbonLimitPurchased ? "当前：" : "解锁后："}健身倍率 +${format(huntian(3,carbonLimitPotentialFitnessBonus(),0), 2)}`);
       writeSourcePreview("killing-intent-preview", "killingIntent", true);
-      updateOneTimeUpgrade("my-style-upgrade", "buy-my-style", state.myStylePurchased, MY_STYLE_COST);
-      updateOneTimeUpgrade("intuition-upgrade", "buy-intuition", state.intuitionPurchased, INTUITION_COST);
-      updateOneTimeUpgrade("ghost-back-upgrade", "buy-ghost-back", state.ghostBackPurchased, GHOST_BACK_COST, state.highestScaleIndex >= 3);
-      updateOneTimeUpgrade("sonic-movement-upgrade", "buy-sonic-movement", state.sonicMovementPurchased, SONIC_MOVEMENT_COST);
-      updateOneTimeUpgrade("carbon-limit-upgrade", "buy-carbon-limit", state.carbonLimitPurchased, CARBON_LIMIT_COST, state.highestScaleIndex >= 3);
-      updateOneTimeUpgrade("killing-intent-upgrade", "buy-killing-intent", state.killingIntentPurchased, KILLING_INTENT_COST, state.highestScaleIndex >= 3);
+      updateOneTimeUpgrade("my-style-upgrade", "buy-my-style", state.myStylePurchased, POWER_COSTS.myStyle);
+      updateOneTimeUpgrade("intuition-upgrade", "buy-intuition", state.intuitionPurchased, POWER_COSTS.intuition);
+      updateOneTimeUpgrade("ghost-back-upgrade", "buy-ghost-back", state.ghostBackPurchased, POWER_COSTS.ghostBack, state.highestScaleIndex >= 3);
+      updateOneTimeUpgrade("sonic-movement-upgrade", "buy-sonic-movement", state.sonicMovementPurchased, POWER_COSTS.sonicMovement);
+      updateOneTimeUpgrade("carbon-limit-upgrade", "buy-carbon-limit", state.carbonLimitPurchased, POWER_COSTS.carbonLimit, state.highestScaleIndex >= 3);
+      updateOneTimeUpgrade("killing-intent-upgrade", "buy-killing-intent", state.killingIntentPurchased, POWER_COSTS.killingIntent, state.highestScaleIndex >= 3);
     }
     if(upgradeGroup("building",state.highestScaleIndex >= 4)){
       setPreviewText(byId("rock-strike-preview"), () => `${state.rockStrikePurchased ? "当前：" : "解锁后："}打岩来源 ×${format(huntian(4,2),3)}；等级上限 +${Math.floor(huntian(4,20,0))}`);
@@ -4209,11 +4365,11 @@
       setPreviewText(byId("endurance-enhancement-preview"), () => `${state.enduranceEnhancementPurchased ? "当前：" : "解锁后："}健身倍率 ×${format(huntian(4,2),3)}；等级上限 +${Math.floor(huntian(4,20,0))}`);
       setPreviewText(byId("bullet-time-preview"), () => `${state.bulletTimePurchased ? "当前：" : "解锁后："}战力获取 ×${format(huntian(4,1.5),3)}`);
       setPreviewText(byId("dynamic-focus-preview"), () => `${state.dynamicFocusPurchased ? "当前：" : "解锁后："}集中倍率 ×${format(huntian(4,1.5),3)}`);
-      updateOneTimeUpgrade("rock-strike-upgrade", "buy-rock-strike", state.rockStrikePurchased, ROCK_STRIKE_COST, state.highestScaleIndex >= 4);
-      updateOneTimeUpgrade("high-speed-metabolism-upgrade", "buy-high-speed-metabolism", state.highSpeedMetabolismPurchased, HIGH_SPEED_METABOLISM_COST, state.highestScaleIndex >= 4);
-      updateOneTimeUpgrade("endurance-enhancement-upgrade", "buy-endurance-enhancement", state.enduranceEnhancementPurchased, ENDURANCE_ENHANCEMENT_COST, state.highestScaleIndex >= 4);
-      updateOneTimeUpgrade("bullet-time-upgrade", "buy-bullet-time", state.bulletTimePurchased, BULLET_TIME_COST, state.highestScaleIndex >= 4);
-      updateOneTimeUpgrade("dynamic-focus-upgrade", "buy-dynamic-focus", state.dynamicFocusPurchased, DYNAMIC_FOCUS_COST, state.highestScaleIndex >= 4);
+      updateOneTimeUpgrade("rock-strike-upgrade", "buy-rock-strike", state.rockStrikePurchased, POWER_COSTS.rockStrike, state.highestScaleIndex >= 4);
+      updateOneTimeUpgrade("high-speed-metabolism-upgrade", "buy-high-speed-metabolism", state.highSpeedMetabolismPurchased, POWER_COSTS.highSpeedMetabolism, state.highestScaleIndex >= 4);
+      updateOneTimeUpgrade("endurance-enhancement-upgrade", "buy-endurance-enhancement", state.enduranceEnhancementPurchased, POWER_COSTS.enduranceEnhancement, state.highestScaleIndex >= 4);
+      updateOneTimeUpgrade("bullet-time-upgrade", "buy-bullet-time", state.bulletTimePurchased, POWER_COSTS.bulletTime, state.highestScaleIndex >= 4);
+      updateOneTimeUpgrade("dynamic-focus-upgrade", "buy-dynamic-focus", state.dynamicFocusPurchased, POWER_COSTS.dynamicFocus, state.highestScaleIndex >= 4);
     }
     if(upgradeGroup("street",state.highestScaleIndex >= 5)){
       setPreviewText(byId("super-perception-preview"), () => `${state.superPerceptionPurchased ? "当前：" : "解锁后："}直感倍率 ×${format(huntian(5,1.50),3)}`);
@@ -4222,12 +4378,12 @@
       setPreviewText(byId("superpower-preview"), () => `${state.superpowerPurchased ? "当前：" : "解锁后："}战力区域 ^${superpowerExponent().toFixed(2)}`);
       setPreviewText(byId("super-speed-thinking-preview"), () => `${state.superSpeedThinkingPurchased ? "当前：" : "解锁后："}杀气倍率 ×${format(huntian(5,5.00),3)}`);
       setPreviewText(byId("mountain-collapse-preview"), () => `${state.mountainCollapsePurchased ? "当前：" : "解锁后："}打岩来源 ^${formatFactor(mountainCollapseExponent())}；等级上限 +${Math.floor(huntian(5,20,0))}`);
-      updateOneTimeUpgrade("super-perception-upgrade", "buy-super-perception", state.superPerceptionPurchased, SUPER_PERCEPTION_COST, state.highestScaleIndex >= 5);
-      updateOneTimeUpgrade("invulnerable-upgrade", "buy-invulnerable", state.invulnerablePurchased, INVULNERABLE_COST, state.highestScaleIndex >= 5);
-      updateOneTimeUpgrade("regeneration-upgrade", "buy-regeneration", state.regenerationPurchased, REGENERATION_COST, state.highestScaleIndex >= 5);
-      updateOneTimeUpgrade("superpower-upgrade", "buy-superpower", state.superpowerPurchased, SUPERPOWER_COST, state.highestScaleIndex >= 5);
-      updateOneTimeUpgrade("super-speed-thinking-upgrade", "buy-super-speed-thinking", state.superSpeedThinkingPurchased, SUPER_SPEED_THINKING_COST, state.highestScaleIndex >= 5);
-      updateOneTimeUpgrade("mountain-collapse-upgrade", "buy-mountain-collapse", state.mountainCollapsePurchased, MOUNTAIN_COLLAPSE_COST, state.highestScaleIndex >= 5);
+      updateOneTimeUpgrade("super-perception-upgrade", "buy-super-perception", state.superPerceptionPurchased, POWER_COSTS.superPerception, state.highestScaleIndex >= 5);
+      updateOneTimeUpgrade("invulnerable-upgrade", "buy-invulnerable", state.invulnerablePurchased, POWER_COSTS.invulnerable, state.highestScaleIndex >= 5);
+      updateOneTimeUpgrade("regeneration-upgrade", "buy-regeneration", state.regenerationPurchased, POWER_COSTS.regeneration, state.highestScaleIndex >= 5);
+      updateOneTimeUpgrade("superpower-upgrade", "buy-superpower", state.superpowerPurchased, POWER_COSTS.superpower, state.highestScaleIndex >= 5);
+      updateOneTimeUpgrade("super-speed-thinking-upgrade", "buy-super-speed-thinking", state.superSpeedThinkingPurchased, POWER_COSTS.superSpeedThinking, state.highestScaleIndex >= 5);
+      updateOneTimeUpgrade("mountain-collapse-upgrade", "buy-mountain-collapse", state.mountainCollapsePurchased, POWER_COSTS.mountainCollapse, state.highestScaleIndex >= 5);
     }
     if(upgradeGroup("city",state.highestScaleIndex >= 6)){
       const nextMindDivisionCost = mindDivisionCost();
@@ -4243,13 +4399,13 @@
       setPreviewText(byId("godspeed-preview"), () => `${state.godspeedPurchased ? "当前：" : "解锁后："}音速移动指数 ${format(huntian(6,godspeedPotentialExponent()), 3)}；音速移动倍率 ×${format(mulBN(WIS.Core.BigNum.pow(huntian(3,3.8),huntian(6,godspeedPotentialExponent())),WIS.Cultivation.Martial.abilityMultiplier(state,"otherShore")), 2)}`);
       setPreviewText(byId("subtle-preview"), () => `${state.subtlePurchased ? "当前：" : "解锁后："}集中来源 ^${format(huntian(6,1.05),3)}`);
       setPreviewText(byId("sky-split-preview"), () => `${state.skySplitPurchased ? "当前：" : "解锁后："}鬼脑来源倍率 ×${format(huntian(6,skySplitPotentialMultiplier()), 2)}`);
-      updateOneTimeUpgrade("hyper-regeneration-upgrade", "buy-hyper-regeneration", state.hyperRegenerationPurchased, HYPER_REGENERATION_COST, state.highestScaleIndex >= 6 && state.regenerationPurchased);
-      updateOneTimeUpgrade("superpower-evolution-upgrade", "buy-superpower-evolution", state.superpowerEvolutionPurchased, SUPERPOWER_EVOLUTION_COST, state.highestScaleIndex >= 6 && state.superpowerPurchased);
-      updateOneTimeUpgrade("earth-split-upgrade", "buy-earth-split", state.earthSplitPurchased, EARTH_SPLIT_COST, state.highestScaleIndex >= 6 && state.mountainCollapsePurchased);
-      updateOneTimeUpgrade("mental-domain-upgrade", "buy-mental-domain", state.mentalDomainPurchased, MENTAL_DOMAIN_COST, state.highestScaleIndex >= 6 && state.ghostBrainPurchased);
-      updateOneTimeUpgrade("godspeed-upgrade", "buy-godspeed", state.godspeedPurchased, GODSPEED_COST, state.highestScaleIndex >= 6 && state.sonicMovementPurchased);
-      updateOneTimeUpgrade("subtle-upgrade", "buy-subtle", state.subtlePurchased, SUBTLE_COST, state.highestScaleIndex >= 6 && state.focusPurchased);
-      updateOneTimeUpgrade("sky-split-upgrade", "buy-sky-split", state.skySplitPurchased, SKY_SPLIT_COST, state.highestScaleIndex >= 6 && state.mentalDomainPurchased);
+      updateOneTimeUpgrade("hyper-regeneration-upgrade", "buy-hyper-regeneration", state.hyperRegenerationPurchased, POWER_COSTS.hyperRegeneration, state.highestScaleIndex >= 6 && state.regenerationPurchased);
+      updateOneTimeUpgrade("superpower-evolution-upgrade", "buy-superpower-evolution", state.superpowerEvolutionPurchased, POWER_COSTS.superpowerEvolution, state.highestScaleIndex >= 6 && state.superpowerPurchased);
+      updateOneTimeUpgrade("earth-split-upgrade", "buy-earth-split", state.earthSplitPurchased, POWER_COSTS.earthSplit, state.highestScaleIndex >= 6 && state.mountainCollapsePurchased);
+      updateOneTimeUpgrade("mental-domain-upgrade", "buy-mental-domain", state.mentalDomainPurchased, POWER_COSTS.mentalDomain, state.highestScaleIndex >= 6 && state.ghostBrainPurchased);
+      updateOneTimeUpgrade("godspeed-upgrade", "buy-godspeed", state.godspeedPurchased, POWER_COSTS.godspeed, state.highestScaleIndex >= 6 && state.sonicMovementPurchased);
+      updateOneTimeUpgrade("subtle-upgrade", "buy-subtle", state.subtlePurchased, POWER_COSTS.subtle, state.highestScaleIndex >= 6 && state.focusPurchased);
+      updateOneTimeUpgrade("sky-split-upgrade", "buy-sky-split", state.skySplitPurchased, POWER_COSTS.skySplit, state.highestScaleIndex >= 6 && state.mentalDomainPurchased);
     }
     if(upgradeGroup("country",state.highestScaleIndex >= 7)){
       setPreviewText(byId("biological-quantification-preview"), () => `${state.biologicalQuantificationPurchased ? "当前：" : "解锁后："}健身 J ×${format(huntian(7,12),3)}；健身上限 +${Math.floor(huntian(7,30,0))}`);
@@ -4260,14 +4416,14 @@
       setPreviewText(byId("energy-cycle-preview"), () => `${state.energyCyclePurchased ? "当前：" : "解锁后："}鬼脑来源 ×${format(mulBN(huntian(7,12),WIS.Cultivation.Martial.abilityMultiplier(state,"daoPalace")),3)}`);
       setPreviewText(byId("mountain-shatter-preview"), () => `${state.mountainShatterPurchased ? "当前：" : "解锁后："}战力区域 ^${format(huntian(7,1.015),3)}`);
       setPreviewText(byId("bioenergy-preview"), () => `${state.bioenergyPurchased ? "当前：" : "解锁后："}J 区域 ×${format(huntian(7,3),3)}`);
-      updateOneTimeUpgrade("biological-quantification-upgrade", "buy-biological-quantification", state.biologicalQuantificationPurchased, BIOLOGICAL_QUANTIFICATION_COST, state.highestScaleIndex >= 7);
-      updateOneTimeUpgrade("ghost-man-transformation-upgrade", "buy-ghost-man-transformation", state.ghostManTransformationPurchased, GHOST_MAN_TRANSFORMATION_COST, state.highestScaleIndex >= 7);
-      updateOneTimeUpgrade("destroy-country-upgrade", "buy-destroy-country", state.destroyCountryPurchased, DESTROY_COUNTRY_COST, state.highestScaleIndex >= 7);
-      updateOneTimeUpgrade("human-ghost-transformation-upgrade", "buy-human-ghost-transformation", state.humanGhostTransformationPurchased, HUMAN_GHOST_TRANSFORMATION_COST, state.highestScaleIndex >= 7);
-      updateOneTimeUpgrade("killing-intent-substance-upgrade", "buy-killing-intent-substance", state.killingIntentSubstancePurchased, KILLING_INTENT_SUBSTANCE_COST, state.highestScaleIndex >= 7);
-      updateOneTimeUpgrade("energy-cycle-upgrade", "buy-energy-cycle", state.energyCyclePurchased, ENERGY_CYCLE_COST, state.highestScaleIndex >= 7);
-      updateOneTimeUpgrade("mountain-shatter-upgrade", "buy-mountain-shatter", state.mountainShatterPurchased, MOUNTAIN_SHATTER_COST, state.highestScaleIndex >= 7);
-      updateOneTimeUpgrade("bioenergy-upgrade", "buy-bioenergy", state.bioenergyPurchased, BIOENERGY_COST, state.highestScaleIndex >= 7);
+      updateOneTimeUpgrade("biological-quantification-upgrade", "buy-biological-quantification", state.biologicalQuantificationPurchased, POWER_COSTS.biologicalQuantification, state.highestScaleIndex >= 7);
+      updateOneTimeUpgrade("ghost-man-transformation-upgrade", "buy-ghost-man-transformation", state.ghostManTransformationPurchased, POWER_COSTS.ghostManTransformation, state.highestScaleIndex >= 7);
+      updateOneTimeUpgrade("destroy-country-upgrade", "buy-destroy-country", state.destroyCountryPurchased, POWER_COSTS.destroyCountry, state.highestScaleIndex >= 7);
+      updateOneTimeUpgrade("human-ghost-transformation-upgrade", "buy-human-ghost-transformation", state.humanGhostTransformationPurchased, POWER_COSTS.humanGhostTransformation, state.highestScaleIndex >= 7);
+      updateOneTimeUpgrade("killing-intent-substance-upgrade", "buy-killing-intent-substance", state.killingIntentSubstancePurchased, POWER_COSTS.killingIntentSubstance, state.highestScaleIndex >= 7);
+      updateOneTimeUpgrade("energy-cycle-upgrade", "buy-energy-cycle", state.energyCyclePurchased, POWER_COSTS.energyCycle, state.highestScaleIndex >= 7);
+      updateOneTimeUpgrade("mountain-shatter-upgrade", "buy-mountain-shatter", state.mountainShatterPurchased, POWER_COSTS.mountainShatter, state.highestScaleIndex >= 7);
+      updateOneTimeUpgrade("bioenergy-upgrade", "buy-bioenergy", state.bioenergyPurchased, POWER_COSTS.bioenergy, state.highestScaleIndex >= 7);
     }
     if(upgradeGroup("continent",state.highestScaleIndex >= 8)){
       writeSourcePreview("elementalization-preview", "elementalization", true);
@@ -4277,13 +4433,13 @@
       setPreviewText(byId("brain-domain-development-preview"), () => `${state.brainDomainDevelopmentPurchased ? "当前：" : "解锁后："}鬼脑来源 ^${format(huntian(8,brainDomainDevelopmentPotentialExponent()), 3)}`);
       setPreviewText(byId("continent-split-preview"), () => `${state.continentSplitPurchased ? "当前：" : "解锁后："}打岩生效等级 +${format(huntian(8,Math.pow(state.rockLevel, 1.8),0))}`);
       setPreviewText(byId("continent-collapse-preview"), () => `${state.continentCollapsePurchased ? "当前：" : "解锁后："}打岩来源 ^${format(huntian(8,continentCollapsePotentialExponent()), 3)}`);
-      updateOneTimeUpgrade("elementalization-upgrade", "buy-elementalization", state.elementalizationPurchased, ELEMENTALIZATION_COST, state.highestScaleIndex >= 8);
-      updateOneTimeUpgrade("killing-intent-perception-upgrade", "buy-killing-intent-perception", state.killingIntentPerceptionPurchased, KILLING_INTENT_PERCEPTION_COST, state.highestScaleIndex >= 8);
-      updateOneTimeUpgrade("killing-intent-wave-upgrade", "buy-killing-intent-wave", state.killingIntentWavePurchased, KILLING_INTENT_WAVE_COST, state.highestScaleIndex >= 8);
-      updateOneTimeUpgrade("ultimate-intent-upgrade", "buy-ultimate-intent", state.ultimateIntentPurchased, ULTIMATE_INTENT_COST, state.highestScaleIndex >= 8);
-      updateOneTimeUpgrade("brain-domain-development-upgrade", "buy-brain-domain-development", state.brainDomainDevelopmentPurchased, BRAIN_DOMAIN_DEVELOPMENT_COST, state.highestScaleIndex >= 8);
-      updateOneTimeUpgrade("continent-split-upgrade", "buy-continent-split", state.continentSplitPurchased, CONTINENT_SPLIT_COST, state.highestScaleIndex >= 8);
-      updateOneTimeUpgrade("continent-collapse-upgrade", "buy-continent-collapse", state.continentCollapsePurchased, CONTINENT_COLLAPSE_COST, state.highestScaleIndex >= 8);
+      updateOneTimeUpgrade("elementalization-upgrade", "buy-elementalization", state.elementalizationPurchased, POWER_COSTS.elementalization, state.highestScaleIndex >= 8);
+      updateOneTimeUpgrade("killing-intent-perception-upgrade", "buy-killing-intent-perception", state.killingIntentPerceptionPurchased, POWER_COSTS.killingIntentPerception, state.highestScaleIndex >= 8);
+      updateOneTimeUpgrade("killing-intent-wave-upgrade", "buy-killing-intent-wave", state.killingIntentWavePurchased, POWER_COSTS.killingIntentWave, state.highestScaleIndex >= 8);
+      updateOneTimeUpgrade("ultimate-intent-upgrade", "buy-ultimate-intent", state.ultimateIntentPurchased, POWER_COSTS.ultimateIntent, state.highestScaleIndex >= 8);
+      updateOneTimeUpgrade("brain-domain-development-upgrade", "buy-brain-domain-development", state.brainDomainDevelopmentPurchased, POWER_COSTS.brainDomainDevelopment, state.highestScaleIndex >= 8);
+      updateOneTimeUpgrade("continent-split-upgrade", "buy-continent-split", state.continentSplitPurchased, POWER_COSTS.continentSplit, state.highestScaleIndex >= 8);
+      updateOneTimeUpgrade("continent-collapse-upgrade", "buy-continent-collapse", state.continentCollapsePurchased, POWER_COSTS.continentCollapse, state.highestScaleIndex >= 8);
     }
     if(upgradeGroup("surface",state.highestScaleIndex >= 9)){
       setPreviewText(byId("wave-eye-preview"), () => `${state.waveEyePurchased ? "当前：" : "解锁后："}杀气来源 ^${format(huntian(9,1.75),3)}`);
@@ -4293,13 +4449,13 @@
       setPreviewText(byId("selfhood-preview"), () => `${state.selfhoodPurchased ? "当前：" : "解锁后："}极意来源 ^${format(huntian(9,1.04),3)}`);
       setPreviewText(byId("freedom-preview"), () => `${state.freedomPurchased ? "当前：" : "解锁后："}极意来源 ^${format(huntian(9,1.03),3)}`);
       setPreviewText(byId("chicxulub-meteorite-preview"), () => `${state.chicxulubMeteoritePurchased ? "当前：" : "解锁后："}战力区域 ×${format(huntian(9,10),3)}`);
-      updateOneTimeUpgrade("wave-eye-upgrade", "buy-wave-eye", state.waveEyePurchased, WAVE_EYE_COST, state.highestScaleIndex >= 9);
-      updateOneTimeUpgrade("elemental-awakening-upgrade", "buy-elemental-awakening", state.elementalAwakeningPurchased, ELEMENTAL_AWAKENING_COST, state.highestScaleIndex >= 9);
-      updateOneTimeUpgrade("moonfall-upgrade", "buy-moonfall", state.moonfallPurchased, MOONFALL_COST, state.highestScaleIndex >= 9);
-      updateOneTimeUpgrade("flow-state-upgrade", "buy-flow-state", state.flowStatePurchased, FLOW_STATE_COST, state.highestScaleIndex >= 9);
-      updateOneTimeUpgrade("selfhood-upgrade", "buy-selfhood", state.selfhoodPurchased, SELFHOOD_COST, state.highestScaleIndex >= 9);
-      updateOneTimeUpgrade("freedom-upgrade", "buy-freedom", state.freedomPurchased, FREEDOM_COST, state.highestScaleIndex >= 9);
-      updateOneTimeUpgrade("chicxulub-meteorite-upgrade", "buy-chicxulub-meteorite", state.chicxulubMeteoritePurchased, CHICXULUB_METEORITE_COST, state.highestScaleIndex >= 9);
+      updateOneTimeUpgrade("wave-eye-upgrade", "buy-wave-eye", state.waveEyePurchased, POWER_COSTS.waveEye, state.highestScaleIndex >= 9);
+      updateOneTimeUpgrade("elemental-awakening-upgrade", "buy-elemental-awakening", state.elementalAwakeningPurchased, POWER_COSTS.elementalAwakening, state.highestScaleIndex >= 9);
+      updateOneTimeUpgrade("moonfall-upgrade", "buy-moonfall", state.moonfallPurchased, POWER_COSTS.moonfall, state.highestScaleIndex >= 9);
+      updateOneTimeUpgrade("flow-state-upgrade", "buy-flow-state", state.flowStatePurchased, POWER_COSTS.flowState, state.highestScaleIndex >= 9);
+      updateOneTimeUpgrade("selfhood-upgrade", "buy-selfhood", state.selfhoodPurchased, POWER_COSTS.selfhood, state.highestScaleIndex >= 9);
+      updateOneTimeUpgrade("freedom-upgrade", "buy-freedom", state.freedomPurchased, POWER_COSTS.freedom, state.highestScaleIndex >= 9);
+      updateOneTimeUpgrade("chicxulub-meteorite-upgrade", "buy-chicxulub-meteorite", state.chicxulubMeteoritePurchased, POWER_COSTS.chicxulubMeteorite, state.highestScaleIndex >= 9);
     }
     if(upgradeGroup("star",state.highestScaleIndex >= 10)){
       setPreviewText(byId("planet-will-preview"), () => scaleUpgradePreviewText("planetWill", state, format));
@@ -4318,94 +4474,84 @@
         const exponent = state.selfSuppressionPurchased ? selfSuppressionJExponent() : selfSuppressionJExponentFromBase(currentJBaseSoftcapExponent);
         return `${state.selfSuppressionPurchased ? "当前：" : "解锁后："}J区域 ^${formatFactor(huntian(10,exponent))}（空间震前基础软上限 ^${formatFactor(currentJBaseSoftcapExponent)}）`;
       });
-      updateOneTimeUpgrade("planet-will-upgrade", "buy-planet-will", state.planetWillPurchased, PLANET_WILL_COST, state.highestScaleIndex >= 10);
-      updateOneTimeUpgrade("star-spirit-upgrade", "buy-star-spirit", state.starSpiritPurchased, STAR_SPIRIT_COST, state.highestScaleIndex >= 10);
-      updateOneTimeUpgrade("star-shatter-upgrade", "buy-star-shatter", state.starShatterPurchased, STAR_SHATTER_COST, state.highestScaleIndex >= 10);
-      updateOneTimeUpgrade("space-quake-upgrade", "buy-space-quake", state.spaceQuakePurchased, SPACE_QUAKE_COST, state.highestScaleIndex >= 10);
-      updateOneTimeUpgrade("selfless-upgrade", "buy-selfless", state.selflessPurchased, SELFLESS_COST, state.highestScaleIndex >= 10);
-      updateOneTimeUpgrade("supernatural-fire-upgrade", "buy-supernatural-fire", state.supernaturalFirePurchased, SUPERNATURAL_FIRE_COST, state.highestScaleIndex >= 10);
-      updateOneTimeUpgrade("five-spirit-stone-upgrade", "buy-five-spirit-stone", state.fiveSpiritStonePurchased, FIVE_SPIRIT_STONE_COST, state.highestScaleIndex >= 10);
-      updateOneTimeUpgrade("self-suppression-upgrade", "buy-self-suppression", state.selfSuppressionPurchased, SELF_SUPPRESSION_COST, state.highestScaleIndex >= 10);
+      updateOneTimeUpgrade("planet-will-upgrade", "buy-planet-will", state.planetWillPurchased, POWER_COSTS.planetWill, state.highestScaleIndex >= 10);
+      updateOneTimeUpgrade("star-spirit-upgrade", "buy-star-spirit", state.starSpiritPurchased, POWER_COSTS.starSpirit, state.highestScaleIndex >= 10);
+      updateOneTimeUpgrade("star-shatter-upgrade", "buy-star-shatter", state.starShatterPurchased, POWER_COSTS.starShatter, state.highestScaleIndex >= 10);
+      updateOneTimeUpgrade("space-quake-upgrade", "buy-space-quake", state.spaceQuakePurchased, POWER_COSTS.spaceQuake, state.highestScaleIndex >= 10);
+      updateOneTimeUpgrade("selfless-upgrade", "buy-selfless", state.selflessPurchased, POWER_COSTS.selfless, state.highestScaleIndex >= 10);
+      updateOneTimeUpgrade("supernatural-fire-upgrade", "buy-supernatural-fire", state.supernaturalFirePurchased, POWER_COSTS.supernaturalFire, state.highestScaleIndex >= 10);
+      updateOneTimeUpgrade("five-spirit-stone-upgrade", "buy-five-spirit-stone", state.fiveSpiritStonePurchased, POWER_COSTS.fiveSpiritStone, state.highestScaleIndex >= 10);
+      updateOneTimeUpgrade("self-suppression-upgrade", "buy-self-suppression", state.selfSuppressionPurchased, POWER_COSTS.selfSuppression, state.highestScaleIndex >= 10);
     }
     if(upgradeGroup("stellar",state.highestScaleIndex >= 11)){
       setPreviewText(byId("stellar-furnace-preview"), () => `${state.stellarFurnacePurchased ? "当前：" : "解锁后："}J 区域 ×${format(huntian(10,1e12),3)}`);
       setPreviewText(byId("stellar-treasure-seeking-preview"), () => scaleUpgradePreviewText("stellarTreasureSeeking", state, format));
       byId("stellar-treasure-seeking-preview").title = "按当前资源估算，未预扣购买费用。";
       setPreviewText(byId("gravitational-collapse-preview"), () => `${state.gravitationalCollapsePurchased ? "当前：" : "解锁后："}战力区域 ×${format(huntian(10,1e12),3)}`);
-      updateOneTimeUpgrade("stellar-furnace-upgrade", "buy-stellar-furnace", state.stellarFurnacePurchased, STELLAR_FURNACE_COST, state.highestScaleIndex >= 11);
-      updateOneTimeUpgrade("stellar-treasure-seeking-upgrade", "buy-stellar-treasure-seeking", state.stellarTreasureSeekingPurchased, STELLAR_TREASURE_SEEKING_COST, state.highestScaleIndex >= 11);
-      updateOneTimeUpgrade("gravitational-collapse-upgrade", "buy-gravitational-collapse", state.gravitationalCollapsePurchased, GRAVITATIONAL_COLLAPSE_COST, state.highestScaleIndex >= 11);
+      updateOneTimeUpgrade("stellar-furnace-upgrade", "buy-stellar-furnace", state.stellarFurnacePurchased, POWER_COSTS.stellarFurnace, state.highestScaleIndex >= 11);
+      updateOneTimeUpgrade("stellar-treasure-seeking-upgrade", "buy-stellar-treasure-seeking", state.stellarTreasureSeekingPurchased, POWER_COSTS.stellarTreasureSeeking, state.highestScaleIndex >= 11);
+      updateOneTimeUpgrade("gravitational-collapse-upgrade", "buy-gravitational-collapse", state.gravitationalCollapsePurchased, POWER_COSTS.gravitationalCollapse, state.highestScaleIndex >= 11);
     }
     if(upgradeGroup("galaxy",state.highestScaleIndex >= 12)){
       setPreviewText(byId("galactic-return-preview"), () => `${state.galacticReturnPurchased ? "当前：" : "解锁后："}J 区域 ×${format(huntian(10,1e12),3)}`);
       setPreviewText(byId("stellar-sea-gift-preview"), () => `${state.stellarSeaGiftPurchased ? "当前：" : "解锁后："}可堆叠宝物获得数量 ×2${huntian(12,1,0)>1 ? "，常规宝物进度 ×"+format(huntian(12,1,0),3) : ""}`);
       setPreviewText(byId("stellar-resonance-preview"), () => `${state.stellarResonancePurchased ? "当前：" : "解锁后："}战力区域 ×${format(huntian(10,1e4),3)}`);
-      updateOneTimeUpgrade("galactic-return-upgrade", "buy-galactic-return", state.galacticReturnPurchased, GALACTIC_RETURN_COST, state.highestScaleIndex >= 12);
-      updateOneTimeUpgrade("stellar-sea-gift-upgrade", "buy-stellar-sea-gift", state.stellarSeaGiftPurchased, STELLAR_SEA_GIFT_COST, state.highestScaleIndex >= 12);
-      updateOneTimeUpgrade("stellar-resonance-upgrade", "buy-stellar-resonance", state.stellarResonancePurchased, STELLAR_RESONANCE_COST, state.highestScaleIndex >= 12);
+      updateOneTimeUpgrade("galactic-return-upgrade", "buy-galactic-return", state.galacticReturnPurchased, POWER_COSTS.galacticReturn, state.highestScaleIndex >= 12);
+      updateOneTimeUpgrade("stellar-sea-gift-upgrade", "buy-stellar-sea-gift", state.stellarSeaGiftPurchased, POWER_COSTS.stellarSeaGift, state.highestScaleIndex >= 12);
+      updateOneTimeUpgrade("stellar-resonance-upgrade", "buy-stellar-resonance", state.stellarResonancePurchased, POWER_COSTS.stellarResonance, state.highestScaleIndex >= 12);
     }
     if(upgradeGroup("supercluster",state.highestScaleIndex >= 13)){
       setPreviewText(byId("great-attractor-preview"), () => `${state.greatAttractorPurchased ? "当前：" : "解锁后："}J 区域 ^${format(huntian(10,1.02),3)}`);
       setPreviewText(byId("large-scale-adaptation-preview"), () => `${state.largeScaleAdaptationPurchased ? "当前：" : "解锁后："}古戈尔惩罚强度 ×${format(huntian(10,0.95),3)}`);
       setPreviewText(byId("supercluster-collapse-preview"), () => `${state.superclusterCollapsePurchased ? "当前：" : "解锁后："}战力区域 ^${format(huntian(10,1.02),3)}`);
-      updateOneTimeUpgrade("great-attractor-upgrade", "buy-great-attractor", state.greatAttractorPurchased, GREAT_ATTRACTOR_COST, state.highestScaleIndex >= 13);
-      updateOneTimeUpgrade("large-scale-adaptation-upgrade", "buy-large-scale-adaptation", state.largeScaleAdaptationPurchased, LARGE_SCALE_ADAPTATION_COST, state.highestScaleIndex >= 13);
-      updateOneTimeUpgrade("supercluster-collapse-upgrade", "buy-supercluster-collapse", state.superclusterCollapsePurchased, SUPERCLUSTER_COLLAPSE_COST, state.highestScaleIndex >= 13);
+      updateOneTimeUpgrade("great-attractor-upgrade", "buy-great-attractor", state.greatAttractorPurchased, POWER_COSTS.greatAttractor, state.highestScaleIndex >= 13);
+      updateOneTimeUpgrade("large-scale-adaptation-upgrade", "buy-large-scale-adaptation", state.largeScaleAdaptationPurchased, POWER_COSTS.largeScaleAdaptation, state.highestScaleIndex >= 13);
+      updateOneTimeUpgrade("supercluster-collapse-upgrade", "buy-supercluster-collapse", state.superclusterCollapsePurchased, POWER_COSTS.superclusterCollapse, state.highestScaleIndex >= 13);
     }
     if(upgradeGroup("cosmic",state.highestScaleIndex >= 14)){
       setPreviewText(byId("cosmic-web-preview"), () => `${state.cosmicWebPurchased ? "当前：" : "解锁后："}J 区域 ^${format(huntian(10,1.03),3)}`);
       setPreviewText(byId("scale-unification-preview"), () => `${state.scaleUnificationPurchased ? "当前：" : "解锁后："}古戈尔惩罚强度 ×${format(huntian(10,0.85),3)}`);
       setPreviewText(byId("spacetime-framework-preview"), () => `${state.spacetimeFrameworkPurchased ? "当前：" : "解锁后："}战力区域 ^${format(huntian(10,1.03),3)}`);
-      updateOneTimeUpgrade("cosmic-web-upgrade", "buy-cosmic-web", state.cosmicWebPurchased, COSMIC_WEB_COST, state.highestScaleIndex >= 14);
-      updateOneTimeUpgrade("scale-unification-upgrade", "buy-scale-unification", state.scaleUnificationPurchased, SCALE_UNIFICATION_COST, state.highestScaleIndex >= 14);
-      updateOneTimeUpgrade("spacetime-framework-upgrade", "buy-spacetime-framework", state.spacetimeFrameworkPurchased, SPACETIME_FRAMEWORK_COST, state.highestScaleIndex >= 14);
+      updateOneTimeUpgrade("cosmic-web-upgrade", "buy-cosmic-web", state.cosmicWebPurchased, POWER_COSTS.cosmicWeb, state.highestScaleIndex >= 14);
+      updateOneTimeUpgrade("scale-unification-upgrade", "buy-scale-unification", state.scaleUnificationPurchased, POWER_COSTS.scaleUnification, state.highestScaleIndex >= 14);
+      updateOneTimeUpgrade("spacetime-framework-upgrade", "buy-spacetime-framework", state.spacetimeFrameworkPurchased, POWER_COSTS.spacetimeFramework, state.highestScaleIndex >= 14);
     }
   }
 
   let firstRealmOwner;
-  function renderCultivationContent() {
-    const showImmortal = displayedCultivation() === "immortal";
-    const renderRealms = showImmortal && activeCultivationPage === "realms";
-    const renderAbilities = showImmortal && activeCultivationPage === "abilities";
-    let nextFoundationCost;
-    let nextGoldenCoreCost;
-    let nextQiSpellCost;
-    let nextLongevityCost;
-    let nextFoundationSpellCost;
-    let nextGoldenCoreLongevityCost;
-    let nextLongevity800Cost;
-    let nextHeavenlyTreasureCost;
-    let nextMysticHeavenlyTreasureCost;
-    let nextImmortalApertureCost;
-    let nextTrueSpiritTransformationCost;
-    let immortalSelected;
-    {
-    if (renderRealms || renderAbilities) prepareImmortalPage(activeCultivationPage);
-    if (renderAbilities && renderingStructure) ensureAdvancedRealmAbilityGroups();
+  function renderCultivationChoices(cultivationSelected) {
+    for (const {name,id,card,button} of systemChoices) {
+      const status=WIS.Cultivation.ImmortalLogic.cultivationSelectionStatus(state,id);
+      if(id==='mystic'){
+        const proposal=cultivationSelected&&status==='ready'&&!state.cultivation.systems.mystic?.proof?WIS.Cultivation.Mystic.proofOffer(state):null;
+        const target=proposal?.limit?WIS.Cultivation.MysticConfig.rituals[proposal.limit-1]:null;
+        setTextIfChanged(card.querySelector("p"),target?
+          "世界旁证 · 完成「"+target.name+"」前，升阶等消耗降至 1/"+((proposal.advanced?6:4)*(proposal.count>2?2:1)):
+          "研读原典，举行仪式");
+      }
+      const canStop=WIS.Cultivation.ImmortalLogic.canStopCultivation(state,id);
+      toggleClassIfChanged(card,"selected",status==="selected" && !canStop);
+      const label={selected:"已选择",challenge:"当前挑战中不可选择",locked:"未解锁"}[status];
+      setTextIfChanged(button,canStop ? "停止兼修"+name : label || (cultivationSelected?"兼修":"选择")+name);
+      setDisabledIfChanged(button,!canStop && status!=="ready");
+      const mode=canStop ? "stop" : "choose";
+      if(button.dataset.selectionMode!==mode)button.dataset.selectionMode=mode;
+    }
+    const I=WIS.Meta.Infinity,unlocked=I.has(state,'C7-1')||I.has(state,'C7-2'),locked=getCatchUpStatus().locked;
+    setHiddenIfChanged(byId('cultivation-management'),!unlocked||!cultivationSelected);
+    if(unlocked&&cultivationSelected)renderResetAuto(locked);
+    renderCultivationResetLabel();
+    for(const [id,target,upgrade] of [['cultivation-reset',null,'C7-1'],['cultivation-switch-immortal','immortal','C7-2'],['cultivation-switch-martial','martial','C7-2'],['cultivation-switch-science','science','C7-2'],['cultivation-switch-adventurer','adventurer','C7-2'],['cultivation-switch-mystic','mystic','C7-2']]){
+      const resetSystem=target===null?cultivationResetTarget():null;
+      setHiddenIfChanged(byId(id),!I.has(state,upgrade)||Boolean(target && state.cultivation.additional?.length));
+      setDisabledIfChanged(byId(id),locked||savingResetAuto||I.cultivationActionStatus(state,target,resetSystem)!=='ready');
+    }
+  }
+
+  function renderCultivationSelection() {
     const cultivationSelected = Boolean(state.cultivation.active);
-    immortalSelected = immortalCultivationActive();
     const cultivationBlocked = state.activeChallenge === "fiveMisfortunes";
-    if (activePage === "cultivation") {
-      for (const {name,id,card,button} of systemChoices) {
-        const status=WIS.Cultivation.ImmortalLogic.cultivationSelectionStatus(state,id);
-        const canStop=WIS.Cultivation.ImmortalLogic.canStopCultivation(state,id);
-        toggleClassIfChanged(card,"selected",status==="selected" && !canStop);
-        const label={selected:"已选择",challenge:"当前挑战中不可选择",locked:"未解锁"}[status];
-        setTextIfChanged(button,canStop ? "停止兼修"+name : label || (cultivationSelected?"兼修":"选择")+name);
-        setDisabledIfChanged(button,!canStop && status!=="ready");
-        const mode=canStop ? "stop" : "choose";
-        if(button.dataset.selectionMode!==mode)button.dataset.selectionMode=mode;
-      }
-    }
-    if(activePage==='cultivation'){
-      const I=WIS.Meta.Infinity,unlocked=I.has(state,'C7-1')||I.has(state,'C7-2'),locked=getCatchUpStatus().locked;
-      setHiddenIfChanged(byId('cultivation-management'),!unlocked||!cultivationSelected);
-      if(unlocked&&cultivationSelected)renderResetAuto(locked);
-      renderCultivationResetLabel();
-      for(const [id,target,upgrade] of [['cultivation-reset',null,'C7-1'],['cultivation-switch-immortal','immortal','C7-2'],['cultivation-switch-martial','martial','C7-2'],['cultivation-switch-science','science','C7-2'],['cultivation-switch-adventurer','adventurer','C7-2']]){
-        setHiddenIfChanged(byId(id),!I.has(state,upgrade)||Boolean(target && state.cultivation.additional?.length));setDisabledIfChanged(byId(id),locked||savingResetAuto||I.cultivationActionStatus(state,target)!=='ready');
-      }
-    }
+    if (activePage === "cultivation") renderCultivationChoices(cultivationSelected);
     const selectedIds = WIS.Core.Registries.activeCultivationIds(state);
     const canAddSystem = hasAchievement("systemMastery") && selectedIds.length > 0;
     if (activePage === "cultivation") {
@@ -4437,9 +4583,9 @@
     setTextIfChanged(byId("cultivation-status"), cultivationSelected
       ? selectedIds.map(resetSystemName).join("、")
       : cultivationBlocked ? "五弊挑战中无法选择体系" : "首次选择一门体系");
-    if (renderRealms) {
-    nextFoundationCost = foundationCost();
-    nextGoldenCoreCost = goldenCoreCost();
+  }
+
+  function renderImmortalStages({nextFoundationCost, nextGoldenCoreCost}) {
     const hideRealms = state.hideUnlockedImmortalRealms === true;
     const qiChallengeActive = qiRefiningChallengeActive();
     setHiddenIfChanged(byId("qi-path-realms"), hideRealms && !qiChallengeActive && state.advancedRealmLevel >= ADVANCED_REALMS.length);
@@ -4454,7 +4600,7 @@
     if(state.qiRefiningUnlocked)firstRealmOwner=null;
     setHiddenIfChanged(rawById("toggle-immortal-realm-filter"),!state.qiRefiningUnlocked && !hideRealms && !state.advancedRealmLevel);
     if(firstRealm && !state.qiRefiningUnlocked){
-      const gap=subBN(BN(QI_REFINING_COST),balanceValue("power"));
+      const gap=subBN(BN(IMMORTAL_COSTS.qiRefining),balanceValue("power"));
       setTextIfChanged(firstRealm.querySelector(".item-content p"),"解锁吐纳和法力，健身倍率 ×5，解除爆墙软上限。");
       setTextIfChanged(firstRealm.querySelector(".purchase-control span"),gtBN(gap,ZERO)?"还差 "+WIS.UI.Reading.amount(gap)+" 战力":"可解锁吐纳");
     }
@@ -4481,31 +4627,27 @@
       const resourceName = resourceKey === "immortalPower" ? "仙灵力" : "法力";
       const resourceAmount = resourceKey === "immortalPower" ? state.immortalPower : state.mana;
       setHiddenIfChanged(byId(`${realm.slug}-stage`), !state.goldenCoreUnlocked || index > state.advancedRealmLevel || (hideRealms && unlocked));
-      setTextIfChanged(byId(`${realm.slug}-cost`), `消耗 ${formatCost(advancedRealmCost(index))} ${resourceName}`);
-      updateOneTimeUnlock(`${realm.slug}-stage`, `unlock-${realm.slug}`, unlocked, isNextRealm && gteBN(resourceAmount, advancedRealmCost(index)));
+      const cost = advancedRealmCost(index);
+      setTextIfChanged(byId(`${realm.slug}-cost`), `消耗 ${formatCost(cost)} ${resourceName}`);
+      updateOneTimeUnlock(`${realm.slug}-stage`, `unlock-${realm.slug}`, unlocked, isNextRealm && gteBN(resourceAmount, cost));
       if (index === 9 && !unlocked && challengeCompletionCount("severSelfCorpse") < 1) {
-        setTextIfChanged(byId(`${realm.slug}-cost`), `消耗 ${formatCost(advancedRealmCost(index))} 仙灵力；需先完成斩自我尸`);
+        setTextIfChanged(byId(`${realm.slug}-cost`), `消耗 ${formatCost(cost)} 仙灵力；需先完成斩自我尸`);
         setDisabledIfChanged(byId(`unlock-${realm.slug}`), true);
       }
     });
+  }
+
+  function renderImmortalStageActions(immortalSelected, {nextFoundationCost, nextGoldenCoreCost}) {
+    updateOneTimeUnlock("qi-refining-stage", "unlock-qi-refining", state.qiRefiningUnlocked, immortalSelected && {key:"power",cost:IMMORTAL_COSTS.qiRefining});
+    updateOneTimeUnlock("foundation-stage", "unlock-foundation", state.foundationUnlocked, state.qiRefiningUnlocked && manaQuote(nextFoundationCost));
+    if (qiRefiningChallengeActive()) {
+      setTextIfChanged(byId("unlock-foundation"), "提升炼气层数");
+      updateBalanceButton(byId("unlock-foundation"),true,"mana",nextFoundationCost);
     }
-    if (renderAbilities) {
-    nextQiSpellCost = qiSpellCost();
-    nextLongevityCost = longevityCost();
-    nextFoundationSpellCost = foundationSpellCost();
-    nextGoldenCoreLongevityCost = goldenCoreLongevityCost();
-    nextLongevity800Cost = longevity800Cost();
-    nextHeavenlyTreasureCost = heavenlyTreasureCost();
-    nextMysticHeavenlyTreasureCost = mysticHeavenlyTreasureCost();
-    nextImmortalApertureCost = Immortal.immortalApertureCost();
-    updateSortCost("qi-spell-ability", nextQiSpellCost, state.qiSpellLevel >= 3);
-    updateSortCost("longevity-ability", nextLongevityCost, state.longevityLevel >= 2);
-    updateSortCost("foundation-spell-ability", nextFoundationSpellCost, state.foundationSpellLevel >= 3);
-    updateSortCost("golden-core-longevity-ability", nextGoldenCoreLongevityCost, state.goldenCoreLongevityLevel >= 2);
-    updateSortCost("longevity-800-ability", nextLongevity800Cost, state.longevity800Level >= 4);
-    updateSortCost("heavenly-treasure-ability", nextHeavenlyTreasureCost, state.heavenlyTreasureLevel >= 3);
-    updateSortCost("mystic-heavenly-treasure-ability", nextMysticHeavenlyTreasureCost, state.mysticHeavenlyTreasureLevel >= 3);
-    const retainedAbilitiesVisible = state.scatterRetentionLevel > 0;
+    updateOneTimeUnlock("golden-core-stage", "unlock-golden-core", state.goldenCoreUnlocked, state.foundationUnlocked && manaQuote(nextGoldenCoreCost));
+  }
+
+  function renderImmortalRoots(immortalSelected) {
     const rootDefinition = permanentRootDefinition();
     const rootIds = {
       "下品灵根": "low-grade-root",
@@ -4531,6 +4673,10 @@
         : `下次突破累计 ×${formatFactor(nextRootRequirementMultiplier)}（最多叠加3层）`
       : `前三层境界要求每层 ×${rootDefinition.requirementMultiplier.toFixed(2)}，灵根永久保留`);
     setTextIfChanged(byId(`${activeRootId}-state`), state.qiRefiningUnlocked ? "已生效" : "等待炼气");
+  }
+
+  function renderEarlyImmortalAbilities(retainedAbilitiesVisible, costs) {
+    const {nextFoundationCost, nextGoldenCoreCost, nextQiSpellCost, nextLongevityCost, nextFoundationSpellCost} = costs;
     setHiddenIfChanged(byId("qi-abilities"), !state.qiRefiningUnlocked && !retainedAbilitiesVisible);
     setPreviewText(byId("qi-bottleneck-preview"), () => !state.qiRefiningUnlocked
       ? "等待重新炼气，当前不生效"
@@ -4542,7 +4688,7 @@
     setPreviewText(byId("immortal-life-preview"), () => state.immortalLifeUnlocked
       ? "当前：战力 ×0.95；法力 ×1.10"
       : "解锁后：战力 ×0.95；法力 ×1.10");
-    setTextIfChanged(byId("immortal-life-cost"), `消耗 ${formatCost(IMMORTAL_LIFE_COST)} 法力`);
+    setTextIfChanged(byId("immortal-life-cost"), `消耗 ${formatCost(IMMORTAL_COSTS.immortalLife)} 法力`);
     setHiddenIfChanged(byId("foundation-abilities"), !state.foundationUnlocked && !retainedAbilitiesVisible && !circulationEffective());
     setPreviewText(byId("foundation-bottleneck-preview"), () => !state.foundationUnlocked
       ? "等待重新筑基，当前不生效"
@@ -4561,7 +4707,7 @@
     setPreviewText(byId("mana-liquefaction-preview"), () => state.manaLiquefactionUnlocked
       ? "当前：法力 ×0.80；法力 J 来源 ×1.50；吐纳 J 曲线指数 +0.3"
       : "解锁后：法力 ×0.80；法力 J 来源 ×1.50；吐纳 J 曲线指数 +0.3");
-    setTextIfChanged(byId("mana-liquefaction-cost"), `消耗 ${formatCost(MANA_LIQUEFACTION_COST)} 法力`);
+    setTextIfChanged(byId("mana-liquefaction-cost"), `消耗 ${formatCost(IMMORTAL_COSTS.manaLiquefaction)} 法力`);
     setHiddenIfChanged(byId("longevity-ability"), !state.foundationUnlocked && !retainedAbilitiesVisible);
     toggleClassIfChanged(byId("longevity-ability"), "purchased", state.longevityLevel >= 2);
     setTextIfChanged(byId("longevity-level"), `当前：${state.longevityLevel}/2级；健身上限 +${state.longevityLevel * 10}；本能力健身倍率 ×${additiveLevelMultiplier(state.longevityLevel, 2).toFixed(2)}`);
@@ -4573,6 +4719,9 @@
     setTextIfChanged(byId("foundation-spell-cost"), state.foundationSpellLevel >= 3 ? "已达到等级上限" : `消耗 ${formatCost(nextFoundationSpellCost)} 法力`);
     setTextIfChanged(byId("buy-foundation-spell"), state.foundationSpellLevel >= 3 ? "已达上限" : "升级");
     updateBalanceButton(byId("buy-foundation-spell"), !(!state.foundationUnlocked || state.foundationSpellLevel >= 3), "mana", nextFoundationSpellCost);
+  }
+
+  function renderAdvancedBottlenecks(retainedAbilitiesVisible) {
     setHiddenIfChanged(byId("golden-core-abilities"), !state.goldenCoreUnlocked && !retainedAbilitiesVisible);
     const nascentSoulRequirement = advancedRealmCost(0);
     const nascentSoulUnlocked = state.advancedRealmLevel >= 1;
@@ -4606,6 +4755,9 @@
         : nextRealmUnlocked ? realm.key === "daluo" ? "已取消" : "已失效" : "境界自带");
       setTextIfChanged(byId(`${nextRealm.slug}-bottleneck-point`), `需求：${format(requirement, 0)} ${usesImmortalPower ? "仙灵力" : "法力"}`);
     });
+  }
+
+  function renderExplorationAbilities({nextGoldenCoreLongevityCost, nextLongevity800Cost}) {
     setPreviewText(byId("flying-escape-preview"), () => state.flyingEscapeUnlocked
       ? "当前普通探寻来源 ×10"
       : "解锁后：普通探寻来源 ×10");
@@ -4633,7 +4785,7 @@
     setPreviewText(byId("mana-solidification-preview"), () => state.manaSolidificationUnlocked
       ? "当前：法力 ×0.90；战力 ×1.15；吐纳 J 曲线指数 +0.4"
       : "解锁后：法力 ×0.90；战力 ×1.15；吐纳 J 曲线指数 +0.4");
-    setTextIfChanged(byId("mana-solidification-cost"), `消耗 ${formatCost(MANA_SOLIDIFICATION_COST)} 法力`);
+    setTextIfChanged(byId("mana-solidification-cost"), `消耗 ${formatCost(IMMORTAL_COSTS.manaSolidification)} 法力`);
     setPreviewText(byId("minor-technique-preview"), () => state.minorTechniqueUnlocked
       ? `已提供 +2个百分点；当前周天比例 ${format(mulBN(circulationPercent(), 100), 1)}%`
       : "解锁后：周天比例 6% → 8%");
@@ -4676,7 +4828,10 @@
       ? `当前：战力区域 ^${formatFactor(minorTribulationPowerExponent())}；探寻基础指数 ${formatFactor(currentTribulationManaExponent)}，触发区间 0.800～0.920，仅作用于本次探寻`
       : "等待炼虚");
     writeSourcePreview("brahma-demon-art-preview", "brahmaDemonArt", true);
-    nextTrueSpiritTransformationCost = trueSpiritTransformationCost();
+  }
+
+  function renderSpiritAbilities() {
+    const nextTrueSpiritTransformationCost = trueSpiritTransformationCost();
     setPreviewText(byId("true-spirit-transformation-preview"), () => `当前：${state.trueSpiritTransformationLevel}/5级；法力获取 ×${trueSpiritTransformationMultiplier().toFixed(2)}`);
     setTextIfChanged(byId("true-spirit-transformation-cost"), state.trueSpiritTransformationLevel >= 5
       ? "已达到等级上限"
@@ -4703,6 +4858,10 @@
     setPreviewText(byId("nascent-soul-completion-preview"), () => `${state.nascentSoulCompletionUnlocked ? "当前：" : "解锁后："}周天法力来源 ^1.08${state.dualInfantUnityUnlocked || state.nascentSoulCompletionUnlocked ? `（${state.nascentSoulCompletionUnlocked ? "当前合计" : "解锁后合计"} ^${formatFactor(1.08 * (state.dualInfantUnityUnlocked ? 1.08 : 1))}）` : ""}`);
     setPreviewText(byId("spirit-travel-void-preview"), () => `${state.spiritTravelVoidUnlocked ? "当前：" : "解锁后："}强化小天劫门槛 ${format(state.spiritTravelVoidUnlocked ? minorTribulationTriggerLoad() : 150000)}`);
     setPreviewText(byId("golden-seal-script-preview"), () => `${state.goldenSealScriptUnlocked ? "当前：" : "解锁后："}法力区域 ×8`);
+    return nextTrueSpiritTransformationCost;
+  }
+
+  function renderImmortalPowerAbilities(nextImmortalApertureCost) {
     setPreviewText(byId("ascend-immortal-world-preview"), () => state.advancedRealmLevel >= 6
       ? "已生效：小天劫失效；仙道宝物进度获取 ×3"
       : "等待真仙");
@@ -4775,6 +4934,9 @@
     updateOneTimeUnlock("law-crystal-filament-ability", "unlock-law-crystal-filament", state.lawCrystalFilamentUnlocked, advancedAbilityAvailability(ADVANCED_IMMORTAL_ABILITY_COSTS.lawCrystalFilament, 9));
     updateOneTimeUnlock("sever-three-corpses-ability", "unlock-sever-three-corpses", state.threeCorpseChallengesUnlocked, advancedAbilityAvailability(ADVANCED_IMMORTAL_ABILITY_COSTS.severThreeCorpses, 9));
     updateOneTimeUnlock("ultimate-immortal-aperture-ability", "unlock-ultimate-immortal-aperture", state.ultimateImmortalApertureUnlocked, advancedAbilityAvailability(ADVANCED_IMMORTAL_ABILITY_COSTS.ultimateImmortalAperture, 9, Immortal.ultimateImmortalAperturePrerequisiteMet()));
+  }
+
+  function renderHeavenlyTreasures({nextHeavenlyTreasureCost, nextMysticHeavenlyTreasureCost}) {
     toggleClassIfChanged(byId("mystic-heavenly-treasure-ability"), "purchased", state.mysticHeavenlyTreasureLevel >= 3);
     setTextIfChanged(byId("mystic-heavenly-treasure-level"), `当前：${state.mysticHeavenlyTreasureLevel}/3级；已解锁：${["无", "仙道·幻天镜", "仙道·幻天镜、仙道·玄天圣树", "仙道·幻天镜、仙道·玄天圣树、仙道·玄天斩灵剑"][state.mysticHeavenlyTreasureLevel]}`);
     setTextIfChanged(byId("mystic-heavenly-treasure-cost"), state.mysticHeavenlyTreasureLevel >= 3 ? "已达到等级上限" : `消耗 ${formatCost(nextMysticHeavenlyTreasureCost)} 法力`);
@@ -4785,8 +4947,12 @@
     setTextIfChanged(byId("heavenly-treasure-cost"), state.heavenlyTreasureLevel >= 3 ? "已达到等级上限" : `消耗 ${formatCost(nextHeavenlyTreasureCost)} 法力`);
     setTextIfChanged(byId("buy-heavenly-treasure"), state.heavenlyTreasureLevel >= 3 ? "已达上限" : "升级");
     updateBalanceButton(byId("buy-heavenly-treasure"), !(state.heavenlyTreasureLevel >= 3), "mana", nextHeavenlyTreasureCost);
+  }
+
+  function renderCultivationRebirths() {
     const currentScatterEffectLevel = effectiveScatterRebuildLevel();
     const reachedMahayanaThisRun = Immortal.hasReachedMahayanaThisRun();
+    const mahayanaActive = hasAchievement("mahayana") && WIS.Core.Registries.isCultivationActive(state,"immortal");
     const scatterRebuildAvailable = Immortal.canScatterAndRebuild();
     toggleClassIfChanged(byId("scatter-rebuild-ability"), "purchased", currentScatterEffectLevel >= 3);
     setTextIfChanged(byId("scatter-rebuild-level"), `当前：散功效果 ${currentScatterEffectLevel}/3级；强化保留 ${state.scatterRetentionLevel}/3级`);
@@ -4807,61 +4973,55 @@
     const reincarnationAvailable = Immortal.canReincarnate();
     setTextIfChanged(byId("reincarnation-description"), reachedMahayanaThisRun
       ? "本轮已达大乘，不可再转世重修；大乘奖励已补齐三次转世重修效果。"
-      : state.reincarnationLevel >= 3
-        ? "本轮三次转世均已完成；挑战会把本轮转世与散功次数重置为0，但不会降低永久灵根。"
-        : "提升永久灵根并重置本轮进度；挑战完成次数保留。挑战会重置本轮转世与散功次数，但不会降低灵根。");
+      : mahayanaActive
+        ? "「大乘」已补齐 3 层转世重修效果。挑战入场或兼修转生后，仙道生效时自动恢复。"
+        : state.reincarnationLevel >= 3
+          ? "本轮三次转世均已完成。普通挑战重置本轮转世与散功次数，保留永久灵根。"
+          : "提升永久灵根并重置本轮进度，保留挑战完成次数。普通挑战重置本轮转世与散功次数，保留永久灵根。");
     setTextIfChanged(byId("reincarnation-level"), `当前：永久灵根 ${state.permanentRootLevel}/3级（${activeRootName()}）；本轮转世 ${state.reincarnationLevel}/3次；法力 J 来源 ^${reincarnationManaJExponent().toFixed(2)}`);
     const nextPermanentRootLevel = Math.max(state.permanentRootLevel, nextReincarnationLevel);
     const nextPermanentRoot = REINCARNATION_ROOTS[nextPermanentRootLevel];
     setPreviewText(byId("reincarnation-preview"), () => nextReincarnationRoot
       ? `下一次：${nextPermanentRootLevel > state.permanentRootLevel ? `获得${nextPermanentRoot.name}` : `保持${nextPermanentRoot.name}`}；转世效果升至${nextReincarnationLevel}级，重返元婴后法力 J 来源 ^${[1, 1.05, 1.1, 1.15][nextReincarnationLevel].toFixed(2)}`
-      : "本轮转世已达上限；开启挑战后可重新进行转世，永久灵根不会降低");
+      : mahayanaActive
+        ? "「大乘」生效，转世重修效果已达 3 层。无需再次转世。"
+        : "本轮转世已达上限。普通挑战重置转世次数，永久灵根不会降低。");
     setTextIfChanged(byId("reincarnate"), reachedMahayanaThisRun
       ? "大乘后不可重修"
       : state.reincarnationLevel >= 3 ? "已达上限" : "转世重修");
     setDisabledIfChanged(byId("reincarnate"), !reincarnationAvailable);
-    }
-    }
-    if (renderingStructure) renderCultivationPage();
-    if (renderRealms) {
-    updateOneTimeUnlock("qi-refining-stage", "unlock-qi-refining", state.qiRefiningUnlocked, immortalSelected && {key:"power",cost:QI_REFINING_COST});
-    updateOneTimeUnlock("foundation-stage", "unlock-foundation", state.foundationUnlocked, state.qiRefiningUnlocked && manaQuote(nextFoundationCost));
-    if (qiRefiningChallengeActive()) {
-      setTextIfChanged(byId("unlock-foundation"), "提升炼气层数");
-      updateBalanceButton(byId("unlock-foundation"),true,"mana",nextFoundationCost);
-    }
-    updateOneTimeUnlock("golden-core-stage", "unlock-golden-core", state.goldenCoreUnlocked, state.foundationUnlocked && manaQuote(nextGoldenCoreCost));
-    }
-    if (renderAbilities) {
-    updateOneTimeUnlock("immortal-life-ability", "unlock-immortal-life", state.immortalLifeUnlocked, state.qiRefiningUnlocked && manaQuote(IMMORTAL_LIFE_COST));
+  }
+
+  function renderImmortalAbilityActions(nextTrueSpiritTransformationCost) {
+    updateOneTimeUnlock("immortal-life-ability", "unlock-immortal-life", state.immortalLifeUnlocked, state.qiRefiningUnlocked && manaQuote(IMMORTAL_COSTS.immortalLife));
     updateOneTimeUnlock(
       "circulation-stage",
       "unlock-circulation",
       circulationEffective(),
-      state.foundationUnlocked && !qiRefiningChallengeActive() && manaQuote(CIRCULATION_COST)
+      state.foundationUnlocked && !qiRefiningChallengeActive() && manaQuote(IMMORTAL_COSTS.circulation)
     );
     if (qiRefiningChallengeActive() && !state.circulationUnlocked) {
       setTextIfChanged(byId("unlock-circulation"), "炼气十万年：临时解锁");
     }
-    updateOneTimeUnlock("mana-liquefaction-ability", "unlock-mana-liquefaction", state.manaLiquefactionUnlocked, state.foundationUnlocked && manaQuote(MANA_LIQUEFACTION_COST));
-    updateOneTimeUnlock("technique-ability", "unlock-technique", state.techniqueUnlocked, state.foundationUnlocked && manaQuote(TECHNIQUE_COST));
-    updateOneTimeUnlock("mana-solidification-ability", "unlock-mana-solidification", state.manaSolidificationUnlocked, state.goldenCoreUnlocked && manaQuote(MANA_SOLIDIFICATION_COST));
-    updateOneTimeUnlock("minor-technique-ability", "unlock-minor-technique", state.minorTechniqueUnlocked, state.goldenCoreUnlocked && manaQuote(MINOR_TECHNIQUE_COST));
-    updateOneTimeUnlock("magic-treasure-ability", "unlock-magic-treasure", state.magicTreasureUnlocked, state.goldenCoreUnlocked && manaQuote(MAGIC_TREASURE_COST));
-    updateOneTimeUnlock("material-control-ability", "unlock-material-control", state.materialControlUnlocked, state.advancedRealmLevel >= 1 && manaQuote(MATERIAL_CONTROL_COST));
-    updateOneTimeUnlock("flying-escape-ability", "unlock-flying-escape", state.flyingEscapeUnlocked, state.advancedRealmLevel >= 1 && manaQuote(FLYING_ESCAPE_COST));
-    updateOneTimeUnlock("divine-sense-ability", "unlock-divine-sense", state.divineSenseUnlocked, state.advancedRealmLevel >= 1 && manaQuote(DIVINE_SENSE_COST));
-    updateOneTimeUnlock("great-cultivator-ability", "unlock-great-cultivator", state.greatCultivatorUnlocked, state.advancedRealmLevel >= 1 && manaQuote(GREAT_CULTIVATOR_COST));
-    updateOneTimeUnlock("second-nascent-soul-ability", "unlock-second-nascent-soul", state.secondNascentSoulUnlocked, state.advancedRealmLevel >= 1 && manaQuote(SECOND_NASCENT_SOUL_COST));
-    updateOneTimeUnlock("undying-primordial-spirit-ability", "unlock-undying-primordial-spirit", state.undyingPrimordialSpiritUnlocked, state.advancedRealmLevel >= 6 && immortalPowerQuote(UNDYING_PRIMORDIAL_SPIRIT_COST));
-    updateOneTimeUnlock("xuan-immortal-body-ability", "unlock-xuan-immortal-body", state.xuanImmortalBodyUnlocked, state.advancedRealmLevel >= 6 && immortalPowerQuote(XUAN_IMMORTAL_BODY_COST));
-    updateOneTimeUnlock("law-ability", "unlock-law", state.lawUnlocked, state.advancedRealmLevel >= 6 && immortalPowerQuote(LAW_COST));
-    updateOneTimeUnlock("spirit-world-ascension-ability", "unlock-spirit-world-ascension", state.spiritWorldAscensionUnlocked, state.advancedRealmLevel >= 2 && manaQuote(SPIRIT_WORLD_ASCENSION_COST));
-    updateOneTimeUnlock("aura-control-ability", "unlock-aura-control", state.auraControlUnlocked, state.advancedRealmLevel >= 2 && manaQuote(AURA_CONTROL_COST));
-    updateOneTimeUnlock("equal-heaven-longevity-ability", "unlock-equal-heaven-longevity", state.equalHeavenLongevityUnlocked, state.advancedRealmLevel >= 2 && manaQuote(EQUAL_HEAVEN_LONGEVITY_COST));
-    updateOneTimeUnlock("five-elements-ability", "unlock-five-elements", state.fiveElementsUnlocked, state.advancedRealmLevel >= 2 && manaQuote(FIVE_ELEMENTS_COST));
-    updateOneTimeUnlock("abundant-aura-ability", "unlock-abundant-aura", state.abundantAuraUnlocked, state.advancedRealmLevel >= 2 && manaQuote(ABUNDANT_AURA_COST));
-    updateOneTimeUnlock("brahma-demon-art-ability", "unlock-brahma-demon-art", state.brahmaDemonArtUnlocked, state.advancedRealmLevel >= 3 && manaQuote(BRAHMA_DEMON_ART_COST));
+    updateOneTimeUnlock("mana-liquefaction-ability", "unlock-mana-liquefaction", state.manaLiquefactionUnlocked, state.foundationUnlocked && manaQuote(IMMORTAL_COSTS.manaLiquefaction));
+    updateOneTimeUnlock("technique-ability", "unlock-technique", state.techniqueUnlocked, state.foundationUnlocked && manaQuote(IMMORTAL_COSTS.technique));
+    updateOneTimeUnlock("mana-solidification-ability", "unlock-mana-solidification", state.manaSolidificationUnlocked, state.goldenCoreUnlocked && manaQuote(IMMORTAL_COSTS.manaSolidification));
+    updateOneTimeUnlock("minor-technique-ability", "unlock-minor-technique", state.minorTechniqueUnlocked, state.goldenCoreUnlocked && manaQuote(IMMORTAL_COSTS.minorTechnique));
+    updateOneTimeUnlock("magic-treasure-ability", "unlock-magic-treasure", state.magicTreasureUnlocked, state.goldenCoreUnlocked && manaQuote(IMMORTAL_COSTS.magicTreasure));
+    updateOneTimeUnlock("material-control-ability", "unlock-material-control", state.materialControlUnlocked, state.advancedRealmLevel >= 1 && manaQuote(IMMORTAL_COSTS.materialControl));
+    updateOneTimeUnlock("flying-escape-ability", "unlock-flying-escape", state.flyingEscapeUnlocked, state.advancedRealmLevel >= 1 && manaQuote(IMMORTAL_COSTS.flyingEscape));
+    updateOneTimeUnlock("divine-sense-ability", "unlock-divine-sense", state.divineSenseUnlocked, state.advancedRealmLevel >= 1 && manaQuote(IMMORTAL_COSTS.divineSense));
+    updateOneTimeUnlock("great-cultivator-ability", "unlock-great-cultivator", state.greatCultivatorUnlocked, state.advancedRealmLevel >= 1 && manaQuote(IMMORTAL_COSTS.greatCultivator));
+    updateOneTimeUnlock("second-nascent-soul-ability", "unlock-second-nascent-soul", state.secondNascentSoulUnlocked, state.advancedRealmLevel >= 1 && manaQuote(IMMORTAL_COSTS.secondNascentSoul));
+    updateOneTimeUnlock("undying-primordial-spirit-ability", "unlock-undying-primordial-spirit", state.undyingPrimordialSpiritUnlocked, state.advancedRealmLevel >= 6 && immortalPowerQuote(ADVANCED_IMMORTAL_ABILITY_COSTS.undyingPrimordialSpirit));
+    updateOneTimeUnlock("xuan-immortal-body-ability", "unlock-xuan-immortal-body", state.xuanImmortalBodyUnlocked, state.advancedRealmLevel >= 6 && immortalPowerQuote(ADVANCED_IMMORTAL_ABILITY_COSTS.xuanImmortalBody));
+    updateOneTimeUnlock("law-ability", "unlock-law", state.lawUnlocked, state.advancedRealmLevel >= 6 && immortalPowerQuote(ADVANCED_IMMORTAL_ABILITY_COSTS.law));
+    updateOneTimeUnlock("spirit-world-ascension-ability", "unlock-spirit-world-ascension", state.spiritWorldAscensionUnlocked, state.advancedRealmLevel >= 2 && manaQuote(IMMORTAL_COSTS.spiritWorldAscension));
+    updateOneTimeUnlock("aura-control-ability", "unlock-aura-control", state.auraControlUnlocked, state.advancedRealmLevel >= 2 && manaQuote(IMMORTAL_COSTS.auraControl));
+    updateOneTimeUnlock("equal-heaven-longevity-ability", "unlock-equal-heaven-longevity", state.equalHeavenLongevityUnlocked, state.advancedRealmLevel >= 2 && manaQuote(IMMORTAL_COSTS.equalHeavenLongevity));
+    updateOneTimeUnlock("five-elements-ability", "unlock-five-elements", state.fiveElementsUnlocked, state.advancedRealmLevel >= 2 && manaQuote(IMMORTAL_COSTS.fiveElements));
+    updateOneTimeUnlock("abundant-aura-ability", "unlock-abundant-aura", state.abundantAuraUnlocked, state.advancedRealmLevel >= 2 && manaQuote(IMMORTAL_COSTS.abundantAura));
+    updateOneTimeUnlock("brahma-demon-art-ability", "unlock-brahma-demon-art", state.brahmaDemonArtUnlocked, state.advancedRealmLevel >= 3 && manaQuote(IMMORTAL_COSTS.brahmaDemonArt));
     const trueSpiritTransformationMaxed = state.trueSpiritTransformationLevel >= 5;
     const trueSpiritTransformationRow = byId("true-spirit-transformation-ability");
     const trueSpiritTransformationButton = byId("unlock-true-spirit-transformation");
@@ -4872,26 +5032,76 @@
     setTextIfChanged(trueSpiritTransformationButton, trueSpiritTransformationMaxed ? "已达上限" : "升级");
     updateBalanceButton(trueSpiritTransformationButton, !(trueSpiritTransformationMaxed ||
       state.advancedRealmLevel < 3), "mana", nextTrueSpiritTransformationCost);
-    updateOneTimeUnlock("silver-tadpole-script-ability", "unlock-silver-tadpole-script", state.silverTadpoleScriptUnlocked, state.advancedRealmLevel >= 3 && manaQuote(SILVER_TADPOLE_SCRIPT_COST));
-    updateOneTimeUnlock("void-refining-to-qi-ability", "unlock-void-refining-to-qi", state.voidRefiningToQiUnlocked, state.advancedRealmLevel >= 3 && manaQuote(VOID_REFINING_TO_QI_COST));
-    updateOneTimeUnlock("immortal-realm-divine-ability", "unlock-immortal-realm-divine", state.immortalRealmDivineAbilityUnlocked, state.advancedRealmLevel >= 3 && manaQuote(IMMORTAL_REALM_DIVINE_ABILITY_COST));
-    updateOneTimeUnlock("spirit-refining-art-ability", "unlock-spirit-refining-art", state.spiritRefiningArtUnlocked, state.advancedRealmLevel >= 3 && manaQuote(SPIRIT_REFINING_ART_COST));
-    updateOneTimeUnlock("perfected-technique-ability", "unlock-perfected-technique", state.perfectedTechniqueUnlocked, state.advancedRealmLevel >= 4 && manaQuote(PERFECTED_TECHNIQUE_COST));
-    updateOneTimeUnlock("heaven-earth-aura-ability", "unlock-heaven-earth-aura", state.heavenEarthAuraUnlocked, state.advancedRealmLevel >= 4 && manaQuote(HEAVEN_EARTH_AURA_COST));
-    updateOneTimeUnlock("divine-ability-mastery-ability", "unlock-divine-ability-mastery", state.divineAbilityMasteryUnlocked, state.advancedRealmLevel >= 4 && manaQuote(DIVINE_ABILITY_MASTERY_COST));
-    updateOneTimeUnlock("dual-infant-unity-ability", "unlock-dual-infant-unity", state.dualInfantUnityUnlocked, state.advancedRealmLevel >= 4 && manaQuote(DUAL_INFANT_UNITY_COST));
-    updateOneTimeUnlock("aura-into-body-ability", "unlock-aura-into-body", state.auraIntoBodyUnlocked, state.advancedRealmLevel >= 4 && manaQuote(AURA_INTO_BODY_COST));
-    updateOneTimeUnlock("external-incarnation-ability", "unlock-external-incarnation", state.externalIncarnationUnlocked, state.advancedRealmLevel >= 4 && manaQuote(EXTERNAL_INCARNATION_COST));
-    updateOneTimeUnlock("demon-realm-journey-ability", "unlock-demon-realm-journey", state.demonRealmJourneyUnlocked, state.advancedRealmLevel >= 4 && manaQuote(DEMON_REALM_JOURNEY_COST));
-    updateOneTimeUnlock("return-to-origin-ability", "unlock-return-to-origin", state.returnToOriginUnlocked, state.advancedRealmLevel >= 4 && manaQuote(RETURN_TO_ORIGIN_COST));
-    updateOneTimeUnlock("natal-magic-treasure-ability", "unlock-natal-magic-treasure", state.natalMagicTreasureUnlocked, state.advancedRealmLevel >= 5 && manaQuote(NATAL_MAGIC_TREASURE_COST));
-    updateOneTimeUnlock("perfected-technique-completion-ability", "unlock-perfected-technique-completion", state.perfectedTechniqueCompletionUnlocked, state.advancedRealmLevel >= 5 && manaQuote(PERFECTED_TECHNIQUE_COMPLETION_COST));
-    updateOneTimeUnlock("roam-spirit-world-ability", "unlock-roam-spirit-world", state.roamSpiritWorldUnlocked, state.advancedRealmLevel >= 5 && manaQuote(ROAM_SPIRIT_WORLD_COST));
-    updateOneTimeUnlock("descend-realm-ability", "unlock-descend-realm", state.descendRealmUnlocked, state.advancedRealmLevel >= 5 && manaQuote(DESCEND_REALM_COST));
-    updateOneTimeUnlock("nascent-soul-completion-ability", "unlock-nascent-soul-completion", state.nascentSoulCompletionUnlocked, state.advancedRealmLevel >= 5 && manaQuote(NASCENT_SOUL_COMPLETION_COST));
-    updateOneTimeUnlock("spirit-travel-void-ability", "unlock-spirit-travel-void", state.spiritTravelVoidUnlocked, state.advancedRealmLevel >= 5 && manaQuote(SPIRIT_TRAVEL_VOID_COST));
-    updateOneTimeUnlock("golden-seal-script-ability", "unlock-golden-seal-script", state.goldenSealScriptUnlocked, state.advancedRealmLevel >= 5 && manaQuote(GOLDEN_SEAL_SCRIPT_COST));
-    }
+    updateOneTimeUnlock("silver-tadpole-script-ability", "unlock-silver-tadpole-script", state.silverTadpoleScriptUnlocked, state.advancedRealmLevel >= 3 && manaQuote(IMMORTAL_COSTS.silverTadpoleScript));
+    updateOneTimeUnlock("void-refining-to-qi-ability", "unlock-void-refining-to-qi", state.voidRefiningToQiUnlocked, state.advancedRealmLevel >= 3 && manaQuote(IMMORTAL_COSTS.voidRefiningToQi));
+    updateOneTimeUnlock("immortal-realm-divine-ability", "unlock-immortal-realm-divine", state.immortalRealmDivineAbilityUnlocked, state.advancedRealmLevel >= 3 && manaQuote(IMMORTAL_COSTS.immortalRealmDivineAbility));
+    updateOneTimeUnlock("spirit-refining-art-ability", "unlock-spirit-refining-art", state.spiritRefiningArtUnlocked, state.advancedRealmLevel >= 3 && manaQuote(IMMORTAL_COSTS.spiritRefiningArt));
+    updateOneTimeUnlock("perfected-technique-ability", "unlock-perfected-technique", state.perfectedTechniqueUnlocked, state.advancedRealmLevel >= 4 && manaQuote(IMMORTAL_COSTS.perfectedTechnique));
+    updateOneTimeUnlock("heaven-earth-aura-ability", "unlock-heaven-earth-aura", state.heavenEarthAuraUnlocked, state.advancedRealmLevel >= 4 && manaQuote(IMMORTAL_COSTS.heavenEarthAura));
+    updateOneTimeUnlock("divine-ability-mastery-ability", "unlock-divine-ability-mastery", state.divineAbilityMasteryUnlocked, state.advancedRealmLevel >= 4 && manaQuote(IMMORTAL_COSTS.divineAbilityMastery));
+    updateOneTimeUnlock("dual-infant-unity-ability", "unlock-dual-infant-unity", state.dualInfantUnityUnlocked, state.advancedRealmLevel >= 4 && manaQuote(IMMORTAL_COSTS.dualInfantUnity));
+    updateOneTimeUnlock("aura-into-body-ability", "unlock-aura-into-body", state.auraIntoBodyUnlocked, state.advancedRealmLevel >= 4 && manaQuote(IMMORTAL_COSTS.auraIntoBody));
+    updateOneTimeUnlock("external-incarnation-ability", "unlock-external-incarnation", state.externalIncarnationUnlocked, state.advancedRealmLevel >= 4 && manaQuote(IMMORTAL_COSTS.externalIncarnation));
+    updateOneTimeUnlock("demon-realm-journey-ability", "unlock-demon-realm-journey", state.demonRealmJourneyUnlocked, state.advancedRealmLevel >= 4 && manaQuote(IMMORTAL_COSTS.demonRealmJourney));
+    updateOneTimeUnlock("return-to-origin-ability", "unlock-return-to-origin", state.returnToOriginUnlocked, state.advancedRealmLevel >= 4 && manaQuote(IMMORTAL_COSTS.returnToOrigin));
+    updateOneTimeUnlock("natal-magic-treasure-ability", "unlock-natal-magic-treasure", state.natalMagicTreasureUnlocked, state.advancedRealmLevel >= 5 && manaQuote(IMMORTAL_COSTS.natalMagicTreasure));
+    updateOneTimeUnlock("perfected-technique-completion-ability", "unlock-perfected-technique-completion", state.perfectedTechniqueCompletionUnlocked, state.advancedRealmLevel >= 5 && manaQuote(IMMORTAL_COSTS.perfectedTechniqueCompletion));
+    updateOneTimeUnlock("roam-spirit-world-ability", "unlock-roam-spirit-world", state.roamSpiritWorldUnlocked, state.advancedRealmLevel >= 5 && manaQuote(IMMORTAL_COSTS.roamSpiritWorld));
+    updateOneTimeUnlock("descend-realm-ability", "unlock-descend-realm", state.descendRealmUnlocked, state.advancedRealmLevel >= 5 && manaQuote(IMMORTAL_COSTS.descendRealm));
+    updateOneTimeUnlock("nascent-soul-completion-ability", "unlock-nascent-soul-completion", state.nascentSoulCompletionUnlocked, state.advancedRealmLevel >= 5 && manaQuote(IMMORTAL_COSTS.nascentSoulCompletion));
+    updateOneTimeUnlock("spirit-travel-void-ability", "unlock-spirit-travel-void", state.spiritTravelVoidUnlocked, state.advancedRealmLevel >= 5 && manaQuote(IMMORTAL_COSTS.spiritTravelVoid));
+    updateOneTimeUnlock("golden-seal-script-ability", "unlock-golden-seal-script", state.goldenSealScriptUnlocked, state.advancedRealmLevel >= 5 && manaQuote(IMMORTAL_COSTS.goldenSealScript));
+  }
+
+  function renderImmortalAbilityContent(immortalSelected, realmCosts) {
+    const nextQiSpellCost = qiSpellCost();
+    const nextLongevityCost = longevityCost();
+    const nextFoundationSpellCost = foundationSpellCost();
+    const nextGoldenCoreLongevityCost = goldenCoreLongevityCost();
+    const nextLongevity800Cost = longevity800Cost();
+    const nextHeavenlyTreasureCost = heavenlyTreasureCost();
+    const nextMysticHeavenlyTreasureCost = mysticHeavenlyTreasureCost();
+    const nextImmortalApertureCost = Immortal.immortalApertureCost();
+    updateSortCost("qi-spell-ability", nextQiSpellCost, state.qiSpellLevel >= 3);
+    updateSortCost("longevity-ability", nextLongevityCost, state.longevityLevel >= 2);
+    updateSortCost("foundation-spell-ability", nextFoundationSpellCost, state.foundationSpellLevel >= 3);
+    updateSortCost("golden-core-longevity-ability", nextGoldenCoreLongevityCost, state.goldenCoreLongevityLevel >= 2);
+    updateSortCost("longevity-800-ability", nextLongevity800Cost, state.longevity800Level >= 4);
+    updateSortCost("heavenly-treasure-ability", nextHeavenlyTreasureCost, state.heavenlyTreasureLevel >= 3);
+    updateSortCost("mystic-heavenly-treasure-ability", nextMysticHeavenlyTreasureCost, state.mysticHeavenlyTreasureLevel >= 3);
+    const retainedAbilitiesVisible = state.scatterRetentionLevel > 0;
+    const costs = {
+      ...realmCosts, nextQiSpellCost, nextLongevityCost, nextFoundationSpellCost,
+      nextGoldenCoreLongevityCost, nextLongevity800Cost, nextHeavenlyTreasureCost, nextMysticHeavenlyTreasureCost
+    };
+    renderImmortalRoots(immortalSelected);
+    renderEarlyImmortalAbilities(retainedAbilitiesVisible, costs);
+    renderAdvancedBottlenecks(retainedAbilitiesVisible);
+    renderExplorationAbilities(costs);
+    const spiritCost = renderSpiritAbilities();
+    renderImmortalPowerAbilities(nextImmortalApertureCost);
+    renderHeavenlyTreasures(costs);
+    renderCultivationRebirths();
+    return spiritCost;
+  }
+
+  function renderCultivationContent() {
+    const showImmortal = displayedCultivation() === "immortal";
+    const renderRealms = showImmortal && activeCultivationPage === "realms";
+    const renderAbilities = showImmortal && activeCultivationPage === "abilities";
+    if (renderRealms || renderAbilities) prepareImmortalPage(activeCultivationPage);
+    if (renderAbilities && renderingStructure) ensureAdvancedRealmAbilityGroups();
+    const immortalSelected = immortalCultivationActive();
+    renderCultivationSelection();
+    // Each tab needs its own current pair of thresholds. No price or
+    // preview crosses a frame, tab change or session boundary.
+    const costs = renderRealms || renderAbilities
+      ? {nextFoundationCost:foundationCost(), nextGoldenCoreCost:goldenCoreCost()} : null;
+    if (renderRealms) renderImmortalStages(costs);
+    const spiritCost = renderAbilities ? renderImmortalAbilityContent(immortalSelected, costs) : null;
+    if (renderingStructure) renderCultivationPage();
+    if (renderRealms) renderImmortalStageActions(immortalSelected, costs);
+    if (renderAbilities) renderImmortalAbilityActions(spiritCost);
   }
 
   function renderStatisticsContent() {
@@ -4975,9 +5185,10 @@
     actionTab = "infinity";
     switchPage("actions");
   }
-  const infinityPage = WIS.UI.Infinity.create({ ...context, savePreference, performSavedAction, summary, openInfinity, switchPage, rememberScroll, restorePageScroll });
+  const infinityPage = WIS.UI.Infinity.create({ ...context, challengeProgressLinks, savePreference, performSavedAction, summary, openInfinity, switchPage, rememberScroll, restorePageScroll });
   const bigNumberPage = WIS.UI.BigNumbers.create({ ...context, performSavedAction, bindHoldButton, bindPurchaseClick, isControlVisible: previewVisible, actionTab: () => actionTab, summary });
   const xiuzhenPage = WIS.UI.Xiuzhen.create({ ...context, setTextIfChanged, setHiddenIfChanged, savePreference, performSavedAction, bindPurchaseClick });
+  const mysticPage=WIS.UI.Mystic.create({...context,performSavedAction,setTextIfChanged,setHiddenIfChanged,markPagesDirty,showNotice});
   const advPage=WIS.UI.Adventurer.create({...context,performSavedAction,setTextIfChanged,setHiddenIfChanged,markPagesDirty});
   const sciencePage=WIS.UI.Science.create({...context,performSavedAction,setTextIfChanged,infinityRoute:infinityPage.route});
   const initialOpenGroups=new WeakSet();
@@ -5012,7 +5223,7 @@
     else if (actionTab === "ordinary-actions") {
       renderPageContent("actions");
       martialPage.renderActions();
-      sciencePage.renderActions();advPage.renderActions();
+      sciencePage.renderActions();advPage.renderActions();mysticPage.renderActions();
     } else bigNumberPage.render();
   }
   const mountedUpgradeGroups=new WeakSet();
@@ -5160,7 +5371,7 @@
   }
 
   function resetSystemName(id) {
-    return id === "immortal" ? "仙道" : id === "martial" ? "武道" : id==="science"?"科幻":id==="adventurer"?"职业者":"当前体系";
+    return id === "immortal" ? "仙道" : id === "martial" ? "武道" : id==="science"?"科幻":id==="adventurer"?"职业者":id==="mystic"?"神秘学":"当前体系";
   }
 
   function renderCultivationResetLabel() {
@@ -5205,6 +5416,7 @@
     if (selected === "martial") martialPage.renderCultivation();
     if (selected === "science") sciencePage.render();
     if(selected==="adventurer")advPage.render();
+    if(selected==="mystic")mysticPage.render();
   }
   // Keep the queue in DOM order of first request. Repeated confirmations refresh
   // its inputs in place, so a later visible card cannot starve behind the first.
@@ -5412,7 +5624,7 @@
         renderTreasureProgress(rawById(card.progressId), card.key, card.drawText);
     }
     xiuzhenPage.renderTreasures(renderTreasureProgress);
-    sciencePage.renderTreasures();advPage.renderTreasures();
+    sciencePage.renderTreasures();advPage.renderTreasures();mysticPage.renderTreasures();
     WIS.UI.Treasures.updateGroupCounts(byId("treasure-list"));
   }
   function renderAchievementsPage() { renderAchievements(); }
@@ -5536,7 +5748,7 @@
       if(!x)continue;
       const stats=x.stats?.[scope];
       const values=[stats?.peakToken,stats?.token,stats?.peakHm,stats?.hm];
-      section.querySelectorAll('b').forEach((el,i)=>setTextIfChanged(el,format(BN(WIS.Cultivation.ScienceEconomy.project(values[i]||0)))));
+      section.querySelectorAll('b').forEach((el,i)=>setTextIfChanged(el,format(WIS.Cultivation.ScienceEconomy.projectBalance(values[i]||0))));
       setTextIfChanged(section.lastChild,(scope==='total'?'历史累计':'本次无限转生')+' · 收入按消费前实收统计，挑战临时 Hm 单独结算。'+(x.stats?.partial?'旧档缺失的历史收入从更新后开始记录。':''));
     }
   }
@@ -5583,8 +5795,21 @@
     const draw=()=>renderNow(options),run=()=>WIS.Core.Amount?.enabled()?WIS.Core.CertifiedRankMath.withWork(()=>WIS.Core.Effects.withFrozenState(runtime.getState(),draw)):draw();
     return diag ? diag.measure("render",run) : run();
   }
-  function renderNow({ forceGlobal = false, forcePage = false } = {}) {
+  function renderNow({ forceGlobal = false, forcePage = false, initialHeader = false } = {}) {
     if (!WIS.Core.Runtime.canPresentState()) return;
+    if (initialHeader) {
+      if (activePage !== 'actions' || !globalDirty || !dirtyPages.has(activePage)) return false;
+      renderCurrentPageOnly=true;
+      try {
+        renderGlobal();
+        renderResourceSummary();
+        renderTrainingGoal();
+        globalDirty=false;
+      } finally {
+        renderCurrentPageOnly=false;
+      }
+      return true;
+    }
     WIS.UI.Reading?.sync();
     renderCatchUpNotice(getCatchUpStatus());
     syncPreviewBacklog();
@@ -5599,6 +5824,7 @@
       if (!WIS.Core.Registries.isCultivationActive(state,"martial")) martialPage.release();
       if (!WIS.Core.Registries.isCultivationActive(state,"science")) sciencePage.release();
       if (!WIS.Core.Registries.isCultivationActive(state,"adventurer")) advPage.release();
+      if (!WIS.Core.Registries.isCultivationActive(state,"mystic")) mysticPage.release();
       for (const page of PAGE_NAMES) structuralPages.add(page);
     }
     const updateRewardsOnly = activePage === "achievements" && !achievementsDirty;
@@ -6022,7 +6248,7 @@
           "调和平均更看重较少的资源。任一必需资源为零时无法兑换。",
           "库存越高，继续提升所需的投入越多。达到衰减门槛或资源失衡时，获取会进一步放缓。",
           "免消耗时保留来源资源，仍按原成本和衰减计算可达上限。只补当前余额与上限的差额，花掉后可以再补。",
-          "可在设置中开启自动兑换。每 0.5 游戏秒轮流尝试一次付费兑换，再按同一份余额计算已开启的免费修炼。挑战中所有兑换轮流进行，每次最多完成一项。",
+          "可在设置中开启自动兑换。每 0.1 游戏秒轮流尝试一次付费兑换，再按同一份余额计算已开启的免费修炼。挑战中所有兑换轮流进行，每次最多完成一项。",
           "入账后余额达到 100 万时向下取整。到账为零时不扣费。"
         ].join("\n\n"));
         return;
@@ -6081,6 +6307,14 @@
     function bindEvents() {
       bindPressFeedback();
       const reading=WIS.UI.Reading;
+      const goalLink=rawById("next-scale-progress");
+      goalLink.addEventListener("click",event=>{
+        if(event.defaultPrevented||!runtime.canPresentState())return;
+        const goal=nextGoal();
+        if(!goal||goal.details)return;
+        event.preventDefault();
+        reading.jump(goalRoute(goal),goalLink);
+      });
       const credit=rawById("online-compensation-balance");
       reading.link(credit,()=>({title:"两倍在线收益",lead:credit.hidden?"额度已用完":credit.textContent,
         rows:["仅在在线进度确认后扣减额度，离线和暂停等待期间保留额度。"],refresh:true}));
@@ -6094,7 +6328,7 @@
       reading.link(rawById("cultivation-rules"),{
         title:"选择修行体系",lead:"首次选择一门，达成「体系大成」后可兼修。",
         rows:[["仙道","花 10k 战力解锁炼气，再去行动页吐纳。"],["职业者","自动讨伐，16 级起可转生领取成长值。"],
-          ["科幻","在行动页升满 Token 累加器，再扩容。"],["武道","用 J 凝气，用战力锻体。"],
+          ["科幻","在行动页升满 Token 累加器，再扩容。"],["武道","用 J 凝气，用战力锻体。"],["神秘学","选定初本，集齐 3 本书，升至Ⅱ阶后点烛。"],
           "体系大成需要达到无限盒子。兼修会改变收益指数，加入前请查看影响。"]
       });
       reading.link(rawById("joint-effect"),()=>({
@@ -6113,19 +6347,23 @@
       WIS.UI.Reading.init({
         owner:()=>session?.displayOwner?.() ?? currentPreviewOwner(),
         notice:showNotice,
-        adventurer:advPage.summaryReading,
-        balance:balanceValue,readResourceRate,publication:()=>publicationStatus(context.getCommittedRates?.()),
+        adventurer:advPage.summaryReading,mystic:mysticPage.summaryReading,bigNumber:bigNumberPage.summaryReading,
+        infinity:infinityPage.pointsReading,balance:balanceValue,readResourceRate,
         location:()=>({page:activePage,tab:actionTab,label:rawById(activePage+"-page")?.querySelector("h1")?.textContent||"原页"}),
         visit(route) {
           switchPage(route.page);
           if(route.page==="actions"&&route.tab)selectActionTab(route.tab);
         }
       });
-      WIS.UI.RecoveryCenter?.bind({session,busy:()=>!!importTransaction||!!importSave.pending,install(text){
-        if(!canChangeRecovery())return;
-        closeOfflineProgressDialog();
-        void importSave({text:async()=>text,fromRecovery:true,preflight:true});
-      }});
+      WIS.UI.RecoveryCenter?.bind({session,busy:()=>!!importTransaction||!!importSave.pending,
+        exportRaw:(text,name,title)=>openSaveExport(text,name,"raw",title),
+        rescue:error=>saveRescue.open(error),
+        install(text){
+          if(!canChangeRecovery())return;
+          closeOfflineProgressDialog();
+          void importSave({text:async()=>text,fromRecovery:true,preflight:true});
+        }
+      });
       saveRescue=WIS.UI.SaveRescue.bind({session,foregroundMetrics,getState:()=>runtime.getState(),getStatus:getCatchUpStatus,
         install:text=>{
           if(!canChangeRecovery())return;
@@ -6196,7 +6434,7 @@
         if (canChangeRecovery()) return;
         event.preventDefault(); event.stopImmediatePropagation(); return;
       }
-      const readOnlyControl = event.target?.closest?.("[data-save-rescue], #rescue-dialog, #verified-save-index, #export-verified-save, #open-announcements, #announcements-dialog, .action-info, #action-info-dialog, #button-confirmation-dialog, #boot-status-panel, #save-export-dialog, #app-download-dialog, #dismiss-paused-catch-up, #show-paused-catch-up, #export-save, #export-unsaved-progress, #offline-export-confirmed, #export-protected-save, #app-download-export, #open-settings, #close-settings, #offline-open-settings");
+      const readOnlyControl = event.target?.closest?.("[data-save-rescue], #rescue-dialog, #open-announcements, #announcements-dialog, .action-info, #action-info-dialog, #button-confirmation-dialog, #boot-status-panel, #save-export-dialog, #app-download-dialog, #dismiss-paused-catch-up, #show-paused-catch-up, #export-save, #export-unsaved-progress, #offline-export-confirmed, #app-download-export, #open-settings, #close-settings, #offline-open-settings");
       if (readOnlyControl) return;
       // Only these presentation settings may drift while settlement owns a
       // candidate. Import owns the entire session, including its preferences.
@@ -6221,12 +6459,12 @@
         if (awaitingConfirmation && importing) { event.preventDefault(); event.stopImmediatePropagation(); }
         return;
       }
-      if (event.target?.closest?.("#save-export-dialog, #export-save, #export-unsaved-progress, #export-protected-save, #app-download-export, #open-settings, #close-settings")) return;
+      if (event.target?.closest?.("#save-export-dialog, #export-save, #export-unsaved-progress, #app-download-export, #open-settings, #close-settings")) return;
       const deferred=context.isDeferredActionPending?context.isDeferredActionPending():runtime.call('isDeferredActionPending')===true;
       if(deferred&&event.target?.closest?.('[data-page], [data-cultivation-page], #reset-game')){
         runtime.call('cancelDeferredAction','navigation');cancelExplorationPreviewWorks();return;
       }
-      if(deferred&&event.target?.closest?.('#open-settings, #close-settings, #close-automation-manager, #export-save, #export-unsaved-progress, #export-protected-save, #retry-failed-save, #android-app-open, #app-download-close, #app-update-later, #app-download-export'))return;
+      if(deferred&&event.target?.closest?.('#open-settings, #close-settings, #close-automation-manager, #export-save, #export-unsaved-progress, #retry-failed-save, #android-app-open, #app-download-close, #app-update-later, #app-download-export'))return;
       if (!importing && offlineCatchUpStatus.locked !== true && !deferred) return;
       if (!importing && event.target?.closest?.("#offline-progress-dialog")) return;
       if (!importing && offlineCatchUpStatus.phase === "paused" &&
@@ -6247,11 +6485,11 @@
       unavailable: () => showNotice("该操作已变化，请重新选择。"),
       captureApproval: (button, event) => trainingCombo.approval(button, event),
       needsConfirmation(button) {
-        if(button.closest('[data-open-recovery], #recovery-center, #skip-online-head, [data-save-rescue], #rescue-dialog, #export-verified-save, #export-protected-save'))return false;
+        if(button.closest('[data-open-recovery], #recovery-center, #skip-online-head, [data-save-rescue], #rescue-dialog'))return false;
         if (button.id === "martial-buy-family") return false; // Own confirmation explains the route and exclusions.
         if (button.id === "training-combo-practice") return !trainingCombo.isArmed();
         // Page tabs, filters and detail selectors only change what is displayed.
-        if (button.matches('[data-ui-link], [data-science-page], [data-adventurer-page], [data-cultivation-page], [data-selection-mode=stop], .action-info, [role="tab"], [data-page], [data-system-panel], [data-node], [aria-expanded], [id$="-filter"], #ordinary-upgrades-tab, #infinity-upgrades-tab')) return false;
+        if (button.matches('[data-ui-link], [data-science-page], [data-adventurer-page], [data-mystic-page], [data-mystic-origin], [data-cultivation-page], [data-selection-mode=stop], .action-info, [role="tab"], [data-page], [data-system-panel], [data-node], [aria-expanded], [id$="-filter"], #ordinary-upgrades-tab, #infinity-upgrades-tab')) return false;
         const challenge = button.closest("[data-challenge-key]")?.dataset.challengeKey;
         if (challenge) return WIS.Meta.Infinity.isChallengeActive(state, challenge);
         // The offline offer itself is the player's choice, including mixed queues.
@@ -6332,18 +6570,18 @@
     bindManualImmortalAbility("unlock-divine-sense", "divineSenseUnlocked", unlockDivineSense);
     bindManualImmortalAbility("unlock-great-cultivator", "greatCultivatorUnlocked", unlockGreatCultivator);
     bindManualImmortalAbility("unlock-second-nascent-soul", "secondNascentSoulUnlocked", unlockSecondNascentSoul);
-    bindManualImmortalAbility("unlock-spirit-world-ascension", "spiritWorldAscensionUnlocked", () => unlockManaAbility("spiritWorldAscensionUnlocked", SPIRIT_WORLD_ASCENSION_COST));
-    bindManualImmortalAbility("unlock-aura-control", "auraControlUnlocked", () => unlockManaAbility("auraControlUnlocked", AURA_CONTROL_COST));
-    bindManualImmortalAbility("unlock-equal-heaven-longevity", "equalHeavenLongevityUnlocked", () => unlockManaAbility("equalHeavenLongevityUnlocked", EQUAL_HEAVEN_LONGEVITY_COST));
-    bindManualImmortalAbility("unlock-five-elements", "fiveElementsUnlocked", () => unlockManaAbility("fiveElementsUnlocked", FIVE_ELEMENTS_COST));
-    bindManualImmortalAbility("unlock-abundant-aura", "abundantAuraUnlocked", () => unlockManaAbility("abundantAuraUnlocked", ABUNDANT_AURA_COST));
+    bindManualImmortalAbility("unlock-spirit-world-ascension", "spiritWorldAscensionUnlocked", () => unlockManaAbility("spiritWorldAscensionUnlocked", IMMORTAL_COSTS.spiritWorldAscension));
+    bindManualImmortalAbility("unlock-aura-control", "auraControlUnlocked", () => unlockManaAbility("auraControlUnlocked", IMMORTAL_COSTS.auraControl));
+    bindManualImmortalAbility("unlock-equal-heaven-longevity", "equalHeavenLongevityUnlocked", () => unlockManaAbility("equalHeavenLongevityUnlocked", IMMORTAL_COSTS.equalHeavenLongevity));
+    bindManualImmortalAbility("unlock-five-elements", "fiveElementsUnlocked", () => unlockManaAbility("fiveElementsUnlocked", IMMORTAL_COSTS.fiveElements));
+    bindManualImmortalAbility("unlock-abundant-aura", "abundantAuraUnlocked", () => unlockManaAbility("abundantAuraUnlocked", IMMORTAL_COSTS.abundantAura));
     bindManualImmortalAbility("buy-heavenly-treasure", "heavenlyTreasureLevel", buyHeavenlyTreasure);
-    bindManualImmortalAbility("unlock-brahma-demon-art", "brahmaDemonArtUnlocked", () => unlockVoidRefinementAbility("brahmaDemonArtUnlocked", BRAHMA_DEMON_ART_COST));
+    bindManualImmortalAbility("unlock-brahma-demon-art", "brahmaDemonArtUnlocked", () => unlockVoidRefinementAbility("brahmaDemonArtUnlocked", IMMORTAL_COSTS.brahmaDemonArt));
     bindManualImmortalAbility("unlock-true-spirit-transformation", "trueSpiritTransformationLevel", buyTrueSpiritTransformation);
-    bindManualImmortalAbility("unlock-silver-tadpole-script", "silverTadpoleScriptUnlocked", () => unlockVoidRefinementAbility("silverTadpoleScriptUnlocked", SILVER_TADPOLE_SCRIPT_COST));
-    bindManualImmortalAbility("unlock-void-refining-to-qi", "voidRefiningToQiUnlocked", () => unlockVoidRefinementAbility("voidRefiningToQiUnlocked", VOID_REFINING_TO_QI_COST));
-    bindManualImmortalAbility("unlock-immortal-realm-divine", "immortalRealmDivineAbilityUnlocked", () => unlockVoidRefinementAbility("immortalRealmDivineAbilityUnlocked", IMMORTAL_REALM_DIVINE_ABILITY_COST));
-    bindManualImmortalAbility("unlock-spirit-refining-art", "spiritRefiningArtUnlocked", () => unlockVoidRefinementAbility("spiritRefiningArtUnlocked", SPIRIT_REFINING_ART_COST));
+    bindManualImmortalAbility("unlock-silver-tadpole-script", "silverTadpoleScriptUnlocked", () => unlockVoidRefinementAbility("silverTadpoleScriptUnlocked", IMMORTAL_COSTS.silverTadpoleScript));
+    bindManualImmortalAbility("unlock-void-refining-to-qi", "voidRefiningToQiUnlocked", () => unlockVoidRefinementAbility("voidRefiningToQiUnlocked", IMMORTAL_COSTS.voidRefiningToQi));
+    bindManualImmortalAbility("unlock-immortal-realm-divine", "immortalRealmDivineAbilityUnlocked", () => unlockVoidRefinementAbility("immortalRealmDivineAbilityUnlocked", IMMORTAL_COSTS.immortalRealmDivineAbility));
+    bindManualImmortalAbility("unlock-spirit-refining-art", "spiritRefiningArtUnlocked", () => unlockVoidRefinementAbility("spiritRefiningArtUnlocked", IMMORTAL_COSTS.spiritRefiningArt));
     bindManualImmortalAbility("unlock-perfected-technique", "perfectedTechniqueUnlocked", () => Immortal.buyAbility("perfectedTechnique"));
     bindManualImmortalAbility("unlock-heaven-earth-aura", "heavenEarthAuraUnlocked", () => Immortal.buyAbility("heavenEarthAura"));
     bindManualImmortalAbility("unlock-divine-ability-mastery", "divineAbilityMasteryUnlocked", () => Immortal.buyAbility("divineAbilityMastery"));
@@ -6444,7 +6682,7 @@
       else startChallenge("blackHole");
     });
     const cultivationControls=document.createElement('section');cultivationControls.id='cultivation-management';cultivationControls.className='infinity-details';cultivationControls.hidden=true;
-    cultivationControls.innerHTML='<h3>体系管理</h3><p>重置会清空本体系的资源、境界、能力和自动化进度。切换时两个体系都会重置。J、战力、大数、宝物、成就、挑战奖励、历史统计和永久奖励保留。</p><div class="reset-auto-row"><span id="cultivation-auto-label">重置或切换后关闭自动化</span><button id="cultivation-auto-toggle" type="button" class="secondary-button settings-toggle" role="switch" aria-labelledby="cultivation-auto-label" aria-describedby="cultivation-auto-help" aria-checked="true">已开启</button></div><p id="cultivation-auto-help"></p><button type="button" id="cultivation-reset">重置当前体系</button> <button type="button" id="cultivation-switch-immortal">切换到仙道</button> <button type="button" id="cultivation-switch-martial">切换到武道</button> <button type="button" id="cultivation-switch-science">切换到科幻</button> <button type="button" id="cultivation-switch-adventurer">切换到职业者</button>';
+    cultivationControls.innerHTML='<h3>体系管理</h3><p>重置会清空本体系的资源、境界、能力和自动化进度。切换时两个体系都会重置。J、战力、大数、宝物、成就、挑战奖励、历史统计和永久奖励保留。</p><div class="reset-auto-row"><span id="cultivation-auto-label">重置或切换后关闭自动化</span><button id="cultivation-auto-toggle" type="button" class="secondary-button settings-toggle" role="switch" aria-labelledby="cultivation-auto-label" aria-describedby="cultivation-auto-help" aria-checked="true">已开启</button></div><p id="cultivation-auto-help"></p><button type="button" id="cultivation-reset">重置当前体系</button> <button type="button" id="cultivation-switch-immortal">切换到仙道</button> <button type="button" id="cultivation-switch-martial">切换到武道</button> <button type="button" id="cultivation-switch-science">切换到科幻</button> <button type="button" id="cultivation-switch-adventurer">切换到职业者</button> <button type="button" id="cultivation-switch-mystic">切换到神秘学</button>';
     rawById('cultivation-choices').after(cultivationControls);
     const resetAutoToggle=rawById('cultivation-auto-toggle');
     resetAutoToggle.addEventListener('click',async()=>{
@@ -6461,13 +6699,15 @@
     rawById("system-tools").addEventListener("toggle", () => {
       if (activePage === "cultivation" && rawById("system-tools").open) runtime.call("renderImmediately","cultivation");
     });
-    for(const [id,target] of [['cultivation-reset',null],['cultivation-switch-immortal','immortal'],['cultivation-switch-martial','martial'],['cultivation-switch-science','science'],['cultivation-switch-adventurer','adventurer']])rawById(id).addEventListener('click',()=>{
+    for(const [id,target] of [['cultivation-reset',null],['cultivation-switch-immortal','immortal'],['cultivation-switch-martial','martial'],['cultivation-switch-science','science'],['cultivation-switch-adventurer','adventurer'],['cultivation-switch-mystic','mystic']])rawById(id).addEventListener('click',()=>{
       const resetSystem=target===null ? cultivationResetTarget() : null;
       const I=actionFacade('infinity',WIS.Meta.Infinity);if(savingResetAuto||getCatchUpStatus().locked||I.cultivationActionStatus(state,target,resetSystem)!=='ready')return;
       const name=resetSystemName(target),resetTarget=resetSystemName(resetSystem);
       const disableAuto=state.disableAutoOnCultivationReset!==false;
       const switches=disableAuto?'被重置体系的自动化开关将关闭。':'保留现有自动化开关，条件满足后将继续消耗资源。';
-      if(!window.confirm((target?'重置两个体系并切换到'+name:'重置'+resetTarget+'进度')+'？资源、境界、能力及自动化进度将清空。'+switches+'共享进度、历史、永久奖励及宝物资格保留。'))return;
+      const affectedSystem=target??resetSystem??state.cultivation.active;
+      const bonus=affectedSystem==='immortal'?WIS.Core.Reset.mahayanaNotice(state,true):'';
+      if(!window.confirm((target?'重置两个体系并切换到'+name:'重置'+resetTarget+'进度')+'？资源、境界、能力及自动化进度将清空。'+switches+'共享进度、历史、永久奖励及宝物资格保留。'+bonus))return;
       runtime.call('cancelDeferredAction','cultivation-reset');cancelExplorationHold();cancelExplorationPreviewWorks();
       performSavedAction(()=>I.changeCultivation(state,target,disableAuto,resetSystem),()=>{resetCultivationPage();structuralPages.add('cultivation');markCostGroupsDirty();showNotice(target?'已切换到'+name:resetTarget+'进度已重置');});
     });
@@ -6610,7 +6850,6 @@
           window.scrollTo(0, before.y);
       });
     });
-    byId("save-recovery-tools").addEventListener("toggle", renderVerifiedHistory);
     const openSettings = () => {
       settingsPosition = { key:scrollKey(), y:window.scrollY };
       renderButtonConfirmation();
@@ -6618,19 +6857,27 @@
       renderOfflineChoice();
       renderSettlementStatus();
       WIS.UI.Dialog.open(settingsDialog);
-      renderVerifiedHistory();
     };
     document.documentElement.classList.toggle("tap-overlay", /-tap(?:-|$)/i.test(window.WIS_BUILD?.id || ""));
     for(const id of ["game-version","mobile-game-version"]) setTextIfChanged(byId(id), `v${GAME_VERSION}`);
     syncNavigationLayout();
-    syncResourceMode();
     const bar = document.querySelector(".game-bar");
     // The first observer notification arrives after layout and before paint.
     // Reading offsetHeight here would force the entire page to lay out twice.
+    let measuredBar = null;
     const measureBar = entries => {
       const size=entries?.[0]?.borderBoxSize?.[0]?.blockSize;
       const height=Number.isFinite(size)?Math.round(size):bar.offsetHeight;
-      document.documentElement.style.setProperty("--bar-height",height+"px");
+      if (measuredBar === height) return;
+      const initial = measuredBar === null;
+      measuredBar = height;
+      const apply = () => {
+        if (measuredBar === height) document.documentElement.style.setProperty("--bar-height",height+"px");
+      };
+      // The very first observation is inside layout of the startup shell.
+      // Avoid a second style pass over the entire UI in that same frame.
+      if (initial && entries?.length && !document.hidden && window.requestAnimationFrame) window.requestAnimationFrame(apply);
+      else apply();
     };
     observeTokenRateHeight();
     if (window.ResizeObserver) new ResizeObserver(measureBar).observe(bar,{box:"border-box"});
@@ -6638,7 +6885,6 @@
 
     compactResources?.addEventListener("change", () => {
       syncNavigationLayout();
-      syncResourceMode();
       markPagesDirty(activePage);
     });
     byId("dismiss-contract-report")?.addEventListener("click",()=>{
@@ -6862,22 +7108,11 @@
       byId(id).addEventListener("click",()=>exportSave({confirmedOnly:true}));
     byId("restore-save-backup").addEventListener("click", () => {
       if (importTransaction || importSave.pending) { showNotice("正在导入，请等待当前操作完成。"); return; }
-      const text=localStorage.getItem(WIS.Core.Save.backupKey());
+      let text;
+      try { text=localStorage.getItem(WIS.Core.Save.backupKey()); }
+      catch(error) { WIS.Core.Save.diagnose("restore",error);saveRescue.open(error);return; }
       if (!text) { showNotice("还没有导入前备份。"); return; }
       void importSave({ text: async () => text, preserveBackup: true });
-    });
-    byId("export-verified-save").addEventListener("click", () => {
-      const index=Number(byId("verified-save-index").value);
-      const text=WIS.Core.Save.verifiedBackups()[index];
-      if(!text){showNotice("暂时没有这份校验备份。");return;}
-      openSaveExport(text,"WIS-校验备份-"+(index+1)+".json","raw");
-    });
-    byId("export-protected-save").addEventListener("click", () => {
-      let text;
-      try{text=WIS.Core.Save.storageSnapshot().text;}
-      catch(error){WIS.Core.Save.diagnose('export',error);saveRescue.open(error);return;}
-      if (!text) { showNotice("没有本地存档文件。"); return; }
-      openSaveExport(text, "WIS-本地原始存档.json", "raw");
     });
     const beginImportSelection = () => {
       cancelActiveHolds();

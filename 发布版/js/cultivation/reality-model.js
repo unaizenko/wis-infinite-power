@@ -148,6 +148,14 @@
   // The detail panel can request the intermediate results of this exact evaluation.
   // Ordinary projections and settlement continue to return the scalar only.
   function hm(s,x,computed=null,explain=false){
+    return calculateHm(s,x,computed,W.Cultivation.ScienceReplay.hmFactor(s,x),explain);
+  }
+  // Science.settleParts applies basic rebuilding once through the same
+  // exact decimal duration as Token. A settled score is already in the rate.
+  function captureHm(s,x,computed){
+    return x.rebuild?.best==='0'?calculateHm(s,x,computed,1):hm(s,x,computed);
+  }
+  function calculateHm(s,x,computed,replay,explain=false){
     const {r,has,amp,win,u,v,order:k,w,z,p,E,count}=computed||view(s,x);
     const [a,d]=r.fac.map(n=>n*E),m=r.stock;
     const base=(2+2*a+1.5*u)*(1+.025*u)*(1+.4*v)*Math.max(1,k-1)**1.55*(1+.1*w)*
@@ -170,15 +178,16 @@
     const shared=W.Core.Penalties.cultivationGain(s,bonusRate);
     const adjusted=W.Cultivation.ScienceModel.penalize(s,'hm',r.hm,shared);
     const contract=W.Cultivation.ScienceModel.contractMultiplier(x);
-    const final=mul(adjusted,contract);
-    return explain?{base,tech,laws,bonus,I,gross,rate,bonusRate,shared,adjusted,contract,final}:final;
+    const contracted=mul(adjusted,contract);
+    const final=replay===1?contracted:mul(contracted,replay);
+    return explain?{base,tech,laws,bonus,I,gross,rate,bonusRate,shared,adjusted,contract,replay,final}:final;
   }
   const investment=r=>1+.10*L(r.spent);
   const recovery=(level,h)=>1+.5*level/(level+10)*(1-B.toNumber(B.min(h,10))/10);
   const promotionDiscount=(r,level=r.sim[1])=>r.owned.includes('M27')?
     10+(r.owned.includes('M36')?2*Math.min(5,level):0):0;
   function rates(s,x=get(s),preview=null,computed=null,outputs=null){
-    const {r,n,b,h,order:k,u,v,w,p,z,phase,has,amp,win,Dg,E,W3}=computed||view(s,x,preview);
+    const {r,n,b,h,order:k,u,v,w,p,phase,has,amp,win,Dg,E,W3}=computed||view(s,x,preview);
     const [j,combat]=outputs||W.Cultivation.Science.engineeringGenerators(s,x,preview,computed),R=L(B.min(div(j,10),combat))/50;
     const compress=y=>10*Math.log1p(log(div(y,10)));
     const both=(has('G29')?1+.01*k*Dg:1)*(has('M28')?1+.25*Math.log10(k):1)*(win(3)?1.15:1)*
@@ -211,5 +220,5 @@
     const x=s?.cultivation?.systems?.science;
     return x?.reality&&active(s)&&view(s,x).law('R05')?1.2:1;
   }
-  W.Cultivation.RealityModel=Object.freeze({fresh,options,run,stage,tier,slots,acquired,achieved,migrate,validate,view,devices,token,dimensionExponent,effects,hm,investment,recovery,promotionDiscount,rates,globalProgress,speed,L});
+  W.Cultivation.RealityModel=Object.freeze({fresh,options,run,stage,tier,slots,acquired,achieved,migrate,validate,view,devices,token,dimensionExponent,effects,hm,captureHm,investment,recovery,promotionDiscount,rates,globalProgress,speed,L});
 })(window.WIS);

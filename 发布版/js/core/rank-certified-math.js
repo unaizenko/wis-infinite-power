@@ -17,15 +17,49 @@
   if(!e&&!f)return {n:0n,d:1n};let n=(e?f+(1n<<52n):f)*sign,d=1n,k=(e?e-1023:-1022)-52;
   if(k>=0)n<<=BigInt(k);else d<<=BigInt(-k);return {n,d};
  }
+ // BigInt -> binary64 preserves the leading bit except when rounding UP
+ // to a power of two. Correct just that case with the original integer.
+ // A finite positive BigInt is never subnormal. Beyond binary64 use the
+ // original exact length, including at the overflow midpoint.
+ function bitLength(n){
+  const value=Number(n);
+  if(!Number.isFinite(value))return n.toString(2).length;
+  binaryView.setFloat64(0,value,false);
+  const head=binaryView.getUint32(0,false),bits=(head>>>20)-1022;
+  if(!(head&0xfffff)&&!binaryView.getUint32(4,false)&&n<(1n<<BigInt(bits-1)))return bits-1;
+  return bits;
+ }
  function roundFraction(n,d){
-  if(typeof n!=='bigint'||typeof d!=='bigint'||d<=0n)fail('rational rounding input');if(!n)return 0;
-  const negative=n<0n;n=abs(n);let e=n.toString(2).length-d.toString(2).length;
+  if(typeof n!=='bigint'||typeof d!=='bigint'||d<=0n)fail('rational rounding input');
+  return n===0n?0:roundedCell(n,n,d,bitLength(d));
+ }
+ // Both endpoints are on the same side of zero. Round the smaller
+ // magnitude once, then test the other endpoint against its upper
+ // midpoint with integer arithmetic. At a binade boundary the old grid
+ // is finer, so a miss still requires the independent endpoint checks.
+ function roundedCell(low,high,d,bits){
+  if(high<low||low<=0n&&high>=0n)return null;
+  const negative=high<0n,n=negative?-high:low;
+  let e=bitLength(n)-bits;
   if(e>=0?n<(d<<BigInt(e)):(n<<BigInt(-e))<d)e--;
   if(e>1023)return negative?-Infinity:Infinity;
-  const shift=e>=-1022?52-e:1074,a=shift>=0?n<<BigInt(shift):n,b=shift>=0?d:d<<BigInt(-shift);
-  let q=a/b;const rem=a%b;if(rem*2n>b||rem*2n===b&&q%2n)q++;
-  let bits;if(e < -1022)bits=q;else {if(q>=1n<<53n){q>>=1n;e++;}if(e>1023)return negative?-Infinity:Infinity;bits=(BigInt(e+1023)<<52n)+(q-(1n<<52n));}
-  if(negative)bits|=1n<<63n;const v=binaryView;v.setBigUint64(0,bits,false);return v.getFloat64(0,false);
+  const shift=e>=-1022?52-e:1074,k=BigInt(Math.abs(shift));
+  const a=shift>=0?n<<k:n,b=shift>=0?d:d<<k;
+  let q=a/b;
+  const twice=(a-q*b)*2n,up=twice>b||twice===b&&q%2n!==0n;
+  if(up)q++;
+  if(low!==high){
+   const width=high-low,right=twice+2n*(shift>=0?width<<k:width),limit=up?3n*b:b;
+   if(right>limit||right===limit&&q%2n!==0n)return null;
+  }
+  // q is at most 2^53, and 2^-shift is exactly representable.
+  // Handle the subnormal scale separately, including negative zero.
+  let unit=Number.MIN_VALUE;
+  if(shift<=1022){
+   binaryView.setUint32(0,(1023-shift)<<20,false);
+   binaryView.setUint32(4,0,false);unit=binaryView.getFloat64(0,false);
+  }else if(shift<1074)unit=Number.MIN_VALUE*2**(1074-shift);
+  return (negative?-Number(q):Number(q))*unit;
  }
  // An open endpoint at an EXACT binary midpoint selects its interior
  // neighbour. Every comparison here is rational; no tolerance is introduced.
@@ -51,6 +85,26 @@
    const parent=label(key),child=label(childKey);
    throw Object.assign(Error('Unsafe proof suspension: '+parent+' -> '+child),{code:'rank-unsafe-suspension',parent,child});
   }finally{if(--inside===0)childKey=null;}
+ }
+ // A bounded formula can use the same directed arithmetic without an
+ // outer iterator. Never restart a suspended iterator via this path.
+ // Keep the cooperative job for a small slice or a generator parent.
+ function tryDirect(key,fn,input,remember=false){
+  const work=activeWork;
+  if(!work)return fn(input);
+  const saved=work.tasks.get(key);
+  if(saved?.done&&remember)return saved.value;
+  if(inside||work.maximumOperations<8||saved||work.tasks.size>=131072||
+     work.operations>=work.maximumOperations||
+     work.operations>=work.minimumOperations&&performance.now()>=work.deadline)return null;
+  const value=fn(input);
+  if(value!=null&&work.operations<work.maximumOperations){
+   work.operations++;progressVersion++;
+   // A leaf that is not memoized by its caller must also survive a
+   // later sibling's suspension, even in a sequence of identical leaves.
+   if(remember){work.tasks.set(key,{done:true,value});work.completed++;}
+  }
+  return value;
  }
  function task(key,factory){
   if(!activeWork)return cached('task|'+key,()=>{const iterator=factory();let next=iterator.next();while(!next.done){let input;try{input=typeof next.value==='function'?next.value():undefined;}catch(error){next=iterator.throw(error);continue;}next=iterator.next(input);}return next.value;});
@@ -152,7 +206,18 @@
   function seriesDivisor(index){
    if(divisors[index])return divisors[index];
    const k=BigInt(index);
-   return divisors[index]={k,exact:S%k===0n};
+   return divisors[index]={k,up:k-1n,exact:S%k===0n};
+  }
+  // Fold the two positive divisions into a single division by S*k.
+  // With an exact reciprocal the original nested floor/ceil compose.
+  // Otherwise, for the old truncated term a=floor(product/S), (a-1)/k
+  // equals (product-S)/(S*k), also at a=0 because k>=2. Similarly
+  // floor(ceil(product/S)/k)+1 uses the bias S*k+S-1.
+  const exponentialDivisors=[];
+  function exponentialDivisor(index){
+   if(exponentialDivisors[index])return exponentialDivisors[index];
+   const k=BigInt(index),divisor=S*k,exact=S%k===0n;
+   return exponentialDivisors[index]={divisor,exact,bias:exact?divisor-1n:divisor+roundUp};
   }
   function scale(a,n,d=1n){
    if(typeof n!=='bigint'||typeof d!=='bigint'||d<=0n)fail('rational interval input');
@@ -182,8 +247,8 @@
      else {
       // 1<=n/d<=2 gives y<=1/3 before rounding and yy.hi<=S/4.
       // termHi<=S/4^j+2, so 2*j*termHi<S for 1<=j<1088.
-      const {k,exact}=seriesDivisor(2*j+1);
-      if(exact){sumLo+=termLo/k;sumHi+=(termHi+k-1n)/k;}
+      const {k,exact,up}=seriesDivisor(2*j+1);
+      if(exact){sumLo+=termLo/k;sumHi+=(termHi+up)/k;}
       else {sumLo+=(termLo-1n)/k;sumHi+=termHi/k+1n;}
      }
      termLo=termLo*yy.lo/S;termHi=(termHi*yy.hi+roundUp)/S;
@@ -209,7 +274,7 @@
    // two unrelated mantissa certificates. Legacy arithmetic is unchanged.
    const delta=n-d;
    if(W.Core.Amount?.enabled()&&abs(delta)*closeScale<d)return {lo:bound(floor(delta*S,n)),hi:bound(ceil(delta*S,d))};
-   let e=n.toString(2).length-d.toString(2).length;
+   let e=bitLength(n)-bitLength(d);
    if(e>=0?n<(d<<BigInt(e)):(n<<BigInt(-e))<d)e--;
    if(e>=0)d<<=BigInt(e);else n<<=BigInt(-e);
    const mantissa=yield ()=>logMantissa(n,d),ln2=yield ()=>logTwo();return add(mantissa,scale(ln2,BigInt(e)));
@@ -220,7 +285,7 @@
     if(x>2048n*S)fail('exponential magnitude capacity');
     // fraction(x,8192*S) is exactly x/8192 in scaled integer units.
     // The reduced interval is the complete input to the series and squarings.
-    const reduced=quotientBounds(x,8192n);
+    const head=x>>13n,reduced={lo:head,hi:x&8191n?head+1n:head};
     const key=places+'|exp-reduced|'+reduced.lo+(reduced.lo===reduced.hi?'!':'+');
     return numericCertificate(key,()=>task(key,()=>expPointBody(x,reduced)));
    }
@@ -237,10 +302,10 @@
     for(let n=1;n<places*3+64;n++){
      if(n===1){termLo=y.lo;termHi=y.hi;}
      else {
-      const {k,exact}=seriesDivisor(n);
-      const lo=termLo*y.lo/S,hi=(termHi*y.hi+roundUp)/S;
-      if(exact){termLo=lo/k;termHi=(hi+k-1n)/k;}
-      else {termLo=(lo-1n)/k;termHi=hi/k+1n;}
+      const {divisor,exact,bias}=exponentialDivisor(n);
+      const product=termLo*y.lo;
+      termLo=(exact?product:product-S)/divisor;
+      termHi=(termHi*y.hi+bias)/divisor;
      }
      sumLo+=termLo;sumHi+=termHi;
      if(termHi<=4n){
@@ -269,28 +334,55 @@
    }
    for(let j=0;j<13;j++){answer=mul(answer,answer);yield;}return answer;
   }
-  const exp=a=>numericCertificate(places+'|exp-interval|'+a.lo+'/'+a.hi,()=>task(places+'|exp-interval|'+a.lo+'/'+a.hi,function*(){const lo=yield ()=>expPoint(a.lo),hi=yield ()=>expPoint(a.hi);return {lo:lo.lo,hi:hi.hi};}));
-  function* isqrt(n){if(n<0n)fail('negative square root');if(n<2n)return n;let x=1n<<BigInt(Math.ceil(n.toString(2).length/2));for(;;){const y=(x+n/x)/2n;if(y>=x)return x;x=y;yield;}}
+  const exp=a=>{
+   const key=places+'|exp-interval|'+a.lo+'/'+a.hi;
+   return numericCertificate(key,()=>task(key,function*(){
+    // A positive series computes each endpoint independently. The upper
+    // terms are monotone in y.hi, so the larger argument stops no earlier.
+    // When the smaller one would stop, its lower term is <=4. The next
+    // multiplier is <=1/4 and the divisor >=2, hence the next lower term
+    // and all later ones are exactly zero. Pairing preserves BOTH original
+    // integers through all 13 squarings, even with different stop indices.
+    if(typeof a.lo==='bigint'&&typeof a.hi==='bigint'&&a.lo<a.hi&&
+       (a.lo>=0n||a.hi<=0n)&&W.Core.Amount?.enabled()){
+     const inverse=a.hi<=0n,x=inverse?-a.hi:a.lo,z=inverse?-a.lo:a.hi;
+     if(z<=2048n*S&&(x>>13n)!==(z>>13n)){
+      const result=yield* expPointBody(x,{lo:x>>13n,hi:(z+8191n)>>13n});
+      return inverse?div(one,result):result;
+     }
+    }
+    const lo=yield ()=>expPoint(a.lo),hi=yield ()=>expPoint(a.hi);
+    return {lo:lo.lo,hi:hi.hi};
+   }));
+  };
+  function* isqrt(n){if(n<0n)fail('negative square root');if(n<2n)return n;let x=1n<<BigInt(Math.ceil(bitLength(n)/2));for(;;){const y=(x+n/x)/2n;if(y>=x)return x;x=y;yield;}}
   const sqrt=a=>numericCertificate(places+'|sqrt|'+a.lo+'/'+a.hi,()=>task(places+'|sqrt|'+a.lo+'/'+a.hi,function*(){if(a.lo<0n)fail('negative square root');const lo=yield* isqrt(a.lo*S),v=a.hi*S,hi=yield* isqrt(v);return {lo,hi:hi*hi===v?hi:hi+1n};}));
   const number=x=>{const q=binaryFraction(x);return fraction(q.n,q.d);};
-  const round=a=>{const lo=roundFraction(a.lo,S),hi=roundFraction(a.hi,S);if(!Object.is(lo,hi))throw Object.assign(Error('rounding boundary unresolved'),{code:'rank-cost-unresolved',places,interval:{lo:String(a.lo),hi:String(a.hi),scale:String(S)},rounded:{lo:String(lo),hi:String(hi)}});return lo;};
-  const roundOpen=a=>{const lo=a.openLo?interiorRound(a.lo,S,1):roundFraction(a.lo,S),hi=a.openHi?interiorRound(a.hi,S,-1):roundFraction(a.hi,S);if(!Object.is(lo,hi))return round(a);return lo;};
+  const round=a=>{
+   if(typeof a.lo==='bigint'&&typeof a.hi==='bigint'){
+    const value=roundedCell(a.lo,a.hi,S,scaleBits);
+    if(value!==null)return value;
+   }
+   const lo=roundFraction(a.lo,S),hi=roundFraction(a.hi,S);if(!Object.is(lo,hi))throw Object.assign(Error('rounding boundary unresolved'),{code:'rank-cost-unresolved',places,interval:{lo:String(a.lo),hi:String(a.hi),scale:String(S)},rounded:{lo:String(lo),hi:String(hi)}});return lo;};
+  const roundOpen=a=>{if(!a.openLo&&!a.openHi)return round(a);const lo=a.openLo?interiorRound(a.lo,S,1):roundFraction(a.lo,S),hi=a.openHi?interiorRound(a.hi,S,-1):roundFraction(a.hi,S);if(!Object.is(lo,hi))return round(a);return lo;};
   const roundLayerOneExponent=a=>a.lo>=9000000000000000n*S||a.hi<=-9000000000000000n*S?null:roundOpen(a);
   const roundScalarComponent=a=>a.lo>0n&&a.hi*100000000000000000n<S||a.hi<0n&&-a.lo*100000000000000000n<S?null:roundLayerOneExponent(a);
   // Terminal log10 rounding only. Reduce x to 2^e * (k/128) * z
   // with 1 <= z <= 129/128. The small table contains ordinary certified
   // logFraction results, never a rounded display coordinate or state.
-  const anchors=[],coefficientLimit=10n**128n;
+  const anchors=[],coefficientLimit=10n**128n,scaleBits=S.toString(2).length;
   function shortLog10Round(a){
    if(places!==32||!W.Core.Amount?.enabled()||a.lo<1000000000000000n*S||
       a.hi<a.lo||a.hi>shortLimit||a.hi-a.lo>a.lo/1000000000000000000n)return null;
-   let e=BigInt(a.lo.toString(2).length-S.toString(2).length);
+   let e=BigInt(bitLength(a.lo)-scaleBits);
    if(a.lo<(S<<e))e--;
    const unit=S<<e,k=(a.lo<<7n)/unit,base=unit*k;
    const l=a.lo<<7n,h=a.hi<<7n;
    if((h-base)*128n>base)return null;
-   const enclosure=reducedLog(l,h,base,k,e,7n);
+   const enclosure=reducedLog(l,h,base,k,e,7);
    const decimal=div(enclosure,logFraction(10n,1n));
+   const value=roundedCell(decimal.lo,decimal.hi,S,scaleBits);
+   if(value!==null)return value;
    const left=roundFraction(decimal.lo,S),right=roundFraction(decimal.hi,S);
    return left===right?left:null;
   }
@@ -298,28 +390,57 @@
   // ledger proofs and all later refinements keep their original intervals.
   function coefficientLog(n){
    if(places!==32||typeof n!=='bigint'||n<1n||n>=coefficientLimit||!W.Core.Amount?.enabled())return null;
-   const e=BigInt(n.toString(2).length-1),l=n<<7n,k=l>>e;
-   return reducedLog(l,l,k<<e,k,e,13n);
+   const e=BigInt(bitLength(n)-1),l=n<<7n,k=l>>e;
+   return reducedLog(l,l,k<<e,k,e,13);
   }
+  // The decimal coefficient and exponent are known exactly. A cold
+  // anchor must still yield in the normal logFraction generator.
+  function directWordLog(raw){
+   if(places!==32||!W.Core.Amount?.enabled()||raw.length>143||
+      !/^-?[1-9]\d{0,127}e-?\d{1,12}$/.test(raw))return null;
+   const at=raw.indexOf('e'),negative=raw[0]==='-';
+   const digits=raw.slice(negative?1:0,at),power=BigInt(raw.slice(at+1));
+   if(/^10*$/.test(digits)){
+    const x=(power+BigInt(digits.length-1))*S;
+    return {log:{lo:x,hi:x},negative};
+   }
+   if(!lnTenConstant||!lnTwoConstant)return null;
+   const n=BigInt(digits),e=BigInt(bitLength(n)-1),l=n<<7n,k=l>>e;
+   if(!anchors[Number(k-128n)])return null;
+   const ln=reducedLog(l,l,k<<e,k,e,13),shift=power*S;
+   // ln is positive. Use the same two outward divisions as div(ln,ln10).
+   return {log:{lo:shift+ln.lo*S/lnTenConstant.hi,
+    hi:shift+(ln.hi*S+lnTenConstant.lo-1n)/lnTenConstant.lo},negative};
+  }
+  const binaryOffsets=[];
   function reducedLog(l,h,base,k,e,last){
    const index=Number(k-128n);
    const anchor=anchors[index]||(anchors[index]=Object.freeze({...logFraction(k,128n)}));
-   const offset=add(anchor,scale(logTwo(),e));
+   const binary=e>=0n&&e<426n&&places===32?
+    (binaryOffsets[Number(e)]||(binaryOffsets[Number(e)]=scale(logTwo(),e))):scale(logTwo(),e);
+   const offset=add(anchor,binary);
    // log(z)=2*atanh(y), 0<=y=(z-1)/(z+1)<=1/257.
    // Four terms leave < y^9, seven leave < y^15. Round both endpoints outward.
-   let lo=(l-base)*S/(l+base),hi=((h-base)*S+h+base-1n)/(h+base);
+   const lowProduct=(l-base)*S,lowSum=l+base;
+   let lo=lowProduct/lowSum,hi;
+   if(l===h)hi=lo*lowSum===lowProduct?lo:lo+1n;
+   else{const highSum=h+base;hi=((h-base)*S+highSum-1n)/highSum;}
    const ll=lo*lo/S,hh=(hi*hi+roundUp)/S;
    let lower=lo,upper=hi;
-   for(let j=3n;j<=last;j+=2n){
+   for(let j=3;j<=last;j+=2){
+    const {k:divisor,up}=seriesDivisor(j);
     lo=lo*ll/S;hi=(hi*hh+roundUp)/S;
-    lower+=lo/j;upper+=(hi+j-1n)/j;
+    lower+=lo/divisor;upper+=(hi+up)/divisor;
+    // ceil(1 * hh / S) stays 1 for 0 < hh <= S. All remaining
+    // upper quotients are exactly one and the lower terms stay zero.
+    if(lo===0n&&hi===1n&&hh>0n&&hh<=S){upper+=BigInt((last-j)/2);break;}
    }
    return add(offset,{lo:2n*lower,hi:2n*upper+(hi*hh+roundUp)/S});
   }
-  const result=Object.freeze({scale:S,places,shortLog10Round,coefficientLog,fraction,number,add,sub,mul,div,times:scale,ln,logFraction,exp,sqrt,round,roundOpen,roundLayerOneExponent,roundScalarComponent,log10:a=>div(ln(a),logFraction(10n,1n)),pow10:a=>exp(mul(a,logFraction(10n,1n))),power:(a,n,d=1n)=>exp(scale(ln(a),n,d))});contexts.set(places,result);return result;
+  const result=Object.freeze({scale:S,places,shortLog10Round,coefficientLog,directWordLog,fraction,number,add,sub,mul,div,times:scale,ln,logFraction,exp,sqrt,round,roundOpen,roundLayerOneExponent,roundScalarComponent,log10:a=>div(ln(a),logFraction(10n,1n)),pow10:a=>exp(mul(a,logFraction(10n,1n))),power:(a,n,d=1n)=>exp(scale(ln(a),n,d))});contexts.set(places,result);return result;
  }
  function certify(op,x){if(typeof x!=='number'||!Number.isFinite(x)||op==='log10'&&x<=0)fail('transcendental input');if(op==='pow10'&&x>309)return Infinity;if(op==='pow10'&&x< -325)return 0;
   for(const p of [80,160,320,512]){const c=context(p);try{return c.round(c[op](c.number(x)));}catch(e){if(e.code!=='rank-cost-unresolved')throw e;}}fail('binary64 rounding not certified');
  }
- W.Core.CertifiedRankMath=Object.freeze({progressVersion:()=>progressVersion,memo,withWork,task,createNumericScope,createWork,isWorkActive:()=>activeWork!==null,hasMemoScope:()=>!!(activeWork||workMemo),isSuspension:e=>e===suspended,context,binaryFraction,roundFraction,log10Number:x=>certify('log10',x),pow10Number:x=>certify('pow10',x)});
+ W.Core.CertifiedRankMath=Object.freeze({progressVersion:()=>progressVersion,memo,withWork,task,tryDirect,createNumericScope,createWork,isWorkActive:()=>activeWork!==null,hasMemoScope:()=>!!(activeWork||workMemo),isSuspension:e=>e===suspended,context,binaryFraction,roundFraction,log10Number:x=>certify('log10',x),pow10Number:x=>certify('pow10',x)});
 }(window.WIS));

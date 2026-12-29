@@ -6,7 +6,7 @@
   const $=id=>document.getElementById(id);
   function create(ctx){
     const actions=ctx.session?ctx.session.facade('science',S):S;
-    const f=n=>ctx.format(B.BN(D.project(String(n))),3);
+    const f=n=>ctx.format(D.projectBalance(String(n)),3);
     const text=ctx.setTextIfChanged,reading=W.UI.Reading;
     function hide(node,value){if(node.hidden!==value)node.hidden=value;}
     function disable(node,value){if(node.disabled!==value)node.disabled=value;}
@@ -79,6 +79,10 @@
       hide(tabs.laws,!x.reality||!model.acquired(x,'P21')&&!model.achieved(s,17));
       if(tabs[page].hidden)page='milestones';
     }
+    function tokenRateText(x,rate){
+      if(x.trial)return frozen;
+      return reading.confirmed('token',' Token')?.text??'预计 +'+reading.amount(rate)+' Token/秒';
+    }
     let headerView;
     function mountHeader(){
       const topline=el(root,'div','sci-stats'),flow=el(topline,'div','sci-token-flow');
@@ -120,7 +124,7 @@
         press(filter,hiding);
         text(filter,hiding?'显示已完成':'隐藏已完成');
         text(balance,quoteValue(x.token)+' Token');
-        text(income,x.trial?frozen:'+'+reading.amount(rate)+' / 秒');
+        text(income,tokenRateText(x,rate));
         text(status,x.replaying?'文明重演 · ×'+f(Replay.boost(s,x)):page==='milestones'?'科幻进度':'上限器 '+f(x.limit)+' 级');
         for(const k in panels){
           hide(panels[k],k!==page);
@@ -146,7 +150,7 @@
       if(notes.length===1)notes.push('当前条件下不会直接改变三台设备的秒产。');
       return notes.join('\n');
     }
-    const projectedToken=n=>B.BN(D.project(String(n)));
+    const projectedToken=n=>D.projectBalance(String(n));
     const quoteValue=n=>{
       const value=reading.amount(projectedToken(n));
       return value==='0'&&D.cmp(n,0)>0?'< 0.001':value;
@@ -195,6 +199,8 @@
           rows.push(['上次批购',b.from+' → '+b.to+' 级'],['已支付',quoteValue(b.paid)+' Token']);
           if(b.resetAt)rows.push('随后扩容至 '+f(b.resetAt)+' 级，累加器回到 1 级。',D.cmp(b.cleared,0)>0&&['另清空',f(b.cleared)+' Token']);
         }
+        const posted=k==='acc'&&!x.trial?reading.confirmed('token',' Token'):null;
+        if(posted)rows.push(...posted.rows);
         const detail=k==='acc'?tokenSteps(s,x):[];
         if(k!=='acc'&&x.replaying&&!x.trial){
           const inputs=W.UI.SourcePreview.generatorInputs(s,x,k==='joules'?0:1);
@@ -203,8 +209,8 @@
         if(k!=='acc')detail.push('生成器等级上限取决于累加器等级。');
         detail.push('批购会升到当前余额和上限允许的最高等级。手动购买可使用研发预留。',
           '升级按新旧等级的累计价差收费。折扣相同时，批购与逐次升级同价。');
-        return {title:name,lead:row.info.textContent,rows,detail,
-          detailTitle:k==='acc'||x.replaying?'计算过程':'升级规则',refresh:true,resources:k==='acc'?['token']:[k,'token'],
+        return {title:name,lead:posted?.text??row.info.textContent,rows,detail,
+          detailTitle:k==='acc'?'当前产出试算':x.replaying?'计算过程':'升级规则',refresh:true,resources:k==='acc'?['token']:[k,'token'],
           sources:k==='acc'||x.replaying||x.trial?[]:[k==='joules'?'scienceJ':'sciencePower']};
       });
       const one=button(row.tools,'',()=>act('buy',k),'primary-button sci-price');
@@ -226,7 +232,8 @@
         const fill=cap<=0n?0:max?1000:Number(level*1000n/cap);
         if(!meter.hasAttribute('value')||meter.value!==fill)meter.value=fill;
         text(row.title,name+'  '+deviceLevel(level,cap));
-        const info='+'+(k==='acc'?reading.amount(r):W.UI.Format.systemValue(r))+' '+unit+'/秒';
+        const info=k==='acc'?tokenRateText(x,r)
+          :'试算 +'+W.UI.Format.systemValue(r)+' '+unit+'/秒';
         text(row.info,info);
         const b=k==='acc'&&x.accBatch;
         const receipt=b?b.from+' → '+b.to+'，支付 '+b.paid+' Token':'';
@@ -387,9 +394,12 @@
       limit.info.classList.add('sci-lines');
       limit.hint.classList.add('sci-lines');
       const condition=el(limit.info.parentNode,'small','sci-note');
-      let limitRows=[],limitDetail=[];
-      reading.link(limit.info,()=>({title:limit.title.textContent,rows:limitRows,
-        detailTitle:'扩容规则',detail:limitDetail,resources:['token'],refresh:true}));
+      reading.link(limit.info,()=>{
+        const s=R.getState(),x=Replay.view(s);
+        if(!x)return {title:'Token 上限器',rows:[]};
+        const {title,rows,detail}=expansionInfo(s,x);
+        return {title,rows,detailTitle:'扩容规则',detail,resources:['token'],refresh:true};
+      });
       expand.id='science-expand';
       const calculators=mountResearch('daily',dailyList);
       const switches=[['M12','ignite','行星发动机'],['M13','drive','戴森群供能'],['M14','foil','二向箔'],['','overclock','热寂生产模式']].map(([id,k,name])=>{
@@ -403,32 +413,31 @@
           text(r.info,x.trial?frozen:btn.disabled?'需乘法器和指数器均满级':'切换后 J '+f(S.generators(s,next)[0])+'/秒，Token '+f(S.previewTokenRate(s,next))+'/秒');
         };
       });
-      return (s,x)=>{
-        const l=S.level(x),rate=S.previewTokenRate(s,x);
-        const rates=S.generators(s,x);generators.forEach((fn,i)=>fn(s,x,rates[i]));
-        acc(s,x,rate);
-        const target=D.expansion(x);
-        text(limit.title,'上限器 '+f(l)+' → '+f(target.level)+' 级');
+      // Opening or refreshing the reading may precede the next action-card paint.
+      function expansionInfo(s,x){
+        const l=S.level(x),target=D.expansion(x);
+        const title='上限器 '+f(l)+' → '+f(target.level)+' 级';
         const keep=S.expansionRetention(s,x,target.level);
-        text(expand,!keep.generators?'扩容并清零':'免费扩容');
         const ready=!x.trial&&target.level!==l&&S.canExpand(s,x);
         const points=ready?S.seedPoints(x):0;
         const delta=target.capacity-D.cap(x);
         const increase='设备等级上限 '+f(D.cap(x))+' → '+f(target.capacity)+' 级'+(delta>10n?'（+'+f(delta)+'）':'');
         const reset=!keep.generators?'清空 Token 和预留，三台设备重置至 1 级。':!keep.acc?'保留 Token、预留和生成器，累加器回到 1 级。':'保留 Token、预留和全部设备。';
-        text(limit.info,increase+(l===0n?' · Token ×1.46':''));
         const next=nextMilestone(s,x,l);
         const gap=next?next.n-l:0n;
         const eta=Number(gap)/Number(l||1n)*x.age;
         const preview=S.available(s,x,1000000000000000n)&&next?' · 尚差 '+f(gap)+' 级，按本轮平均扩容速度'+(l>0n&&eta>0?'预计还需 '+ctx.formatElapsedTime(Math.ceil(eta)):'暂无法估时'):'';
         const hint=next?'下一里程碑 '+next.value+' · '+(next.benefit?.[2]&&S.retained(s,x,next.n)?next.benefit[2]:next.desc)+preview:'已完成全部里程碑';
         const pace=x.replaying?'文明重演 · Token ×'+f(Replay.boost(s,x)):Replay.active(s,x)?
-          (x.rebuild.best==='0'?'基础重建至 '+f(x.rebuild.boundary)+' 级':'文明重演加成')+' · Token ×'+f(Replay.boost(s,x)):'';
-        const wait=l>=D.retain?'每游戏秒可扩容 '+f(Replay.speed(s,x))+' 次 · 当前可扩容 '+Math.floor(x.credit??1)+' 次':'';
-        const capacity=l>=D.retain?(x.credit??1)>=1:true;
+          (x.rebuild.best==='0'?'基础重建':'文明重演加成')+
+          (x.reality?' · Token 和 Hm ×':' · Token ×')+f(Replay.boost(s,x)):'';
+        const credit=Replay.credit(x)??1;
+        const available=typeof credit==='string'?credit.split('.')[0]:Math.floor(credit);
+        const wait=l>=D.retain?'每游戏秒可扩容 '+f(Replay.speed(s,x))+' 次 · 当前可扩容 '+(available>Number.MAX_SAFE_INTEGER?f(available):available)+' 次':'';
+        const capacity=l<D.retain||available>=1;
         const reason=!ready&&target.level!==l?(BigInt(x.acc)<D.cap(x)?'需累加器满级':!capacity?'等待扩容额度':'本挑战已达扩容上限'):'';
         const policy=S.has(s,31)?'购买策略 · '+C.deviceModes[S.deviceMode(s,x)]:'';
-        const growth=l>=D.selfGrowth?'自增长 · 每游戏秒 +0.01%（下次 +'+f(l/10000n)+' 级），离线有效':'';
+        const growth=l>=D.selfGrowth?'自增长 · 每 0.1 游戏秒 +0.01%（下次 +'+f(l/10000n)+' 级），离线有效':'';
         const percent=l>=D.proportional?'扩容额外增加设备上限 '+f(l/100000n)+' 级（已计入）':'';
         const bonus=points?'本次扩容 +'+points+' 点':'';
         const seed=x.tech.G02&&x.seeds<20?seedStatus(x):'';
@@ -437,16 +446,27 @@
         const retention=keep.acc?'':keep.generators?'上限器达到 1.2 亿级后，扩容也会保留累加器。':
           '扩容至 30 级起保留 Token、研发预留和两台生成器。获得「无损扩容」可提前保留。';
         const first=l===0n&&!x.trial;
-        limitRows=x.trial?[frozen]:[
+        const rows=x.trial?[frozen]:[
           ['设备等级上限',f(D.cap(x))+' → '+f(target.capacity)+' 级'],
           first&&['Token 产量','×1.46'], ['累加器',f(x.acc)+' / '+f(D.cap(x))+' 级'],
           reset,reason,first&&unlock];
-        limitDetail=x.trial?[]:[discount,retention,seed,bonus,growth,percent,policy,pace,wait,!first&&hint].filter(Boolean);
-        text(limit.hint,reset);
+        const idle=l>=D.retain&&!Replay.locked(s)?'离线也会积累扩容额度，最多保留 1 游戏秒。离线期间不自动购买设备或扩容。':'';
+        const detail=x.trial?[]:[discount,retention,seed,bonus,growth,percent,policy,pace,wait,idle,!first&&hint].filter(Boolean);
+        const notes=x.trial?'':[reason,unlock,seed,bonus,growth,percent,policy].filter(Boolean).join(' · ');
+        return {title,rows,detail,keep,ready,info:increase+(l===0n?' · Token ×1.46':''),hint:x.trial?frozen:reset,notes};
+      }
+      return (s,x)=>{
+        const rate=S.previewTokenRate(s,x);
+        const rates=S.generators(s,x);generators.forEach((fn,i)=>fn(s,x,rates[i]));
+        acc(s,x,rate);
+        const {title,keep,ready,info,hint,notes}=expansionInfo(s,x);
+        text(limit.title,title);
+        text(expand,!keep.generators?'扩容并清零':'免费扩容');
+        text(limit.info,info);
+        text(limit.hint,hint);
         limit.hint.classList.toggle('sci-reset',!keep.acc&&!x.trial);
-        text(condition,x.trial?'':[reason,unlock,seed,bonus,growth,percent,policy].filter(Boolean).join(' · '));
-        hide(condition,!condition.textContent);
-        if(x.trial)text(limit.hint,frozen);
+        text(condition,notes);
+        hide(condition,!notes);
         disable(expand,locked()||!ready);
         switches.forEach(fn=>fn(s,x));
         calculators.forEach(draw=>draw(s,x));
@@ -497,7 +517,7 @@
       contract.row.classList.add('sci-contract');
       const terms=tier=>'全局正常收益 ×'+tier.multiplier+'，持续现实 '+tier.hours+' 小时，不受游戏速度影响';
       const earlyEnd='加成包括 J、战力、法力（含吐纳、周天和探寻）、武道兑换、Token 和现实度。分形产出、超分形 G 进度、树构造点和 TREE 超构造进度均按契约倍率提升，可与在线双倍收益相乘。免消耗兑换只补足加成后的上限。文明重演副本不享受契约加成。主动无限转生、进入或结束无限挑战会提前结束契约，不触发到期清算。普通挑战保留倒计时。';
-      const expiry='到期强制无限转生，重置全部体系的本轮进度。「一证永证」可保留体系挑战通关记录、文明重演有效成绩和快照。符合普通条件时正常发点并计次，未达条件仍重置，不发点、不计次、不提前解锁无限强化。离线到期后，剩余离线时间自动转为等时双倍在线收益。';
+      const expiry='到期强制无限转生，先自动结算进行中的文明重演，再重置全部体系的本轮进度。「一证永证」可保留体系挑战通关记录、文明重演有效成绩和快照。符合普通条件时正常发点并计次，未达条件仍重置，不发点、不计次、不提前解锁无限强化。离线到期后，剩余离线时间自动转为等时双倍在线收益。';
       const resetRules=[...earlyEnd.split('。'),...expiry.split('。')].filter(Boolean);
       const remaining=seconds=>seconds?'生效中 · 剩余 '+W.UI.Format.contractRemaining(seconds):'';
       reading.link(contract.title,()=>{
@@ -546,7 +566,7 @@
         text(contract.info,(seconds?'':'1 Token · ')+'全局正常收益 ×'+tier.multiplier+' · 现实 '+tier.hours+' 小时');
         text(contract.hint,(time?time+'。':'签约不可撤销。')+'到期强制无限转生，重置全部体系本轮进度。');
         hide(contract.tools,!!seconds);
-        hide(sign,!!seconds);disable(sign,locked()||D.cmp(x.token,1)<0);
+        hide(sign,!!seconds);disable(sign,locked()||!S.canPurchaseAt(s,'perform',['sign',true]));
         hide(perfume.row,!x.tech.P05);disable(focus,locked()||!!x.trial);if(focus.value!==String(x.focus))focus.value=x.focus;
         if(x.tech.P05)updateRelicOptions(focus,x,2);
         for(const draw of research)draw(s,x);
@@ -600,8 +620,8 @@
           }
         };
       });
-      const rebuild=command('文明重演加成','增产 Token · 加快扩容');
-      reading.link(rebuild.title,()=>({title:'文明重演加成',lead:'常规主线和科幻大罗均按有效成绩增产 Token 并加快扩容。离线仅增产。',rows:[rebuild.hint.textContent],refresh:true}));
+      const rebuild=command('文明重演加成');
+      reading.link(rebuild.title,()=>({title:'文明重演加成',lead:'有效成绩按同一倍率提高 Token 和 Hm 产量，并加快扩容。暂无有效成绩时，主线与科幻基础挑战的 Token 和 Hm 在线、离线均持续 ×4，不受上限器等级限制。现实挑战只增产 Hm。',rows:[rebuild.hint.textContent],refresh:true}));
       const enable=button(rebuild.tools,'',()=>act('replay','toggle'));
       enable.dataset.scienceAuto='rebuild';
       const discovery=command('失落帝国 · 指定宝物','指定宝物进度再 ×2');
@@ -669,8 +689,9 @@
         renderBudget(s,x,rate);
         hide(rebuild.row,!Replay.unlocked(s)||!!x.replaying);
         if(!rebuild.row.hidden){
+          text(rebuild.info,x.trial?'增产挑战内的 Hm':x.rebuild.best==='0'?'基础重建 · 增产 Token 和 Hm':'增产 Token 和 Hm · 加快扩容');
           showAuto(enable,x.rebuild.enabled);
-          disable(enable,locked()||!!x.trial||Replay.locked(s));
+          disable(enable,locked()||!Replay.bonusAllowed(s,x));
           text(rebuild.hint,replayText(s,x));
         }
         hide(discovery.row,!S.won(s,2));
@@ -949,21 +970,29 @@
     const treasureList=catalog('treasure-list'),challengeList=catalog('challenge-list');
     function rewardText(score){
       const {factor,speed}=Replay.reward(score);
-      return 'Token ×'+f(factor)+'，上限器 1.2 亿级起每游戏秒可扩容 '+f(speed)+' 次';
+      return 'Token ×'+f(factor)+'，Hm ×'+f(factor)+'，上限器 1.2 亿级起每游戏秒可扩容 '+f(speed)+' 次';
     }
     function replayText(s,x){
       const a=x.rebuild,active=Replay.active(s,x);
-      const paused=x.trial?'现实挑战中暂停加成，退出后可重演':
-        Replay.locked(s)?(s.meta.infinity.ringChallengeActive?'圆环之理期间无法重演，加成暂停':'其他挑战中暂停加成，结束后可重演'):
+      if(x.trial&&a.best!=='0'){
+        const factor=Replay.hmFactor(s,x);
+        const status=factor>1?'现实挑战中生效 · Hm ×'+f(factor):
+          !a.enabled?'加成已关闭，可在科幻 → 自动化中开启':'当前挑战暂停加成';
+        return '有效成绩 '+f(a.best)+' 级 · '+status+' · 退出挑战后可重演';
+      }
+      const paused=Replay.locked(s)&&!Replay.bonusAllowed(s,x)?(s.meta.infinity.ringChallengeActive?'圆环之理期间无法重演，加成暂停':'其他挑战中暂停加成，结束后可重演'):
         !a.enabled?'加成已关闭，可在科幻 → 自动化中开启':
         x.replay?'重演期间主线加成暂停':'';
-      if(a.best!=='0')return '有效成绩 '+f(a.best)+' 级 · '+(active?'主线持续生效':paused)+' · '+rewardText(a.best);
+      const status=active?(s.activeChallenge?'科幻挑战中生效':'主线持续生效'):paused;
+      if(a.best!=='0')return '有效成绩 '+f(a.best)+' 级 · '+status+' · '+rewardText(a.best);
       const score=a.record==='0'?'暂无有效成绩':'历史最佳仅作记录，本轮暂无有效成绩';
-      const guide=score+' · 重演上限器达到 1 级后手动结算，即可获得持续加成';
-      if(a.boundary==='0'||s.meta.infinity.daluoPath||Replay.locked(s)||x.trial)
+      const guide=score+' · 成绩不封顶，重演上限器达到 1 级后手动结算，改用成绩倍率';
+      if(!Replay.bonusAllowed(s,x)||s.meta.infinity.daluoPath&&!s.activeChallenge&&!x.trial)
         return paused&&!x.replay?guide+' · '+paused:guide;
-      const basic=guide+' · 基础重建至 '+f(a.boundary)+' 级前，每级在线前 60 游戏秒 Token ×4';
-      return basic+' · '+(paused||(!active?'已达到重建目标':a.spent>=60?'本级加成已用完':'本级剩余 '+Math.ceil(60-a.spent)+' 游戏秒'));
+      const resource=x.trial?'Hm':x.reality?'Token 和 Hm':'Token';
+      const basic='基础重建 · '+resource+' ×4';
+      const effect=paused||'在线与离线持续生效';
+      return basic+' · '+effect+' · '+(x.trial||s.activeChallenge?'结束挑战后可重演':guide);
     }
     const relicRows=[];
     const treasures=C.relics.map(([name,k,source,effect],i)=>{
@@ -1007,9 +1036,12 @@
       reading.link(replay.info,()=>{
         const s=R.getState(),main=S.get(s),a=main.rebuild;
         return {title:'文明重演',lead:replay.info.textContent,rows:[replayText(s,main),['历史最佳',f(a.record)+' 级'],
-          '上限器等级即成绩，手动结算取更高分。常规主线和科幻大罗均可持续受益。',
-          '重演内 Token 基础 ×10，超过 1e21 级后继续增长。每游戏秒最多扩容 8 次，设备自动化从 0 级可用，仅可复购主线已学科技。',
-          '成绩 1.2 亿级时 Token ×100，每游戏秒扩容 32 次。此后成绩每增至 10 倍，倍率加 20、次数加 4，区间内逐步提升。'],refresh:true};
+          '上限器等级即成绩。可手动结算，无限转生前也会自动结算，取更高分。常规主线、科幻大罗和六项科幻基础挑战的 Token 与 Hm 按同一倍率增产。七项现实挑战只增产 Hm。基础挑战和现实挑战中不能开始或接续重演。',
+          '重演内 Token 基础 ×10，超过 1e21 级后，倍率为 10 ×（副本上限器等级 ÷ 1e21）^0.14342（指数近似值）。设备自动化从 0 级可用，仅可复购主线已学科技。',
+          '副本上限器达到 1.2 亿、1e12、1e21 级时，每游戏秒分别可扩容 1、2、4 次。超过 1e21 级后，副本等级每增至 10 倍，扩容速度再乘 1.08，区间内连续增长。',
+          '主线和重演副本离线时也会积累扩容额度。手动与自动扩容共用，闲置额度最多保留 1 游戏秒。重演期间只有副本积累，离线时不自动扩容。',
+          '成绩 1.2 亿级时 Token 和 Hm 均为 ×100，每游戏秒可扩容 32 次。此后至 1e21 级，成绩每增至 10 倍，产量倍率加 20，每游戏秒的扩容额度加 4 次。',
+          '超过 1e21 级后，成绩每增至 10 倍，Token 和 Hm 的产量倍率与扩容速度都再乘 1.08。区间内连续增长。'],refresh:true};
       });
       replay.row.dataset.challengeKey=C.replay.id;
       replay.row.dataset.catalogSystem='科幻';
@@ -1024,14 +1056,15 @@
         const a=main.rebuild,improves=run&&BigInt(run.limit)>BigInt(a.best);
         text(replay.title,run?'文明重演 · 本次 '+f(run.limit)+' 级':'文明重演');
         text(replay.hint,[
+          run&&S.level(run)>=D.retain?'副本每游戏秒可扩容 '+f(Replay.speed(s,run))+' 次':'',
           run?'现在结算'+(improves?'可获 '+rewardText(run.limit):a.best==='0'?'无奖励，需先提升上限器':'不会提高有效成绩'):'',
           s.meta.infinity.daluoPath==='science'?'大罗兼修中，以本轮结算的成绩加成':'',
-          a.best==='0'?'成绩不封顶，重演上限器达到 1 级后手动结算才记录':replayText(s,main),
+          replayText(s,main),
           main.archive?'可接续 '+f(main.archive.limit)+' 级':'',
-          a.best!=='0'&&run?'手动结算才记录':''
+          run?'无限转生前自动结算':''
         ].filter(Boolean).join(' · '));
         start.hidden=!!run;resume.hidden=!!run||!main.archive;finish.hidden=!run;
-        start.disabled=resume.disabled=locked()||!!main.trial||Replay.locked(s);
+        start.disabled=resume.disabled=locked()||!!main.trial||Replay.locked(s)||W.Cultivation.Adventurer?.inHeart(s);
         finish.disabled=locked();
       }
       // The original descriptions remain the source of the full rules.
@@ -1062,6 +1095,8 @@
             const x=S.get(s);
             hint='进行中 · '+(exit==='放弃并恢复'?'放弃可恢复入场前被重置的进度':'入场时未记录恢复点，退出保留本轮进度')+' · 上限器 '+f(x.limit)+' 级';
             if(S.has(s,32)&&S.level(x)<30n)hint+=' · 30 级前 Token ×2';
+            const factor=Replay.boost(s,x);
+            if(factor>1)hint+=(x.rebuild.best==='0'?' · 基础重建 Token ×':' · 文明重演 Token ×')+f(factor);
             if(id==='sciEmpire'){
               const {used,missing,remaining}=S.empireSlots(x);
               hint+=' · 科技 '+used+'/8 · 宝物达标 '+S.empireCount(x)+'/3';
@@ -1136,14 +1171,14 @@
         delete tabs[key];
       }
     }
-    function showUniverse(){
+    function showGoal(tab){
       const original=page,previous=universeRoute;
-      universeRoute=true;
-      page='space';
+      universeRoute=tab==='space';
+      page=tab;
       render();
       return ()=>{universeRoute=previous;page=original;if(headerView&&S.active(R.getState()))render();};
     }
-    return {render,release,showUniverse,renderActions(){
+    return {render,release,showGoal,renderActions(){
       const s=R.getState();
       hide(daily,!S.active(s));
       if(daily.hidden)return;
@@ -1182,7 +1217,9 @@
       changed('现实加成后',v.output,v.reality),changed('兼修后',v.reality,v.cultivation),
       changed('成就加成后',v.cultivation,v.rate),changed('古戈尔惩罚后',v.rate,v.capped),
       factor('文明重演或重建',v.bonus),factor('轮回之终末',v.contract),
-      factor('失落帝国宝物',v.collection),!B.eq(v.result,rate)&&['在线补偿','×2'],
+      factor('失落帝国宝物',v.collection),factor('主线上限器 1e10 级起至 1e12 级前',v.midgame),
+      factor('高贵的心灵',W.Simulation.Compensation.heartFactor(s)),
+      W.Simulation.Compensation.eligibleAtEnqueue(s)&&['在线补偿','×2'],
       !B.eq(base,rate)&&['当前试算',unit(rate)]].filter(Boolean);
   }
   W.UI.Science=Object.freeze({create,tokenSteps});

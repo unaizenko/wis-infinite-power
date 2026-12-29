@@ -3,6 +3,7 @@
  'use strict';
  const P=W.Simulation.WorkerProtocol,protocol='wis-session-v2',build=W.Core.Build.buildId,nativeTimer=self.setTimeout.bind(self),nativeClear=self.clearTimeout.bind(self);
  let oldRewardsThrough=0,replayingRewards=false;
+ let oldMahayanaThrough=0,replayingMahayana=false;
  let engine=null,stamp=null,revision=0,receipts={},high=0,proposal=null,running=false,dirty=false,now=0,dead=false;
  let saveRef=null,lastSaveText=null,incremental=false,compactPaths=false,acknowledged=null,proposalValue=null;const queue=[],timers=new Map();let timerId=0;const holds={};
  // Private task source: keep both task boundaries and the original ACK gate.
@@ -211,13 +212,23 @@ const dispatchTask=(()=>{
   return id;
  }
  function clearTimer(id){if(timers.has(id)){if(timers.get(id)!==null)nativeClear(timers.get(id));timers.delete(id);}}
- const host={legacyRewardReplay:()=>replayingRewards,postOnlineTask,onlineWatchdogNow,now:()=>now,setNow:v=>{now=v;},changed(){dirty=true;if(engine&&!running&&!proposal){queue.push(()=>{dirty=true;});kick();}},yield(){return new Promise(resolve=>self.setTimeout(resolve,0));},allowed:kind=>!holds[kind],completed(id,status,value){forceCheckpoint=true;if(receipts[id])receipts[id]={...receipts[id],status,value,...(status==='failed'?{message:String(value)}:{}),completedAt:revision+1};dirty=true;}};
- function publish(){const started=monotonic();engine.flushTrainingCombo();const completed=Object.keys(receipts).filter(id=>receipts[id].status!=='pending').sort((a,b)=>(receipts[a].completedAt||0)-(receipts[b].completedAt||0)||Number(a)-Number(b));for(const id of completed.slice(0,Math.max(0,completed.length-32)))delete receipts[id];const snapshot=engine.checkpoint({borrow:true});
- // Retain the endpoint across a crash between replayed commands. Only the
- // original journal prefix may use previous reward rules.
- snapshot.rewardRule=2;
- if(replayingRewards&&high<oldRewardsThrough)snapshot.legacyRewardThrough=oldRewardsThrough;
- else if(high>=oldRewardsThrough)replayingRewards=false;
+ const host={legacyRewardReplay:()=>replayingRewards,legacyMahayanaReplay:()=>replayingMahayana,postOnlineTask,onlineWatchdogNow,now:()=>now,setNow:v=>{now=v;},changed(){dirty=true;if(engine&&!running&&!proposal){queue.push(()=>{dirty=true;});kick();}},yield(){return new Promise(resolve=>self.setTimeout(resolve,0));},allowed:kind=>!holds[kind],completed(id,status,value){forceCheckpoint=true;if(receipts[id])receipts[id]={...receipts[id],status,value,...(status==='failed'?{message:String(value)}:{}),completedAt:revision+1};dirty=true;}};
+ function publish(){
+ const started=monotonic();
+ if(high>=oldRewardsThrough)replayingRewards=false;
+ if(high>=oldMahayanaThrough)replayingMahayana=false;
+ engine.restoreMahayanaReward?.();
+ engine.flushTrainingCombo();
+ const completed=Object.keys(receipts).filter(id=>receipts[id].status!=='pending').sort((a,b)=>(receipts[a].completedAt||0)-(receipts[b].completedAt||0)||Number(a)-Number(b));for(const id of completed.slice(0,Math.max(0,completed.length-32)))delete receipts[id];const snapshot=engine.checkpoint({borrow:true});
+ // checkpoint({borrow:true}) detaches the core container, not its
+ // preferences. Omit constants only in this packet, never in live state.
+ const core=snapshot.snapshot.domain.core,prefs={...core.preferences};
+ for(const key of Object.keys(W.Core.State.fixedOfflinePreferences))delete prefs[key];
+ core.preferences=prefs;
+ // Each migration preserves only the accepted prefix of its own rule.
+ snapshot.rewardRule=3;
+ if(replayingRewards)snapshot.legacyRewardThrough=oldRewardsThrough;
+ if(replayingMahayana)snapshot.legacyMahayanaThrough=oldMahayanaThrough;
  let saveBlob;const text=snapshot.saveText;
 if(text!==null&&(!saveRef||text!==lastSaveText)){saveRef=stamp.epoch+':'+(revision+1);lastSaveText=text;saveBlob={id:saveRef,text};}
 snapshot.saveText=null;snapshot.saveRef=saveRef;
@@ -228,7 +239,7 @@ if(incremental){
  proposalValue=encoded.packed;
  if(acknowledged){
   const changes=self.SessionDelta.compactDiff(acknowledged,proposalValue);
-  const delta=JSON.stringify(compactPaths&&changes.length>=24?self.SessionDelta.packPaths(changes):changes);
+  const delta=JSON.stringify(compactPaths?self.SessionDelta.preferPaths(changes):changes);
   if(delta.length<encoded.minimumLength*.75||delta.length<encoded.text.length*.75){payload=delta;encoding='delta';}
  }
  if(encoding==='full')payload=encoded.text;
@@ -289,7 +300,7 @@ proposal={type:'checkpoint',revision:revision+1,payload,...(incremental?{encodin
    try{if(typeof m.slot!=='string'||!Number.isSafeInteger(m.epoch)||m.epoch<1||!Number.isSafeInteger(revision)||revision<0)throw Error('load identity');const data=P.decode(m.payload);receipts=m.restore?data.receipts:{};high=m.restore?data.high:0;
     for(const [id,r]of Object.entries(receipts))if(r.status==='pending')receipts[id]={...r,status:'cancelled',reason:'worker-restarted-before-commit',completedAt:revision+1};
     const initial=m.restore?data.engine:data;saveRef=initial.saveRef||null;
-    if(initial.rewardRule!==undefined&&initial.rewardRule!==2)throw Error('会话挑战规则版本不受支持');
+    if(initial.rewardRule!==undefined&&initial.rewardRule!==2&&initial.rewardRule!==3)throw Error('会话挑战规则版本不受支持');
     const end=m.replayThrough??high;
     cleanRestore=m.restore===true&&m.historicalOnline===true&&end===high;
     if(m.restore===true&&Number.isSafeInteger(end)&&end>high&&end-high<=32&&
@@ -297,7 +308,11 @@ proposal={type:'checkpoint',revision:revision+1,payload,...(incremental?{encodin
     oldRewardsThrough=initial.legacyRewardThrough??(initial.rewardRule===undefined?end:0);
     if(!Number.isSafeInteger(oldRewardsThrough)||oldRewardsThrough<0||oldRewardsThrough>end)
       throw Error('挑战回放范围与指令不符');
+    oldMahayanaThrough=initial.rewardRule===3?(initial.legacyMahayanaThrough??0):end;
+    if(!Number.isSafeInteger(oldMahayanaThrough)||oldMahayanaThrough<oldRewardsThrough||oldMahayanaThrough>end)
+     throw Error('大乘回放范围与指令不符');
     replayingRewards=oldRewardsThrough>high;
+    replayingMahayana=oldMahayanaThrough>high;
 if(m.rebuildExport===true){
  if(!m.restore||!saveRef||m.saveBlob||initial.saveText!=null)throw Error('invalid export rebuild');
  saveRef=null;initial.saveRef=null;
@@ -306,7 +321,8 @@ else if(m.saveBlob)throw Error('unexpected saved export');lastSaveText=initial.s
 engine=W.Simulation.SessionEngine.create(initial,{...host,historicalOnline:m.historicalOnline===true});
     // Export only after the checked domain and its time queue have been restored.
     // The first proposal installs the new blob and its reference atomically.
-    if(m.rebuildExport===true)engine.rebuildExport();
+    if(m.install===true&&(m.restore||revision!==0||saveRef||!initial.imported))throw Error('invalid replacement frame');
+    if(m.rebuildExport===true||m.install===true)engine.rebuildExport();
     wakeEnabled=m.clockWake===true;
     publish();armWake();
    }catch(e){dead=true;emit({type:'fatal',savePhase:e.savePhase,code:typeof e.code==='string'?e.code:undefined,message:String(e.message||e)});}return;

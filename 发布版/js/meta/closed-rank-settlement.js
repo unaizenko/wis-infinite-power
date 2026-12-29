@@ -352,8 +352,8 @@
     x=settleTree(n,paid,maximum,true,1,used);
    }
   }else writeTree(n,x.record,x,maximum,true);
-  if(I.has(state,'D8')){const gain=M.treeConstructionQuantityGain(state,used,factor);if(credits)credits.construction=gain;M.addTreeQuantity(t,'construction',gain);M.addTreeQuantity(t,'totalConstruction',gain);}
-  if(t.phase==='explicit'){M.setTreeQuantity(t,'sequenceWork',A.from(0));if(!I.has(state,'D8'))M.setTreeQuantity(t,'construction',A.from(0));const gain=M.treeConstructionQuantityGain(state,remaining,factor);if(credits)credits.construction=credits.construction?B.add(A.project(credits.construction),A.project(gain)):gain;M.addTreeQuantity(t,'construction',gain);M.addTreeQuantity(t,'totalConstruction',gain);M.addTreeQuantity(t,'sequenceWork',M.treeSequenceQuantityGain(state,gain));}return x;
+  if(I.has(state,'D8')){const gain=M.treeConstructionQuantityGain(state,used,factor);if(credits)credits.construction=gain;M.creditConstruction(t,gain);}
+  if(t.phase==='explicit'){M.setTreeQuantity(t,'sequenceWork',A.from(0));if(!I.has(state,'D8'))M.setTreeQuantity(t,'construction',A.from(0));const gain=M.treeConstructionQuantityGain(state,remaining,factor);if(credits)credits.construction=credits.construction?B.add(A.project(credits.construction),A.project(gain)):gain;M.creditConstruction(t,gain);M.addTreeQuantity(t,'sequenceWork',M.treeSequenceQuantityGain(state,gain));}return x;
  }
  function frozenTree(n,state,seconds,profile){
   const branch=W.Core.State.shallowBranch(state);branch.meta={...state.meta,bigNumbers:n};

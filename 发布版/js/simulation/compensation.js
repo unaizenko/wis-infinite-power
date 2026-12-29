@@ -19,11 +19,25 @@
   };
   const policy = Object.freeze(Object.fromEntries(Object.entries(categories)
     .flatMap(([kind,keys])=>keys.map(key=>[key,kind]))));
+  // Read the last confirmed score even if another system is active. Never
+  // spend the online time balance or change the cadence for this reward.
+  const maxHeartFactor=4;
+  // Each interval adds one multiplier point. Divide once after adding
+  // the whole points so decimal ledgers and tooltips use the same rate.
+  function heartMultiplier(level){
+    if(level<=1000)return (1000+level)/1000;
+    if(level<=5000)return (2*4000+level-1000)/4000;
+    if(level<10000)return (3*5000+level-5000)/5000;
+    return maxHeartFactor;
+  }
+  const heartFactor=state=>heartMultiplier(state.cultivation?.systems?.adventurer?.heart??0);
+  const incomeFactor=(state,online=productionFactor)=>online*heartFactor(state);
+  const previewFactor=state=>incomeFactor(state,eligibleAtEnqueue(state)?2:1);
   function scale(key,value,factor=productionFactor) {
     const kind=policy[key];
     if(!Object.prototype.hasOwnProperty.call(policy,key))throw Error('未分类的在线收益来源 '+key);
     if(factor===1||kind==='inherited'||kind==='excluded')return value;
-    if(factor!==2)throw Error('在线补偿倍率无效');
+    if(!Number.isFinite(factor)||factor<1||factor>2*maxHeartFactor)throw Error('收益倍率无效');
     const A=WIS.Core.Amount;
     return A?.isAmount(value)?A.scale(value,factor):WIS.Core.BigNum.mul(value,factor);
   }
@@ -32,10 +46,10 @@
     if (!Number.isFinite(seconds) || seconds < 0) throw Error('在线补偿时长无效');
     return seconds > 1e-10 ? seconds : 0;
   }
-  const eligibleAtEnqueue = state => usableSeconds(state.core?.runtime?.compensation?.balance ?? 0) > 0;
+  const eligibleAtEnqueue = state => !WIS.Cultivation?.Mystic?.frozen(state)&&usableSeconds(state.core?.runtime?.compensation?.balance ?? 0) > 0;
   // Presentation only. Settlement always uses the eligible queued segment.
   function preview(state,key,value) {
-    return eligibleAtEnqueue(state)?scale(key,value,2):value;
+    return scale(key,value,previewFactor(state));
   }
   // Raw passive rates bypass the settlement groups in standalone UI queries.
   // Rates already priced by their owner (scale, fractals, TREE) use preview.
@@ -91,5 +105,5 @@
     factor: () => productionFactor,
     eligibleAtEnqueue, usableSeconds, copyForRebirth: state => normalize(get(state)),
     incomeNames: Object.freeze({immortalPower:"仙灵力"}),
-    policy, scale, preview, previewProduction });
+    policy, scale, heartMultiplier, heartFactor, incomeFactor, previewFactor, preview, previewProduction });
 }(window.WIS));

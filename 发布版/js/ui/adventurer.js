@@ -6,8 +6,13 @@
   const ledger={P:'战力',U:'单体',V:'多元',H:'高阶多元',B:'盒子'};
   function create(ctx){
     const facade=ctx.session?ctx.session.facade('adventurer',A):A;
-    const text=ctx.setTextIfChanged,fmt=n=>ctx.format(B.BN(W.Cultivation.ScienceEconomy.project(n)),2);
+    const text=ctx.setTextIfChanged,fmt=n=>ctx.format(W.Cultivation.ScienceEconomy.projectBalance(n),2);
     const levelText=n=>typeof n==='string'||n>=1e10?fmt(n):String(n);
+    function rebirthBasis(s,x){
+      const tier=A.inheritance(s);
+      if(!tier)return '';
+      return A.trial(s,4)?'「空白的履历」禁用传承':'本次最高 Lv.'+levelText(x.high)+' × '+tier.percent+'%';
+    }
     const wholeCount=W.UI.Format.count, lastGate=C.evolution[C.evolution.length-1][1];
     const totalGrowth=n=>n<lastGate?wholeCount(n):fmt(n);
     const el=(p,t,c='',label='')=>{const a=document.createElement(t);a.className=c;a.textContent=label;p.append(a);return a;};
@@ -63,15 +68,19 @@
         v.goddessGrowth>0&&['女神之力','+'+fmt(v.goddessGrowth)+'/秒 · 已计入持续获得'],
         v.goddessGrowth>0&&'当前等级^0.8 × 0.1 × 成长值倍率，不受 8000 级限制，不叠加地龙鳞。',
         x.god>=3&&['主神收割','每秒 '+fmt(v.kills)+' 有效击败 × 5'+(v.harvest?' × '+v.bless.rate:'')+'，再计入地龙鳞'],
-        (automatic||x.passive)&&['持续获得',growthFlow(s,x,v)],
+        ...(reading.confirmed('growth')?.rows||[]),
+        (automatic||x.passive)&&['持续收入试算',growthFlow(s,x,v)],
         automatic&&['固有技能 · '+evolution.name,evolution.effect],
         automatic&&((x.god?'登神后升级不额外发放成长值。':'升级获得的成长值另计。')+'持续收入与灵魂回廊共用，未满 1 点的部分累计到下次。'),
         ['转生或洗礼可退',wholeCount(x.refund)],'就职和学习技能消耗可用成长值。1000、1500、3000、6000 级首次达到时自动结算待领成长值。',
         !automatic&&'16 级起可在行动页转生，领取待结算的成长值。若成长值已自动结算，仍可首次转生。']};
     }
+    const divineRate=(v,posted=reading.confirmed('divinity'))=>posted?.text??'预计 +'+W.UI.Format.readout(v.mana,fmt)+'/秒';
     function yieldDetails(){
       const s=R.getState(),x=A.get(s),v=A.view(s);
-      return x.god?{title:'神力',lead:'+'+fmt(v.mana)+'/秒',rows:[['持有',fmt(x.mana)],['累计',fmt(x.total)],
+      const posted=x.god&&reading.confirmed('divinity');
+      return x.god?{title:'神力',lead:divineRate(v,posted),rows:[['持有',fmt(x.mana)],['累计',fmt(x.total)],
+        ...(posted?.rows||[]),['当前产出试算','+'+W.UI.Format.readout(v.mana,fmt)+'/秒'],
         ...v.selected.filter(y=>y.divinity).map(y=>[y.name,fmt(y.divinity)+'/秒']),x.heart>0&&['高贵的心灵','×'+fmt(A.heartMana(x.heart))+'（已计入总倍率）'],['总倍率','×'+fmt(v.manaBoost)],'自然增长与讨伐所得合计后乘以倍率。'],refresh:true}:
       {title:'职业者等级产出',rows:[['等级提供的 J',fmt(v.joules)+'/秒'],['等级提供的战力',fmt(v.power)+'/秒'],'以上为套用全局效果前的产出。'],
         sources:['adventurerjoules','adventurerpower'],resources:['joules','power'],refresh:true};
@@ -232,8 +241,8 @@
     }
     function huntDetails(){
       const s=R.getState(),x=A.get(s),v=A.view(s);
-      if(x.heartRun)return {title:'高贵的心灵',rows:['挑战期间主线暂停，退出时在挑战页确认。']};
-      return {title:'讨伐收益',lead:'+'+fmt(v.exp)+' 经验/秒',refresh:true,
+      if(x.heartRun)return {title:'高贵的心灵',rows:['职业者仅挑战等级与挑战效果生效，职业、技能、宝物、种族和特殊能力暂时无效。','讨伐暂停，公共收益、大数和其他体系照常结算。请在挑战页确认退出。']};
+      return {title:'讨伐收益',lead:'预计 +'+fmt(v.exp)+' 经验/秒',refresh:true,
         rows:[['有效击败',fmt(v.kills)+'/秒'],'每个目标单独结算，再把经验相加。'],
         links:v.selected.map(y=>[y.name+' · '+fmt(y.exp)+' 经验/秒',()=>monsterDetails(y.i)]).concat([['查看升级经验',jobDetails]])};
     }
@@ -268,7 +277,7 @@
         '701 级起在「特殊」种下世界树。讨伐等级偏低的怪物时，因等级衰减损失的基础经验会变成养分。经验加成不计入养分。',
         restricted?'失乐园中仅达到等级上限时产生养分，果树增益暂停。':'可手选经验已衰减的怪物，或将自动选怪设为「培育」，优先选择养分高的目标。',
         ['每次成熟',wholeCount(rules.size)+' 养分 → '+rules.yield+' 枚金苹果'],
-        ['养分',fmt(x.food)+' / '+wholeCount(rules.size)],['养分增长',fmt(v.food)+'/秒'],
+        ['养分',fmt(x.food)+' / '+wholeCount(rules.size)],['养分增长试算',fmt(v.food)+'/秒'],
         ...v.selected.map(y=>[y.name,fmt(y.food)+'/秒 · 经验衰减 '+fmt(100*(1-y.retention))+'%']),
         v.food>0&&['下次成熟','约 '+fmt((rules.size-x.food)/v.food)+' 秒'],
         !restricted&&v.win(7)&&'失乐园奖励使未满级时保留的基础经验额外转化 10% 养分。',
@@ -296,19 +305,21 @@
           text($('adventurer-food'),'养分 '+fmt(x.food)+' / '+fmt(foodNeed(s,profile)));
         }
         text($('adventurer-growth'),fmt(x.balance));
-        text($('adventurer-pending'),x.god?'累计 '+totalGrowth(x.growth):
-          A.autoGrowth(s,x)?growthFlow(s,x,profile):'待结算 '+fmt(Math.floor(x.pending)));
+        const posted=(x.god||A.autoGrowth(s,x))&&reading.confirmed('growth');
+        text($('adventurer-pending'),posted?.text??(x.god?'累计 '+totalGrowth(x.growth):
+          A.autoGrowth(s,x)?'预计 '+growthFlow(s,x,profile):'待结算 '+fmt(Math.floor(x.pending))));
         if(x.god){
           text($('adventurer-divinity'),fmt(x.mana));
-          text($('adventurer-total-divinity'),'累计 '+fmt(x.total));
+          text($('adventurer-total-divinity'),reading.confirmed('divinity')?.text??'累计 '+fmt(x.total));
         }
       }
       return true;
     }
+    const globalReward=level=>'全局收益 ×'+W.Simulation.Compensation.heartMultiplier(level);
     const heartLabel=x=>{
       const {t,l,exp}=heartProgress(x);
       const target=[100,500,1000,3000,10000].find(v=>v>l)||Math.ceil((l+1)/10000)*10000;
-      return '挑战 Lv.'+l+' · 经验 '+fmt(exp)+' / '+fmt(10*l)+' · 结算经验 ×'+fmt(1+l/100)+' · 成长 +'+fmt(100*A.heartGrowth(l))+'%'+' · 神力 ×'+fmt(A.heartMana(l))+' · 至 '+target+' 级约 '+fmt(A.heartTime(target)-t)+' 秒';
+      return '挑战 Lv.'+l+' · 经验 '+fmt(exp)+' / '+fmt(10*l)+' · 结算经验 ×'+fmt(1+l/100)+' · 成长 +'+fmt(100*A.heartGrowth(l))+'%'+' · 神力 ×'+fmt(A.heartMana(l))+' · '+globalReward(l)+' · 至 '+target+' 级约 '+fmt(A.heartTime(target)-t)+' 秒';
     };
     // A default target is not a pinned target. Only smart selection needs a pin.
     function targetControl(a,b,s,x,v,i,row){
@@ -337,7 +348,7 @@
       linkSlots(action.name);
       reading.link(action.info,huntDetails);
       const smart=btn(action.tools,'自动选怪',()=>act('toggle','smart'));
-      const rebirth=card(details,'冒险者转生','重置等级、经验、J、战力与普通强化。清空职业、技能和相关配置，退回净支出。保留宝物、特殊能力和购买记录。');
+      const rebirth=card(details,'冒险者转生','重置等级、经验、J、战力与普通强化。清空职业、技能和相关配置，退回净支出。保留本轮用时、宝物、特殊能力和购买记录。');
       const settledNotice='成长值已自动结算，首转不重复发放';
       rebirth.row.classList.add('adv-action');
       const racePick=el(rebirth.tools,'select','sci-select');racePick.setAttribute('aria-label','转生种族');
@@ -347,7 +358,10 @@
         const s=R.getState(),x=A.get(s),status=A.rebirthStatus(s,x);
         if(locked()||!status.allowed)return;
         const lead=status.settledFirst?settledNotice+'。确认重置':'领取成长值并重置';
-        confirmAct(lead+'本轮等级、经验、J、战力和普通强化？职业、技能、印记、捕食、拟态、豁免和队列重置，返还 '+wholeCount(x.refund)+' 成长值。'+(x.autoLearn?'已开启自动重修。':''),'rebirth',+racePick.value<0?x.race:+racePick.value);
+        const basis=rebirthBasis(s,x);
+        const start=(basis?basis+'，':'')+'转生后从 '+A.rebirthLevel(s,x)+' 级开始。';
+        const bonus=W.Core.Registries.isCultivationActive(s,'immortal')?W.Core.Reset.mahayanaNotice(s,true):'';
+        confirmAct(lead+'本轮等级、经验、J、战力和普通强化？职业、技能、印记、捕食、拟态、豁免和队列重置，返还 '+wholeCount(x.refund)+' 成长值。'+start+bonus+W.Core.Reset.initialPowerNotice(s)+(x.autoLearn?'已开启自动重修。':''),'rebirth',+racePick.value<0?x.race:+racePick.value);
       });
       reb.id='adventurer-rebirth';
       const income=card(details,'固有技能 · '+evolution.name);
@@ -381,12 +395,12 @@
         const names=v.selected.map(y=>y.name),unlocked=A.smartUnlocked(s,x),solo=A.trial(s,2);
         const targets=names.length>2?names.length+' / '+v.slots+' 个目标':names.join('、')+'（'+names.length+' / '+v.slots+'）';
         text(action.name,x.heartRun?heartLabel(x):'自动讨伐 · '+targets);
-        text(action.info,x.heartRun?'主线暂停，请在挑战页确认退出。':'+'+fmt(v.exp)+' 经验/秒 · 击败 '+fmt(v.kills)+'/秒');
+        text(action.info,x.heartRun?'职业者暂停讨伐，公共收益、大数和其他体系照常结算。':'预计 +'+fmt(v.exp)+' 经验/秒 · 击败 '+fmt(v.kills)+'/秒');
         const guide=solo?'独行者试炼中，每开放一种新怪物可切换一次目标。':
           v.smart?'可以固定目标，空位按所选策略自动补齐。':
           v.rows.length===1?'4 级开放独角兔':v.slots===1?'在下方切换讨伐目标。':'在下方选择目标，每种怪物都按完整次数结算。';
         const unlock=unlocked||solo?'':A.hist(x)<16?'16 级首转解锁自动选怪':'首转解锁自动选怪';
-        text(action.hint,x.heartRun?'仅等级和挑战效果生效':unlock?guide.replace(/。$/,'')+' · '+unlock:guide);
+        text(action.hint,x.heartRun?'仅挑战等级与挑战效果生效，前往挑战页退出。':unlock?guide.replace(/。$/,'')+' · '+unlock:guide);
         action.tools.hidden=!!x.heartRun||!unlocked||solo;
         action.row.classList.toggle('adv-single',action.tools.hidden);
         smart.disabled=locked();mark(smart,v.smart);
@@ -397,12 +411,14 @@
         if(racePick.hidden)racePick.value='-1';
         income.row.hidden=!automatic||!!x.heartRun||!!x.god;
         if(!income.row.hidden){
-          text(income.info,'成长值 '+growthFlow(s,x,v)+' · 升级收益自动到账');
+          text(income.info,'成长值 '+(reading.confirmed('growth')?.text??'预计 '+growthFlow(s,x,v))+' · 升级收益自动到账');
           text(income.hint,'无需转生，保留等级与经验。');
         }
         reb.disabled=!status.allowed||locked();
         const payout=status.settledFirst?settledNotice:'待领取 '+Math.floor(x.pending)+' 成长值';
-        text(rebirth.hint,(x.level<16?'当前等级不足 16 级 · ':'')+payout+' · 历史最高 Lv.'+levelText(A.hist(x)));
+        const basis=status.visible&&rebirthBasis(s,x);
+        const forecast=basis?basis+' · 转生后 '+A.rebirthLevel(s,x)+' 级':'历史最高 Lv.'+levelText(A.hist(x));
+        text(rebirth.hint,(x.level<16?'当前等级不足 16 级 · ':'')+payout+' · '+forecast);
         records.hidden=!x.history.length||!!x.heartRun;
         if(!records.hidden)historyRows.forEach(draw=>draw(x));
         autoMode.row.hidden=!v.smart||!!x.heartRun;
@@ -459,7 +475,8 @@
         if(x.special.includes(i))return true;
         if(x.level<C.special[i][1])return false;
         if(i===2)return !!(x.jobs.length||x.skills.length);
-        return i!==7||A.sealPrerequisites(s,x,v);
+        // At the level cap show the remaining ritual requirements, even before they are met.
+        return true;
       }
       function purchase(index,title,desc,id,lv){
         const short=id===5||id===27?'打低级怪时，经验衰减更慢。':id===35?'实力不足时，达标比例翻倍，最多按 100% 计算。':
@@ -563,6 +580,7 @@
       }
       function races(){
         const blood=card(panels[1],'血脉进化');
+        blood.row.id='adventurer-promotion';
         blood.row.classList.add('adv-blood');
         reading.link(blood.name,()=>{
           const s=R.getState(),x=A.get(s),normal=!A.trial(s,1)&&!x.god;
@@ -660,13 +678,14 @@
         reading.link(innate.info,growthDetails);
         draw[2].push((s,x,v)=>{
           innate.row.hidden=x.hideOwned||!A.autoGrowth(s,x);
-          if(!innate.row.hidden)text(innate.hint,evolution.level+' 级自动习得 · 成长值 '+growthFlow(s,x,v));
+          if(!innate.row.hidden)text(innate.hint,evolution.level+' 级自动习得 · 成长值试算 '+growthFlow(s,x,v));
         });
         C.divine.forEach(([name,fee,e],i)=>purchase(2,name,e,77+i,(i<9?'上位神':'主神')+' · '+fee+' 神力'));
         C.skills.forEach(([name,l,gate,cost,e],i)=>purchase(2,name,e,35+i,'Lv.'+l+' · '+gate+' · '+cost+' 成长值'));
       }
       function monsters(){
         const targets=card(panels[3],'怪物图鉴','每种怪物掉落一种宝物');
+        targets.row.id='adventurer-monsters';
         const count=el(targets.hint,'span'),treasures=el(targets.hint,'span');
         linkSlots(count);
         reading.link(targets.name,()=>({title:'怪物图鉴',lead:targets.hint.textContent,refresh:true,links:[['查看讨伐位来源',slotDetails]],
@@ -676,6 +695,7 @@
         const markInfo=el(targets.row.firstElementChild,'p');
         const collect=btn(targets.tools,'追踪缺失首件',()=>act('collect'));
         const modes=all(targets.tools,['练级','收集','培育','神力'],'mode');
+        modes[2].id='adventurer-cultivate';
         const clear=btn(targets.tools,'清除选择',()=>act('clear'));
         draw[3].push((s,x,v)=>{
           markInfo.hidden=!v.k(6);
@@ -739,12 +759,21 @@
           text(auto,'职业与技能 · '+(x.autoLearn?'开':'关'));mark(auto,x.autoLearn);
           text(specialAuto,'特殊能力 · '+(x.autoSpecial?'开':'关'));mark(specialAuto,x.autoSpecial);
         });
+        function ritualHint(s,x,v){
+          if(!W.Meta.Infinity.has(s,'C1'))return '需无限强化 C1';
+          if(v.r!==6)return '需 SSS 血脉';
+          if(!v.tiers[10])return '需启用一项 Ⅹ 阶职业';
+          if(x.kills[15]<100)return '终焉之龙 '+fmt(x.kills[15])+' / 100';
+          const items=x.items.slice(0,16).filter(Boolean).length;
+          return items<13?'普通宝物 '+items+' / 13':'成长值（含待领）'+fmt(A.sealFunds(x))+' / 100 万';
+        }
         const sealConditions=x=>['C1 · 8000 级 · SSS · Ⅹ阶在职',
           ['终焉之龙',fmt(x.kills[15])+' / 100'],['普通宝物',x.items.slice(0,16).filter(Boolean).length+' / 13'],
           ['成长值（含待领）',fmt(A.sealFunds(x))+' / 100 万']];
         C.special.forEach(([name,lv,fee,e],i)=>{
           if(i===1)return;
           const a=card(panels[4],i===2?'洗礼 · 重置职业与技能':name,e);
+          a.row.id='adventurer-special-'+i;
           a.row.classList.add('adv-special','adv-purchase');
           if(i===0||i===7){
             text(a.info,i===7?'消耗 100 万成长值，登神后血脉固定。':'洞察、博学、幸运可切换');
@@ -782,15 +811,19 @@
               const [,next,need]=C.fruit.find(([start])=>start===x.cap)||[];
               text(a.hint,need?'金苹果 '+x.fruit+' / '+need+' · 满 '+x.cap+' 级自动突破至 '+next+' 级 · 点击标题查看培育规则':'已完成全部突破');
             }else if(i===5&&owned)text(a.hint,exemption(s,x,v));
-            else text(a.hint,i===7?(A.seal(s,x,v)?'条件已满足':x.level<lv?gate+' · 查看条件':'尚未满足登神条件'):owned?'已开启':gate);
+            else text(a.hint,i===7?(A.seal(s,x,v)?'条件已满足':ritualHint(s,x,v)):owned?'已开启':gate);
           });
         });
         const voice=card(panels[4],'世界之声'),lawExponent=W.Cultivation.AdventurerSystem.worldLawExponent;
+        const voiceText=(s,v,exp)=>{
+          const law=lawExponent(s);
+          return '神力 '+divineRate(v)+(law>1?' · 世界法则 ^'+law:'')+' · 含神职 J ^'+exp.joules+' · 战力 ^'+exp.power;
+        };
         voice.row.classList.add('adv-purchase');
         reading.link(voice.name,()=>{
           const s=R.getState(),x=A.get(s),v=A.view(s),bonus=A.divineBonus(x);
           const exp=W.Cultivation.AdventurerSystem.gainExponents(s);
-          return {title:'世界之声',lead:voice.info.textContent,refresh:true,
+          return {title:'世界之声',lead:voiceText(s,v,exp),refresh:true,
             rows:['自动升级可与讨伐并行。消费神力不影响累计加成。',
               ['累计神力',fmt(x.total)],['自动升级速度',x.godAuto?fmt(v.auto)+' 级/秒':'已关闭'],
               ['神力自动升级',fmt(v.divineAuto)+' 级/秒'+(x.godAuto?'':' · 暂停')],
@@ -820,8 +853,7 @@
           voice.row.hidden=!x.god;mark(voiceBtn,x.godAuto);goddess.hidden=!A.has(s,22)||x.god!==4;mark(goddess,x.goddess);
           text(voiceBtn,'自动升级 · '+(x.godAuto?'开':'关'));
           text(goddess,'女神之力 · '+(x.goddess?'开':'关'));
-          const law=lawExponent(s),exp=W.Cultivation.AdventurerSystem.gainExponents(s);
-          text(voice.info,'神力 +'+fmt(v.mana)+'/秒'+(law>1?' · 世界法则 ^'+law:'')+' · 含神职 J ^'+exp.joules+' · 战力 ^'+exp.power);
+          text(voice.info,voiceText(s,v,W.Cultivation.AdventurerSystem.gainExponents(s)));
           const total=A.atLevelCap(x)?'等级已满':x.godAuto?'自动提升 +'+fmt(v.auto)+' 级/秒':'自动升级已关闭';
           const bonus=v.goddessGrowth?' · 女神额外'+(x.godAuto?'等级 +'+fmt(v.goddessLevel)+'/秒，':'')+'成长值 +'+fmt(v.goddessGrowth)+'/秒':'';
           text(voice.hint,total+bonus);
@@ -844,10 +876,10 @@
         const s=R.getState(),x=A.get(s);if(!A.active(s))return;
         const v=A.view(s);
         text(level,x.heartRun?heartLabel(x):'Lv.'+levelText(x.level)+(A.maxLevel(x)===null?'':' / '+A.maxLevel(x))+' · 经验 '+fmt(A.experience(x))+' / '+fmt(v.need));
-        text(growth,'成长值 '+fmt(x.balance)+' · 累计 '+totalGrowth(x.growth)+' · '+(v.omni?'全能种族':C.evolution[v.r][A.trial(s,1)?4:x.race+2]));
-        text(god,x.god?phases[x.god]+' · 神力 '+fmt(x.mana)+'（+'+fmt(v.mana)+'/秒）':'基础 J +'+fmt(v.joules)+'/秒 · 战力 +'+fmt(v.power)+'/秒');
+        text(growth,x.heartRun?'职业、技能、宝物、种族和特殊能力暂时无效。':'成长值 '+fmt(x.balance)+' · 累计 '+totalGrowth(x.growth)+' · '+(v.omni?'全能种族':C.evolution[v.r][A.trial(s,1)?4:x.race+2]));
+        text(god,x.god&&!x.heartRun?phases[x.god]+' · 神力 '+fmt(x.mana)+'（'+divineRate(v)+'）':'基础 J +'+fmt(v.joules)+'/秒 · 战力 +'+fmt(v.power)+'/秒');
         tabs[2].hidden=!showSkills(s,x,v);
-        const nextCap=softcaps.find(([,l])=>A.hist(x)<l);
+        const nextCap=softcaps.find(([,l])=>A.unlockProgress(x)<l);
         text(limits,nextCap?'软上限 · '+nextCap[0]+' Lv.'+nextCap[1]:'软上限 · 全部解除');
         tools.hidden=!!x.heartRun;
         hide.hidden=![0,2,4].includes(page);
@@ -909,11 +941,11 @@
           (passive?'暴食之王 · ':'')+'+'+ctx.format(rate,4)+' 进度/秒 · '+T.time((demand-progress)/rate,ctx.format):
           target?'暂停：暂无有效击败':v.rows.some(y=>y.i===i)?'暂停：未讨伐':'暂停：目标未开放';
         const detail=['每件 +'+fmt(v.perItem(i)*100)+'%。每获得一件，下件需求翻倍。'];
-        if(A.has(s,0))detail.push('第一份委托使所有职业者宝物进度 ×1.25。');
+        if(!x.heartRun&&A.has(s,0))detail.push('第一份委托使所有职业者宝物进度 ×1.25。');
         if(v.j(7))detail.push('斥候使每秒有效击败量 ×1.15，直接讨伐时宝物进度再 ×1.5。');
         if(target?.trackedFirst)detail.push('迷宫的常客使追踪首件进度再乘 1.5，获得首件后停止加成。');
         if(i===21)detail.push('先按已购阶位削弱职业者产量，再应用魔石倍率。');
-        if(A.has(s,4))detail.push('图鉴学者使宝物进度提升 '+(2*v.n)+'%。');
+        if(!x.heartRun&&A.has(s,4))detail.push('图鉴学者使职业者宝物进度提升 '+(2*Math.min(25,v.n))+'%。');
         if(prey&&count)detail.push('捕食额外计 3 件'+(v.k(23)?'，单件效果再 ×'+(v.is(2,5)?'1.4':'1.2'):'')+'。');
         if(i===4||i===10)detail.push('每秒战力取加成后的物理产量与由等级 J 换算的产量中较高的一项。');
         if(i===2||i===11||i===22)detail.push('出手频率提高时，讨伐经验和宝物进度同比增加。');
@@ -924,13 +956,13 @@
     }
     function mountChallenges(){
       const challenges=catalog('challenge-list');
-      const noble=card(challenges,'高贵的心灵','从 1 级开始，仅等级与挑战效果生效。主线暂停。「神化」解锁后可反复进入，无需重新登神。最后一次确认退出的等级决定经验、成长和神力加成。经验倍率每提高十倍，成长加成增加 10 个百分点，最高 30%。');
+      const noble=card(challenges,'高贵的心灵','从 1 级开始，职业者仅挑战等级与挑战效果生效，职业、技能、宝物、种族和特殊能力暂时无效。主线、大数和其他体系照常运行。「神化」解锁后可反复进入，无需重新登神。最后一次确认退出的等级决定经验、成长、神力和全局收益加成。全局收益在 0、1000、5000、10000 级分别为 ×1、×2、×3、×4，区间内逐级增长，最高 ×4。经验倍率每提高十倍，成长加成增加 10 个百分点，最高 30%。');
       noble.row.dataset.challengeKey='advNobleHeart';
       const heartRule=noble.info.textContent;
-      text(noble.info,'可重复挑战。从 1 级开始，主线暂停。确认退出按本次等级覆盖奖励，放弃则保留上次成绩。');
+      text(noble.info,'从 1 级开始，职业者仅挑战等级与挑战效果生效。全局收益逐级提升，1000 级 ×2，5000 级 ×3，10000 级 ×4 封顶。确认退出按本次等级覆盖奖励，放弃则保留上次成绩。');
       reading.challenge(noble.name,()=>({target:noble.info.textContent,rule:heartRule,status:noble.hint.textContent,
-        reward:'经验 ×(1 + 退出等级 ÷ 100)，神力获取乘以经验倍率的平方根。经验倍率每提高十倍，成长加成增加 10 个百分点，最高 30%。'}));
-      const enter=btn(noble.tools,'开始挑战',()=>act('heart')),finish=btn(noble.tools,'确认退出',()=>confirmAct('按当前等级覆盖上次经验、成长和神力加成，确认结算？','exitHeart'));
+        reward:'全局收益最高 ×4，覆盖在线双倍收益对应的产出与进度。离线也生效，在线双倍期间合计最高 ×8。经验 ×(1 + 退出等级 ÷ 100)，神力获取乘以经验倍率的平方根。经验倍率每提高十倍，成长加成增加 10 个百分点，最高 30%。'}));
+      const enter=btn(noble.tools,'开始挑战',()=>act('heart')),finish=btn(noble.tools,'确认退出',()=>confirmAct('按当前等级覆盖上次经验、成长、神力和全局收益加成，确认结算？','exitHeart'));
       const cancel=btn(noble.tools,'放弃并恢复',()=>act('abandonHeart'));
       const quests=C.challenges.map(({id,name,goal,rewardDescription,gate:[lv,fee]},i)=>{
         const a=card(challenges,name,goal);
@@ -961,7 +993,7 @@
         const blocked=A.heartBlock(s);
         enter.disabled=!!blocked||locked();
         text(enter,x.heart?'再次挑战':'开始挑战');
-        text(noble.hint,(x.heartRun?heartLabel(x)+' · ':blocked?blocked+' · ':'')+'已结算 Lv.'+x.heart+' · 经验 ×'+fmt(1+x.heart/100)+' · 成长 +'+fmt(100*A.heartGrowth(x.heart))+'% · 神力 ×'+fmt(A.heartMana(x.heart)));
+        text(noble.hint,(x.heartRun?heartLabel(x)+' · ':blocked?blocked+' · ':'')+'已结算 Lv.'+x.heart+' · '+globalReward(x.heart)+' · 经验 ×'+fmt(1+x.heart/100)+' · 成长 +'+fmt(100*A.heartGrowth(x.heart))+'% · 神力 ×'+fmt(A.heartMana(x.heart)));
       };
     }
     function renderChallenges(){
@@ -976,7 +1008,12 @@
       if(!x||!['autoLearn','autoSpecial'].includes(key))return false;
       return x[key]===value||act('toggle',key);
     }
-    return {render,renderActions,renderChallenges,renderTreasures,renderSummary,summaryReading,release,setAutomation};
+    function showGoal(tab){
+      const previous=page;
+      page=tab;render();
+      return ()=>{page=previous;if(cultivationView)render();};
+    }
+    return {render,showGoal,renderActions,renderChallenges,renderTreasures,renderSummary,summaryReading,release,setAutomation};
   }
   W.UI.Adventurer=Object.freeze({create});
 }(window.WIS));

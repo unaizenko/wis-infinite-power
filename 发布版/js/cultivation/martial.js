@@ -2,7 +2,19 @@
   "use strict";
   const B = WIS.Core.BigNum, C = WIS.Cultivation.MartialConfig;
   const resourceKeys = Object.freeze(["qi","body","heart","soul"]);
-  const economicPeriod=()=>WIS.Core.Config.fixedSettlement.discreteCadenceSeconds;
+  const economicPeriod=n=>n?.halfSecondAutomation
+    ?WIS.Simulation.SettlementClock.phasePeriod():WIS.Core.Config.fixedSettlement.discreteCadenceSeconds;
+  // A partially accrued old opportunity is neither an instant purchase
+  // nor several retroactive turns. Finish it once, then clear the marker.
+  function restoreAutomation(state,rule){
+    const n=state.cultivation?.systems?.martial,A=WIS.Core.Amount;
+    if(!n||WIS.Core.Config.fixedSettlement.version<7)return;
+    const over=x=>A?.enabled()?A.compare(A.field(n,'automationTime'),x)>0:B.gt(n.automationTime,x);
+    if(n.halfSecondAutomation!==undefined&&(rule!==7||n.halfSecondAutomation!==true||!over(0)))
+      throw Error('旧武道自动化标记无效');
+    if((rule===5||rule===6)&&over(0))n.halfSecondAutomation=true;
+    if(over(economicPeriod(n)))throw Error('武道自动化时间越界');
+  }
   const middleHumanArts = Object.freeze(['acupoints','fistIntent','fleshRebirth','myriadForms','shatterVoid']);
   const byKey = new Map(C.abilities.map(a => [a.key,a]));
   const entry = () => ({amount:B.ZERO,total:B.ZERO,spent:B.ZERO,peak:B.ZERO});
@@ -13,6 +25,29 @@
     if (!n || B.lt(n,0)) throw Error("武道数值非法");
     return n;
   }
+  function resourceParts(entry,key,value=WIS.Core.Amount.field(entry,key)) {
+    const A=WIS.Core.Amount;
+    if(key==='spent'||key==='amount')return A.fieldParts(value,key);
+    const policy=WIS.Core.AmountProducts.tailPolicy,tailKey=key+'Residual',tail=entry[tailKey];
+    // normalize() also clones settled records for quotes. A.field has
+    // already checked the input. Only migrate old records and bound new
+    // deposits, without repeating the precision work for each quote.
+    const settled=WIS.Core.ResourcePrecision?.active()&&(!tail||tail.length<=policy.capacity);
+    // Two short signed corrections may merge into a long coefficient on
+    // cold decode. Preserve their compact wire representation when exact.
+    const split=tail?.length>=2&&tail.length<=policy.capacity&&
+       value.tail.some(w=>w.length>policy.coefficientDigits)&&
+       tail.every(w=>typeof w==='string'&&/^-?[1-9]\d*e-?\d+$/.test(w)&&
+         w.indexOf('e')-(w[0]==='-'?1:0)<=policy.coefficientDigits)&&
+       String(entry[key])===value.main;
+    if(settled&&!split)return A.fieldParts(value,key);
+    const bounded=A.boundedFieldParts(value,key);
+    if(split&&A.compare(value,A.field(bounded,key))!==0){
+      const exact={[key]:A.project(value),[tailKey]:Array.from(tail)};
+      if(A.compare(value,A.field(exact,key))===0)return exact;
+    }
+    return settled?A.fieldParts(value,key):bounded;
+  }
   function normalize(raw) {
     if (raw == null) return fresh();
     if (!record(raw) || raw.version !== undefined && raw.version !== 1) throw Error("武道存档版本或格式非法");
@@ -20,7 +55,11 @@
     for (const box of ["resources","abilities","automation"]) if (raw[box] !== undefined && !record(raw[box])) throw Error("武道存档分支格式非法");
     for (const key of resourceKeys) {
       const e = raw.resources?.[key]; if (e !== undefined && !record(e)) throw Error("武道资源格式非法");
-      for (const f of ["amount","total","spent","peak"]) {if(WIS.Core.Amount?.enabled())Object.assign(n.resources[key],WIS.Core.Amount[f==='spent'||f==='amount'?'fieldParts':'boundedFieldParts'](WIS.Core.Amount.field(e||{},f),f));else n.resources[key][f] = nonnegative(e?.[f]);}
+      for (const f of ["amount","total","spent","peak"]) {
+        if(WIS.Core.Amount?.enabled())Object.assign(n.resources[key],resourceParts(e||{},f));
+        else n.resources[key][f] = nonnegative(e?.[f]);
+      }
+      WIS.Core.IncomePool?.transfer(e,n.resources[key]);
       const toggle = raw.automation?.[key]; if (toggle !== undefined && typeof toggle !== "boolean") throw Error("武道自动化格式非法");
       n.automation[key] = toggle ?? n.automation[key];
     }
@@ -43,8 +82,13 @@
     if(Object.keys(history).length)n.history={unlockedAbilities:history};
     for (const f of ["longxiangProgress","automationTime","heartPotential","heartInvestment"]) {if(WIS.Core.Amount?.enabled())Object.assign(n,WIS.Core.Amount.fieldParts(WIS.Core.Amount.field(raw,f),f));else n[f] = nonnegative(raw[f]);}
     n.heartLedgerExponent = nonnegative(raw.heartLedgerExponent,1);
-    if(WIS.Core.Amount?.enabled()&&WIS.Core.Amount.compare(WIS.Core.Amount.field(n,'automationTime'),economicPeriod())>0)throw Error('武道自动化时间越界');
-    if (B.lt(n.heartLedgerExponent,1) || B.gt(n.heartLedgerExponent,1.15) || B.gt(n.automationTime,economicPeriod())) throw Error("武道累积状态非法");
+    if(raw.halfSecondAutomation!==undefined){
+      if(raw.halfSecondAutomation!==true)throw Error('旧武道自动化标记无效');
+      n.halfSecondAutomation=true;
+    }
+    const maxTime=WIS.Simulation.SettlementClock.phasePeriod();
+    if(WIS.Core.Amount?.enabled()&&WIS.Core.Amount.compare(WIS.Core.Amount.field(n,'automationTime'),maxTime)>0)throw Error('武道自动化时间越界');
+    if (B.lt(n.heartLedgerExponent,1) || B.gt(n.heartLedgerExponent,1.15) || B.gt(n.automationTime,maxTime)) throw Error("武道累积状态非法");
     if (raw.automationCursor !== undefined && (!Number.isInteger(raw.automationCursor) || raw.automationCursor < 0 || raw.automationCursor > 3)) throw Error("武道自动化游标非法");
     n.automationCursor = raw.automationCursor || 0;
     return n;
@@ -75,7 +119,7 @@
         if (A?.enabled()) {
           const value = A.field(raw[key],field);
           if (A.compare(value,0) < 0) throw Error("武道资源统计不能为负");
-          Object.assign(row,A.boundedFieldParts(value,field));
+          Object.assign(row,resourceParts(raw[key],field,value));
         } else row[field] = nonnegative(raw[key][field]);
       }
       history[key] = row;
@@ -106,7 +150,7 @@
   const ownedLevel = (s,key) => key === 'emperorTribulation' ? Number(emperorPurchased(s)) : get(s).abilities[key] || 0;
   const lv = (s,key) => abilityEnabled(s,key) ? ownedLevel(s,key) : 0;
   const coreAmount = (s,key) => nonnegative(s?.core?.resources?.[key] ?? s?.[key]);
-  const quantity=(s,key)=>WIS.Core.Amount.field(get(s).resources[key]);
+  const quantity=(s,key)=>WIS.Core.Effects.productionStock(s,get(s).resources[key]);
   const complete=(s,key)=>WIS.Core.Amount?.enabled()?quantity(s,key):amount(s,key);
   const completeCore=(s,key)=>WIS.Core.Amount?.enabled()?WIS.Core.Resources.readExact('core.'+key,s):coreAmount(s,key);
   const logOnePlus=value=>WIS.Core.Amount?.isAmount(value)?WIS.Core.Effects.productionMagnitude(value):B.log10(B.add(value,1));
@@ -313,7 +357,7 @@
   }
   function ordinaryChangShengGain(profile,seconds,options={}) {
     if(WIS.Core.Amount?.enabled())return WIS.Cultivation.MartialAmount.naturalGain(profile,seconds,options);
-    const {frozen=false,conservative=false}=options;
+    const {frozen=false}=options;
     const dt = nonnegative(seconds);
     if (!profile || !profile.kinds || !B.gt(dt,0)) return B.ZERO;
     if (frozen) return B.mul(profile.rate??naturalRate(profile.base,profile.current,profile.thresholds),dt);
@@ -336,17 +380,23 @@
     WIS.Core.Runtime?.assertMutable?.();
     if(WIS.Core.Amount?.enabled()){gain=WIS.Core.Amount.from(gain);if(WIS.Core.Amount.compare(gain,0)<=0)return false;}
     else {gain = nonnegative(gain);if (!B.gt(gain,0)) return false;}
-    const n = normalize(get(s)),credited=grant(n,"qi",gain);
+    const n=normalize(get(s)),before=onCredit&&WIS.Core.ResourcePrecision?.active()?WIS.Core.Amount.field(n.resources.qi):null;
+    const credited=grant(n,"qi",gain);
     if(WIS.Core.Amount?.enabled()?WIS.Core.Amount.compare(credited,0)===0:B.eq(credited,0))return false;
+    const net=before?received(flow,'qi',credited,before,n):credited;
+    const report=onCredit&&(!before||WIS.Core.Amount.compare(net,0)>0);
     commit(s,n,null,null,frozenStart,WIS.Core.Amount?.enabled(),income,flow);
-    onCredit?.('qi',credited,'changSheng');
+    if(report)onCredit('qi',net,'changSheng');
     return true;
   }
   function attenuationFactor(s) { return lv(s,'warGod') ? .5 : 1; }
   // Receipts belong to a private action candidate, never to historical totals.
   // Bounded total may compact downward and cannot reconstruct a fresh credit.
   const gainReceipts=new WeakMap();
-  const clearGainReceipts=n=>gainReceipts.delete(n);
+  // A conversion can spend, grant and trigger two links in one action.
+  // Remember the stock immediately after its debit and before its first grant.
+  const grantOpening=new WeakMap();
+  const clearGainReceipts=n=>{grantOpening.delete(n);gainReceipts.delete(n);};
   function rememberGain(n,key,gain){
     if(!['qi','body','heart','heartSpent'].includes(key))return;const A=WIS.Core.Amount;
     if(A?.enabled()?A.compare(gain,0)<=0:!B.gt(gain,0))return;
@@ -384,8 +434,9 @@
       if(privatePosting)return WIS.Meta.ClosedTreasures.createPosting(s,key,gain,input);
       // A single synchronous posting in an isolated resource draft has its
       // own rollback barrier. Multi-reward actions still stage all the maps.
-      if(!candidate)candidate=ownedCore?s:{...s,meta:{...s.meta}};
       const closed=WIS.Meta.ClosedTreasures;
+      if(!candidate)candidate=ownedCore?s:options&&closed?.enabled(s)&&!s.activeChallenge?
+        closed.createImprintCandidate(s):{...s,meta:{...s.meta}};
       if(options&&closed?.longPosting(candidate,key)){
         const posting=closed.createPosting(candidate,key,gain,input);
         let part;
@@ -413,8 +464,12 @@
   function prepareGainRewards(s,n,credit=null,frozenStart=null,income=null) {
     return immediate(gainParts(s,n,credit,frozenStart,income,null));
   }
+  const flowKey=key=>resourceKeys.includes(key)?'martial'+key[0].toUpperCase()+key.slice(1):key;
+  function received(flow,key,planned,before,n){
+    return WIS.Simulation.RateReceipts.postedAmount(flow,flowKey(key),planned,before,WIS.Core.Amount.field(n.resources[key]));
+  }
   function recordAutomatic(flow,side,key,value){
-    if(flow)WIS.Simulation.RateReceipts.record(flow,side,resourceKeys.includes(key)?'martial'+key[0].toUpperCase()+key.slice(1):key,value);
+    if(flow)WIS.Simulation.RateReceipts.record(flow,side,flowKey(key),value);
   }
   function* gainParts(s,n,credit,frozenStart,income,options,linkedFlow=null) {
     const A=WIS.Core.Amount,plus=(a,b)=>A?.enabled()?A.add(a,b):B.add(a,b),rows={...gainReceipts.get(n)};
@@ -460,13 +515,24 @@
       }
       let qi = rows.body && lv(basis,'wind') ? yield* linked('qi',rows.body) : null;
       let body = rows.qi && lv(basis,'cloud') ? yield* linked('body',rows.qi) : null;
-      if (qi) { qi=grant(n,'qi',qi); rows.qi=plus(rows.qi||0,qi); }
-      if (body) { body=grant(n,'body',body); rows.body=plus(rows.body||0,body); }
-      recordAutomatic(linkedFlow,'added','qi',qi);
-      recordAutomatic(linkedFlow,'added','body',body);
+      function link(key,value){
+        if(!value)return value;
+        const prior=linkedFlow&&WIS.Core.ResourcePrecision?.active()?A.field(n.resources[key]):null;
+        const gain=grant(n,key,value);
+        rows[key]=plus(rows[key]||0,gain);
+        recordAutomatic(linkedFlow,'added',key,prior?received(linkedFlow,key,gain,prior,n):gain);
+        return gain;
+      }
+      qi=link('qi',qi);body=link('body',body);
       rewards.moheImprint=plus(qi||0,body||0);
     }
-    return yield* treasureParts(s,{...rewards,skyCrystalImprint:rows.heart||0,willImprint:plus(rows.heart||0,rows.heartSpent||0),lawImprint:plus(rows.qi||0,rows.body||0),sacredBodyImprint:rows.body||0,godBodyImprint:rows.body||0},false,options);
+    // Omit absent receipts altogether. A present signed quantity still
+    // goes through the original qualification and exact positivity checks.
+    if(rows.heart)rewards.skyCrystalImprint=rows.heart;
+    if(rows.heart||rows.heartSpent)rewards.willImprint=plus(rows.heart||0,rows.heartSpent||0);
+    if(rows.qi||rows.body)rewards.lawImprint=plus(rows.qi||0,rows.body||0);
+    if(rows.body){rewards.sacredBodyImprint=rows.body;rewards.godBodyImprint=rows.body;}
+    return yield* treasureParts(s,rewards,false,options);
   }
   function prepareHeartLoss(s) {
     if (!active(s) || !achievement(s,'martialSoul')) return null;
@@ -505,16 +571,18 @@
     if (!lv(s,'fiveRealms')) return B.ZERO;
     // Only the four effective stocks drive this base. Bonuses, penalties,
     // ownership and current challenge gates are still read at each event.
-    const stocks=resourceKeys.map(key=>effectiveStock(s,key));
+    const stocks=resourceKeys.map(key=>effectiveStock(s,key)),batch=WIS.Core.Effects.rateBatch(s);
     const calculate=()=>{
       const product=stocks.reduce((value,stock,i)=>{
-        const term=production ? production.derive('stock:'+resourceKeys[i],[stock],()=>logOnePlus(stock)) : logOnePlus(stock);
+        const cache=batch||production;
+        const term=cache?cache.derive('stock:'+resourceKeys[i],[stock],()=>logOnePlus(stock)):logOnePlus(stock);
         return B.mul(value,term);
       },B.ONE);
       const mean=B.pow(product,.25);
       return B.div(WIS.Core.Formulas.smoothPowerSoftcap(mean,47.082616,4,.944422218,8),10000);
     };
-    return production ? production.derive('fiveRealms',stocks,calculate) : calculate();
+    const cache=batch||production;
+    return cache?cache.derive('fiveRealms',stocks,calculate):calculate();
   }
   // Only the N stream uses this cap. Dao Ancestor and Road End take the shared F.
   function singleUniverseBaseRate(s,production) {
@@ -591,14 +659,23 @@
     const n=normalize(get(s)),A=WIS.Core.Amount;
     const positive=value=>A?.enabled()?A.compare(value,0)>0:B.gt(value,0);
     const receipts=[];
+    let produced=false;
     for(const key of resourceKeys){
       if(key==='soul'&&soulBlocked(s))continue;
       const value=gains[key];
       if(value==null||!positive(value))continue;
+      const before=onCredit&&WIS.Core.ResourcePrecision?.active()?A.field(n.resources[key]):null;
       const credited=grant(n,key,A?.enabled()?A.sampledCredit(value):value);
-      if(positive(credited))receipts.push([key,credited]);
+      if(!positive(credited))continue;
+      // Imprint progress and linked rewards see their own production inputs.
+      // A tiny deposit may be below the wallet unit but large for an imprint.
+      produced=true;
+      if(onCredit){
+        const net=before?received(flow,key,credited,before,n):credited;
+        if(positive(net))receipts.push([key,net]);
+      }
     }
-    if(!receipts.length)return false;
+    if(!produced)return false;
     commit(s,n,null,null,frozenStart,A?.enabled(),income,flow);
     if(onCredit)for(const [key,amount] of receipts)onCredit(key,amount,'passive');
     return true;
@@ -627,8 +704,11 @@
     if(flow&&conversionKey){
       // The candidate's existing receipts include wind/cloud and heart bonuses.
       // Natural grants have their own callbacks and report only links above.
-      const rows=gainReceipts.get(n);
-      if(rows)for(const key of resourceKeys)if(rows[key])recordAutomatic(flow,'added',key,rows[key]);
+      const rows=gainReceipts.get(n),opening=grantOpening.get(n);
+      if(rows)for(const key of resourceKeys)if(rows[key]){
+        const paid=opening?.[key]?received(flow,key,rows[key],opening[key],validated):rows[key];
+        recordAutomatic(flow,'added',key,paid);
+      }
     }
     clearGainReceipts(n);
     WIS.Core.Effects?.invalidate?.();
@@ -662,19 +742,37 @@
     const fraction=knownFraction(gain);
     return fraction===null?gain:A.subtract(gain,fraction);
   }
-  function grant(n,key,gain) {
+  function updateHeartPotential(n,entry) {
+    const A=WIS.Core.Amount;
+    if(!A?.enabled()){
+      n.heartPotential=F(B.pow(entry.amount,B.div(1,n.heartLedgerExponent)));
+      return;
+    }
+    const stock=A.field(entry);
+    const value=B.eq(n.heartLedgerExponent,1)?stock:
+      A.from(WIS.Core.AmountFormulas.power(stock,B.div(1,n.heartLedgerExponent)));
+    Object.assign(n,A.fieldParts(WIS.Cultivation.MartialAmount.potential(value),'heartPotential'));
+  }
+  function grant(n,key,gain,deposit=null,offer=null) {
     const e = n.resources[key]; gain = WIS.Core.Amount?.enabled()?WIS.Core.Amount.from(gain):nonnegative(gain);
-    gain=creditableGain(WIS.Core.Amount?.enabled()?WIS.Core.Amount.field(e):e.amount,gain);
+    const prior=WIS.Core.Amount?.enabled()?WIS.Core.Amount.field(e):e.amount;
+    // A conversion quote already applied the million-stock rule. Its
+    // displayed gain drives linked rewards and its deposit funds the wallet.
+    if(deposit===null)gain=creditableGain(prior,gain);
     if(WIS.Core.Amount?.enabled()?WIS.Core.Amount.compare(gain,0)===0:B.eq(gain,0))return gain;
-    if(WIS.Core.Amount?.enabled())WIS.Core.Amount.recordCredit(e,gain);
+    if(WIS.Core.ResourcePrecision?.active()){
+      let opening=grantOpening.get(n);
+      if(!opening){opening={};grantOpening.set(n,opening);}
+      if(opening[key]==null)opening[key]=prior;
+    }
+    if(WIS.Core.Amount?.enabled())WIS.Core.Amount.recordCredit(e,deposit??gain,offer?{offer}:undefined);
     else {e.amount = B.add(e.amount,gain); e.total = B.add(e.total,gain); e.peak = B.max(e.peak,e.amount);}
     if(key==='soul'){
       // Soul has no outgoing link and a conversion grants it at most once.
       const rows=gainReceipts.get(n)||{};rows.soul=gain;gainReceipts.set(n,rows);
     }else rememberGain(n,key,gain);
     if (key === "heart") {
-      if(WIS.Core.Amount?.enabled()){const A=WIS.Core.Amount,v=B.eq(n.heartLedgerExponent,1)?A.field(e):A.from(WIS.Core.AmountFormulas.power(A.field(e),B.div(1,n.heartLedgerExponent)));Object.assign(n,A.fieldParts(WIS.Cultivation.MartialAmount.potential(v),'heartPotential'));}
-      else n.heartPotential = F(B.pow(e.amount,B.div(1,n.heartLedgerExponent)));
+      updateHeartPotential(n,e);
     }
     return gain;
   }
@@ -687,8 +785,7 @@
     else {if (B.lt(e.amount,cost)) throw Error("武道候选余额不足");e.amount = B.sub(e.amount,cost); e.spent = B.add(e.spent,cost);}
     if (key === "heart") {
       rememberGain(n,'heartSpent',cost);
-      if(WIS.Core.Amount?.enabled()){const A=WIS.Core.Amount,v=B.eq(n.heartLedgerExponent,1)?A.field(e):A.from(WIS.Core.AmountFormulas.power(A.field(e),B.div(1,n.heartLedgerExponent)));Object.assign(n,A.fieldParts(WIS.Cultivation.MartialAmount.potential(v),'heartPotential'));}
-      else n.heartPotential = F(B.pow(e.amount,B.div(1,n.heartLedgerExponent)));
+      updateHeartPotential(n,e);
     }
   }
   const grandHarmony = s => achievement(s,'martialGrandHarmony');
@@ -845,7 +942,7 @@
     }
     if (key === "qi" && lv(s,"beiMing")) e = B.mul(e,abilityMultiplier(s,"beiMing"));
     if (key === "heart") {
-      for (const [id,m] of [["ganDong",1.1],["duGu",1.5]]) if (lv(s,id)) e = B.mul(e,abilityMultiplier(s,id));
+      for (const id of ["ganDong","duGu"]) if (lv(s,id)) e = B.mul(e,abilityMultiplier(s,id));
     }
     if (key === "soul" && lv(s,"yueNv")) e = B.mul(e,abilityMultiplier(s,"yueNv"));
     if (key === "heart") {
@@ -871,12 +968,15 @@
     const amounts=WIS.Cultivation.MartialAmount,A=WIS.Core.Amount;
     if(options&&key==='soul'&&soulBlocked(s))return amounts.emptyPreview(key,'挑战中无法获得神魂');
     try {
-      const quote=options?yield* prove(amounts.createAutomaticQuoteWork(s,key,options.numericScope,options.priceGroup),options):amounts.preview(s,key,purpose);
-      const p={...quote};
+      // The offer identity stays local to this conversion. No private
+      // posting data is added to a quote, receipt, or saved record.
+      const p={};
+      const quote=options?yield* prove(amounts.createAutomaticQuoteWork(s,key,options.numericScope,options.priceGroup,options.incomeScope,options.freeBalance,p),options):amounts.preview(s,key,purpose);
+      Object.assign(p,quote);
       if(p.allowed&&A.compare(p.costQuantities.heart??0,0)>0&&(lv(s,'tianMo')||lv(s,'ciHang'))){
         const n=normalize(get(s));
         for(const [k,cost] of Object.entries(p.costQuantities))if(resourceKeys.includes(k))debit(n,k,cost);
-        grant(n,key,p.gainQuantity);
+        grant(n,key,p.gainQuantity,p.depositQuantity,p);
         p.heartRewards=applyHeartSpendRewards(s,n,p.costQuantities.heart);
         // Soul spends only martial resources. Retain the receipts with the debit.
         if(purpose!=='preview' && key==='soul' && A.enabled())p.rewardedSoul=n;
@@ -988,7 +1088,7 @@
     const A=WIS.Core.Amount,core={};
     for(const [k,cost]of Object.entries(p.costQuantities)){if(resourceKeys.includes(k))debit(n,k,cost);else Object.assign(core,WIS.Core.Resources.prepareTerms({},k,A.words(A.subtract(WIS.Core.Resources.readExact('core.'+k,s),cost)),{exactBalance:true}));}
     if(key==='heart')n.heartLedgerExponent=p.heartExponent;
-    grant(n,key,p.gainQuantity);applyHeartSpendRewards(s,n,p.costQuantities.heart);
+    grant(n,key,p.gainQuantity,p.depositQuantity,p);applyHeartSpendRewards(s,n,p.costQuantities.heart);
     if(key==='heart'){
       // grant already rebased the potential on the credited balance for a free conversion.
       if(p.potentialQuantity!==undefined)Object.assign(n,A.fieldParts(p.potentialQuantity,'heartPotential'));
@@ -998,6 +1098,7 @@
   }
   function consumeCadence(n,cursor) {
     n.automationTime=B.ZERO;
+    delete n.halfSecondAutomation;
     if(WIS.Core.Amount?.enabled())n.automationTimeResidual=[];
     n.automationCursor=cursor;
   }
@@ -1010,7 +1111,13 @@
     if(nextCursor!==null)consumeCadence(n,nextCursor);
     const core=p.rewardedSoul ? null : applyConversion(s,n,key,p);
     if(options){options.onCommitProgress?.('martial:conversion');yield;}
-    yield* commitStages(s,n,core,key,null,false,null,options,flow);
+    // A free automatic fill starts with a normalized candidate. The only
+    // writes here are bounded wallet grants, including the later wind/cloud
+    // links. A payment, cadence write or heart ledger needs revalidation.
+    const fill=options&&nextCursor===null&&!s.activeChallenge&&key!=='heart'&&
+      !p.rewardedSoul&&!core&&!Object.keys(p.costQuantities).length&&
+      WIS.Core.ResourcePrecision?.active()&&freeConversion(s,key);
+    yield* commitStages(s,n,core,key,null,fill,null,options,flow);
     if(flow)for(const [resource,cost] of Object.entries(p.costQuantities))recordAutomatic(flow,'spent',resource,cost);
     return true;
   }
@@ -1050,6 +1157,10 @@
     sacrificeDao: { order: 10 },
     beyondDao: { order: 99 }
   });
+  // UI and purchase hints share the original first-purchase exemption.
+  function firstOrderMinimum(s,key) {
+    return get(s).history?.unlockedAbilities[key] ? 0 : firstUnlockGates[key]?.order || 0;
+  }
   function firstUnlockGate(s,key) {
     const gate = firstUnlockGates[key];
     if (!gate) return null;
@@ -1246,7 +1357,7 @@
     if(lv(s,'fourPoles'))for(const [owned,target]of [['elementalizationPurchased','elementalization'],['ultimateIntentPurchased','ultimateIntent']])if(s[owned])result.push(effect('fourPoles',target,current=>abilityMultiplier(current,'fourPoles'),'sourceExponent',['martialBody']));
     if (lv(s,"gangJin")) result.push(effect("gangJin","power",abilityMultiplier(s,"gangJin")));
     if (lv(s,"sanTi")) result.push(effect("sanTi","joules",abilityMultiplier(s,"sanTi")));
-    for (const [id,m] of [["taiJi",1.3],["baGua",1.5]]) if (lv(s,id)) for (const target of ["joules","power"]) result.push(effect(id,target,abilityMultiplier(s,id)));
+    for (const id of ["taiJi","baGua"]) if (lv(s,id)) for (const target of ["joules","power"]) result.push(effect(id,target,abilityMultiplier(s,id)));
     if (lv(s,"xingYi")) for (const target of ["joules","power"]) result.push(effect("xingYi",target,abilityMultiplier(s,"xingYi")));
     if (lv(s,"jiuYin")) result.push(effect("jiuYin","power",current=>abilityMultiplier(current,"jiuYin"),"regionMultiplier",["martialQi"]));
     if (lv(s,"xiangLong")) result.push(effect("xiangLong","rock",current=>abilityMultiplier(current,"xiangLong"),"sourceMultiplier",["martialQi"]));
@@ -1338,18 +1449,20 @@
     if(meta!==s.meta)s.meta=meta;
     if(effectsChanged)WIS.Core.Effects?.invalidate?.();
   }
-  function advance(s,seconds) {
+  function advance(s,seconds,period) {
     WIS.Core.Runtime?.assertMutable?.(); const dt = nonnegative(seconds); if (!active(s) || B.eq(dt,0)) return false;
     const n=timingCandidate(get(s)), A=WIS.Core.Amount, previousLevel=n.abilities.longXiang;
     const level=lv(s,'longXiang');
     if(level && level<13)n.abilities={...n.abilities};
-    if(A?.enabled()){let clock=A.add(A.field(n,'automationTime'),dt);if(A.compare(clock,economicPeriod())>0)clock=A.from(economicPeriod());Object.assign(n,A.fieldParts(clock,'automationTime'));
+    if(period>WIS.Core.Config.fixedSettlement.discreteCadenceSeconds)n.halfSecondAutomation=true;
+    const interval=economicPeriod(n);
+    if(A?.enabled()){let clock=A.add(A.field(n,'automationTime'),dt);if(A.compare(clock,interval)>0)clock=A.from(interval);Object.assign(n,A.fieldParts(clock,'automationTime'));
       let trained=level;
       if(trained&&trained<13){const factor=B.add(1,WIS.Core.AmountFormulas.logOnePlusRatio(A.field(n.resources.body))),gain=A.multiply(dt,factor);let progress=A.add(A.field(n,'longxiangProgress'),gain);
         while(trained<13){const need=B.mul(60,B.pow(1.4,trained-1));if(A.compare(progress,need)<0)break;progress=A.subtract(progress,need);n.abilities.longXiang=++trained;}Object.assign(n,A.fieldParts(progress,'longxiangProgress'));}
       commitTiming(s,n,previousLevel);return true;
     }
-    n.automationTime = B.min(economicPeriod(),B.add(n.automationTime,dt));
+    n.automationTime = B.min(interval,B.add(n.automationTime,dt));
     let l = level;
     if (l && l < 13) {
       n.longxiangProgress = B.add(n.longxiangProgress,B.mul(dt,B.add(1,B.log10(B.add(n.resources.body.amount,1)))));
@@ -1406,7 +1519,7 @@
   }
   function automationReady(s) {
     const A=WIS.Core.Amount;
-    return active(s)&&(A?.enabled()?A.compare(A.field(get(s),'automationTime'),economicPeriod())>=0:B.gte(get(s).automationTime,economicPeriod()));
+    return active(s)&&(A?.enabled()?A.compare(A.field(get(s),'automationTime'),economicPeriod(get(s)))>=0:B.gte(get(s).automationTime,economicPeriod(get(s))));
   }
   function* automationStages(s,options,flow=options?.flow) {
     WIS.Core.Runtime?.assertMutable?.(); if (!automationReady(s)) return false;
@@ -1420,9 +1533,16 @@
       const offers=[];
       // Only the quote pass shares a strength. Each price keeps its own
       // boundary probes. Payment and the following tick own new scopes.
-      const quoteOptions=options&&s.cultivation.additional?.length?{...options,priceGroup:{}}:options;
+      let quoteOptions=options;
+      if(options&&s.cultivation.additional?.length){
+       // Bind only the post-payment read pass. All offers are quoted before
+       // the first grant. A cancelled pass drops these Amounts with its iterator.
+       const balances=Object.create(null);
+       quoteOptions={...options,priceGroup:{},freeBalance:key=>
+        balances[key]??(balances[key]=key==='power'||key==='joules'?completeCore(s,key):complete(s,key))};
+      }
       for(const key of resourceKeys){
-       if(!freeConversion(s,key)||get(s).automation?.[key]===false||!automaticUnlocked(s,key)||!automaticInputAvailable(s,key))continue;
+       if(!freeConversion(s,key)||get(s).automation?.[key]===false||!automaticUnlocked(s,key)||!automaticInputAvailable(s,key,quoteOptions?.freeBalance))continue;
        const p=options?yield* quoteParts(s,key,'automatic',quoteOptions):conversionQuote(s,key,'automatic');
        if(options){options.onCommitProgress?.('martial:quote:'+key);yield;}
        if(!p.allowed)continue;
@@ -1439,9 +1559,14 @@
       achievement(s,"martialHighEra") && buyCheapestAbility(s,flow);
     return trained || converted || Boolean(purchased);
   }
-  function automaticInputAvailable(s,key) {
+  function automaticInputAvailable(s,key,freeBalance=null) {
     const A=WIS.Core.Amount, greater=A?.enabled()?(a,b)=>A.compare(a,b)>0:B.gt;
     try {
+      if(freeBalance){
+        if(key==='qi'||key==='body')return greater(freeBalance(key==='qi'?'joules':'power'),0);
+        return greater(freeBalance('qi'),0)&&greater(freeBalance('body'),0)&&
+          (key!=='soul'||greater(freeBalance('heart'),0));
+      }
       if(key==='qi' || key==='body') return greater(completeCore(s,key==='qi'?'joules':'power'),0);
       // Paid harmony heart conversion reserves the effective heart in both
       // inputs. Compare complete balances, including their residual words.
@@ -1480,5 +1605,5 @@
     consumeCadence(n,(start+1)%4);
     commitTiming(s,n,n.abilities.longXiang); return false;
   }
-  WIS.Cultivation.Martial = Object.freeze({middleHumanArts,humanGainRule,humanGain,soulBlocked,dragonlessHistory,dragonlessBestHeart,dragonlessMultiplier,applyDragonlessReward,creditableGain,truncatesSubunit,freeConversion,heartDisabled,gainExponent,powerGain,huntianFactor,huntianValue,essenceKeys,essenceUnlocked,essenceMultiplier,emperorPurchased,emperorActive,emperorGain,fiveRealmsBaseRate,singleUniverseBaseRate,fiveRealmsRate,coefficientBoost,multiverseBaseRate,multiverseRate,highMultiverseRawRate,infiniteBoxRate,resourceRecord,normalizeHistory,archiveStatistics,abilityEnabled,level:lv,soulExponent,limitPositiveRate,imprintMultiplier,willMultiplier,prepareHeartLoss,hasCoreGainRewards,prepareCoreGainRewards,clearGainReceipts,attenuationFactor,prepareGainRewards,capturePassive,passiveGains,awardPassive,lawMultiplier,quantity,harmony,grandHarmony,grandHarmonyMeta,recordInnerMastery,recordEraAchievements,recordHighEra:recordEraAchievements,windCloudRatio,acquisitionMultiplier,applyHeartSpendRewards,innerCount,captureChangSheng,changShengGain,awardChangSheng,resourceKeys,fresh,normalize,get,amount,active,F,abilityMultiplier,qiPowerSource,preview,convert,abilityLevel,abilityView,canBuy,canPurchaseAt,buy,buyBatch,buyFamily,slots,slotUsed,sources,effects,googolEffects,heartRequirement,heartReliefEnabled,heartRemovesStage,heartExponent,advance,automationReady,automate,automateParts,automaticUnlocked,setAutomation,conversionExponent,efficiency});
+  WIS.Cultivation.Martial = Object.freeze({middleHumanArts,humanGainRule,humanGain,soulBlocked,dragonlessHistory,dragonlessBestHeart,dragonlessMultiplier,applyDragonlessReward,creditableGain,truncatesSubunit,freeConversion,heartDisabled,gainExponent,powerGain,huntianFactor,huntianValue,essenceKeys,essenceUnlocked,essenceMultiplier,emperorPurchased,emperorActive,emperorGain,fiveRealmsBaseRate,singleUniverseBaseRate,fiveRealmsRate,coefficientBoost,multiverseBaseRate,multiverseRate,highMultiverseRawRate,infiniteBoxRate,resourceRecord,normalizeHistory,archiveStatistics,abilityEnabled,level:lv,soulExponent,limitPositiveRate,imprintMultiplier,willMultiplier,prepareHeartLoss,hasCoreGainRewards,prepareCoreGainRewards,clearGainReceipts,attenuationFactor,prepareGainRewards,capturePassive,passiveGains,awardPassive,lawMultiplier,quantity,harmony,grandHarmony,grandHarmonyMeta,recordInnerMastery,recordEraAchievements,recordHighEra:recordEraAchievements,windCloudRatio,acquisitionMultiplier,applyHeartSpendRewards,innerCount,captureChangSheng,changShengGain,awardChangSheng,resourceKeys,fresh,normalize,get,amount,active,F,abilityMultiplier,qiPowerSource,preview,convert,abilityLevel,abilityView,firstOrderMinimum,canBuy,canPurchaseAt,buy,buyBatch,buyFamily,slots,slotUsed,sources,effects,googolEffects,heartRequirement,heartReliefEnabled,heartRemovesStage,heartExponent,advance,restoreAutomation,automationReady,automate,automateParts,automaticUnlocked,setAutomation,conversionExponent,efficiency});
 }(window.WIS));

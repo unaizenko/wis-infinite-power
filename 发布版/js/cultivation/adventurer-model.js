@@ -3,7 +3,8 @@
   const C=W.Cultivation.AdventurerConfig,B=W.Core.BigNum,N=W.Cultivation.AdventurerLevels;
   const get=s=>s?.cultivation?.systems?.adventurer;
   const active=s=>!!get(s)&&W.Core.Registries.isCultivationActive(s,'adventurer');
-  const stage=s=>active(s)&&!get(s).heartRun?get(s).god:0;
+  const inHeart=s=>!!get(s)?.heartRun;
+  const stage=s=>active(s)&&!inHeart(s)?get(s).god:0;
   const has=(s,i)=>W.Meta.Achievements.has(s,'adv'+i);
   const trial=(s,i)=>s.activeChallenge==='advQuest'+i;
   // Both tables are ascending and start at the minimum value. Keep older WebViews supported.
@@ -23,7 +24,7 @@
     const allowed=visible&&x.level>=16&&(settledFirst||(x.high>x.start&&x.pending>0));
     return {visible,allowed,settledFirst};
   }
-  const omniRace=s=>has(s,23)&&!trial(s,1);
+  const omniRace=s=>has(s,23)&&!inHeart(s)&&!trial(s,1);
   const smartUnlocked=(s,x=get(s))=>x.rebirths>0||has(s,13)||autoGrowth(s,x);
   const careerUnlocked=x=>hist(x)>=C.jobs[0][1];
   const maxLevel=N.cap;
@@ -37,12 +38,21 @@
   });
   const divineBonus=x=>x.god?Math.min(3,Math.log10(1+Number(x.total)/100000)):0;
   const F=l=>Math.floor((N.wide(l)?8000:Math.min(l,8000))**2/16);
+  // Invert the accumulated level cost exactly at the integer boundary.
+  const heartTime=l=>(l-1)/10+(l-1)*(l-2)/20000;
+  function heartLevel(t){
+    let n=Math.floor(1+40000*t/(1999+Math.sqrt(1999**2+80000*t)));
+    if(heartTime(n)>t)n--;if(heartTime(n+1)<=t)n++;
+    return Math.max(1,n);
+  }
+  const currentLevel=x=>x?.heartRun?heartLevel(x.heartRun.seconds):x?.level||0;
+  const unlockProgress=x=>x.heartRun?currentLevel(x):hist(x);
   const fresh=()=>({
-    version:1,level:1,exp:0,high:1,best:1,start:1,growth:0,balance:0,pending:0,carry:0,
+    version:2,level:1,exp:0,high:1,best:1,start:1,growth:0,balance:0,pending:0,carry:0,
     race:0,races:[],sssRaces:[],jobs:[],enabled:[],skills:[],refund:0,special:[],features:[],freePair:[],prey:[],mimic:[],marked:0,
     cap:1000,fruit:0,food:0,paid:0,claimed:[],rebirths:0,history:[],lockedRecord:'',multiLevels:0,dragon:0,freeRace:false,
     kills:Array(25).fill(0),items:Array(25).fill(0),progress:Array(25).fill(0),
-    auto:true,smart:false,mode:0,targets:[],orders:[],queue:[],plans:[],learned:[],autoLearn:false,autoSpecial:false,hideOwned:false,cooldown:0,solo:0,soloBest:0,
+    smart:false,mode:0,targets:[],orders:[],queue:[],plans:[],learned:[],autoLearn:false,autoSpecial:false,hideOwned:false,solo:0,soloBest:0,
     gates:[],wins:[],heart:0,heartRun:null,carryHeart:false,passive:false,
     god:0,role:0,secondRole:null,mana:'0',total:'0',ascend:0,godAuto:true,divine:[],after:0,black:0,goddess:true,release:0,world:0
   });
@@ -65,7 +75,14 @@
   }
   function validate(x,domain){
     const check=b=>{if(!b)throw Error('职业者存档数据无效');};
-    check(x?.version===1);
+    check(x?.version===1||x?.version===2);
+    if(x.version===1){
+      // Validate the retired manual-hunt settings before removing them
+      // from a detached copy. Hunting is always active in the current model.
+      check(typeof x.auto==='boolean'&&Number.isFinite(x.cooldown)&&x.cooldown>=0&&x.cooldown<=1);
+      const {auto,cooldown,...current}=x;
+      x={...current,version:2};
+    }else check(x.auto===undefined&&x.cooldown===undefined);
     // Earlier saves tracked A rank only. The current SSS race is recorded on the next check.
     if(!Object.prototype.hasOwnProperty.call(x,'sssRaces'))x={...x,sssRaces:[]};
     const defaults=fresh();
@@ -77,7 +94,7 @@
       if(x.god===4&&['level','high','growth','balance','exp'].includes(k)&&
         (N.validWide(v)||k==='exp'&&N.validRatio(v)))continue;
       if(typeof t==='number')check(Number.isFinite(v)&&v>=0&&
-        (['exp','pending','carry','food','dragon','cooldown','mana','total','ascend','after','black'].includes(k)||Number.isSafeInteger(v)));
+        (['exp','pending','carry','food','dragon','mana','total','ascend','after','black'].includes(k)||Number.isSafeInteger(v)));
       if(typeof t==='boolean')check(typeof v==='boolean');
       if(Array.isArray(t))check(Array.isArray(v));
     }
@@ -96,7 +113,7 @@
     check(x.claimed.every(i=>[1000,1500,3000,6000].includes(i))&&new Set(x.claimed).size===x.claimed.length);
     check(x.gates.every(id=>Object.prototype.hasOwnProperty.call(C.challengeMap,id))&&new Set(x.gates).size===x.gates.length);
     check(x.level>=1&&(maxLevel(x)===null||x.level<=maxLevel(x))&&N.compare(x.level,x.high)<=0&&N.compare(x.start,x.high)<=0&&x.best>=1&&x.best<=8000);
-    check(x.carry<1&&x.ascend<1&&x.cooldown<=1&&x.soloBest<=25);
+    check(x.carry<1&&x.ascend<1&&x.soloBest<=25);
     const D=W.Cultivation.ScienceEconomy;
     for(const v of [x.mana,x.total])check(typeof v==='string'&&v.length<1024&&/^\d+(?:\.\d+)?$/.test(v)&&Number.isFinite(Number(v))&&D.decimal(v)===v);
     check(x.race<6&&x.god<=4&&x.role<3&&x.mode<4&&x.marked<25&&D.cmp(x.mana,x.total)<=0&&N.compare(N.add(x.balance,x.refund),x.growth)<=0);
@@ -111,10 +128,9 @@
     check(orders(x.orders)&&validQueue(x.queue)&&x.plans.length<=4&&x.plans.every(p=>p===null||[p.enabled,p.freePair,p.features].every((a,i)=>Array.isArray(a)&&a.length<=[35,2,3][i]&&new Set(a).size===a.length&&a.every(n=>validIndex(n,i===2?3:35)))&&validQueue(p.queue)&&orders(p.orders)&&Array.isArray(p.targets)&&p.targets.every(i=>validIndex(i,25))&&validIndex(p.mode,4)));
     check(typeof x.lockedRecord==='string'&&(!x.lockedRecord||x.history.includes(x.lockedRecord)));
     check(x.history.length<=2&&x.history.every(h=>typeof h==='string'&&h.length<300));
-    // Keep the existing save shape. Old manual-mode flags no longer stop the hunt.
-    // Older saves only prove currently owned purchases. A saved plan is not a payment.
+    // An imported plan alone never proves a purchase.
     const learned=[...new Set([...x.learned,...purchased(x)])];
-    return {...x,learned,auto:true,cooldown:0};
+    return {...x,learned};
   }
   // Both the settlement and the on-demand breakdown use the same source checks.
   const slotLevels=[1000,3000,6000],godSlotGains=[0,2,2,3,4];
@@ -149,11 +165,17 @@
     detail.slots=slotLimit(s,get(s),v,detail);
     return detail;
   }
-  // Availability is evaluated against the current loadout without mutating paused purchases.
-  function profile(s,x=get(s)){
+  // The challenge has its own level. Never mutate or import the stored loadout.
+  function effectiveState(x){
+    if(!x.heartRun)return x;
+    const level=currentLevel(x);
+    return {...fresh(),level,high:level,best:level,wins:x.wins,heartRun:x.heartRun};
+  }
+  const profile=(s,x=get(s))=>loadout(s,effectiveState(x));
+  function loadout(s,x){
     const r=trial(s,1)?0:rank(x),race=trial(s,1)?2:x.race;
     const omni=omniRace(s);
-    const is=(a,b=0)=>(race===a||omni&&validIndex(a,C.races.length))&&r>=b;
+    const is=(a,b=0)=>!x.heartRun&&(race===a||omni&&validIndex(a,C.races.length))&&r>=b;
     const set=new Set(),tiers=Array(11).fill(0),j=i=>set.has(i),n=kinds(x);
     if(!trial(s,0))C.jobs.forEach(([t,l],i)=>{
       if(!x.enabled.includes(i)||hist(x)<l||t>1&&!tiers[t-1])return;
@@ -182,7 +204,7 @@
     const relic=(i,f=perItem(i))=>1+(x.items[i]+(prey.includes(i)&&x.items[i]?3:0))*f*(prey.includes(i)&&k(23)?is(2,5)?1.4:1.2:1);
     const jobExp=[tiers[5]&&!j(16)?1.18:1,j(16)&&j(17)?1.08:1,m>=2?1.15:1];
     const v={j,k,is,d,base,free,omni,r,n,roles,bless,war,magic,harvest,slots:0,gm,prey,relic,perItem,need,m,p,b,exemptBlade,win,feats,featureSlots,tiers,prereq,jobExp};
-    v.slots=slotLimit(s,x,v);
+    if(!x.heartRun)v.slots=slotLimit(s,x,v);
     return v;
   }
   // Both the earlier corridor and the innate skill supply the same continuous income.
@@ -276,8 +298,9 @@
       joules:wide?B.mul(joules,levelFactor):joules,power:wide?B.mul(power,levelFactor):power};
   }
   function view(s,x=get(s)){
-    const o=profile(s,x),v=values(s,x,o);
-    const {j,k,is,d,base,n,win,prey,feats,relic:t}=o,{hunt,pc,jc,up}=v;
+    x=effectiveState(x);
+    const o=loadout(s,x),v=values(s,x,o);
+    const {j,k,is,d,base,win,prey,feats,relic:t}=o,{hunt,pc,jc,up}=v;
     const H=W.Meta.HighMultiverse,g=x.god,L=x.level,high=g>=3&&H.unlocked(s),D=g?2**(g-1):0;
     const open=g===4?25:high?24:g>=2?21:g?19:0,rows=[];
     const farming=L<8000&&N.full(x)||x.mode===2;
@@ -287,6 +310,7 @@
     const dest=C.goddessRelics;
     const huntPower=g?1+.03*excess(ratioOf(hunt.P,1e100)):1;
     for(const [i,[name,lv,key,req,full,w,e,div,item,,cost]] of C.monsters.entries()){
+      if(x.heartRun)break;
       if(i<17?hist(x)<lv||i===16&&below(hunt.P,1e100)&&!x.items[i]&&!x.kills[i]:i>=open)continue;
       const ratio=ratioOf(hunt[key],req*mod),r=k(0)&&below(ratio,1)?Math.min(1,2*ratio):ratio;
       const half=(trial(s,3)&&i===2?100:w)*width;
@@ -356,9 +380,11 @@
       exp:sum(y=>y.exp),food:sum(y=>y.food),kills:sum(y=>y.q),mw:(1+.10*Math.min(pc,jc))*(1+.15*divineBonus(x))};
   }
   const big=(s,tree)=>{
-    if(!active(s)||get(s).heartRun)return 1;
-    const x=get(s),skill=profile(s).k(21);
-    return tree?factor(skill,1.15)*(1+.1*divineBonus(x))*(1+.02*Math.min(3,Math.floor(kinds(x)/5))):factor(skill,1.25)*(1+.03*count(x));
+    if(!active(s))return 1;
+    const x=get(s),challenge=1+.03*count(x);
+    if(x.heartRun)return tree?1:challenge;
+    const skill=profile(s).k(21);
+    return tree?factor(skill,1.15)*(1+.1*divineBonus(x))*(1+.02*Math.min(3,Math.floor(kinds(x)/5))):factor(skill,1.25)*challenge;
   };
-  W.Cultivation.AdventurerModel=Object.freeze({active,stage,get,fresh,godRoles,heartGrowth,heartMana,fruitRules,purchased,owns,repeatableUnlock,resetOnRaceChange,divineBonus,validate,has,trial,hist,autoGrowth,rebirthStatus,omniRace,growthRate,smartUnlocked,careerUnlocked,rank,kinds,count,F,K,profile,view,slotBreakdown,maxLevel,atLevelCap:N.full,experience:N.experience,validIndex,big});
+  W.Cultivation.AdventurerModel=Object.freeze({active,stage,inHeart,currentLevel,unlockProgress,heartLevel,heartTime,get,fresh,godRoles,heartGrowth,heartMana,fruitRules,purchased,owns,repeatableUnlock,resetOnRaceChange,divineBonus,validate,has,trial,hist,autoGrowth,rebirthStatus,omniRace,growthRate,smartUnlocked,careerUnlocked,rank,kinds,count,F,K,profile,view,slotBreakdown,maxLevel,atLevelCap:N.full,experience:N.experience,validIndex,big});
 }(window.WIS));

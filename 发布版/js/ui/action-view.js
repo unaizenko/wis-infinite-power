@@ -10,11 +10,16 @@
     const distant = B.gt(stock, 0) && B.gt(B.sub(B.log10(amount), B.log10(stock)), 6);
     return { status: distant ? "distant" : "ready", amount };
   }
-  function training({ enough, busy, waitingForHistory, previewGain, geneAvailable }) {
+  function training({ enough, busy, waitingForHistory, previewGain, geneAvailable, guardedPower }) {
     if (busy && waitingForHistory) return { enabled: false, reasonCode: "busy", label: "等待在线结算…", reason: "已收到锻炼操作，点击前的在线时间结清后会自动执行。" };
     if (busy) return { enabled: false, reasonCode: "busy", label: "正在处理…", reason: "当前操作完成后即可继续。" };
     if (!enough) return { enabled: false, reasonCode: "need-j", label: "锻炼", reason: "至少需要 10 J。" };
-    const low = previewGain != null && B.isFiniteBN(previewGain) && !B.isNaNBN(previewGain) && B.gte(previewGain, 0) && B.lt(previewGain, 1);
+    const quoted = previewGain != null && B.isFiniteBN(previewGain) && !B.isNaNBN(previewGain) && B.gte(previewGain, 0);
+    const low = quoted && B.lt(previewGain, 1);
+    // A cached estimate can be stale. Only the actual transaction decides whether to spend J.
+    if (guardedPower && quoted && !low && B.gt(guardedPower, B.mul(previewGain, "1e" + WIS.Core.ResourcePrecision.places))) {
+      return { enabled: true, reasonCode: "tiny-power", label: "锻炼", reason: "预估增幅极小。若实际无法提高战力，本次锻炼会保留 J。" };
+    }
     const reason = geneAvailable
       ? "上次计算的收益不足 1 战力。可前往「科幻 → 基因」进行基因训练，不消耗 J。"
       : "上次计算的收益不足 1 战力；继续积累 J 后可再试。";

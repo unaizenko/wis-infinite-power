@@ -28,21 +28,33 @@
     WIS.Cultivation.Xiuzhen.restoreCheckpointResources(restored);
     // Older active slots bypass JSON imports. Upgrade only this private copy.
     const systems=restored.cultivation.systems;
+    if(systems.mystic!==undefined)systems.mystic=WIS.Cultivation.Mystic.validate(systems.mystic);
+    else if(WIS.Core.Registries.isCultivationActive(restored,'mystic')||restored.cultivation.paused?.includes('mystic'))throw Error('缺少神秘学体系数据');
     if(systems.adventurer!==undefined){
       systems.adventurer=WIS.Cultivation.Adventurer.validate(systems.adventurer,restored);
       WIS.Cultivation.Adventurer.restoreMilestones(restored);
     }
     const science=systems.science;
-    if(science&&(science.contractClock!==2||science.milestoneLevel===undefined||science.version===1||!science.rebuild||!science.stats||!science.learned||
-        science.replay||science.trial||science.archive?.ceiling!==undefined||(science.archive&&science.archive.contractClock!==2))){
+    // A current checkpoint already uses wall seconds. Its clock is not
+    // evidence that its currencies, milestones or nested runs were checked.
+    if(science){
       WIS.Cultivation.Science.validate(science,restored);
       WIS.Cultivation.Science.restoreMilestones(restored,science);
       if(science.universe)restored.meta.achievements.universe=restored.meta.achievements.sci14=true;
+      WIS.Cultivation.ScienceReplay.validateMembership(restored);
     }
-    if(science)WIS.Cultivation.ScienceReplay.validateMembership(restored);
+    if(systems.mystic)WIS.Cultivation.Mystic.validateMembership(restored);
+    if(systems.adventurer?.heartRun)WIS.Cultivation.Adventurer.restoreHeartMembership(restored);
     if(WIS.Meta.ClosedTreasures?.reconcilePaidStock(restored))
       WIS.Meta.ClosedTreasures.validate(restored);
     WIS.Meta.Achievements.restoreSystemProficiency(restored);
+    WIS.Core.IncomePool?.validate(restored);
+    const precision=WIS.Core.ResourcePrecision;
+    if(precision?.active()&&restored.meta.ordinaryPrecisionVersion!==precision.version){
+      precision.migrate(restored);
+      const S=WIS.Core.State;
+      for(const key of S.statisticKeys)S.setStatistic(restored,key,S.readStatistic(restored,key));
+    }
     return restored;
   }
   function create(initial,host={}) {
@@ -75,16 +87,16 @@
     restore(initial);
     const automation=WIS.Simulation.Automation.create({autoBreakthroughImmortalRealms:I.autoBreakthroughImmortalRealms,
       autoUpgradeImmortalAbilities:I.autoUpgradeImmortalAbilities,autoUpgradeEnhancements:Scale.autoUpgradeEnhancements});
-    const common={getState:()=>state,epsilon:1e-10,simulationStepSeconds:WIS.Core.Config.fixedSettlement.discreteCadenceSeconds,boundaryBisections:16};
+    const common={getState:()=>state,epsilon:1e-10,simulationStepSeconds:WIS.Simulation.SettlementClock.phasePeriod(),boundaryBisections:16};
     const step=WIS.Simulation.Step.create({...common,onlineProofOwner:host.onlineProofOwner,persistStateNow:()=>host.checkpoint(),updateLifetimeStatistics:statistics,
       recordCurrentAchievements:A.recordCurrent,markAchievementsDirty:noop,markCostGroupsDirty:noop,
-      checkActiveChallengeCompletion:WIS.Meta.Challenges.checkActiveChallengeCompletion,autoBreakthroughImmortalRealms:I.autoBreakthroughImmortalRealms,
+      checkActiveChallengeCompletion:WIS.Meta.Challenges.checkActiveChallengeCompletion,
       runAchievementAutomations:automation.runAchievementAutomations,showScaleNotice:noop,scaleRequirement:Scale.scaleRequirement});
     offline=WIS.Simulation.Offline.create({...common,...step,useWorker:false,
       getRateIdentity:host.getRateIdentity,onCommittedRecovery:host.onCommittedRecovery,
       recoveryBudgetMs:host.recoveryBudgetMs,candidateTimeoutMs:host.candidateTimeoutMs,
       onlineWatchdogNow:host.onlineWatchdogNow,
-      achievementStates:A.states,recordCurrentAchievements:A.recordCurrent,
+      recordCurrentAchievements:A.recordCurrent,
       notifyNewAchievements:noop,markAchievementsDirty:noop,showNotice:noop,requestRender:noop,
       formatElapsedTime:WIS.UI.Format.elapsedTime,format:WIS.UI.Format.number,resetOnlineAccumulators:noop,
       checkpoint:()=>host.checkpoint(),checkpointIntervalMs:100,yieldToHost:privateCandidate=>host.yield(privateCandidate),snapshotState:snapshot,restoreState:restore,

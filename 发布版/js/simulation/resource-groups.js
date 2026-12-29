@@ -24,6 +24,7 @@
   function read(state,key) {const group=owners.get(key);if(!group)throw Error('未注册资源 '+key);return B.BN(group.read?group.read(state,key):state[key]??state.core.resources[key]??0);}
   function write(state,key,value) {const group=owners.get(key);if(!group)throw Error('未注册资源 '+key);if(group.write)group.write(state,key,value);else if(group.legacyCommit)state[key]=value;else state.core.resources[key]=value;}
   function evaluate(snapshot,{factor=WIS.Simulation.Compensation.factor(),groupIds=null,fastProfile=null,income=null,production=null}={},compiledGroups=groups) {
+    factor=WIS.Simulation.Compensation.incomeFactor(snapshot,factor);
     const cache=E.scopeMemo(snapshot)||B.microStepMemo.create(),memoKey=key=>'group:'+factor+':'+key,context=Object.freeze({factor,fastProfile,income,production,memo(key,fn){key=memoKey(key);if(!cache.has(key))cache.set(key,WIS.Simulation.Profiler.measure('commonMemo',fn));else WIS.Simulation.Profiler.record('commonMemoHit');return cache.get(key);}});
     const rates={},quantities=WIS.Core.Amount?.enabled()?{}:null;
     const evaluateRates=()=>{
@@ -77,7 +78,7 @@
     return S.evaluateScaleRates(c.factor,c.fastProfile?.groups.scale,c.income);
   }});
   register({id:'immortal',outputs:['mana','immortalPower'],dynamicResources:['joules','power','mana','immortalPower','yuanForce','multiverseCoefficient'],outputDependencies:{mana:['joules','power','mana','immortalPower','multiverseCoefficient'],immortalPower:['joules','mana','immortalPower','yuanForce','multiverseCoefficient']},mapSignature:s=>softcapSignature(s,['mana','immortalPower']),legacyCommit:true,rate(s,c){
-    if(s.cultivation.active&&!['immortal','martial','science','adventurer'].includes(s.cultivation.active))throw Error('未支持的修行 ResourceGroup');
+    if(s.cultivation.active&&!['immortal','martial','science','adventurer','mystic'].includes(s.cultivation.active))throw Error('未支持的修行 ResourceGroup');
     const values=c.memo('immortal-sources',()=>WIS.Core.Registries.isCultivationActive(s,"immortal")?WIS.Cultivation.ImmortalLogic.fixedAutomaticSources(c.factor,c.income):{mana:B.ZERO,passiveMana:B.ZERO,explorationMana:B.ZERO,immortalPower:B.ZERO,explorationAmount:B.ZERO,circulation:false});
     return WIS.Core.Amount?.enabled()?{mana:values.quantities?.mana??WIS.Core.Amount.from(values.mana),immortalPower:values.quantities?.immortalPower??WIS.Core.Amount.from(values.immortalPower)}:{mana:values.mana,immortalPower:values.immortalPower};
   }});
@@ -105,22 +106,208 @@
   // Presentation receipts live only on a private settlement result. Never add
   // them to plan.gains (inputs to linked rewards) or the player save.
   const paymentKeys=new Map(Object.entries(quantityIds).map(([k,id])=>[id,k]));
+  // Within one private multi-tick result keep original Amounts for the
+  // receipt. Re-adding projected values can lose the last digit of a credit.
+  // A row is discarded with its candidate and never crosses the wire.
+  const exactRows=new WeakMap();
+  function accumulate(row,key,value,quantity){
+    const A=WIS.Core.Amount;
+    if(A?.isAmount(quantity)){
+      let exact=exactRows.get(row);
+      if(!exact){exact=new Map();exactRows.set(row,exact);}
+      if(row[key]==null||exact.has(key)){
+        const total=row[key]==null?quantity:A.add(exact.get(key),quantity);
+        exact.set(key,total);row[key]=A.project(total);return;
+      }
+    }
+    exactRows.get(row)?.delete(key);
+    row[key]=row[key]==null?value:B.add(row[key],value);
+  }
   function record(flow,side,key,quantity) {
     if(!flow||quantity==null)return;
     const A=WIS.Core.Amount;
     const value=A?.isAmount(quantity)?A.project(quantity):B.BN(quantity);
     if(!B.gt(value,0))return;
     const row=flow[side]||(flow[side]={});
-    row[key]=row[key]==null?value:B.add(row[key],value);
+    accumulate(row,key,value,quantity);
+  }
+  // These are presentation receipts. Retain economic inputs for imprints,
+  // achievements and pricing. Compare the installed wallet BEFORE any debits.
+  function report(flow,key,planned,posted){
+    if(!flow)return posted;
+    if(B.gt(planned,posted))record(flow,'uncredited',key,B.sub(planned,posted));
+    else if(B.gt(posted,planned)){
+      // Store both sides of a release. Subtracting the difference from
+      // a very large receipt could erase a small current production rate.
+      record(flow,'withCarry',key,posted);
+      record(flow,'beforeCarry',key,planned);
+    }
+    return posted;
+  }
+  function postedAmount(flow,key,planned,before,after){
+    const A=WIS.Core.Amount;
+    const delta=A.postedDelta(after,before);
+    report(flow,key,A.isAmount(planned)?A.project(planned):planned,A.project(delta));
+    return delta;
+  }
+  function beforeCredits(state,plan){
+    if(!WIS.Core.ResourcePrecision?.active()||!plan.quantities)return null;
+    const before={};
+    for(const key of Object.keys(plan.gains)){
+      // Only the registered automatic wallets are credited in this stage.
+      // Martial income posts later, after conversions and auto-purchases.
+      if(quantityIds[key]&&owners.get(key)?.id!=='martial'&&B.gt(plan.gains[key],0))
+        before[key]=readExact(state,key);
+    }
+    return before;
+  }
+  function confirmedGains(state,unit,before){
+    const result={...unit.plan.gains};
+    if(before)for(const key of Object.keys(before)){
+      const A=WIS.Core.Amount,delta=A.postedDelta(readExact(state,key),before[key]);
+      const posted=A.project(delta),planned=result[key];
+      report(unit.flow,key,A.isAmount(planned)?A.project(planned):planned,posted);
+      if(unit.mystic){
+        if(unit.confirmedQuantities==null)unit.confirmedQuantities={};
+        unit.confirmedQuantities[key]=delta;
+      }
+      // The rate and the carry receipt previously received separate
+      // mutable Decimal projections. Keep that separation on a release.
+      result[key]=unit.flow?.withCarry?.[key]===posted?
+        B.Decimal.fromComponents_noNormalize(posted.sign,posted.layer,posted.mag):posted;
+    }
+    return result;
+  }
+  // Finite-decimal wallets retain canonical strings. Subtract those
+  // strings before projecting, even when the UI renders identical heads.
+  function decimalCredit(flow,key,planned,before,after){
+    const D=WIS.Cultivation.ScienceEconomy;
+    const delta=D.sub(after,before);
+    if(flow){
+      const value=D.projectBalance(delta);
+      report(flow,key,D.projectBalance(planned),value);
+      if(key!=='token')income(flow,key,value);
+    }
+    return delta;
+  }
+  function decimalChange(flow,key,before,after){
+    if(!flow||before===after)return;
+    const D=WIS.Cultivation.ScienceEconomy,paid=D.cmp(before,after)>0;
+    record(flow,paid?'spent':'added',key,D.projectBalance(paid?D.sub(before,after):D.sub(after,before)));
+  }
+  function income(flow,key,value){
+    if(!flow)return;
+    const row=flow.added||(flow.added={});
+    record(flow,'added',key,value);
+    if(row[key]==null)row[key]=B.ZERO;
   }
   function merge(target,flow) {
-    if(!flow||(!flow.added&&!flow.spent))return target;
+    if(!flow||(!flow.added&&!flow.spent&&!flow.uncredited&&!flow.withCarry))return target;
     if(!target)return flow;
-    for(const side of ['added','spent'])if(flow[side]){
+    for(const side of ['added','spent','uncredited','withCarry','beforeCarry'])if(flow[side]){
       const row=target[side]||(target[side]={});
-      for(const [key,value] of Object.entries(flow[side]))row[key]=row[key]==null?value:B.add(row[key],value);
+      const exact=exactRows.get(flow[side]);
+      for(const [key,value] of Object.entries(flow[side]))accumulate(row,key,value,exact?.get(key));
     }
     return target;
+  }
+  const otherIds={growth:'cultivation.adventurer.growth',divinity:'cultivation.adventurer.divinity'};
+  function pendingBalance(s,key){
+    const C=WIS.Cultivation,A=WIS.Core.Amount,P=WIS.Core.IncomePool;
+    const systems=s.cultivation.systems,meta=s.meta;
+    let owner,field='amount';
+    if(key==='joules'||key==='power'){owner=s.core.resources;field=key;}
+    else if(key==='mana'||key==='immortalPower'){owner=systems.immortal.resources;field=key;}
+    else if(key==='construction'){owner=meta.bigNumbers.tree;field=key;}
+    else if(/^fractal[1-5]$/.test(key))owner=meta.bigNumbers.resources[key.slice(-1)-1];
+    else if(key==='highMultiverseCoefficient')owner=meta.highMultiverse;
+    else if(key.startsWith('martial'))owner=systems.martial.resources[key[7].toLowerCase()+key.slice(8)];
+    else if(otherIds[key]){owner=systems.adventurer;field=key==='growth'?'balance':'mana';}
+    else if(key==='token'||key==='hm'||/^trial[NBH]$/.test(key)){
+      const x=C.ScienceReplay.view(s);
+      owner=key==='token'?x:x?.trial||x?.reality;
+      field=key.startsWith('trial')?key.slice(-1).toLowerCase():key;
+    }else if(/^mystic(?:Private)?[0-7]$/.test(key)){
+      owner=key.startsWith('mysticPrivate')?systems.mystic?.world:systems.mystic;
+      field='stock'+key.slice(-1);
+    }else owner=meta.universeCoefficients?.[key]||systems.immortal.xiuzhen.resources[key];
+    const value=owner?.incomePool?.[field];
+    if(!value)return null;
+    if(Array.isArray(value))return A.fromParts(0,value);
+    const raw=P.decimalReserve(owner,field);
+    return field.startsWith('stock')?C.Mystic.exact(raw):C.ScienceEconomy.exact(raw);
+  }
+  function settlementBalance(s,key){
+    const A=WIS.Core.Amount;
+    if(quantityIds[key])return readExact(s,key);
+    if(key==='infinityPoints')return A.field(s.meta.infinity,'points');
+    if(key==='token'||key==='hm'||/^trial[NBH]$/.test(key)){
+      const C=WIS.Cultivation,x=C.ScienceReplay.view(s),r=x?.trial||x?.reality;
+      const v=key==='token'?x?.token:key==='hm'?r?.hm:x?.trial?.[key.slice(-1).toLowerCase()];
+      return v==null?null:C.ScienceEconomy.exact(v);
+    }
+    if(otherIds[key])return WIS.Core.Resources.readExact(otherIds[key],s);
+    if(/^fractal[1-5]$/.test(key))return A.field(WIS.Meta.BigNumbers.get(s).resources[Number(key.slice(-1))-1]);
+    if(/^mystic(?:Private)?[0-7]$/.test(key)){
+      const M=WIS.Cultivation.Mystic,x=M.get(s);
+      return x?M.exact((key.startsWith('mysticPrivate')?x.world.private:x.stock)[Number(key.slice(-1))]):null;
+    }
+    return null;
+  }
+  // Resolve cancellation before sending a candidate across the Worker boundary.
+  // Only the signed difference is transmitted. Full balances stay in the ledger.
+  function reconcileNet(result,opening,closing,split=false){
+    const A=WIS.Core.Amount;
+    if(!A?.enabled()||result.challengeWins?.length||!split&&!result.flow?.spent)return;
+    const flow=result.flow||(result.flow={}),{resourceGains}=result;
+    const keys=split?{...resourceGains,...flow.added,...flow.spent}:flow.spent;
+    for(const key of Object.keys(keys)){
+      const fee=flow.spent?.[key]??B.ZERO;
+      const gain=B.add(resourceGains[key]??B.ZERO,flow.added?.[key]??B.ZERO);
+      if(split?!(B.gt(gain,0)||B.gt(fee,0)):!B.gt(gain,0))continue;
+      try{
+        const start=settlementBalance(opening,key),end=settlementBalance(closing,key);
+        if(start==null||end==null)continue;
+        const order=A.compare(end,start);
+        const delta=order===0?A.from(0):order>0?A.subtract(end,start):A.subtract(start,end);
+        const value=order<0?B.sub(0,A.project(delta)):A.project(delta);
+        // A normal signed change is bounded by withdrawals and deposits.
+        // A wallet replaced by a reset must not manufacture income or fees.
+        if(!B.isFiniteBN(value)||B.lt(value,B.sub(0,fee))||B.gt(value,gain))continue;
+        if(B.gt(fee,0)){
+          if(flow.changes==null)flow.changes={};
+          flow.changes[key]=value;
+        }
+        if(split){
+          const words=A.wordView(delta);
+          if(!validChange(words))continue;
+          if(flow.changeTerms==null)flow.changeTerms={};
+          flow.changeTerms[key]=order<0?WIS.Core.AmountLedger.negate(words):words.slice();
+        }
+      }catch(_){/* An unavailable presentation comparison never rejects accepted game time. */}
+    }
+  }
+  // Only small finite decimal differences can enter a partial display sample.
+  // Never deserialize arbitrary ledger objects from a presentation checkpoint.
+  function validChange(words){
+    return Array.isArray(words)&&words.length<=24&&words.every(word=>
+      typeof word==='string'&&word.length<=1024&&/^-?[1-9]\d*e-?\d{1,14}$/.test(word));
+  }
+  function joinChanges(first,second,changes){
+    const L=WIS.Core.AmountLedger,terms={};
+    function piece(part,key){
+      return part.changeTerms?.[key]??(B.gt(part.gains[key]??0,0)||B.gt(part.spent?.[key]??0,0)?null:[]);
+    }
+    for(const key of Object.keys({...first.changeTerms,...second.changeTerms})){
+      const a=piece(first,key),b=piece(second,key);
+      if(!a||!b)continue;
+      try{
+        const sum=L.add(a,b);
+        changes[key]=L.value(sum);
+        if(validChange(sum))terms[key]=sum;
+      }catch(_){/* Keep the independently projected changes as a fallback. */}
+    }
+    return terms;
   }
   // Hooks are scoped to synchronous, mutating automation only. Quotes, user
   // actions and other candidates running between slices have no observer.
@@ -135,6 +322,6 @@
     const key=paymentKeys.get(id);
     if(key)record(automatic,'spent',key,value);
   }
-  WIS.Simulation.RateReceipts=Object.freeze({record,merge,observe,payment});
+  WIS.Simulation.RateReceipts=Object.freeze({record,merge,observe,payment,report,postedAmount,beforeCredits,confirmedGains,decimalCredit,decimalChange,income,reconcileNet,settlementBalance,pendingBalance,validChange,joinChanges});
   WIS.Simulation.ResourceGroups=Object.freeze({register,compile,evaluate,read,readExact,resourceIdFor,write,commitAdditional,get groups(){return Object.freeze([...groups]);},get keys(){return resourceKeys;}});
 }(window.WIS));

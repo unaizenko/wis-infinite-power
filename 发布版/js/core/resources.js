@@ -1,7 +1,7 @@
 (function defineResourceAPI(WIS) {
   "use strict";
 
-  const { BN, ZERO, add: addBN, sub, max, gt, gte, isFiniteBN, isNaNBN } = WIS.Core.BigNum;
+  const { BN, ZERO, add: addBN, max, gt, gte, isFiniteBN, isNaNBN } = WIS.Core.BigNum;
   const registry = WIS.Core.Registries.resources;
   let readState = null;
   function bind(getState) {
@@ -39,7 +39,13 @@
     if(typeof definition.getExact!=='function')throw Object.assign(Error('资源缺少精确余额适配：'+id),{code:'amount-adapter-required'});
     return A.from(definition.getExact(s));
   }
-  function exactParts(key,value,exactBalance=false,previous){const A=WIS.Core.Amount,parts=(!exactBalance&&['joules','power','mana','immortalPower'].includes(key)?A.boundedFieldParts:A.fieldParts)(value,key,key+'GainResidualTail',previous);return {[key]:parts[key],[key+'GainResidual']:ZERO,[key+'GainResidualTail']:parts[key+'GainResidualTail']};}
+  const ordinaryOwner=key=>['joules','power','mana','immortalPower'].includes(key)||
+    key==='construction'&&WIS.Core.ResourcePrecision?.active();
+  function exactParts(key,value,exactBalance=false,previous){
+    const A=WIS.Core.Amount,tail=key+'GainResidualTail';
+    const parts=(!exactBalance&&ordinaryOwner(key)?A.boundedFieldParts:A.fieldParts)(value,key,tail,previous);
+    return {[key]:parts[key],[key+'GainResidual']:ZERO,[tail]:parts[tail]};
+  }
   // These four owners are read repeatedly by both systems' rate providers.
   // The frozen online scope is discarded on invalidation or a new sample.
   const productionStocks=new Set(['core.joules','core.power','cultivation.immortal.mana','cultivation.immortal.immortalPower']);
@@ -53,13 +59,15 @@
     const value=exactDefinitionValue(definition,s,id);
     scope.set(key,value);return value;
   }
-  function requiredAmount(value) {
+  function requiredAmount(value,definition) {
     if(value===undefined)throw Object.assign(Error('缺少资源金额'),{code:'amount-invalid'});
+    if(definition?.parseExact)return definition.parseExact(value);
     return WIS.Core.Amount.from(value);
   }
   function requireExactModel(){if(!exactEnabled())throw Object.assign(Error('精确余额模型未启用'),{code:'amount-model-disabled'});}
   // Internal synchronous scope: its caller owns the full candidate rollback.
-  // It is used only for continuous credits, never purchase attempts/actions.
+  // Continuous credits and a detached TREE upgrade pass own their writes here.
+  // A live player action must still use its own draft.
   let privateCandidate=null;
   function withPrivateCandidate(owner,work){
     if(!exactEnabled()||!WIS.Core.Runtime.isProjection()||!owner||WIS.Core.Runtime.getState()!==owner||typeof work!=='function'||work.constructor?.name==='AsyncFunction')throw Object.assign(Error('私有资源候选作用域无效'),{code:'amount-private-scope'});
@@ -86,22 +94,48 @@
   }
   function creditExact(id,value,explicit){
     requireExactModel();
-    const s=state(explicit),d=requireResource(resolve(id),id),A=WIS.Core.Amount,a=requiredAmount(value);
+    const s=state(explicit),d=requireResource(resolve(id),id),A=WIS.Core.Amount,a=requiredAmount(value,d);
     if(A.compare(a,0)===0)return exactDefinitionValue(d,s,id);
-    return mutateExact(s,d,candidate=>d.add(candidate,A.project(a),A.words(a)),true);
+    const stored=storageAdapters.get(d.getExact);
+    return mutateExact(s,d,candidate=>stored&&d.add===stored.add?
+      stored.add(candidate,A.project(a),A.wordView(a),a):d.add(candidate,A.project(a),A.words(a)),true);
   }
-  function replaceExact(id,value,explicit){requireExactModel();const s=state(explicit),d=requireResource(resolve(id),id);if(typeof d.setExact!=='function')throw Object.assign(Error('资源缺少精确写入适配：'+id),{code:'amount-adapter-required'});const a=requiredAmount(value);return mutateExact(s,d,candidate=>d.setExact(candidate,a),true);}
-  function debitExact(id,value,explicit){requireExactModel();const A=WIS.Core.Amount,a=requiredAmount(value);return pay(resolve(id),A.project(a),state(explicit),A.words(a)) === true;}
+  // Already settled transfers keep the existing ledger capacity policy.
+  // Gameplay credits and ordinary set() have separate precision boundaries.
+  function replaceExact(id,value,explicit){
+    requireExactModel();
+    const s=state(explicit),d=requireResource(resolve(id),id),A=WIS.Core.Amount;
+    if(typeof d.setExact!=='function')throw Object.assign(Error('资源缺少精确写入适配：'+id),{code:'amount-adapter-required'});
+    const a=requiredAmount(value,d),preserve=!!WIS.Core.ResourcePrecision?.active();
+    // A single finite decimal is already a bounded row. Its last digit can
+    // represent an outstanding debit, even if the coefficient is very long.
+    const words=preserve?A.wordView(a):null;
+    const literal=words?.length===1&&/^\d+e-?\d+$/.test(words[0]);
+    const amount=preserve&&!literal&&d.storage!=='finite-decimal'&&id!=='meta.bigNumbers.construction'?A.compact(a).value:a;
+    return mutateExact(s,d,candidate=>d.setExact(candidate,amount,preserve),true);
+  }
+  function debitExact(id,value,explicit){requireExactModel();const A=WIS.Core.Amount,d=resolve(id),a=requiredAmount(value,d);return pay(d,A.project(a),state(explicit),A.words(a)) === true;}
   // Legacy migration validation must retain the historical merged reader.
   function legacyBalance(container,key){return ledger().normalize([container[key]??ZERO,container[`${key}GainResidual`]??ZERO,...(container[`${key}GainResidualTail`]||[])]);}
+  function installTerms(owner,parts){
+    if(parts.incomePool===undefined)Object.assign(owner,parts);
+    else WIS.Core.IncomePool.install(owner,parts);
+  }
   function storedQuantity(container,key){return WIS.Core.Amount.field(container,key,key+'GainResidualTail',key+'GainResidual');}
   function prepare(container, key, delta) {
     return prepareTerms(container, key, [delta]);
   }
-  function prepareTerms(container, key, income, {exactBalance=false}={}) {
+  function prepareTerms(container, key, income, {exactBalance=false}={},quantity=null) {
     if(exactEnabled()){
       const A=WIS.Core.Amount,prior=Object.prototype.hasOwnProperty.call(container,key)?storedQuantity(container,key):A.from(0);
-      return exactParts(key,A.addWords(prior,income),exactBalance,prior);
+      const ordinary=!exactBalance&&ordinaryOwner(key);
+      const balance=quantity&&A.wordView(quantity)===income?A.addCredit(prior,quantity,ordinary):A.addWords(prior,income,ordinary);
+      if(ordinary&&WIS.Core.ResourcePrecision?.active()){
+        const parts=WIS.Core.IncomePool.amount(container,key,prior,balance,income,key+'GainResidualTail');
+        parts[key+'GainResidual']=ZERO;
+        return parts;
+      }
+      return exactParts(key,balance,exactBalance,prior);
     }
     // Ordinary economic balances retain only their represented Decimal value.
     // Empty-container construction is the legacy migration boundary: merge all
@@ -137,7 +171,14 @@
       id, owner, shortName, kind, snapshot,
       get: s => container(s)?.[shortName],
       getExact:s=>WIS.Core.Amount.field(box(s),shortName,shortName+'GainResidualTail',shortName+'GainResidual'),
-      setExact(s,value,exactBalance=false){Object.assign(box(s),exactParts(shortName,value,exactBalance));return value;},
+      setExact(s,value,exactBalance=false,mode){
+        const b=box(s);
+        Object.assign(b,exactParts(shortName,value,exactBalance));
+        // A projected cultivation event corrects this wallet's boundary.
+        // Only an explicit replacement ends its pending income.
+        if(mode!=='rebase')WIS.Core.IncomePool?.clear(b,shortName);
+        return value;
+      },
       set(s, value, rebase = false) {
         const resources = box(s);
         resources[shortName] = value;
@@ -146,8 +187,8 @@
         resources[`${shortName}GainResidualTail`] = [];
         return value;
       },
-      add(s,delta,terms){
-        const parts=prepareTerms(box(s),shortName,terms||[delta],{exactBalance:WIS.Core.BigNum.lt(delta,0)});
+      add(s,delta,terms,quantity=null){
+        const parts=prepareTerms(box(s),shortName,terms||[delta],{exactBalance:WIS.Core.BigNum.lt(delta,0)},quantity);
         const M=WIS.Cultivation.Martial,A=WIS.Core.Amount;let meta=null;
         if(kind==='core'&&['joules','power'].includes(shortName)&&M?.hasCoreGainRewards(s)){
           const positive=terms&&A?.enabled()?WIS.Core.AmountLedger.sign(terms)>0:gt(delta,0);
@@ -159,10 +200,10 @@
             meta=M.prepareCoreGainRewards(s,shortName,terms&&A?.enabled()?A.fromParts(0,terms):delta,false,owned);
           }
         }
-        Object.assign(box(s),parts);if(meta&&meta!==s.meta)s.meta=meta;return parts[shortName];
+        installTerms(box(s),parts);if(meta&&meta!==s.meta)s.meta=meta;return parts[shortName];
       }
     };
-    storageAdapters.set(definition.getExact,{box,key:shortName});return definition;
+    storageAdapters.set(definition.getExact,{box,key:shortName,add:definition.add});return definition;
   }
   // Branded callbacks keep the existing synchronous interface. Only their pure
   // preparation may suspend; the enclosing candidate owns the final writes.
@@ -192,7 +233,10 @@
   }
   function numericInputCurrent(owner,keys){
     const values=keys.map(key=>owner[key]),components=values.map(v=>WIS.Core.BigNum.isDecimal(v)?[v.sign,v.layer,v.mag]:null),tails=values.map(v=>Array.isArray(v)&&!Object.isFrozen(v)?v.slice():null);
-    return ()=>keys.every((key,i)=>{const v=owner[key],c=components[i],tail=tails[i];return Object.is(v,values[i])&&(!c||Object.is(v.sign,c[0])&&Object.is(v.layer,c[1])&&Object.is(v.mag,c[2]))&&(!tail||v.length===tail.length&&tail.every((word,j)=>Object.is(v[j],word)));});
+    const pool=keys.includes('incomePool')&&owner.incomePool;
+    const reserveCurrent=pool?numericInputCurrent(pool,Object.keys(pool)):null;
+    const slots=pool&&Object.keys(pool).length;
+    return ()=>(!reserveCurrent||Object.keys(pool).length===slots&&reserveCurrent())&&keys.every((key,i)=>{const v=owner[key],c=components[i],tail=tails[i];return Object.is(v,values[i])&&(!c||Object.is(v.sign,c[0])&&Object.is(v.layer,c[1])&&Object.is(v.mag,c[2]))&&(!tail||v.length===tail.length&&tail.every((word,j)=>Object.is(v[j],word)));});
   }
   function quantityInputCurrent(value){
     if(!value||typeof value!=='object'||WIS.Core.Amount.isCanonicalAmount(value))return ()=>true;
@@ -215,7 +259,7 @@
       const sync=()=>{const previous=owner.meta.treasures?.[imprint],result=perform();receipt(previous);return result;};
       if(!WIS.Meta.ClosedTreasures?.longPosting?.(owner,imprint))return sync;
       const container=adapter.box(owner),key=adapter.key,previous=owner.meta.treasures?.[imprint];
-      const current=numericInputCurrent(container,[key,key+'GainResidual',key+'GainResidualTail']),valueCurrent=quantityInputCurrent(value);
+      const current=numericInputCurrent(container,[key,key+'GainResidual',key+'GainResidualTail','incomePool']),valueCurrent=quantityInputCurrent(value);
       // Prepare both outputs before publishing either one. Use the same exact
       // terms and the pre-credit domain as storedDefinition.add.
       privateOperations.set(sync,{owner,posting:true,
@@ -223,7 +267,7 @@
         prepare(){
           const A=WIS.Core.Amount,a=requiredAmount(value);
           if(A.compare(a,0)===0)return {zero:true,value:exactDefinitionValue(definition,owner,id)};
-          const terms=A.words(a),parts=prepareTerms(container,key,terms,{exactBalance:false});
+          const terms=A.wordView(a),parts=prepareTerms(container,key,terms,undefined,a);
           const posting=WIS.Core.AmountLedger.sign(terms)>0?
             WIS.Cultivation.Martial.prepareCoreGainRewards(owner,key,A.fromParts(0,terms),true):null;
           return {parts,posting,value:A.field(parts,key,key+'GainResidualTail',key+'GainResidual')};
@@ -231,7 +275,7 @@
         apply(result,posted){
           WIS.Core.Runtime.assertMutable();
           if(!result.zero){
-            Object.assign(container,result.parts);
+            installTerms(container,result.parts);
             if(posted)owner.meta=posted.meta;
             WIS.Core.Effects?.invalidate?.();receipt(previous);
           }
@@ -239,21 +283,28 @@
         }});
       return sync;
     }
-    const container=adapter.box(owner),key=adapter.key,current=numericInputCurrent(container,[key,key+'GainResidual',key+'GainResidualTail']),valueCurrent=quantityInputCurrent(value);
+    const container=adapter.box(owner),key=adapter.key,current=numericInputCurrent(container,[key,key+'GainResidual',key+'GainResidualTail','incomePool']),valueCurrent=quantityInputCurrent(value);
     return privateOperation(owner,perform,()=>{
       const A=WIS.Core.Amount,a=requiredAmount(value);if(A.compare(a,0)===0)return {zero:true,value:exactDefinitionValue(definition,owner,id)};
-      const parts=prepareTerms(container,key,A.words(a)),next=A.field(parts,key,key+'GainResidualTail',key+'GainResidual');return {parts,value:next};
-    },result=>{WIS.Core.Runtime.assertMutable();if(!result.zero){Object.assign(container,result.parts);WIS.Core.Effects?.invalidate?.();}return result.value;},()=>adapter.box(owner)===container&&current()&&valueCurrent());
+      const parts=prepareTerms(container,key,A.wordView(a),undefined,a),next=A.field(parts,key,key+'GainResidualTail',key+'GainResidual');return {parts,value:next};
+    },result=>{WIS.Core.Runtime.assertMutable();if(!result.zero){installTerms(container,result.parts);WIS.Core.Effects?.invalidate?.();}return result.value;},()=>adapter.box(owner)===container&&current()&&valueCurrent());
   }
   function read(definition, s, id) { return sanitize(requireResource(definition, id).get(s)); }
   function get(id, explicit) { return read(resolve(id), state(explicit), id); }
   function write(definition, value, s, id, rebase = false) {
     WIS.Core.Runtime.assertMutable();
     definition=requireResource(definition,id);
-    if(exactEnabled()){if(typeof definition.setExact!=='function')throw Object.assign(Error('资源缺少精确写入适配：'+id),{code:'amount-adapter-required'});return mutateExact(s,definition,candidate=>{const quantity=requiredAmount(value);definition.setExact(candidate,quantity,rebase);return WIS.Core.Amount.project(exactDefinitionValue(definition,candidate,definition.id));});}
+    if(exactEnabled()){if(typeof definition.setExact!=='function')throw Object.assign(Error('资源缺少精确写入适配：'+id),{code:'amount-adapter-required'});return mutateExact(s,definition,candidate=>{const quantity=requiredAmount(value,definition);definition.setExact(candidate,quantity,rebase,rebase?'rebase':undefined);return WIS.Core.Amount.project(exactDefinitionValue(definition,candidate,definition.id));});}
     return definition.set(s,value,rebase);
   }
   function set(id, value, explicit) { return write(resolve(id), exactEnabled()?value:sanitize(value), state(explicit), id); }
+  // Exchanges consume the available J. An unposted income belongs to the
+  // same wallet after a purchase, even if that purchase emptied the balance.
+  function consumeJoules(explicit){
+    const s=state(explicit);
+    if(!exactEnabled()||!s.core.resources.incomePool?.joules)return set('joules',0,s);
+    if(!debitExact('core.joules',readExact('core.joules',s),s))throw Error('J 结算余额已改变');
+  }
   function increase(definition, delta, s, id) {
     WIS.Core.Runtime.assertMutable();
     definition=requireResource(definition,id);
@@ -322,16 +373,17 @@
   }
   function feeQuantity(definition, raw) {
     const amount = WIS.Core.Amount;
-    return definition.exactFees ? requiredAmount(raw) : amount.price(raw);
+    return definition.exactFees ? requiredAmount(raw,definition) : amount.price(raw);
   }
   function quoteExact(id, raw) {
     requireExactModel();
     return feeQuantity(requireResource(resolve(id),id), raw);
   }
   function pricePacket(raw, definition) {
-    const A = WIS.Core.Amount, exact = exactEnabled();
-    const cost = exact && A.isAmount(raw) ? A.project(raw) : validCost(raw);
-    if (!exact || cost === null || !definition) return {cost, terms:null};
+    const A = WIS.Core.Amount;
+    if (!exactEnabled() || !definition) return {cost:validCost(raw),terms:null};
+    // Let the owning adapter split long coefficients before the first projection.
+    if (!A.isAmount(raw) && validCost(raw)===null) return {cost:null,terms:null};
     const price = feeQuantity(definition, raw);
     return {cost:A.project(price), terms:A.words(price)};
   }
@@ -342,12 +394,13 @@
     return pay(definition,price.cost,state(explicit),price.terms);
   }
   function spend(id, cost, explicit) {return spendIfAffordable(id,cost,explicit) === true;}
-  function validTerms(costs) {
+  function validTerms(costs,definition) {
     // Signed compensation, counted words and pages are valid ledger inputs.
     // Validate leaves before normalization can cancel or silently drop them.
     if (!Array.isArray(costs) || costs.some(v =>
       !WIS.Core.BigNum.isDecimal(v) && typeof v !== "number" && typeof v !== "string")) return null;
     try {
+      if(exactEnabled()&&definition?.splitDecimalTerms)costs=definition.splitDecimalTerms(costs);
       for (const word of WIS.Core.SignedLedger.expand(costs)) {
         if(exactEnabled()&&(WIS.Core.AmountLedger.isRatio(word)||WIS.Core.AmountLedger.isProduct(word))){WIS.Core.AmountLedger.validate(word);continue;}
         const atom = word.replace(/\*[1-9]\d*$/, "");
@@ -361,12 +414,12 @@
     }
   }
   function canAffordTerms(id, costs, explicit) {
-    const raw = validTerms(costs),valid=raw&&exactEnabled()?pricePacket(WIS.Core.Amount.fromParts(0,raw.terms),resolve(id)):raw;
-    return valid !== null && eligibility(resolve(id), valid.cost, state(explicit), valid.terms);
+    const d=resolve(id),raw=validTerms(costs,d),valid=raw&&exactEnabled()?pricePacket(WIS.Core.Amount.fromParts(0,raw.terms),d):raw;
+    return valid !== null && eligibility(d, valid.cost, state(explicit), valid.terms);
   }
   function spendTerms(id, costs, explicit) {
-    const raw = validTerms(costs),valid=raw&&exactEnabled()?pricePacket(WIS.Core.Amount.fromParts(0,raw.terms),resolve(id)):raw;
-    return valid !== null && pay(resolve(id), valid.cost, state(explicit), valid.terms) === true;
+    const d=resolve(id),raw=validTerms(costs,d),valid=raw&&exactEnabled()?pricePacket(WIS.Core.Amount.fromParts(0,raw.terms),d):raw;
+    return valid !== null && pay(d, valid.cost, state(explicit), valid.terms) === true;
   }
   function getSystem(system, resource, explicit) {
     const s = state(explicit), definition = requireResource(resolveSystem(system, resource), `${system}.${resource}`);
@@ -381,7 +434,7 @@
     return increase(resolveSystem(system, resource), amount, state(explicit), `${system}.${resource}`);
   }
   function rebaseSystem(system, resource, amount, explicit) {
-    const main = exactEnabled()?WIS.Core.Amount.project(requiredAmount(amount)):BN(amount);
+    const main = exactEnabled()?WIS.Core.Amount.project(requiredAmount(amount,resolveSystem(system,resource))):BN(amount);
     if (!isFiniteBN(main) || main.lt(0)) throw Error("资源边界投影无效");
     write(resolveSystem(system, resource), exactEnabled()?amount:main, state(explicit), `${system}.${resource}`, true);
   }
@@ -449,7 +502,7 @@
   WIS.Core.Resources = Object.freeze({
     purchaseCheapestAvailable,
     bind, get, set, add, spend, spendIfAffordable, canAfford, spendTerms, canAffordTerms, balance, prepare, prepareTerms, validateState, ledger,
-    privateOperation,createPrivateOperationWork,numericInputCurrent,quantityInputCurrent,creditExactOperation,withPrivateCandidate,quoteExact, readExact, creditExact, debitExact, replaceExact,
+    privateOperation,createPrivateOperationWork,numericInputCurrent,quantityInputCurrent,creditExactOperation,withPrivateCandidate,quoteExact, readExact, creditExact, debitExact, replaceExact, consumeJoules,
     getSystem, setSystem, rebaseSystem, addSystem, spendSystem, canAffordSystem, storedDefinition,
     accumulateResourceGain: add, accumulateSystemResourceGain: addSystem, snapshot
   });

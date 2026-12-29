@@ -99,6 +99,7 @@
   const challenges = Object.freeze({
     ...WIS.Cultivation.ScienceConfig?.challengeMap,
     ...WIS.Cultivation.AdventurerConfig?.challengeMap,
+    ...WIS.Cultivation.MysticConfig?.challengeMap,
     martialDragon:Object.freeze({name:'化龙',system:'martial',catalogSystem:'武道',martialPrerequisite:'dragonTransform',unlockAchievementKey:'martialDragon',maxCompletions:1,targetMartialAbility:'dragonTransform',targetMartialAbilityLevel:1,resourceName:'仅秘境流能力生效且可购买；保留基础转换',rewardDescription:'持有的体越多，化龙九变给打岩的倍率越高'}),
     martialHeartless:Object.freeze({name:'无心',system:'martial',catalogSystem:'武道',unlockAchievementKey:'martialGrandHarmony',maxCompletions:1,targetMartialScale:6,resourceName:'心的加成和支撑失效',rewardDescription:'炼心不再消耗气、体'}),
     martialSoulWound:Object.freeze({name:'神伤',system:'martial',catalogSystem:'武道',unlockAchievementKey:'martialGrandHarmony',maxCompletions:1,targetMartialScale:7,resourceName:'神魂获取指数为 0.5',rewardDescription:'神魂兑换不再消耗气、体、心'}),
@@ -174,7 +175,7 @@
   WIS.Core.Config = Object.freeze({
     // A simulation second advances the calendar by one game minute.
     calendar: Object.freeze({ secondsPerHour: 60, hoursPerDay: 24, secondsPerDay: 1440 }),
-    saveKey: "wis-infinite-power-save-v2", gameVersion: "0.5.1.0", saveVersion: 76,
+    saveKey: "wis-infinite-power-save-v2", gameVersion: "0.6.0.0", saveVersion: 76,
     closedBatchVersion: 2,
     costs, realms, scales, softcaps, challenges, scatterRetainedUpgradeTiers, reincarnationRoots, breathingRealms,
     rockBaseLevelCap: 10, minorTribulationBaseTriggerLoad: 150,
@@ -184,7 +185,9 @@
       predictor:Object.freeze({observationLimit:12,maxMapSteps:1048576,conditionLimit:1e8,fitTolerance:.025,
         mapStepTiers:Object.freeze([16,64,256,1024]),consecutiveRejects:2,cooldownSeconds:300,profitWindow:8})
     }),
-    fixedSettlement: Object.freeze({ version: 6, offlineSeconds: 60, workBudgetMs: 9, discreteCadenceSeconds: 0.5, balanceIntervalSeconds: 0.1, legacySampleSeconds: 0.1, waitingClockSeconds: 0.5, onlineBatchSeconds: 0.5, onlineSeconds: 1, onlineBacklogSeconds: 2, onlineCollectionSeconds: 0.2, historicalOnlineMinSeconds: 2 }),
+    // Each live tick reprices, credits and runs automation. The saved phase
+    // anchors five ticks and lets older checkpoints finish their own period.
+    fixedSettlement: Object.freeze({ version: 7, discreteCadenceSeconds: 0.1, phasePeriodSeconds: 0.5, offlineSeconds: 60, workBudgetMs: 9, balanceIntervalSeconds: 0.1, legacySampleSeconds: 0.1, waitingClockSeconds: 0.5, onlineBatchSeconds: 0.5, onlineSeconds: 1, onlineBacklogSeconds: 2, onlineCollectionSeconds: 0.2, historicalOnlineMinSeconds: 2 }),
     googolPenalty: Object.freeze({
       threshold: BN("1e100"),
       defaultStrength: BN(1),

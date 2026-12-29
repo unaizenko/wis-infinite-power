@@ -53,7 +53,7 @@
   function relicPreview(s,x){
     if(!active(s)||x.trial)return [];
     const outputs=x.tech.P01?M.engineeringGenerators(s,x):null;
-    const seconds=W.Simulation.Compensation.eligibleAtEnqueue(s)?2:1;
+    const seconds=W.Simulation.Compensation.previewFactor(s);
     const inputs=naturalInputs({},x,outputs,previewTokenRate(s,x),seconds);
     const rates=Object.fromEntries(relicCredits(s,x,inputs,x)?.credits||[]);
     for(const i of [5,10])if(rates[i]!=null)rates[i]=B.BN(rates[i]);
@@ -269,6 +269,8 @@
     const p=x.prefs;
     if(!has(s,2)||!p.auto.research){release(x);return;}
     x.reserved=D.add(x.reserved,D.mul(income,p.ratio/100));
+    // The earmark is part of the wallet and may not borrow rounded-off income.
+    if(D.cmp(x.reserved,x.token)>0)x.reserved=x.token;
     if(defer)return; // Reserve each credit, spend only at the automation boundary.
     for(let round=0;round<C.research.length*3;round++){
       const targets=order(s,x);
@@ -307,7 +309,9 @@
   }
   function expand(s,x,inputs){
     if(!canExpand(s,x))return false;
-    const {level:n,capacity}=D.expansion(x);
+    return commitExpansion(s,x,inputs,D.expansion(x),1);
+  }
+  function commitExpansion(s,x,inputs,{level:n,capacity},count){
     if(n<=level(x))return false;
     const keep=M.expansionRetention(s,x,n);
     const points=seedPoints(x);
@@ -320,10 +324,9 @@
     if(!keep.acc&&x.accBatch&&!x.accBatch.resetAt){
       x.accBatch={...x.accBatch,resetAt:String(n),cleared:keep.generators?'0':x.token};
     }
-    if(!keep.generators){x.token='0';release(x);}
-    if(level(x)>=D.retain)Replay.setCredit(x,D.sub(Replay.credit(x)??1,1));
+    if(!keep.generators){x.token='0';W.Core.IncomePool?.clear(x,'token');release(x);}
+    if(level(x)>=D.retain)Replay.setCredit(x,D.sub(Replay.credit(x)??1,count));
     else if(n>=D.retain)Replay.setCredit(x,0);
-    if(x.rebuild)x.rebuild.spent=0;
     x.capacity=String(capacity);
     const delta=n-level(x);
     x.limit=String(n);
@@ -346,29 +349,29 @@
     }
     if(stage){x.funds={};x.prefs.mode=stage.mode;x.prefs.ratio=stage.ratio;}
   }
-  // One discrete compound step per completed game second, independent of
-  // segment boundaries. Only actual expansions award seeds and device space.
-  function* growLimiter(s,x,seconds,unit,options,rebuilding){
+  // Count earned tenths before compounding. Only actual expansions
+  // award seeds and device space. The remainder is always in game seconds.
+  function* growLimiter(s,x,seconds,unit,options){
     const from=level(x);
-    if(from<D.selfGrowth)return;
-    // Split before returning to Number. Adding a long absence to a near-full
-    // fraction as a double can turn an unearned second into an integer.
-    const carry=x.growthRemainder??0;
+    if(from<D.selfGrowth||!(seconds>0))return;
+    // V6 stored [0, 1) unused seconds. Consume any full tenths once on
+    // the first positive advance, never during load. Split decimal digits
+    // first so a large absence cannot round an incomplete tick up.
+    const carry=x.growthRemainderExact??x.growthRemainder??0;
     const [whole,fraction='0']=D.add(carry,seconds).split('.');
-    const ticks=Number(whole);
+    const ticks=Number(whole+fraction[0]);
     if(!Number.isSafeInteger(ticks))throw Error('上限器自增长时间无效');
-    x.growthRemainder=Math.min(Number('0.'+fraction),1-Number.EPSILON/2);
+    const tail=fraction.length>1?'0.0'+fraction.slice(1):'0';
+    x.growthRemainder=D.growthView(tail);
+    if(tail!=='0'&&D.decimal(x.growthRemainder)!==tail)x.growthRemainderExact=tail;
+    else delete x.growthRemainderExact;
     if(!ticks)return;
-    const boundary=rebuilding?BigInt(x.rebuild.boundary):0n;
     const block=Math.max(1,Math.min(2048,Math.floor(1000000/x.limit.length)));
-    let to=from,reachedAt=0;
-    // Keep the exact per-second floor and the local cursor private until installation.
+    let to=from;
+    // Each tick floors independently. Keep the local cursor private until installation.
     for(let i=0;i<ticks;){
       const end=Math.min(ticks,i+block);
-      for(;i<end;i++){
-        to+=to/10000n;
-        if(boundary&&!reachedAt&&to>=boundary)reachedAt=i+1;
-      }
+      for(;i<end;i++)to+=to/10000n;
       if(i<ticks&&options.projection){
         unit.options.onPhase?.('science-growth');
         options.onCommitProgress?.('science-growth');
@@ -379,18 +382,9 @@
     x.limit=String(to);
     applyStages(x,from,to);
     Replay.remember(s,x);
-    return {first:D.sub(1,carry),reachedAt};
   }
-  function rebuildTime(x,seconds,growth){
-    const left=D.sub(60,x.rebuild.spent),first=growth?growth.first:seconds;
-    const used=D.cmp(left,first)<0?left:first;
-    if(!growth){
-      x.rebuild.spent=Number(D.add(x.rebuild.spent,used));
-      return used;
-    }
-    // Every level after the first lasts at most one second. The tick that
-    // reaches the old peak ends rebuilding even in the middle of a segment.
-    return D.add(used,growth.reachedAt?growth.reachedAt-1:D.sub(seconds,first));
+  function rebuildDuration(seconds){
+    return D.mul(seconds,Replay.reward('0').factor);
   }
   const counters=()=>({0:0,3:0,4:'0',9:0});
   const full=(x,k)=>BigInt(x[k])>=(k==='acc'?D.cap(x):BigInt(x.acc));
@@ -552,6 +546,61 @@
     return true;
   }
   const deviceMode=(s,x)=>has(s,31)?x.prefs.deviceMode||0:0;
+  // Called immediately after a retained expansion. At this point old[k] === x[k],
+  // the limiter surcharge is capped and cumulative prices telescope. No drops,
+  // research or income updates occur until the automation loop returns.
+  function* expansionBatch(s,x,wait){
+    const a=x.prefs.auto,mode=deviceMode(s,x);
+    if(!a.acc||Replay.locked(s)||level(x)<D.retain||
+       (x.tech.G02&&x.seeds<20)||(wait&&(!a.joules||!a.power)))return;
+    const count=Math.min(1024,Math.floor(x.credit??0));
+    if(count<2)return;
+    const budget=BigInt(D.sub(x.token,x.reserved).split('.')[0]);
+    if(!budget)return;
+    // Each payment fills the cap BEFORE its expansion. Keep every rounded
+    // limiter step and stop on the first milestone or player preset.
+    const path=[{level:level(x),capacity:D.cap(x)}];
+    for(let i=0;i<count;i++){
+      const at=path[i],next=D.expansion(x,at.level,at.capacity);
+      path.push(next);
+      if(D.stop(x,next.level))break;
+      if((i+1)%64===0)yield;
+    }
+    const price=D.batchPrices(x,false,s);
+    function quote(n){
+      const acc=path[n-1].capacity;
+      // With immediate expansion, Token priority buys half, balanced and
+      // generator priority omit the final generator row, and mode 3 skips both.
+      const target=wait?acc:mode===1?(acc+1n)/2n:acc-1n;
+      const generator=k=>{
+        const current=BigInt(x[k]);
+        return mode!==3&&a[k]&&target>current?target:current;
+      };
+      const joules=generator('joules'),power=generator('power');
+      const gen=price('joules',BigInt(x.joules),joules)+price('power',BigInt(x.power),power);
+      return {acc,joules,power,gen,fee:gen+price('acc',BigInt(x.acc),acc)};
+    }
+    // An incomplete final row still goes through the normal device strategy.
+    let lo=1,hi=path.length-1;
+    const all=quote(hi);
+    if(all.fee<=budget)return {q:all,target:path[hi],count:hi};
+    let best;
+    while(lo+1<hi){
+      yield;
+      const n=Math.floor((lo+hi)/2),q=quote(n);
+      if(q.fee<=budget){lo=n;best=q;}
+      else hi=n;
+    }
+    if(best)return {q:best,target:path[lo],count:lo};
+  }
+  function* finishQuote(work,options){
+    let q;
+    while((q=advanceQuote(work,options.rewardDeadline?.()))===null){
+      options.onCommitProgress?.('science');
+      yield;
+    }
+    return q;
+  }
   function* automate(s,x,inputs,options){
     const a=x.prefs.auto;
     if(a.foil&&x.tech.M14&&x.tech.T1===3&&x.tech.T2===2){
@@ -560,16 +609,19 @@
     }
     const wait=a.wait&&deviceMode(s,x)!==3;
     for(;;){
-      const work=deviceQuote(s,x);
-      let q;
-      while(!(q=advanceQuote(work,options.rewardDeadline?.()))){
-        options.onCommitProgress?.('science');
-        yield;
-      }
+      const q=yield* finishQuote(deviceQuote(s,x),options);
       commitQuote(s,x,inputs,q);
       if(!a.expand||!M.available(s,x,10n)||!full(x,'acc')||
          wait&&!(full(x,'joules')&&full(x,'power'))||!expand(s,x,inputs)||D.stop(x))break;
       if(options.rewardDeadline){options.onCommitProgress?.('science');yield;}
+      if(x.credit>=2){
+        const batch=yield* finishQuote(expansionBatch(s,x,wait),options);
+        if(batch){
+          commitQuote(s,x,inputs,batch.q);
+          commitExpansion(s,x,inputs,batch.target,batch.count);
+          if(D.stop(x))break;
+        }
+      }
     }
   }
   function refresh(s,x){
@@ -644,7 +696,7 @@
     if(op==='buy')return M.devices.includes(k)&&!full(x,k)&&D.cmp(x.token,cost(s,x,k))>=0;
     if(op==='research')return !reason(s,x,k)&&D.cmp(x.token,D.price(x,k))>=0;
     if(op==='expand')return canExpand(s,x)&&D.expansion(x).level>level(x);
-    if(op==='sign')return k===true&&!main.replay&&!x.remaining&&D.cmp(x.token,'1')>=0;
+    if(op==='sign')return k===true&&!W.Cultivation.Mystic?.frozen(s)&&!W.Cultivation.Adventurer?.inHeart(s)&&!main.replay&&!x.remaining&&D.cmp(x.token,'1')>=0;
     return undefined;
   }
   function perform(s,op,k,v){return execute(s,op,k,v,null);}
@@ -714,7 +766,7 @@
       }
       case 'research':ok=research(s,x,k);break;
       case 'sign':
-        if(k===true&&!x.remaining&&pay(x,'1')){
+        if(k===true&&!W.Cultivation.Mystic?.frozen(s)&&!W.Cultivation.Adventurer?.inHeart(s)&&!x.remaining&&pay(x,'1')){
           const tier=M.unlockedContract(s);
           delete x.offlineSettlement;
           x.remaining=tier.seconds;x.contractTier=tier.index;
@@ -771,7 +823,8 @@
     if(!main?.remaining||elapsed===0)return false;
     if(!Number.isFinite(elapsed)||elapsed<0||elapsed>main.remaining+1e-8)throw Error('终末契约需按到期时间分段');
     if(terminalDue(main,elapsed)){
-      delete main.trial;delete main.replay;
+      // Reality trials exit here. The infinity reset settles the live replay.
+      delete main.trial;
       W.Cultivation.ScienceUniverse.liquidate(s,elapsed,offline);
       return true;
     }
@@ -780,7 +833,8 @@
     const previous=main.remaining, debit=elapsed+(main.contractRounding??0);
     const left=W.Simulation.SettlementClock.subtract(previous,debit);
     const rounding=debit-(previous-left);
-    if(rounding && !(Number.isSafeInteger(previous*1e6)&&Number.isSafeInteger(debit*1e6)))
+    const {exactMicros}=W.Simulation.SettlementClock;
+    if(rounding && !(exactMicros(previous)&&exactMicros(debit)&&exactMicros(left)))
       main.contractRounding=rounding;
     else if(main.contractRounding!==undefined)delete main.contractRounding;
     main.remaining=left;
@@ -792,53 +846,54 @@
     const {seconds,science,plan}=unit,main=get(s),x=main?.replay||main;
     if(!x)return;
     let produced;
-    x.elapsed+=seconds;
-    if(main.replay)main.elapsed+=seconds;
+    const clock=W.Simulation.SettlementClock;
+    x.elapsed=clock.add(x.elapsed,seconds);
+    if(main.replay)main.elapsed=clock.add(main.elapsed,seconds);
     if(x.trial&&science&&active(s)){
-      Reality.settle(s,x,unit);
+      // The main limiter stays frozen, so the trial's Hm has one rate for this segment.
+      Reality.settle(s,x,unit,Replay.rebuilding(s,x)?rebuildDuration(seconds):seconds);
     }else if(science&&active(s)){
       const prior={...x,tech:{...x.tech},stock:x.stock.slice()},inputs=counters();
       const online=!unit.options?.offline&&!unit.options?.frozenOffline;
+      // Only the active main run or replay banks offline credit. Challenges keep their online rules.
+      const earnCredit=online||!Replay.locked(s);
       const speed=Replay.speed(s,x);
-      // Replay snapshots already include their production bonus. Only unscored
-      // rebuilding consumes an online time allowance.
       const sustained=x.rebuild&&x.rebuild.best!=='0';
-      const rebuilding=online&&!sustained&&Replay.active(s,x);
+      const rebuilding=Replay.rebuilding(s,x);
       const bonus=sustained?Replay.boost(s,x):1;
-      const growth=yield* growLimiter(s,x,seconds,unit,options,rebuilding);
+      yield* growLimiter(s,x,seconds,unit,options);
       let duration=D.decimal(seconds);
       if(bonus>1)duration=D.mul(duration,bonus);
-      else if(rebuilding){
-        const dt=rebuildTime(x,seconds,growth);
-        duration=D.add(duration,D.mul(dt,Replay.reward('0').factor-1));
-      }
-      if(growth&&x.rebuild)x.rebuild.spent=rebuilding&&!growth.reachedAt?x.growthRemainder:0;
-      if(online&&level(x)>=D.retain){
+      else if(rebuilding)duration=rebuildDuration(seconds);
+      if(earnCredit&&level(x)>=D.retain){
         Replay.setCredit(x,D.add(Replay.credit(x)??0,D.mul(seconds,speed)));
       }
       const gain=D.mul(D.mul(science.rate,duration),unit.productionFactor||1);
-      produced=gain;
-      x.age+=seconds;x.token=D.add(x.token,gain);M.earned(x,'token',gain,x.token);
+      const opening=x.token;
+      const payment=W.Core.IncomePool.decimalPayment(x,'token',opening,gain);
+      x.age=clock.add(x.age,seconds);x.token=payment.balance;M.earned(x,'token',payment.received,x.token);
+      produced=unit.flow?W.Simulation.RateReceipts.decimalCredit(unit.flow,'token',gain,opening,x.token):gain;
       advanceGenes(s,x,seconds,science.generatorRates);
       naturalInputs(inputs,prior,science.generatorRates,gain,seconds*(unit.productionFactor??1));
       // Bidirectional supply still counts the actual credited power share.
       x.fed=String(B.add(x.fed,B.mul(plan.gains.power,science.p)));
       if(online){
         const credited=x.token;
-        allocate(s,x,gain,unit.options?.deferAutomation);
+        allocate(s,x,payment.received,unit.options?.deferAutomation);
         if(!unit.options?.deferAutomation)yield* automate(s,x,inputs,options);
         // Allocation reserves are still in stock. Include only real payments,
         // including the unretained stock cleared by an automatic expansion.
-        if(unit.flow&&credited!==x.token){
-          const debit=D.cmp(credited,x.token)>0;
-          W.Simulation.RateReceipts.record(unit.flow,debit?'spent':'added','token',
-            D.project(debit?D.sub(credited,x.token):D.sub(x.token,credited)));
-        }
-        Replay.capCredit(x,x.replaying?1:Replay.speed(s,x));
+        W.Simulation.RateReceipts.decimalChange(unit.flow,'token',credited,x.token);
       }
+      // Online automation spends first. Both paths keep at most one second at the current speed.
+      if(earnCredit)Replay.capCredit(x,Replay.speed(s,x));
       drop(s,x,inputs,prior);
       if(main.replay)Replay.checkpoint(main);
-      else {refresh(s,x);Reality.settle(s,x,unit);}
+      else {
+        refresh(s,x);
+        // Hm uses the same interval as Token, even if automation has since expanded.
+        Reality.settle(s,x,unit,rebuilding?duration:seconds);
+      }
     }
     if(main.remaining)advanceContract(s,W.Simulation.SettlementClock.multiply(seconds,unit.options?.clockRatio??1),
       !!unit.options?.offline&&!unit.options.historicalOnline);

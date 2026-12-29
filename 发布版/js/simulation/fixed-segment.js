@@ -124,6 +124,7 @@
     return products.get(rate);
   }
   function checkUnit(unit){
+    if(unit?.mysticFrozen&&unit.cultivation?.completed&&unit.groups?.length===0)return;
     if(!unit||!Array.isArray(unit.groups)||!unit.sources||!unit.plan?.gains||!unit.cultivation?.completed)incomplete('fixed');
     if(!WIS.Core.Amount?.enabled())return;
     if(!unit.plan.quantities||!unit.sources.quantities||!Array.isArray(unit.sources.rewards))incomplete('profile');
@@ -154,11 +155,27 @@
       return next.value;
     } finally {iterator.return();}
   }
+  function priceChangSheng(profile,seconds,options){
+    const {state,income}=options,M=WIS.Cultivation.Martial;
+    const quote=()=>M.changShengGain(profile,seconds,options);
+    return income?income('changSheng',quote,undefined,
+      ()=>M.changShengGain(profile,seconds,{state}),
+      ()=>M.changShengGain(profile,seconds,{state,conservative:true})):quote();
+  }
   // Both public paths use these business stages. Only their scope drivers
   // differ: sync keeps prepare's outer state; quantity work retains one frozen
   // snapshot owner across slices. Child arithmetic runs in yielded thunks.
   function* prepareProfileStages(state,seconds,options,scopes=null) {
-    const C=WIS.Simulation.Compensation,factor=options.frozenOffline?1:C.factor();
+    // Independent reading and world trials bypass every main-line source,
+    // clock, retained reward, RNG roll and automation in the same candidate.
+    if(state.cultivation.systems.mystic&&WIS.Cultivation.Mystic.frozen(state)){
+      const zero=Object.fromEntries(WIS.Simulation.FixedSources.keys.map(k=>[k,B.ZERO]));
+      const unit={mysticFrozen:true,started:clock(),seconds,options,groups:[],snapshot:state,
+        sources:{rates:zero,quantities:zero,rewards:[]},plan:{gains:zero,quantities:zero},cultivation:{completed:true},flow:{}};
+      return scopes||options.deferRankMath?{createMathWork:()=>null,finish:()=>unit}:unit;
+    }
+    const C=WIS.Simulation.Compensation,online=options.frozenOffline?1:C.factor();
+    const factor=C.incomeFactor(state,online);
     if(options.evolutionPlan||options.mapPlan||options.compiledResources)return WIS.Simulation.LegacySettlementCheckpoints.retired();
     const started=clock();
     const income=options.onlineIncome&&scopes&&WIS.Core.Amount?.enabled()&&!options.offline&&!options.frozenOffline?incomeRecovery():null;
@@ -168,8 +185,12 @@
     const scope=scopes?E.createFrozenScope(snapshot):null;if(scope)scopes.push(scope);
     const read=scope?callback=>R.withState(snapshot,()=>scope.run(callback)):callback=>callback();
     const snapshotRead=scope?read:callback=>R.withState(snapshot,()=>E.withFrozenState(snapshot,callback));
-    let sources=yield ()=>read(()=>{options.onPhase?.('rates');return options.sourceProfile||WIS.Simulation.FixedSources.query(snapshot,{includeFrozenMartialRates:options.frozenOffline===true,income,production:options.production});}),groups=[];
-    if(options.resumeRates)sources=yield ()=>WIS.Simulation.FixedSources.resumeRates(snapshot,sources,factor);
+    const quote=callback=>options.rateBatch?E.withProductionRates(snapshot,options.rateBatch,callback):callback();
+    let sources=yield ()=>read(()=>{
+      options.onPhase?.('rates');
+      return options.sourceProfile||quote(()=>WIS.Simulation.FixedSources.query(snapshot,{includeFrozenMartialRates:options.frozenOffline===true,income,production:options.production}));
+    }),groups=[];
+    if(options.resumeRates)sources=yield ()=>WIS.Simulation.FixedSources.resumeRates(snapshot,sources,online);
     const plan=yield ()=>read(()=>{options.onPhase?.('gains');return WIS.Simulation.FixedSources.calculate(snapshot,sources.rates,seconds,sources.processes,sources.caps,sources.quantities,income,options.production);});
     if(seconds>.5&&snapshot.cultivation.systems.science?.reality?.sim[0])
       yield ()=>snapshotRead(()=>WIS.Meta.HighMultiverse.limitRecovery(snapshot,plan));
@@ -207,7 +228,8 @@
     }));
       return cultivation;
     });
-    const science=snapshot.cultivation.systems.science?yield ()=>snapshotRead(()=>WIS.Cultivation.Science.snapshot(snapshot)):null;
+    const mystic=snapshot.cultivation.systems.mystic?yield ()=>snapshotRead(()=>WIS.Cultivation.Mystic.snapshot(snapshot)):null;
+    const science=snapshot.cultivation.systems.science?yield ()=>snapshotRead(()=>quote(()=>WIS.Cultivation.Science.snapshot(snapshot))):null;
     const bigNumbersUnlocked=yield ()=>options.frozenOffline?read(()=>WIS.Meta.BigNumbers.get(snapshot).unlocked):snapshotRead(()=>WIS.Meta.BigNumbers?.syncUnlock(snapshot));
     // BigNumbers' private transaction both assigns a replacement and writes to
     // that plain replacement. Materialize a foreground draft before preparing
@@ -216,7 +238,8 @@
     const flow={},bigCredits=bigNumbersUnlocked?{}:null;
     const bigOptions=yield ()=>bigNumberOptions(bigNumbersState,sources,options);
     if(income)bigOptions.income=income;
-    bigOptions.productionFactor=factor;
+    // BigNumbers combines the online factor with the score in its own snapshot.
+    bigOptions.productionFactor=online;
     if(bigCredits)bigOptions.credits=bigCredits;
     const createMathWork=()=>options.frozenOffline?WIS.Meta.BigNumbers.prepareFrozenWork(snapshot,seconds,WIS.Meta.BigNumbers.captureFrozen(snapshot),{isCurrent:()=>true,credits:bigCredits}):bigNumbersUnlocked?WIS.Meta.BigNumbers.prepareWork(bigNumbersState,seconds,bigOptions,{isCurrent:()=>true}):null;
     function* finishStages(bigNumbers){
@@ -228,11 +251,14 @@
       if(income)gainOptions.incomeScope=options.incomeScope;
       if(sources.changSheng?.kinds)gainOptions.changShengProgress={};
     }
-    const quote=()=>WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,gainOptions);
     const contract=WIS.Cultivation.Science.contractMultiplier(snapshot.cultivation.systems.science);
-    const normalChangSheng=yield ()=>income?income('changSheng',quote,undefined,
-      ()=>WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,{state:snapshot}),
-      ()=>WIS.Cultivation.Martial.changShengGain(sources.changSheng,seconds,{state:snapshot,conservative:true})):quote();
+    gainOptions.liveMartialBounds=!!(options.liveMartialBounds&&income&&gainOptions.incomeScope&&
+      seconds===.1&&(factor===1||factor===2)&&contract===1&&!snapshot.activeChallenge&&
+      snapshot.cultivation.additional?.length&&!snapshot.meta.infinity.ringChallengeActive&&
+      !snapshot.meta.infinity.daluoPath&&!WIS.Cultivation.ScienceReplay?.isolated(snapshot)&&
+      !WIS.Cultivation.Adventurer?.inHeart(snapshot));
+    const normalChangSheng=yield ()=>priceChangSheng(sources.changSheng,seconds,gainOptions);
+    const deferredChangSheng=gainOptions.changShengProgress?.deferred===true;
     const passiveCredit=(key,value)=>{
       const gain=factor===1?value:C.scale(key,value,factor);
       return contract!==1?WIS.Cultivation.Science.scaleGain(gain,contract):gain;
@@ -250,10 +276,11 @@
     }
     const deferredMartial=gainOptions.deferred?.length?gainOptions.deferred:null;
     const sourceMs=clock()-started;statistics.sourceMs+=sourceMs;recordCost("sourcePreparation",sourceMs);
-    const unit={ flow,bigCredits,science,...(income?{income}:{}), snapshot, seconds, sources, groups, plan, cultivation, bigNumbers, changShengGain, martialPassiveGains, deferredMartial, options, started, productionFactor:factor,
+    const unit={ flow,bigCredits,science,mystic,...(income?{income}:{}), snapshot, seconds, sources, groups, plan, cultivation, bigNumbers, changShengGain, deferredChangSheng, martialPassiveGains, deferredMartial, options, started, productionFactor:factor,
       frozenStart:options.frozenOffline ? {activeChallenge:snapshot.activeChallenge,
         activeChallengeElapsedSeconds:snapshot.activeChallengeElapsedSeconds,discardedElapsedSeconds:snapshot.meta.challenges.discardedElapsedSeconds||0,power:snapshot.activeChallenge==='infinityFast'&&WIS.Core.Amount?.enabled()
-          ? WIS.Core.Resources.readExact('core.power',snapshot) : B.BN(snapshot.power)} : null };
+          ? WIS.Core.Resources.readExact('core.power',snapshot) : B.BN(snapshot.power),
+        powerReserve:snapshot.activeChallenge==='infinityFast'?snapshot.core.resources.incomePool?.power?.slice():undefined} : null };
     if(products.size)unitScales.set(unit,{seconds,products});
     return unit;
     }
@@ -490,13 +517,15 @@
   // All three phases share one private candidate and one atomic receipt.
   // In particular, martial credits cannot fund a purchase in this unit.
   function* commitParts(state,unit,options={}) {
-    if(state.cultivation.systems.adventurer?.heartRun){
-      WIS.Cultivation.Adventurer.advanceHeart(state,unit.seconds);
-      return {gainedPearls:0,resourceGains:Object.fromEntries(Object.keys(unit.plan.gains).map(k=>[k,B.ZERO])),operations:0};
+    if(unit.mysticFrozen){
+      if(!WIS.Cultivation.Mystic.frozen(state))throw Error('研读或世界试验已结束');
+      yield* WIS.Cultivation.Mystic.frozenParts(state,unit.seconds,unit.options.offline&&!unit.options.historicalOnline);
+      E.invalidate();
+      return {flow:unit.flow,gainedPearls:0,resourceGains:unit.plan.gains,operations:0};
     }
     if(unit.science?.replay&&state.cultivation.systems.science?.replay||unit.science?.space?.trial&&state.cultivation.systems.science?.trial){
       const token=yield* WIS.Cultivation.Science.settleParts(state,unit,options);
-      if(token!==undefined)WIS.Simulation.RateReceipts.record(unit.flow,'added','token',WIS.Cultivation.ScienceEconomy.project(token));
+      if(token!==undefined)WIS.Simulation.RateReceipts.income(unit.flow,'token',WIS.Cultivation.ScienceEconomy.projectBalance(token));
       return {flow:unit.flow,gainedPearls:0,resourceGains:Object.fromEntries(Object.keys(unit.plan.gains).map(k=>[k,B.ZERO])),operations:0};
     }
     const policy=R.getMathPolicy(),schema=WIS.Core.Config.saveVersion;
@@ -522,6 +551,8 @@
     const onCoreImprint=options.projection&&!unit.options.offline&&!unit.options.skipTreasureRolls&&WIS.Meta.ClosedTreasures?.enabled(state)?
       key=>coreReceipts.set(key,coreImprintReceipt(state,key)):undefined;
     unit.options.onPhase?.("continuous-commit");
+    const receipts=WIS.Simulation.RateReceipts;
+    const before=receipts.beforeCredits(state,plan);
     if(WIS.Core.Amount?.enabled()&&typeof power?.commitAutomaticGainsParts==='function'){
       const parts=power.commitAutomaticGainsParts(state,{joules:plan.gains.joules,power:plan.gains.power,quantities:plan.quantities,rates:{joulesPerSecond:sources.rates.joules,powerPerSecond:sources.rates.power}},{writeRates:!options.projection,powerPeak:options.powerPeak,onCoreImprint});
       let next=parts.next();while(!next.done){const value=yield* commitNumeric(next.value);yield;next=parts.next(value);}
@@ -531,7 +562,16 @@
       let next=parts.next();while(!next.done){const value=yield* commitNumeric(next.value);yield;next=parts.next(value);}
     }else{credit(()=>immortal?.commitAutomaticGain?.(state,cultivation,{writeRates:!options.projection,skipTreasureRolls:true}));if(WIS.Core.Amount?.enabled()){options.onCommitProgress?.('resource');yield;}}
     credit(()=>WIS.Simulation.ResourceGroups.commitAdditional(state,plan.gains,plan.quantities));
-    WIS.Meta.Infinity.awardSilverSea(state,seconds,sources.silverSeaQuantityRate??sources.silverSeaRate??B.ZERO);
+    unit.confirmedGains=receipts.confirmedGains(state,unit,before);
+    const points=WIS.Meta.Infinity.awardSilverSea(state,seconds,sources.silverSeaQuantityRate??sources.silverSeaRate??B.ZERO);
+    if(WIS.Meta.Achievements.has(state,'silverSea')){
+      receipts.income(unit.flow,'silverSea',points);
+      receipts.income(unit.flow,'infinityPoints',points);
+    }
+    // Preserve the already-funded point ledger. The shared promotion installs
+    // a new ledger, and can also originate in a cultivation automation.
+    unit.fundedInfinity=state.meta.infinity;
+    unit.pointOrder=state.meta.highMultiverse?.order;
     for(const [key,debit] of Object.entries(plan.debits)) if(WIS.Core.Amount?.enabled()&&plan.debitQuantities?WIS.Core.Amount.compare(plan.debitQuantities[key],0)>0:B.gt(debit,0)) {
       const paid=WIS.Core.Amount?.enabled()&&plan.debitQuantities?WIS.Core.Resources.debitExact(WIS.Simulation.ResourceGroups.resourceIdFor(key),plan.debitQuantities[key],state):["joules","power"].includes(key)?WIS.Core.Resources.spend(key,debit):WIS.Core.Resources.spendSystem("immortal",key,debit);
       if(!paid) throw Error("固定持续消耗无法提交；本段未提交");
@@ -620,12 +660,12 @@
       const M=WIS.Cultivation.Martial,A=WIS.Core.Amount;
       const automationTime=unit.options.frozenOffline?
         (A?.enabled()?A.field(M.get(state),'automationTime'):M.get(state).automationTime):null;
-      M.advance(state,seconds);
+      M.advance(state,seconds,unit.options.automationPeriod);
       if(unit.options.frozenOffline){if(A?.enabled())Object.assign(WIS.Cultivation.Martial.get(state),A.fieldParts(automationTime,'automationTime'));else WIS.Cultivation.Martial.get(state).automationTime=automationTime;}
       // A reset may have moved this clock independently of the logical beat.
       else if(M.automationReady(state)) {
         if(numericScope){
-          yield* M.automateParts(state,{flow:unit.flow,numericScope,rewardDeadline:options.rewardDeadline,
+          yield* M.automateParts(state,{flow:unit.flow,numericScope,incomeScope:unit.options.incomeScope,rewardDeadline:options.rewardDeadline,
             onCommitProgress:options.onCommitProgress,onCostStage:options.onCostStage});
           options.onCostStage?.(null);
         }
@@ -635,9 +675,29 @@
       }
     }
   }
+  function bigNumberReceipts(state,unit){
+    const {bigNumbers:next,bigCredits:credits,flow}=unit;
+    if(!credits||!next)return;
+    const M=WIS.Meta.BigNumbers,previous=M.get(state),T=WIS.Simulation.RateReceipts,A=WIS.Core.Amount;
+    if(credits.construction==null&&next.tree)T.income(flow,'construction',B.ZERO);
+    for(const [key,planned] of Object.entries(credits)){
+      let received=planned;
+      if(WIS.Core.ResourcePrecision?.active()&&A.isAmount(planned)){
+        // The separate G and sequence progress counters are not wallets.
+        if(key==='construction')received=T.postedAmount(flow,key,planned,
+          M.treeQuantity(previous.tree,'construction'),M.treeQuantity(next.tree,'construction'));
+        else if(/^fractal[1-5]$/.test(key)){
+          const i=Number(key.slice(-1))-1;
+          received=T.postedAmount(flow,key,planned,A.field(previous.resources[i]),A.field(next.resources[i]));
+        }
+      }
+      T.income(flow,key,received);
+    }
+  }
   function* settleEndEvents(state,unit,options,numericScope) {
     const {seconds}=unit;
     unit.options.onPhase?.("end-events");
+    bigNumberReceipts(state,unit);
     if(unit.options.offline) {
       if(unit.bigNumbers)state.meta.bigNumbers=unit.bigNumbers;
       WIS.Meta.BigNumbers?.syncMilestones(state);
@@ -652,6 +712,15 @@
       operations+=WIS.Simulation.RateReceipts.observe(unit.flow,()=>R.withState(state,()=>WIS.Meta.BigNumbers.automate(state,unit.flow)));
     return operations;
   }
+  function* resolveDeferred(quote,numericScope,options){
+    if(!numericScope)return quote();
+    const work=WIS.Core.CertifiedRankMath.createWork(quote,{numericScope});
+    try{
+      const advance=proofSlice(work);
+      while(!advance(options.rewardDeadline()).done)yield;
+      return work.result();
+    }finally{work.cancel();}
+  }
   function* postNaturalIncome(state,unit,options,numericScope,gainedPearls,operations) {
     const {seconds,sources,plan}=unit;
     // Receipts are private to this candidate. Keep plan.gains untouched:
@@ -664,43 +733,49 @@
         amounts?.enabled()?amounts.add(natural[field],value):B.add(natural[field],value);
     }
     // Natural qi is awarded after all same-frame conversions and purchases.
-    WIS.Cultivation.Martial.awardChangSheng(state,unit.changShengGain,unit.options.frozenOffline ? unit.snapshot : null,unit.income,onCredit,unit.flow);
+    let chang=unit.changShengGain;
+    if(unit.deferredChangSheng){
+      const M=WIS.Cultivation.MartialAmount;
+      if(!M.truncatesTinyTowerGain(M.stock(state,'qi'))){
+        // A conversion may have spent the stock. Replay the exact opening
+        // with a fresh price owner, before testing any other passive credit.
+        const replay={state:unit.snapshot,income:unit.income,incomeScope:unit.options.incomeScope,
+          penaltyStrengthGroup:{},changShengProgress:{}};
+        const quote=()=>finalGain(WIS.Simulation.Compensation.scale('changSheng',
+          priceChangSheng(sources.changSheng,seconds,replay),unit.productionFactor));
+        chang=yield* resolveDeferred(quote,numericScope,options);
+      }
+    }
+    WIS.Cultivation.Martial.awardChangSheng(state,chang,unit.options.frozenOffline ? unit.snapshot : null,unit.income,onCredit,unit.flow);
     let passive=unit.martialPassiveGains;
     if(unit.deferredMartial){
       const resolve=()=>WIS.Cultivation.MartialAmount.resolvePassive(unit.martialPassiveGains,
         unit.deferredMartial,unit.sources.martialPassive,seconds,unit.snapshot,state,unit.income,unit.productionFactor);
-      if(numericScope){
-        const work=WIS.Core.CertifiedRankMath.createWork(resolve,{numericScope});
-        try{
-          const advance=proofSlice(work);
-          while(!advance(options.rewardDeadline()).done)yield;
-          passive=work.result();
-        }finally{work.cancel();}
-      }else passive=resolve();
+      passive=yield* resolveDeferred(resolve,numericScope,options);
     }
     WIS.Cultivation.Martial.awardPassive(state,passive,unit.options.frozenOffline ? unit.snapshot : null,unit.income,onCredit,unit.flow);
     if(state.cultivation.systems.adventurer)WIS.Cultivation.Adventurer.settle(state,unit);
+    if(unit.mystic)operations+=yield* WIS.Cultivation.Mystic.settleParts(state,unit);
     const tokenGain=state.cultivation.systems.science?yield* WIS.Cultivation.Science.settleParts(state,unit,options):undefined;
     if(!unit.options.offline&&!unit.options.frozenOffline&&!unit.options.deferAutomation&&WIS.Meta.HighMultiverse.automate(state))operations++;
+    const {fundedInfinity:funded,pointOrder}=unit;
+    if(funded&&funded!==state.meta.infinity&&pointOrder!==state.meta.highMultiverse?.order&&amounts?.enabled()){
+      const after=amounts.field(state.meta.infinity,'points'),before=amounts.field(funded,'points');
+      if(amounts.compare(before,after)>0){
+        WIS.Simulation.RateReceipts.record(unit.flow,'spent','infinityPoints',amounts.subtract(before,after));
+      }
+    }
     E.invalidate();
     for(const key of WIS.Simulation.FixedSources.keys) WIS.tmp.rates[key+"PerSecond"]=sources.rates[key];
-    const resourceGains={...plan.gains};
-    if(tokenGain!==undefined)resourceGains.token=B.BN(WIS.Cultivation.ScienceEconomy.project(tokenGain));
+    if(unit.income?.issues.length)unit.options.rateBatch?.discard();
+    const resourceGains=unit.confirmedGains;
+    if(tokenGain!==undefined)resourceGains.token=WIS.Cultivation.ScienceEconomy.projectBalance(tokenGain);
     for(const [key,value] of Object.entries(natural)){
       resourceGains[key]=amounts?.enabled()?amounts.project(value):value;
       WIS.tmp.rates[key+"PerSecond"]=B.div(resourceGains[key],seconds);
     }
     unit.options.onPhase?.("next-state");
-    if(unit.bigCredits){
-      const A=WIS.Core.Amount,row=unit.flow.added||(unit.flow.added={});
-      // A stopped TREE phase has a confirmed zero, even without a credit.
-      if(unit.bigCredits.construction==null&&unit.bigNumbers?.tree)row.construction=B.ZERO;
-      for(const key of Object.keys(unit.bigCredits)){
-        const value=unit.bigCredits[key];
-        row[key]=A?.isAmount(value)?A.project(value):B.BN(value);
-      }
-    }
-    return {gainedPearls,resourceGains,operations,...(unit.flow?.added||unit.flow?.spent?{flow:unit.flow}:{})};
+    return {gainedPearls,resourceGains,operations,...(unit.flow?.added||unit.flow?.spent||unit.flow?.uncredited||unit.flow?.withCarry?{flow:unit.flow}:{})};
   }
   function confirm(unit,result,workMs) {
     if(unit.options.offline&&!unit.options.historicalOnline) {statistics.segments++;statistics.offlineGameSeconds+=unit.seconds;}

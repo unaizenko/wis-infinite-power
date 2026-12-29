@@ -10,9 +10,12 @@
     W.Cultivation.Reality.init(x);return true;
   }
   function base(s,i,preview=null){return stage(s)?R.rates(s,S.get(s),preview)[i]:B.ZERO;}
-  function contribute(s,result){
+  function contribute(s,result,parts){
     if(!stage(s))return;
-    const income=R.rates(s);
+    let income=R.rates(s);
+    if(s.cultivation.systems.mystic?.unity>=540000)
+      income=income.map((v,j)=>j<2?W.Cultivation.Mystic.rebuild(s,'science',j+1,v):v);
+    if(parts)parts.science=income[parts.index];
     W.Meta.UniverseCoefficients.keys.forEach((key,i)=>{result[key]=B.add(result[key],income[i===2?3:i]);});
   }
   function liquidate(s,seconds,offline){
@@ -45,19 +48,20 @@
       return x;
     }
     // Never round an Amount through its projected BigNum. Include signed residual terms.
-    function decimal(terms,initial='0'){
+    function decimal(terms,initial='0',length=initial.length){
       let up=initial,down='0';
       for(const term of terms){
         const v=String(term);
         if(v.startsWith('@'))throw Error('科幻资源仅支持有限十进制数');
-        if(v.startsWith('-'))down=D.add(down,v.slice(1));
-        else up=D.add(up,v);
+        if(v.startsWith('-'))down=D.addWord(down,v.slice(1),length);
+        else up=D.addWord(up,v,length);
       }
       const result=D.sub(up,down);
       if(hm&&result.length>=8200)throw Error('科幻资源余额超出存档范围');
       return result;
     }
-    function replace(x,v){
+    function replace(x,v,credit=false){
+      if(!credit)W.Core.IncomePool?.clear(hm?x.reality:x,key);
       if(hm){
         const r=x.reality;
         r.hm=v;
@@ -67,7 +71,7 @@
         x.token=v;
         if(D.cmp(v,x.reserved)<0){x.reserved=v;x.funds={};}
       }
-      return B.BN(D.project(v));
+      return D.projectBalance(v);
     }
     function spend(s,fee){
       const x=writable(s);
@@ -77,35 +81,50 @@
       if(x.reality.spent.length>=8200)throw Error('Hm 累计消耗超出存档范围');
       return true;
     }
-    const exact=a=>decimal(W.Core.Amount.words(a));
+    const exact=(s,a)=>decimal(W.Core.Amount.words(a),'0',balance(S.get(s)).length);
     const available=s=>!!S.get(s)&&(!hm||!!S.get(s).reality)&&!W.Cultivation.ScienceReplay.isolated(s);
     W.Core.Registries.resources.register({
       id:'cultivation.science.'+key,kind:'cultivation',owner:'science',shortName:key,snapshot:false,exactFees:true,storage:'finite-decimal',
-      get:s=>B.BN(D.project(balance(S.get(s)))),getExact:s=>D.exact(balance(S.get(s))),
-      set:(s,v)=>replace(writable(s),D.decimal(v)),setExact:(s,a)=>replace(writable(s),exact(a)),
+      parseExact(value){
+        if(typeof value==='string')return D.exact(value);
+        const amount=W.Core.Amount.from(value),words=W.Core.Amount.words(amount);
+        // A valid 8191-digit input may already be an Amount with an appended e0.
+        return words.some(v=>v.length>8192)?D.exact(decimal(words)):amount;
+      },
+      splitDecimalTerms:terms=>Array.from(terms).flatMap(term=>{
+        if(typeof term!=='string'||term.length<=8184)return [term];
+        const negative=term.startsWith('-'),value=negative?term.slice(1):term;
+        if(!D.money(value))return [term];
+        const words=W.Core.Amount.words(D.exact(value));
+        return negative?words.map(v=>'-'+v):words;
+      }),
+      get:s=>D.projectBalance(balance(S.get(s))),getExact:s=>D.exact(balance(S.get(s))),
+      set:(s,v)=>replace(writable(s),D.ordinary(D.decimal(v))),
+      setExact:(s,a,preserve=false)=>{const value=exact(s,a);return replace(writable(s),preserve?value:D.ordinary(value));},
       add(s,value,terms){
         const x=writable(s),old=balance(x),v=decimal(terms||[value],old);
         if(D.cmp(v,old)<0)spend(s,D.sub(old,v));
         else {
-          replace(x,v);S.earned(x,key,D.sub(v,old),v);
+          const payment=W.Core.IncomePool.decimalPayment(hm?x.reality:x,key,old,D.sub(v,old));
+          replace(x,payment.balance,true);S.earned(x,key,payment.received,payment.balance);
           if(hm&&(x.stats.total[key].length>=8200||x.stats.current[key].length>=8200))
             throw Error('科幻资源累计收入超出存档范围');
         }
-        return B.BN(D.project(v));
+        return D.projectBalance(balance(x));
       },
       specialCanAfford:(s,v)=>available(s)&&D.cmp(balance(S.get(s)),v)>=0,
       specialSpend:(s,v)=>spend(s,D.decimal(v)),
-      specialCanAffordExact:(s,a)=>available(s)&&D.cmp(balance(S.get(s)),exact(a))>=0,
-      specialSpendExact:(s,a)=>spend(s,exact(a))
+      specialCanAffordExact:(s,a)=>available(s)&&D.cmp(balance(S.get(s)),exact(s,a))>=0,
+      specialSpendExact:(s,a)=>spend(s,exact(s,a))
     });
   }
   resource('token');resource('hm');
   W.Core.Effects.register('science',R.effects,{highestPowerEffects:[],excludedTargets:['googolPenalty','fitnessLevelCap','rockLevelCap']});
-  W.Core.Sources.register('science',sources,{highestPowerIndependent:true,descriptorContextIndependent:true});
+  W.Core.Sources.register('science',sources,{highestPowerIndependent:true,descriptorContextIndependent:true,stableTargets:true});
   W.Cultivation.ScienceUniverse=Object.freeze({stage,breakthrough,contribute,liquidate,base,high});
   W.Cultivation.ScienceSystem=W.Core.Registries.cultivationSystems.register({
     id:'science',name:'科幻',resource:'token',realms:[],realmLevel:()=>0,realmName:()=>'科幻',
-    getState:S.get,getResources:s=>({token:B.BN(D.project(S.get(s)?.token||0)),hm:B.BN(D.project(S.get(s)?.reality?.hm||0))}),getActions:()=>S.devices,
+    getState:S.get,getResources:s=>({token:D.projectBalance(S.get(s)?.token||0),hm:D.projectBalance(S.get(s)?.reality?.hm||0)}),getActions:()=>S.devices,
     getAbilities:()=>W.Cultivation.ScienceConfig.research.map(a=>a[0]),getEffects:()=>[],
     highMultiverseEligible:high,highMultiverseVisible:high,
     highMultiverseInitialQuantity:s=>W.Meta.UniverseCoefficients.quantity(s,'multiverseCoefficient'),

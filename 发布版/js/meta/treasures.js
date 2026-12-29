@@ -29,6 +29,17 @@
     ["cosmicFiber", "宇宙纤维"], ["cosmicWill", "宇宙意志"], ["originImprint", "烙印·本源"], ["willImprint", "烙印·意志"], ["dragonEssence","烙印·龙元"], ["phoenixEssence","烙印·凤元"], ["skyCrystalImprint","烙印·天晶"], ["moheImprint","烙印·摩珂无量"], ["lawImprint", "烙印·法则"], ["emperorImprint","烙印·帝经"], ["sacredBodyImprint","烙印·圣体"], ["godBodyImprint","烙印·神王体"], ["sourceStoneImprint","烙印·源石"]
   ].map(([key, name]) => [key, Object.freeze({ key, name, stackable: true })])));
 
+  const stockIndex=new Map(Object.keys(definitions).map((key,i)=>[key,i]));
+  const openingStocks=Symbol('fixed treasure stocks');
+  function readStock(state,key){
+    const A=WIS.Core.Amount;
+    if(WIS.Meta.ClosedTreasures?.enabled(state)&&!state.meta.treasureStockResidual?.[key]?.length)
+      return A.from(state.meta.treasures[key]||0);
+    if(!this.isTreasure(key))throw Error('Unknown treasure');
+    const value=A.fromParts(0,L.stock(state,key));
+    if(A.compare(value,A.integerPart(value))!==0)throw Error('Treasure inventory must be an integer');
+    return value;
+  }
   WIS.Meta.Treasures = Object.freeze({
     definitions,
     keys: Object.freeze(Object.keys(definitions)),
@@ -49,8 +60,24 @@
     },
     balance(state,key) { return L.stock(state,key); },
     affineQuantity(state,key,factor=1,base=0){const A=WIS.Core.Amount;if(!A?.enabled())throw Object.assign(Error('Quantity treasure model disabled'),{code:'amount-model-disabled'});return A.add(base,A.scale(this.quantity(state,key),factor));},
-    affineValue(state,key,factor=1,base=0){return WIS.Core.Amount?.enabled()?WIS.Core.AmountFormulas.power(this.affineQuantity(state,key,factor,base),1):addBN(base,mul(this.count(state,key),factor));},
-    quantity(state,key){if(WIS.Meta.ClosedTreasures?.enabled(state)&&!state.meta.treasureStockResidual?.[key]?.length)return WIS.Core.Amount.from(state.meta.treasures[key]||0);if(!this.isTreasure(key))throw Error('Unknown treasure');const A=WIS.Core.Amount,value=A.fromParts(0,L.stock(state,key));if(A.compare(value,A.integerPart(value))!==0)throw Error('Treasure inventory must be an integer');return value;},
+    affineValue(state,key,factor=1,base=0){
+      const {Amount:A,AmountFormulas:F,Effects:E}=WIS.Core;
+      if(!A?.enabled())return addBN(base,mul(this.count(state,key),factor));
+      const batch=E.rateBatch(state);
+      if(!batch)return F.power(this.affineQuantity(state,key,factor,base),1);
+      const stock=this.quantity(state,key);
+      return batch.derive('treasure:'+key,[stock,factor,base],()=>F.power(A.add(base,A.scale(stock,factor)),1));
+    },
+    quantity(state,key){
+      // Only fixed production reads share this immutable input. Preview,
+      // payment and the next segment resolve their own signed inventory.
+      const E=WIS.Core.Effects,index=stockIndex.get(key);
+      const memo=index!==undefined&&E?.rateBatch(state)&&E.continuationMemo(state);
+      if(!memo)return readStock.call(this,state,key);
+      let stocks=memo.get(openingStocks);
+      if(!stocks){stocks=new Array(stockIndex.size);memo.set(openingStocks,stocks);}
+      return stocks[index]??(stocks[index]=readStock.call(this,state,key));
+    },
     lastFailure() { return lastFailure; },
     add(state, key, amount = 1, { applyAwardMultiplier = true } = {}) {
       if(WIS.Meta.ClosedTreasures?.enabled(state))return WIS.Meta.ClosedTreasures.external(state,key,amount,applyAwardMultiplier?this.getTreasureAwardMultiplier(state,key):1,false);
@@ -115,6 +142,19 @@
   const nondecreasingDemand = new Set([...Object.values(rules), ...Object.values(rootedRules)].filter(rule =>
     B.gt(rule.base,0) && (rule.type === 'exponential' ? B.gt(rule.q,0) && B.lte(rule.q,1)
       : rule.type === 'power' && B.gt(rule.scale,0) && B.gte(rule.exponent,0))));
+  // Fixed source only, after the owner checked integrality. A positive
+  // integer of at least 21 digits is >= 10^20. With base >=1 and
+  // q<=0.999, (1/q)^1000>2. For the power family even the fourth
+  // root of 10^20/100 exceeds 30000. Both bounds strictly exceed
+  // 10000, including the final projection. Never use this for payment.
+  function belowSampleCap(rule,count,gain){
+    if(gain.layer!==0||gain.sign<0||!(gain.mag<=10000)||!B.gte(rule.base,1))return false;
+    const words=WIS.Core.Amount.wordView(count);
+    if(words.length!==1||!/^([1-9]\d{20,63})e\d$/.test(words[0])||
+       WIS.Core.AmountProducts.isPrepared(words))return false;
+    return rule.type==='exponential'?B.gte(rule.q,.001)&&B.lte(rule.q,.999):
+      rule.type==='power'&&B.eq(rule.scale,100)&&(rule.exponent===.25||rule.exponent===.5);
+  }
   function cappedUnitGain(state,key) {
     const progress = WIS.Meta.TreasureProgress, inventory = WIS.Meta.Treasures;
     const gain = progress.unitGain(state,key);
@@ -125,7 +165,11 @@
     const rule = ruleFor(state,key);
     // The inventory owner still validates the complete quantity. Only the fixed
     // source cap is bounded here; purchases and settlement quote the full cost.
-    if (WIS.Core.Amount?.isAmount(count) && nondecreasingDemand.has(rule) && B.lte(gain,rule.base)) return gain;
+    if (WIS.Core.Amount?.isAmount(count) && nondecreasingDemand.has(rule)){
+      if(B.lte(gain,rule.base))return gain;
+      if(WIS.Core.Effects.continuationMemo(state)&&!B.coordinateArithmetic.active()&&
+         belowSampleCap(rule,count,gain))return gain;
+    }
     return B.min(gain, requirementForRule(rule,key,count));
   }
   function requirement(key,count,state=null){return requirementForRule(ruleFor(state,key),key,count);}
@@ -270,6 +314,7 @@
     const factor=key==='lawImprint'?B.mul(common,WIS.Cultivation.Martial.abilityMultiplier(state,'lawFusion')):common;
     return factor.eq(ONE)?gain:B.mul(gain,factor);
   }
+  const unitPenalty=WIS.Core.Penalties;
   function baseUnitGain(state, key) {
     if(["dragonEssence","phoenixEssence","willImprint","skyCrystalImprint","moheImprint","lawImprint","emperorImprint","sacredBodyImprint","godBodyImprint","sourceStoneImprint"].includes(key))return WIS.Core.Effects.memoFrozen('martial.treasureUnitGain',()=>WIS.Core.Penalties.cultivationGain(state,ONE),state);
     if (key === "originImprint") return WIS.Cultivation.Xiuzhen.originProgressGain(state);
@@ -279,7 +324,19 @@
     multiplier = BN(multiplier).mul(huntianProgressMultiplier(state,key));
     if (key === "skyCrystal") multiplier = BN(multiplier).mul(ONE.add(
       ONE.add(BN(WIS.Power.ScaleLogic.effectiveRockLevel()).div(1000)).log10()));
-    return WIS.Core.Penalties.cultivationGain(state,BN(multiplier).mul(r.coefficient).mul(requirementDivisor(state,key)));
+    const raw=BN(multiplier).mul(r.coefficient).mul(requirementDivisor(state,key));
+    // Only the fixed production scope can reuse the penalty. Its operands
+    // are the full amount after all multipliers, and the current exponent.
+    // Award, cap, inventory, eligibility and price are still observed per key.
+    const batch=WIS.Core.Effects.rateBatch?.(state);
+    if(batch&&unitPenalty&&unitPenalty===WIS.Core.Penalties){
+      const exponent=unitPenalty.cultivationGainExponent(state);
+      if(exponent!==1){
+        const value=WIS.Core.Amount.from(raw);
+        return batch.derive('unit-penalty:'+key,[value,exponent],()=>unitPenalty.applyCultivationGain(raw,exponent));
+      }
+    }
+    return WIS.Core.Penalties.cultivationGain(state,raw);
   }
   function rememberQualifications(state) {
     const q = state.meta.treasureQualifications || (state.meta.treasureQualifications = {});

@@ -11,18 +11,23 @@
  // trial quantity. Retain only the completed arithmetic of that price; each
  // segment belongs to one calculation and releases it when the trial finishes.
  function segmentCost(start,p,r,a,b,natural=false){
+  // These exponents are private to the segment. Only identical inputs
+  // may share a completed increment. Keep both coefficient products and
+  // their ordered sum, including all signed ledger terms.
+  const samePower=p===r||B.isDecimal(p)&&B.isDecimal(r)&&
+    Object.is(p.sign,r.sign)&&Object.is(p.layer,r.layer)&&Object.is(p.mag,r.mag);
   let pending;
   const calculate=d=>{
    if(!C.isWorkActive()){
-    const first=product([a,increment(start,d,p)]);
-    const second=natural?first:product([b,increment(start,d,r)]);
+    const change=increment(start,d,p),first=product([a,change]);
+    const second=natural?first:product([b,samePower?change:increment(start,d,r)]);
     return A.add(first,second);
    }
    if(!pending || pending.delta!==d)pending={delta:d};
    if (pending.firstIncrement == null) pending.firstIncrement = increment(start,d,p);
    if (pending.firstTerm == null) pending.firstTerm = product([a,pending.firstIncrement]);
    if(!natural){
-    if (pending.secondIncrement == null) pending.secondIncrement = increment(start,d,r);
+    if (pending.secondIncrement == null) pending.secondIncrement = samePower?pending.firstIncrement:increment(start,d,r);
     if (pending.secondTerm == null) pending.secondTerm = product([b,pending.secondIncrement]);
    }
    const result=A.add(pending.firstTerm,natural?pending.firstTerm:pending.secondTerm);
@@ -290,6 +295,35 @@
    throw error;
   }
  }
+ // Both terms have the same strictly positive power. A failed high
+ // and a paid immediate predecessor enclose the entire publishable
+ // interval: no other positive binary64 coordinate lies between them.
+ // Refuse integer tower spellings, prepared aliases and mixed tails.
+ function remotePoint(value){
+  const words=A.wordView(value);
+  if(words.length!==1||W.Core.AmountProducts.isPrepared(words)||!words[0].startsWith('ee'))return null;
+  const v=A.project(value);
+  return v.sign===1&&v.layer===2&&v.mag>=30&&v.mag<100&&
+    !Number.isInteger(v.mag)&&String(v)===words[0]?v:null;
+ }
+ function* adjacentConcave(s,budget,high){
+  try{
+   const below=yield ()=>{
+    const top=remotePoint(high);
+    if(!top)return null;
+    const trial=previous(high),v=remotePoint(trial);
+    if(!v||!(v.mag<top.mag)||A.compare(trial,high)>=0)return null;
+    const bits=new DataView(new ArrayBuffer(8));
+    bits.setFloat64(0,v.mag);bits.setBigUint64(0,bits.getBigUint64(0)+1n);
+    return bits.getFloat64(0)===top.mag?trial:null;
+   };
+   if(!below)return null;
+   const price=yield ()=>s.cost(below);
+   if(yield ()=>A.compare(price,budget)<=0)return yield ()=>publish(below);
+  }catch(error){if(!optionalPrecisionCodes.has(error?.code))throw error;}
+  return null;
+ }
+
  // A private automatic quote reaches at most one partial band. Its task
  // belongs only to that work, never to the shared numeric scope.
 
@@ -340,6 +374,10 @@
    const direction=(yield* accepts(trial))?1:-1;
    for(let step=1;step<=3;step++){
     const next=grid(direction*step);
+    // Adjacent raw log doubles may normalize to the very same tower.
+    // This point was priced in this search. A distinct grid point
+    // still needs its own complete price, even at the same display.
+    if(logGuess&&next===trial)continue;
     if((yield* accepts(next))!==(direction>0)){
      const lo=direction>0?trial:next,hi=direction>0?next:trial;
      return (yield ()=>positive(lo)&&A.compare(hi,lo)>0)?lo:null;
@@ -349,7 +387,77 @@
   }catch(e){if(!optionalPrecisionCodes.has(e.code))throw e;}
   return null;
  }
- function solve(s,budget,limit=null,attempt=null){return C.task(attempt?'martial-private-root':'martial-root|'+JSON.stringify([s.start,s.p,s.r,s.a,s.b,budget,limit]),function*(){
+ // A single plain tower is integral under splitInteger. A prepared
+ // shifted tower has denominator at most 10^48. Its gap to the next unit
+ // is at least 1e-48, or its integer remainder is unresolved and grant
+ // drops subunit income. Reject mixed tails, including a near-unit carry.
+ function truncatesTinyTowerGain(value){
+  const words=A.wordView(value),P=W.Core.AmountProducts;
+  if(words.length!==1)return false;
+  return P.isPrepared(words)?P.hasTowerRemainder(words):A.remoteTower(value)>=30;
+ }
+ function passiveBound(state,key,profile,group,proof){
+  if(!C.isWorkActive()||!A.enabled()||B.coordinateArithmetic.active()||
+     !W.Core.Runtime.isProjection()||W.Core.Runtime.getMathPolicy()!==W.Core.Runtime.MathPolicy.ONLINE_EXACT||
+     state.activeChallenge||key==='soul'||!truncatesTinyTowerGain(profile.current))return null;
+  const natural=key==='changSheng',resource=natural?'qi':key;
+  if(!natural&&(profile.gainExponent!==1||profile.integralInput))return null;
+  const rule=natural?M().humanGainRule(state,resource):profile.humanGainRule;
+  if(rule&&(!(rule.exponent>=1&&rule.exponent<=1.30)||!B.eq(rule.divisor,1)))return null;
+  return {key,resource,current:profile.current,rule,group,state,proof};
+ }
+ const deferredRoot=Symbol('bounded passive income');
+ function tinyDeposit(bound,upper){
+  // Either bound is only used for the zero-deposit proof.
+  // The human and dragonless boosts are monotone on this branch. Apply
+  // them in their original order, with the original rate duration.
+  try{
+   if(!(A.remoteTower(upper)>=30))return false;
+   const {resource,current,state,rule,group}=bound,m=M();
+   const gross=m.applyDragonlessReward(state,resource,m.humanGain(upper,rule,.1));
+   // remoteTower <= -30 is below 10^(-10^30+11000). Neither the allowed
+   // doubling nor downward 24-digit credit rounding can close a 1e-48 gap.
+   return W.Core.Penalties.tinyGoogolBound(resource,current,gross,state,group);
+  }catch(error){if(optionalPrecisionCodes.has(error?.code))return false;throw error;}
+ }
+ // On the first convex band the inverse cannot exceed
+ // (budget / a)^(1/p). directVerified either tries an ordinary double
+ // (< 1e300), or probes within three log-grid neighbours of a point
+ // <= log10(budget) - log10(a): start >= 1, p >= 1, and the natural
+ // coefficient doubles. A limit only tightens the bound.
+ //
+ // remoteTower certifies the complete monomial, including prepared rows.
+ // With m >= 30, each log contributes at most 10^m + 11000 decades.
+ // 10^(3/8) > 2, so even the sum of two such terms, rounding of the
+ // quotient, and the grid neighbours are strictly inside the outer cell.
+ // With only one tower the other term is <= 11000; 10^(1/16) > 1.15.
+ // Round m upward on a binary grid and add 1/64 to stay off integer
+ // coordinates. This is an upper bound only, never an award or a price.
+ function outerIncomeBound(s,budget){
+  if(!Number.isFinite(s.p)||s.p<1||s.p>4||!Number.isFinite(s.r)||s.r<=0||
+     A.wordView(budget).length!==1||A.wordView(s.a).length!==1)return null;
+  const w=A.remoteTower(budget),a=A.remoteTower(s.a);
+  if(w==null||w<0||a==null||a>0||!(A.remoteTower(s.start)>=30))return null;
+  const m=Math.max(30,w,-a);
+  if(m>=90)return null;
+  const cap=(Math.ceil(m*32)+(w&&a?12:2))/32+1/64;
+  return q(B.Decimal.fromComponents(1,2,cap));
+ }
+ function solve(s,budget,limit=null,attempt=null,bound=null){
+  // Only one terminal solve per resource per finish work. A deferred
+  // result must never be reused as a standalone integral or paid quote.
+  return C.task(bound?'martial-income-root|'+bound.key:attempt?'martial-private-root':'martial-root|'+JSON.stringify([s.start,s.p,s.r,s.a,s.b,budget,limit]),function*(){
+
+  if(bound&&s.start===bound.current){
+   const outer=yield ()=>{
+    try{return outerIncomeBound(s,budget);}
+    catch(error){if(!optionalPrecisionCodes.has(error?.code))throw error;return null;}
+   };
+   if(outer&&(yield ()=>tinyDeposit(bound,outer))){
+    bound.proof?.save?.(outer,true);
+    return deferredRoot;
+   }
+  }
 
   // Never pay from a floating-point estimate. Both neighbours must pass
   // the original price comparison or the general solver takes over.
@@ -363,6 +471,12 @@
   // Every subsequent upper endpoint is a minimum or a downward step.
   // Publication rounds down and the grid search accepts only probes <= high.
   // A proof here discards no payable increment, even for concave powers.
+  if(bound&&s.start===bound.current&&(yield ()=>tinyDeposit(bound,upperA))){
+   // The numeric envelope depends only on the integral inputs. Never
+   // cache the decision, which also depends on this particular award.
+   bound.proof?.save?.(upperA,true);
+   return deferredRoot;
+  }
   if(attempt?.ceiling && (yield ()=>coveredByStock(attempt.prefix,upperA,attempt.ceiling,attempt.contractFactor)))return covered;
   if(attempt?.dualProof && (yield ()=>attempt.dualProof(attempt.prefix,upperA)))return covered;
   const redundant=yield ()=>redundantBounds(s,budget,upperA);
@@ -375,6 +489,13 @@
   if(limit)high=yield ()=>min(high,limit);
   let low=zero(),cost=yield ()=>s.cost(high);
   if(yield ()=>A.compare(cost,budget)<=0)return yield ()=>publish(high);
+  if(!attempt&&!limit&&!bound&&!s.natural&&B.isDecimal(s.p)&&B.isDecimal(s.r)&&
+     s.p.layer===0&&s.p.sign===1&&s.p.mag<1&&B.eq(s.p,s.r)&&C.isWorkActive()&&
+     A.enabled()&&!B.coordinateArithmetic.active()&&W.Core.Runtime.isProjection()&&
+     W.Core.Runtime.getMathPolicy()===W.Core.Runtime.MathPolicy.ONLINE_EXACT){
+   const adjacent=yield* adjacentConcave(s,budget,high);
+   if(adjacent)return adjacent;
+  }
   if(B.gte(s.p,1)&&B.lt(s.r,1)){
    try{
     const start=yield ()=>A.project(s.start),cap=yield ()=>A.project(high);
@@ -449,8 +570,8 @@
  // Only the investment of the immutable support stock is common to
  // candidate preparation and the subsequent automatic conversion attempts.
  // Always apply live attenuation, sort fresh rows and price the gain anew.
- function relativeThreshold(s,key,rule){
-  const support=supportStock(s,rule.support);
+ function relativeThreshold(s,key,rule,freeBalance){
+  const support=supportStock(s,rule.support,freeBalance);
   const evaluate=()=>A.add(rule.floor,A.scale(absoluteInvestment(rule.support,support),rule.factor));
   const session=W.Core.RankBudget?.Budget.activeSession();
   if(!session||!A.enabled()||!A.isCanonicalAmount(support)||B.coordinateArithmetic.active())return evaluate();
@@ -462,10 +583,10 @@
   memo.set(cacheKey,{session,support,policy,value});
   return value;
  }
- function thresholds(s,key){
+ function thresholds(s,key,freeBalance){
   const absolute=config.balance.absolute[key],relative=config.balance.relative[key],factor=M().attenuationFactor(s);
   const rows=[{value:q(absolute.threshold),power:absolute.power*factor}];
-  if(relative)rows.push({value:relativeThreshold(s,key,relative),power:relative.power*factor});
+  if(relative)rows.push({value:relativeThreshold(s,key,relative,freeBalance),power:relative.power*factor});
   return rows.sort((a,b)=>A.compare(a.value,b.value));
  }
  // Match complete rules so a balance change that separates qi and body automatically
@@ -490,7 +611,8 @@
   // At tower precision the radical and numerator can occupy the same
   // coordinate. Use the equivalent difference only when its operands are
   // well separated; otherwise keep the stock-dominated rationalized form.
-  const delta=B.eq(A.project(root),A.project(scaled))&&B.gt(A.project(root),B.mul(A.project(anchor),2))
+  const projectedRoot=A.project(root);
+  const delta=B.eq(projectedRoot,A.project(scaled))&&B.gt(projectedRoot,B.mul(A.project(anchor),2))
    ? A.subtract(root,anchor) : product([scaled],[A.add(root,anchor)]);
   if(B.eq(exponent,1))return delta;
   return increment(unpowered,delta,exponent);
@@ -558,20 +680,40 @@
   return C.task((defer?'martial-bounded|':'martial-balanced|')+JSON.stringify([rows,current,investment,exponent,defer]),
    ()=>balancedStages(s,key,current,investment,exponent,rows,defer));
  }
+ // An eligible free offer starts at zero. Its first inverse is
+ // (sqrt(2.25+4*investment)-1.5)^exponent. A certified positive tower
+ // with magnitude in [30,100) is over 10^(10^30-11000). Even the square
+ // root is far above 1000 and exponent >=1 cannot bring it back below.
+ // Only defer the discarded estimate. Still price every crossed segment.
+ function beyondOpening(attempt,current,investment,exponent,first){
+  if(!attempt?.dualProof||A.wordView(current).length||!B.gte(exponent,1)||!B.lte(exponent,1.15))return false;
+  const words=A.wordView(investment);
+  if(words.length!==1||words[0].length>256)return false;
+  const magnitude=A.remoteTower(investment);
+  return magnitude>=30&&magnitude<100&&A.compare(first,1000)<=0;
+ }
  // Passive settlement already has an owner for the complete iterator.
  // Only standalone quotes need the keyed task above.
- function* balancedStages(s,key,current,investment,exponent,rows,defer,incomeScope,attempt=null){
+ function* balancedStages(s,key,current,investment,exponent,rows,defer,incomeScope,attempt=null,bound=null){
    let legacy;
-   if(yield ()=>A.compare(current,rows[0].value)<0){legacy=yield ()=>unattenuated(current,investment,exponent);if(yield ()=>A.compare(A.add(current,legacy),rows[0].value)<=0)return legacy;}
+   if(yield ()=>A.compare(current,rows[0].value)<0&&!beyondOpening(attempt,current,investment,exponent,rows[0].value)){
+    legacy=yield ()=>unattenuated(current,investment,exponent);
+    if(yield ()=>A.compare(A.add(current,legacy),rows[0].value)<=0)return legacy;
+   }
    let value=q(current),remaining=q(investment),gained=zero(),attenuation=0,coefficient=q(1);const e=B.BN(exponent);
    for(const t of rows){if(yield ()=>A.compare(value,t.value)<0){const delta=yield ()=>A.subtract(t.value,value),part=yield ()=>segment(value,e,attenuation,coefficient);
      if(defer&&attenuation&&(yield* belowOnePerSecond(part,remaining,gained,delta,defer)))return null;
-     const cost=yield ()=>s===null&&key==='heart'&&heartThresholdUnreachable(part,delta,remaining)?null:part.cost(delta);
+     // Capture the proof version once, across all slices of this price.
+     // A fallback on an earlier slice must also prevent publication.
+     const proof=attempt&&Number.isFinite(part.p)&&Number.isFinite(part.r)?
+      incomeScopes.get(incomeScope)?.acquire('thresholdCost',[part.p,part.r],[part.start,part.a,part.b,delta]):null;
+     const cost=proof?.value??(yield ()=>s===null&&key==='heart'&&heartThresholdUnreachable(part,delta,remaining)?null:part.cost(delta));
+     if(cost&&!proof?.value)proof?.save(cost);
      if(yield ()=>cost===null||A.compare(remaining,cost)<0){
-      if(!attenuation)return legacy;
+      if(!attenuation)return legacy??(yield ()=>unattenuated(current,investment,exponent));
       if(attempt)attempt.prefix=gained;
-      const gain=yield ()=>solve(part,remaining,delta,attempt);
-      if(gain===covered)return covered;
+      const gain=yield ()=>solve(part,remaining,delta,attempt,value===current?bound:null);
+      if(gain===covered||gain===deferredRoot)return gain;
       return yield ()=>A.add(gained,gain);
      }
      const next=yield ()=>({remaining:A.subtract(remaining,cost),gained:A.add(gained,delta)});remaining=next.remaining;gained=next.gained;value=t.value;
@@ -583,12 +725,12 @@
    const finalPart=yield ()=>segment(value,e,attenuation,coefficient);
    if(defer&&attenuation&&(yield* belowOnePerSecond(finalPart,remaining,gained,null,defer)))return null;
    if(attempt)attempt.prefix=gained;
-   const gain=yield ()=>solve(finalPart,remaining,null,attempt);
-   if(gain===covered)return covered;
+   const gain=yield ()=>solve(finalPart,remaining,null,attempt,value===current?bound:null);
+   if(gain===covered||gain===deferredRoot)return gain;
    return yield ()=>A.add(gained,gain);
  }
  const stateIds=new WeakMap();let nextStateId=0;
- const supportStock = (s,key) => key === "heart" && M().heartDisabled(s) ? zero() : stock(s,key);
+ const supportStock = (s,key,read) => key === "heart" && M().heartDisabled(s) ? zero() : read?read(key):stock(s,key);
  function emptyPreview(key,reason='当前未选择武道'){const result={key,gain:B.ZERO,gainQuantity:zero(),costs:{},costQuantities:{},allowed:false,reason,efficiency:B.ONE,heartExponent:B.ONE};result.consumed=result.costs;return result;}
  // Each operand is a short exact decimal. Its square, quarter-products and
  // their positive sum stay well inside the ordinary decimal ledger limits.
@@ -599,8 +741,8 @@
  }
  // The private owner contains exactly one quote and dies with the attempt.
  // No state serialization or snapshot key is needed on each resumed slice.
- function createAutomaticQuoteWork(s,key,numericScope,priceGroup=null){
-  return C.createWork(()=>C.task('martial-auto-quote|'+key,()=>previewSteps(s,key,true,true,priceGroup)),
+ function createAutomaticQuoteWork(s,key,numericScope,priceGroup=null,incomeScope=null,freeBalance=null,consumer=null){
+  return C.createWork(()=>C.task('martial-auto-quote|'+key,()=>previewSteps(s,key,true,true,priceGroup,incomeScope,freeBalance,consumer)),
    {numericScope,isCurrent:()=>W.Core.Runtime.isProjection()&&W.Core.Runtime.getState()===s});
  }
  function preview(s,key,purpose='preview'){
@@ -618,7 +760,7 @@
  });}
  // H = m + m*S/(n-S), S = sum((x-m)/x). Keep the premium separate
  // so even a small difference in signed tails can raise the threshold.
- function harmonicInput(values,halfPremium=false){
+ function harmonicInput(values,halfPremium=false,live=false){
   const m=values.reduce(min);
   if(!positive(m))return zero();
   // Only compact, single-word divisors can safely stay rational through
@@ -626,7 +768,12 @@
   const ratio=(a,b)=>!b.tail.length&&W.Core.AmountProducts.termCount(A.wordView(b))===1?A.divide(a,b):product([a],[b]);
   let sum=zero();
   for(const x of values){
-   if(A.compare(x,m)>0)sum=A.add(sum,ratio(A.subtract(x,m),x));
+   if(x!==m&&A.compare(x,m)>0){
+    const difference=A.subtract(x,m);
+    // A whole divisor uses the exact ratio above, never the rounded cell.
+    const unit=live&&x.tail.length&&W.Core.AmountProducts.roundsComplementToOne(A.wordView(x),A.wordView(difference));
+    sum=A.add(sum,unit?q(1):ratio(difference,x));
+   }
   }
   if(!positive(sum))return m;
   const premium=A.multiply(m,ratio(sum,A.subtract(values.length,sum)));
@@ -678,15 +825,39 @@
    }catch(error){if(optionalPrecisionCodes.has(error?.code))return false;throw error;}
   };
  }
- function* previewSteps(s,key,automatic,privateAttempt=false,priceGroup=null){
+ // Only the support-dependent input can be reused. The existing bounded
+ // numerical scope compares complete words and prepared rational rows, and
+ // rejects partial work. Pricing, current stock and grants stay per offer.
+ function harmonicInvestment(key,inputs,scope){
+  const heart=key==='heart';
+  const proof=incomeScopes.get(scope)?.acquire(heart?'heartInput':'soulInput',[],
+   heart?[inputs.qi,inputs.body]:[inputs.qi,inputs.body,inputs.heart]);
+  if(proof?.value)return proof.value;
+  const value=heart?A.divide(harmonicInput([inputs.qi,inputs.body]),5):
+   harmonicInput([A.divide(inputs.qi,10),A.divide(inputs.body,10),inputs.heart],true,
+    !!scope&&W.Core.Runtime.getMathPolicy()===W.Core.Runtime.MathPolicy.ONLINE_EXACT);
+  proof?.save(value);
+  return value;
+ }
+ function* previewSteps(s,key,automatic,privateAttempt=false,priceGroup=null,incomeScope=null,freeBalance=null,consumer=null){
   const m=M(),initial=()=>{const result=emptyPreview(key);
    if(!m.active(s)||!m.resourceKeys.includes(key))return {result};
    const free=m.freeConversion(s,key), inputs=free ? {} : result.costQuantities;
-   let input=zero();
-   if(['qi','body'].includes(key)){const k=key==='qi'?'joules':'power';inputs[k]=core(s,k);input=A.divide(inputs[k],key==='qi'?10000:1000);}
-   else if(key==='heart'){for(const k of ['qi','body']){const value=stock(s,k);inputs[k]= !free && m.harmony(s)?A.subtract(value,min(value,supportStock(s,'heart'))):value;}input=A.divide(harmonicInput([inputs.qi,inputs.body]),5);}
-   else {for(const k of ['qi','body','heart'])inputs[k]=stock(s,k);input=harmonicInput([A.divide(inputs.qi,10),A.divide(inputs.body,10),inputs.heart],true);}
-   const exponent=['qi','body'].includes(key)?m.conversionExponent(s):key==='soul'?m.soulExponent(s):B.ONE,efficiency=m.efficiency(s,key),investment=A.multiply(input,efficiency),current=stock(s,key);
+   const read=free&&freeBalance;
+   let input;
+   if(key==='qi'||key==='body'){
+    const k=key==='qi'?'joules':'power';
+    inputs[k]=read?read(k):core(s,k);
+    input=A.divide(inputs[k],key==='qi'?10000:1000);
+   }else{
+    for(const k of key==='heart'?['qi','body']:['qi','body','heart']){
+     const value=read?read(k):stock(s,k);
+     inputs[k]=key==='heart'&&!free&&m.harmony(s)?A.subtract(value,min(value,supportStock(s,'heart'))):value;
+    }
+    input=harmonicInvestment(key,inputs,free&&privateAttempt&&!s.activeChallenge?incomeScope:null);
+   }
+   const exponent=key==='qi'||key==='body'?m.conversionExponent(s):key==='soul'?m.soulExponent(s):B.ONE;
+   const efficiency=m.efficiency(s,key),investment=A.multiply(input,efficiency),current=read?read(key):stock(s,key);
    return {result,input,exponent,efficiency,investment,current,free};
   };
   const prepared=yield initial,{result,input,exponent,efficiency,investment,current,free}=prepared;if(input===undefined)return result;
@@ -702,21 +873,25 @@
   // target from zero, with the same live support, effects and cost segments.
   const start=free?zero():current;
   let base=zero();
-  if(yield ()=>positive(input)){
+  const hasInput=yield ()=>positive(input);
+  if(hasInput){
    base=yield ()=>{
-    const reference=B.gte(A.project(start),A.project(investment))?start:investment;
-    const proof=A.project(reference).layer>=3?integralInputs(s,key,investment,1,1):null;
+    const startHead=A.project(start),investmentHead=A.project(investment);
+    const useStart=B.gte(startHead,investmentHead),reference=useStart?start:investment;
+    const proof=(useStart?startHead:investmentHead).layer>=3?integralInputs(s,key,investment,1,1):null;
     return coarseGainCell(start,exponent,proof,1,false,false,reference);
    };
    if(base==null){
     if(privateAttempt){
      // Keep the original rows and remaining investment on the quote's
      // iterator. A resumed slice need not rebuild or serialize them.
-     const rows=yield ()=>thresholds(s,key);
+     const rows=yield ()=>thresholds(s,key,free?freeBalance:null);
      const ceiling=yield ()=>stockCeiling(s,key,free,current);
      const contractFactor=ceiling?W.Cultivation.Science.contractMultiplier(s.cultivation.systems.science):1;
      const dualProof=ceiling?null:dualStockProof(s,key,free,current,priceGroup);
-     base=yield* balancedStages(s,key,start,investment,exponent,rows,false,null,{ceiling,contractFactor,dualProof});
+     // Only the numerical coefficients and fixed tier costs are reusable.
+     // Start, thresholds, remaining budget and stock checks belong to this offer.
+     base=yield* balancedStages(s,key,start,investment,exponent,rows,false,free?incomeScope:null,{ceiling,contractFactor,dualProof});
      if(base===covered){
       result.consumed=result.costs;
       result.heartRewards={qi:B.ZERO,body:B.ZERO};
@@ -729,7 +904,7 @@
   const adjusted=yield ()=>adjustedGain(s,key,base);
   // The private quote owns an unchanged pre-conversion state across slices.
   // Keep its completed price probes until this quote is closed or committed.
-  const priced=yield (privateAttempt?W.Core.Penalties.prepareGoogolGain(key,start,adjusted,s,free?priceGroup:null):
+  const priced=yield (privateAttempt?W.Core.Penalties.prepareGoogolGain(key,start,adjusted,s,free?priceGroup:null,free&&priceGroup?current:null):
    ()=>W.Core.Penalties.settleGoogolGain(key,start,adjusted,s));
   return yield ()=>{
    // Subtract only after all modifiers. Boosting a gap can overshoot the
@@ -737,12 +912,36 @@
    const target=W.Cultivation.Science.contractGain(s,priced);
    const reached=free && A.compare(target,current)<=0;
    const rawGain=free?(reached?zero():A.subtract(target,current)):target;
-   result.gainQuantity=m.creditableGain(current,rawGain);
+   const credit=m.creditableGain(current,rawGain);
+   // Only a payable quote may spend its input. Keep the pre-precision
+   // deposit for paid trades. A free quote merely fills a fixed target,
+   // so revisiting the same target must never earn another remainder.
+   const pool=privateAttempt&&!s.activeChallenge&&W.Core.ResourcePrecision?.active()&&
+    W.Core.Runtime.getMathPolicy()===W.Core.Runtime.MathPolicy.ONLINE_EXACT&&!B.coordinateArithmetic.active()?
+    W.Core.IncomePool:null;
+   if(pool){
+    const offer=pool.quoteIncrease(m.get(s).resources[key],current,credit,free,consumer);
+    result.gainQuantity=offer.gain;
+    result.allowed=hasInput&&positive(offer.gain);
+    if(result.allowed)result.depositQuantity=offer.deposit;
+   }else{
+    result.gainQuantity=W.Core.ResourcePrecision?.increase(current,credit)??credit;
+    result.allowed=hasInput&&positive(result.gainQuantity);
+    if(result.allowed&&W.Core.ResourcePrecision?.active()){
+     const entry=m.get(s).resources[key];
+     result.depositQuantity=free?result.gainQuantity:credit;
+     if(entry.incomePool?.amount){
+      const deposit=result.depositQuantity;
+      const parts=W.Core.IncomePool.amount(entry,'amount',current,A.add(current,deposit),deposit);
+      result.gainQuantity=A.subtract(A.field(parts),current);
+     }
+    }
+   }
    result.gain=A.project(result.gainQuantity);
    result.costs=Object.fromEntries(Object.entries(result.costQuantities).map(([k,v])=>[k,A.project(v)]));
    result.consumed=result.costs;
-   result.allowed=positive(input)&&positive(result.gainQuantity);
-   result.reason=result.allowed?'':reached&&positive(input)?'已达到当前兑换上限':
+   result.reason=result.allowed?'':reached&&hasInput?'已达到当前兑换上限':
+    positive(credit)?'本次兑换不足以增加库存，已保留投入':
     positive(rawGain)?'百万库存取整后，本次到账为零':'投入不足或没有可表示的收益';
    result.heartRewards={qi:B.ZERO,body:B.ZERO};
    return result;
@@ -774,11 +973,11 @@
   return null;
  }
  const incomeScopes=new WeakMap();
- // A Step owner may reuse raw integrals and threshold coefficients. Live modifiers, payments,
+ // A Step owner may reuse raw integrals, upper endpoints and coefficients. Live modifiers, payments,
  // rounding and posting are outside this scope. No draft or iterator is kept.
  function createIncomeScope(){
   const P=W.Core.AmountProducts,entries=new Map(),gates=new Map();
-  let coefficientHits=0,hits=0,misses=0,paused=0,characters=0;
+  let coefficientHits=0,thresholdHits=0,hits=0,misses=0,paused=0,characters=0;
   function lookup(kind,p,seconds,bounded=false){
    if(!Number.isFinite(seconds)||seconds<=0||seconds>.1||p.integralInput||!Array.isArray(p.thresholds)||p.thresholds.length>2)return;
    const e=p.exponent;
@@ -815,13 +1014,16 @@
    // Prepared rational rows may have the same printed words as a plain sum.
    if(prior&&words.every((v,i)=>v===prior.words[i]||
       !P.isPrepared(v)&&!P.isPrepared(prior.words[i])||P.samePreparedSum(v,prior.words[i]))){
-    gate.hits++;if(kind==='coefficient')coefficientHits++;else hits++;
+    gate.hits++;
+    if(kind==='coefficient')coefficientHits++;
+    else if(kind==='thresholdCost')thresholdHits++;
+    else hits++;
     entries.delete(id);entries.set(id,prior);
-    return {value:prior.value};
+    return prior.upper?{upper:prior.value}:{value:prior.value};
    }
    misses++;
    const version=F.capacityVersion();
-   return {save(value){
+   return {save(value,upper=false){
     if(!A.isCanonicalAmount(value)||version!==F.capacityVersion()||entries.has(id))return;
     const result=A.wordView(value);
     if(result.length>32||result.some(v=>v.length>1024))return;
@@ -830,10 +1032,10 @@
      const first=entries.keys().next().value;
      characters-=entries.get(first).size;entries.delete(first);
     }
-    entries.set(id,{value,words,size});characters+=size;
+    entries.set(id,{value,upper,words,size});characters+=size;
    }};
   }
-  const scope=Object.freeze({stats:()=>({entries:entries.size,characters,hits,coefficientHits,misses,paused})});
+  const scope=Object.freeze({stats:()=>({entries:entries.size,characters,hits,coefficientHits,thresholdHits,misses,paused})});
   incomeScopes.set(scope,{lookup,acquire});
   return scope;
  }
@@ -870,7 +1072,7 @@
   }
   return next;
  }
- function naturalGain(profile,seconds,{frozen=false,conservative=false,incomeScope,changShengProgress}={}){
+ function naturalGain(profile,seconds,{frozen=false,conservative=false,incomeScope,changShengProgress,state,penaltyStrengthGroup,liveMartialBounds}={}){
   if(!profile||!profile.kinds||!positive(seconds))return zero();const full=profile.quantities||profile;
   if(conservative)return conservativeGain(profile,seconds,true);
   if(frozen)return A.multiply(full.rate??A.divide(full.base,naturalAttenuation(full.current,full.thresholds)),seconds);
@@ -880,14 +1082,21 @@
    return C.task('online-chang-sheng-integral',function*(){
     const proof=incomeScopes.get(incomeScope)?.lookup('changSheng',full,seconds);
     if(proof?.value)return proof.value;
-    const gain=yield* naturalGainStages(full,seconds,incomeScope);
-    proof?.save(gain);
+    const bound=liveMartialBounds&&!profile.emperor ?
+      (yield ()=>passiveBound(state,'changSheng',full,penaltyStrengthGroup,proof)):null;
+    const reused=bound&&proof?.upper&&(yield ()=>tinyDeposit(bound,proof.upper));
+    const gain=reused?deferredRoot:yield* naturalGainStages(full,seconds,incomeScope,proof?.upper?null:bound);
+    if(gain===deferredRoot){
+     changShengProgress.deferred=true;
+     return zero();
+    }
+    proof?.save?.(gain);
     return gain;
    });
   }
   return finishStages(naturalGainStages(full,seconds));
  }
- function* naturalGainStages(full,seconds,incomeScope){
+ function* naturalGainStages(full,seconds,incomeScope,bound=null){
    let budget=yield ()=>A.multiply(full.base,seconds),value=q(full.current),gained=zero(),attenuation=0,coefficient=q(1);
    for(const t of full.thresholds){
     if(yield ()=>A.compare(value,t.value)<0){
@@ -905,7 +1114,8 @@
    }
    if(!(yield ()=>positive(budget)))return gained;
    const last=yield ()=>segment(value,1,attenuation,coefficient,true);
-   const award=yield ()=>solve(last,budget);
+   const award=yield ()=>solve(last,budget,null,null,value===full.current?bound:null);
+   if(award===deferredRoot)return award;
    return yield ()=>A.add(gained,award);
  }
  function naturalAttenuation(current,rows){
@@ -1121,7 +1331,7 @@
    if(!prepared.skipped)result[key]=prepared;
   }return result;
  }
- function* passiveGainStages(profile,seconds,{frozen=false,state=W.Core.Runtime.getState(),penaltyStrengthGroup,income=null,deferred=null,incomeScope}={}){
+ function* passiveGainStages(profile,seconds,{frozen=false,state=W.Core.Runtime.getState(),penaltyStrengthGroup,income=null,deferred=null,incomeScope,liveMartialBounds}={}){
   const result={};
   for(const key of M().resourceKeys){
    if(key==='soul' && M().soulBlocked(state)){result[key]=zero();continue;}
@@ -1138,15 +1348,21 @@
    if(proof?.value)gain=proof.value;
    else gain=yield ()=>coarseGainCell(p.current,p.exponent,p.integralInput,seconds);
    if(gain==null){
+    const bound=liveMartialBounds&&deferred?(yield ()=>passiveBound(state,key,p,penaltyStrengthGroup,proof)):null;
+    if(bound&&proof?.upper&&(yield ()=>tinyDeposit(bound,proof.upper))){
+     deferred.push(key);
+     result[key]=zero();
+     continue;
+    }
     const investment=yield ()=>A.multiply(p.base,seconds);
     pricing=true;
     const defer=deferred&&(yield ()=>canDeferPassive(key,p,seconds,state))?seconds:0;
     if(C.isWorkActive()&&p.thresholds){
-     gain=yield* balancedStages(null,key,p.current,investment,p.exponent,p.thresholds,defer,incomeScope);
+     gain=yield* balancedStages(null,key,p.current,investment,p.exponent,p.thresholds,defer,incomeScope,null,proof?.upper?null:bound);
     }else gain=yield ()=>balanced(null,key,p.current,investment,p.exponent,p.thresholds,defer);
     pricing=false;
-    if(gain!=null)proof?.save(gain);
-    if(defer&&gain===null){
+    if(gain!=null&&gain!==deferredRoot)proof?.save?.(gain);
+    if(gain===deferredRoot||defer&&gain===null){
      deferred.push(key);
      result[key]=zero();
      continue;
@@ -1185,7 +1401,11 @@
  function resolvePassive(gains,deferred,profile,seconds,state,live,income=null,factor=1){
   let resolved=gains;
   for(const key of deferred){
-   try{if(M().truncatesSubunit(stock(live,key)))continue;}
+    try{
+     const current=stock(live,key);
+     if(M().truncatesSubunit(current)||
+        (truncatesTinyTowerGain(profile[key].current)&&truncatesTinyTowerGain(current)))continue;
+    }
    catch(error){if(!optionalPrecisionCodes.has(error?.code))throw error;}
    if(resolved===gains)resolved={...gains};
    const replay={[key]:profile[key]};
@@ -1205,5 +1425,5 @@
   while(!step.done)step=stages.next(step.value());
   return step.value;
  }
- W.Cultivation.MartialAmount=Object.freeze({createIncomeScope,capturePassive,passiveGains,passiveGainStages,resolvePassive,stock,core,potential,thresholds,emptyPreview,preview,createAutomaticQuoteWork,naturalAward,naturalAwardStages,naturalGain,naturalRate,capture,heartRewards});
+ W.Cultivation.MartialAmount=Object.freeze({createIncomeScope,truncatesTinyTowerGain,capturePassive,passiveGains,passiveGainStages,resolvePassive,stock,core,potential,thresholds,emptyPreview,preview,createAutomaticQuoteWork,naturalAward,naturalAwardStages,naturalGain,naturalRate,capture,heartRewards});
 }(window.WIS));

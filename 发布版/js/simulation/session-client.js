@@ -222,7 +222,9 @@
    if(!t||!status||!settlement||v.reservation||v.pendingAction||v.frozen||v.importHeld||settlement.stopped||settlement.pendingDiscard||ledger?.pendingDiscard)return;
    if(status.clockSuspended||status.treasureRecovery?.active||status.worker?.running||status.phase==='running'||status.phase==='paused'||status.pendingGameSeconds>1e-10)return;
    const parts=t.onlineIntervals;if(!Array.isArray(parts)||!parts.length||parts.some(p=>p.source!=='online'||!Number.isFinite(p.clock)||p.clock<0||!Number.isFinite(p.speed)||p.speed<=0))return;
-   const available=parts.reduce((n,p)=>n+p.clock*p.speed,0),cadence=t.tickRemaining||v.snapshot.domain.core.runtime.onlineCadenceRemaining||W.Core.Config.fixedSettlement.discreteCadenceSeconds,missing=cadence-available;
+   const available=parts.reduce((n,p)=>n+p.clock*p.speed,0),rt=v.snapshot.domain.core.runtime;
+   const phase=t.tickRemaining||rt.onlineCadenceRemaining||W.Simulation.SettlementClock?.phasePeriod?.()||W.Core.Config.fixedSettlement.discreteCadenceSeconds;
+   const missing=(W.Core.Config.fixedSettlement.version>=7?W.Simulation.SettlementClock.incomeRemaining(phase,rt,parts[0]):phase)-available;
    if(!Number.isFinite(t.lastTickAt)||!Number.isFinite(missing)||!(available>1e-10&&missing>1e-10))return;
    // Schedule the missing game time using the confirmed foreground multiplier.
    const due=t.lastTickAt+Math.ceil((missing-1e-10)*1000/(v.devSpeed||1)),generation=boundaryGeneration,owner=displayOwner;
@@ -286,6 +288,9 @@
    const changedOwner=nextDisplayKey===null||nextDisplayKey!==displayKey;
    const decoder=packed&&nextDisplayKey!==null&&((!changedOwner&&decodeConfirmed)||P().createConfirmedDecoder?.());
    const engine=(packed?(decoder||P().decodeValue)(packed):P().decode(frame.payload)).engine;
+   // Restore the view on the decoded copy, not on the signed redo base.
+   const prefs=engine.snapshot.domain.core?.preferences;
+   if(prefs)Object.assign(prefs,W.Core.State.fixedOfflinePreferences);
    lastAck=monotonic();
    if(changedOwner){lastNudge=null;stopMirror();metrics={};fullAt=null;displayKey=nextDisplayKey;displayOwner={};}
    samplePressure(engine,changedOwner,frame.timing?.online);
@@ -428,7 +433,7 @@
     }).catch(reject);
    });
    window.WIS_BOOT?.trace?.("session-storage");
-   store=await window.SessionStore.open({name:W.Core.Config.saveKey+'-session-v2',recoverExport:true,compact:true});
+   store=await window.SessionStore.open({name:W.Core.Config.saveKey+'-session-v2',recoverExport:true,protectBackups:true,compact:true});
    if(closed){store.close();throw Error('会话已关闭');}
    controller=window.AsyncSessionController.create({
     store,build:W.Core.Build.buildId,onClockWake,stopOnCommitError:()=>held,onView:changed,onError:error,onPresentationError,
@@ -742,19 +747,21 @@
    try{return {mirrorSaved:await save({closing:isAway()})};}
    catch(e){error(e);return {mirrorSaved:false};}
   }
-  async function importPrepared(prepared){
+  async function importPrepared(prepared,backup){
    if(!held)throw Error('缺少导入冻结');
-   const old=controller.view().slot,next=old===slotPrefix+'0'?slotPrefix+'1':slotPrefix+'0';
+   const old=controller.view().slot;
+   const next=old===slotPrefix+'0'||old.startsWith(slotPrefix+'0-')?slotPrefix+'1':slotPrefix+'0';
    try{
-    await controller.start(next,initial(prepared.state,prepared.offlineRecovery,true,prepared.pendingTrainingCombo,prepared.trainingComboPrefix),{replace:true});
+    await controller.start(next,initial(prepared.state,prepared.offlineRecovery,true,prepared.pendingTrainingCombo,prepared.trainingComboPrefix),{replace:true,backup});
     return finishImportedSlot();
    }catch(e){
     await controller.idle();
     // A durable switch wins even if its first view/receipt was interrupted.
-    if(controller.activeSlot()===next){
+    const installed=controller.activeSlot();
+    if(installed&&installed!==old){
      try{
-      await controller.start(next);
-      if(controller.view()?.slot!==next||!controller.retryPresentation())throw Error('新存档界面尚未恢复');
+      await controller.start(installed);
+      if(controller.view()?.slot!==installed||!controller.retryPresentation())throw Error('新存档界面尚未恢复');
      }catch(failure){
       held=false;importOwnerSlot=null;wakePaused=isAway();
       W.Core.Save.diagnose('import-switch',e);error(failure);return {mirrorSaved:false,presentationPending:true};
