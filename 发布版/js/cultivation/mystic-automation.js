@@ -401,7 +401,7 @@
     const o=view?.s===s?view:M.context(s);
     return schedule(o,frameFor(o));
   }
-  function automate(s){
+  function automate(s,onRankReturn){
     const x=get(s);
     if(!x?.auto.enabled||!M.enabled(s)||!M.canDelegate(s,x))return 0;
     let o=M.context(s);
@@ -417,6 +417,7 @@
         if(kind==='subs')x.altUsed=true;
         M.check(s);
       }else if(!M.transact(o,kind,id,v,p.q))break;
+      if(kind==='rise'&&x.stock[id]!=='0')onRankReturn?.(id,x.stock[id]);
       frame.changed.add(kind);
       if(!['front','mark','veil','collate'].includes(kind))frame.failed.clear();
       used++;o=M.context(s);

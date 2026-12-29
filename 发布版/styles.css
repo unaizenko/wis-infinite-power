@@ -2506,6 +2506,15 @@ dialog.wis-dialog-fallback[open] { display:block; position:fixed; top:50%; left:
 .item-row.mys-card { display:flex; justify-content:space-between; gap:12px; padding:12px; min-width:0; }
 .mys-card > .item-content { min-width:0; flex:1 1 50%; overflow-wrap:anywhere; }
 .mys-card > .mys-tools { justify-content:flex-end; flex:0 1 auto; }
+/* Keep all book anchors in the document. Off-screen cards learn their real
+   height when first shown, without forcing a full shelf layout on entry. */
+.mys-owned > .mys-card:nth-child(n+4):nth-last-child(n+2) {
+  content-visibility:auto;
+  contain-intrinsic-block-size:auto var(--mys-book-height, 90px);
+}
+@media screen and (max-width:760px) {
+  .mys-owned { --mys-book-height:124px; }
+}
 .mys-block .mys-card { margin-top:8px; background:var(--subtle); }
 .mys-meanings {
   border-collapse:collapse; table-layout:fixed; width:100%; max-width:600px;

@@ -682,11 +682,16 @@
     if(credits.construction==null&&next.tree)T.income(flow,'construction',B.ZERO);
     for(const [key,planned] of Object.entries(credits)){
       let received=planned;
-      if(WIS.Core.ResourcePrecision?.active()&&A.isAmount(planned)){
-        // The separate G and sequence progress counters are not wallets.
-        if(key==='construction')received=T.postedAmount(flow,key,planned,
-          M.treeQuantity(previous.tree,'construction'),M.treeQuantity(next.tree,'construction'));
-        else if(/^fractal[1-5]$/.test(key)){
+      if(WIS.Core.ResourcePrecision?.active()){
+        if(key==='construction'){
+          // Without D8 the rank transition clears the old points and carry
+          // before the remaining time earns construction for the new rank.
+          const reset=previous.tree.phase==='super'&&next.tree.phase==='explicit'&&!WIS.Meta.Infinity.has(state,'D8');
+          if(reset)flow.constructionReset=true;
+          const opening=reset?A.from(0):M.treeQuantity(previous.tree,key);
+          // A split D8 quote can be a Decimal. Its actual credit still includes carry.
+          received=T.postedAmount(flow,key,planned,opening,M.treeQuantity(next.tree,key));
+        }else if(A.isAmount(planned)&&/^fractal[1-5]$/.test(key)){
           const i=Number(key.slice(-1))-1;
           received=T.postedAmount(flow,key,planned,A.field(previous.resources[i]),A.field(next.resources[i]));
         }

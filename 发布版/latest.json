@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.6.0.0",
-  "versionCode": 60000,
+  "version": "0.6.0.1",
+  "versionCode": 60001,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.6.0.0/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.6.0.1/wis.apk",
     "mirror": null,
-    "sha256": "b1876f9ef85c65a4546cdf192d3e515a471f7f29cc47f4f2469e1e3cfa82d995",
-    "sizeBytes": 7836744
+    "sha256": "2992b61429bb8ec283f3aa9787071bcd7b6bb1bfffc97ef27a666175705e9c74",
+    "sizeBytes": 7839400
   },
-  "notes": "新增第五体系「神秘学」，加强科幻文明重演、基础重建及职业者「高贵的心灵」。在线收益每秒结算 10 次，新增目标引导和资源收支明细，优化性能并修复成就、挑战及自动化异常。更新前建议先导出存档备份。",
-  "publishedAt": "2026-12-29T13:12:48Z"
+  "notes": "优化神秘学书库、图鉴刷新和离线结算。修复部分存档在 TREE 升阶、神秘学自动升阶时可能暂停结算的问题。更新前建议先导出存档备份。",
+  "publishedAt": "2026-12-29T15:40:24Z"
 }

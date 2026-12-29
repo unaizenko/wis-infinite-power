@@ -199,7 +199,7 @@
     }
     // Reuse mounted controls. A live balance update must not rebuild a form
     // under the pointer, close a disclosure or discard a partially typed order.
-    const slots=new WeakMap();
+    const slots=new WeakMap(),ownedKeys=new WeakMap();
     let pending;
     function draw(parent,work){
       if(!parent)return;
@@ -889,6 +889,11 @@
         btn(controls(focus,'stop'),'unfocus','取消追踪',()=>act('goal',-1));
       }
       if(tabBook===3){
+        // Keep the whole list addressable for search, focus and scroll. Its rows
+        // depend on the reading history and unlocks, never on the live balances.
+        const list=box(p,'ownedBooks','mys-content mys-owned');
+        const stamp=JSON.stringify([o.i,x.books,x.paths,x.best,o.d,M.won(o.s,2),locked()]);
+        if(ownedKeys.get(list)===stamp){pending.delete(list);return;}
         const sources=[];
         for(const k of x.paths)sources[C.recipes[k].to]=C.recipes[k];
         for(const id of x.books){
@@ -897,10 +902,11 @@
           const path=sources[id],mastered=skill>=0&&o.d[skill]===5;
           const source=path?'解读'+title(path.from)+'所得 · 需要'+tagText(path.via,path.level):
             id===o.i?'本命初本':'入秘'+sign(id)+'时获得';
-          const item=row(p,'owned'+id,title(id),tags,source+(mastered?' · 已精通'+C.schools[skill]:''),path&&M.side(path));
+          const item=row(list,'owned'+id,title(id),tags,source+(mastered?' · 已精通'+C.schools[skill]:''),path&&M.side(path));
           const more=fromBook[id].filter(t=>!held(o,t.to));
           if(more.length)btn(item.tools,'ask'+id,'查看读法 · '+more.length+' 种',()=>openLibrary(0,{from:id}));
         }
+        ownedKeys.set(list,stamp);
         return;
       }
       if(tabBook===2){
@@ -1333,6 +1339,12 @@
       ];
       for(const [j,t] of texts.entries())if(matches(t))note(p,'match'+j,t,'mys-copy');
     }
+    function showCatalogRows(d){
+      // A query must also find matches in closed sections. Rebuild the
+      // details from the current confirmed state on either toggle.
+      d.ontoggle=()=>{if(page===6&&d.isConnected)render();};
+      return d.open||!!legend;
+    }
     function catalog(p,o){
       const {x,s}=o,h=x.h;
       head(p,'collection','普通 '+h.books.length+'/116　交叉 '+M.sum(h.pages.map(n=>Math.min(n,4)))+'/32　终页 '+h.readArts.length+'/8');
@@ -1352,7 +1364,7 @@
       }
       tar.ontoggle=()=>{if(tar.open)render();};
       const roots=details(p,'origins','初本原文与封底 · '+h.boxes.length+' / 8');
-      all.forEach(n=>note(roots,n,h.books.includes(n)?title(n)+'　'+C.origins[n][2]+'　'+C.origins[n][4]+(h.boxes.includes(n)?'　'+L.endings[n]:''):sign(n)+' · 未发现'));
+      if(showCatalogRows(roots))all.forEach(n=>note(roots,n,h.books.includes(n)?title(n)+'　'+C.origins[n][2]+'　'+C.origins[n][4]+(h.boxes.includes(n)?'　'+L.endings[n]:''):sign(n)+' · 未发现'));
       const f=controls(p);
       field(f,'lookup','检索书名、旧名与旁注',legend,v=>{legend=v;render();},false);
       const term=Object.prototype.hasOwnProperty.call(C.oldNames,legend)?C.oldNames[legend]:legend;
@@ -1360,13 +1372,14 @@
       for(const [k,group] of L.notes.entries()){
         if(legend&&!group.join(' ').includes(term)&&!group.join(' ').includes(legend))continue;
         const d=details(p,'note'+k,group[0]);
-        for(let n=1;n<group.length;n++)note(d,n,group[n]);
+        if(showCatalogRows(d))for(let n=1;n<group.length;n++)note(d,n,group[n]);
       }
       if(!legend)note(p,'tip','术式和四界对应采用游戏设定。塔罗旅程只记录经历，不另发奖励。');
       const start=box(p,'all','mys-block');
       head(start,'shelf','学派书目 · 记录本轮与历史');
       for(const n of all){
         const d=details(start,'school'+n,sign(n)+' · '+C.schools[n]+'　'+o.d[n]+'/5');
+        if(!showCatalogRows(d))continue;
         const ids=[n,...C.sheets[n].map(j=>C.recipes[j].to),...C.chains[n]];
         for(const id of ids){
           if(legend&&!C.books[id].name.includes(term))continue;
@@ -1375,6 +1388,7 @@
         }
       }
       const other=details(start,'side','交叉旁支与异名');
+      if(!showCatalogRows(other))return;
       for(const n of C.sheets[16]){
         const id=C.recipes[n].to;
         note(other,n,book(x,id)+(h.books.includes(id)?' · 藏义 '+bookTags[id]:''));

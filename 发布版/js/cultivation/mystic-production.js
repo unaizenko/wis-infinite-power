@@ -201,6 +201,10 @@
     const delta=raw(amount),parts=record?[]:null;
     let balance=raw(before),step=0n,ceiling=0n,last=-1n;
     let pending=raw(saved),released=false;
+    // A rounded series often alternates between the same two increments.
+    // Share only their exact spelling within this scale. Always settle each
+    // tick, including changes to the grid and bounded reserve.
+    const labels=record?new Map([[delta,amount],[0n,'0']]):null;
     // Use the same grid for an individual tick and a release. It can change
     // within this batch, including when a release crosses a power of ten.
     const floor=total=>{
@@ -226,7 +230,11 @@
       }
       balance+=increase;
       if(record){
-        if(last!==increase)parts.push([0,increase===delta?amount:format(increase)]);
+        if(last!==increase){
+          let label=labels.get(increase);
+          if(label===undefined){label=format(increase);labels.set(increase,label);}
+          parts.push([0,label]);
+        }
         parts[parts.length-1][0]++;
         last=increase;
       }
@@ -300,10 +308,18 @@
       x.peaks[id]=peak(x.peaks[id],after);
       if(books.owns.has(id+8))earn(s,id,value,plan.factors,true);
       if(id===i)added=value;
-      const values=[];
+      // The denominator and full-rate shortcut belong to this row only.
+      // Reuse equal projections, never multiply a floating credit by count.
+      const values=new Array(ticks);
+      let ratios,unit,index=0;
       for(const [count,inc] of parts){
-        const f=inc===amount?full:Math.min(.2,M.ratio(inc,scaled(U(r[id]))));
-        for(let j=0;j<count;j++)values.push(f);
+        let f=full;
+        if(inc!==amount){
+          if(!ratios){ratios=new Map();unit=scaled(U(r[id]));}
+          f=ratios.get(inc);
+          if(f===undefined){f=Math.min(.2,M.ratio(inc,unit));ratios.set(inc,f);}
+        }
+        values.fill(f,index,index+count);index+=count;
       }
       contributions.push(values);
     }

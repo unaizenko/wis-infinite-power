@@ -292,7 +292,15 @@
     if(opening)reportStocks(unit.flow,opening,x,expected);
     const runAuto=!offline&&!unit.options.deferAutomation&&x.auto.enabled;
     const funded=runAuto&&opening&&balances(x);
-    const actions=runAuto?M.automate(s):0;
+    const onRankReturn=funded?(id,award)=>{
+      // A rise consumes all old stock. Its award belongs to the new rank
+      // and may itself be spent by a later action in this same batch.
+      const T=W.Simulation.RateReceipts,key='mystic'+id;
+      T.record(unit.flow,'spent',key,M.project(funded.stock[id]));
+      T.income(unit.flow,key,M.project(award));
+      funded.stock[id]=award;
+    }:undefined;
+    const actions=runAuto?M.automate(s,onRankReturn):0;
     if(actions&&funded)reportStocks(unit.flow,funded,get(s));
     if(s.cultivation.additional?.length&&x.unity>=540000)M.recordOther(s);
     E.invalidate();

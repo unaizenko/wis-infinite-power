@@ -204,6 +204,7 @@
   function merge(target,flow) {
     if(!flow||(!flow.added&&!flow.spent&&!flow.uncredited&&!flow.withCarry))return target;
     if(!target)return flow;
+    if(flow.constructionReset)target.constructionReset=true;
     for(const side of ['added','spent','uncredited','withCarry','beforeCarry'])if(flow[side]){
       const row=target[side]||(target[side]={});
       const exact=exactRows.get(flow[side]);
@@ -266,7 +267,10 @@
       const gain=B.add(resourceGains[key]??B.ZERO,flow.added?.[key]??B.ZERO);
       if(split?!(B.gt(gain,0)||B.gt(fee,0)):!B.gt(gain,0))continue;
       try{
-        const start=settlementBalance(opening,key),end=settlementBalance(closing,key);
+        // Keep the same opening as the gross receipt, even if automation has
+        // spent the new points or re-entered super construction since then.
+        const start=key==='construction'&&flow.constructionReset?A.from(0):settlementBalance(opening,key);
+        const end=settlementBalance(closing,key);
         if(start==null||end==null)continue;
         const order=A.compare(end,start);
         const delta=order===0?A.from(0):order>0?A.subtract(end,start):A.subtract(start,end);

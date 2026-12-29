@@ -254,8 +254,8 @@
   const balance=A.project(A.fromParts(0,prior.change??L.subtract(fundingWords(r),[String(prior.spent)])));
   return r.context.boosted?B.mul(balance,B.BN(1.2).pow(rank(t.rank))):balance;
  }
- function writeTree(n,r,result,maximum,stop){
-  const t=n.tree,old=rank(t.rank);
+ function writeTree(state,r,result,maximum,stop){
+  const n=M.get(state),t=n.tree,old=rank(t.rank);
   if(result.gained.gt(0))t.rank=result.exactRank??packed(result.count);
   if(r.n0.lt(3)&&result.gained.gt(0)){
    r=reanchorFunding(r,result,treeContext(result.count,r.context.boosted));
@@ -267,6 +267,12 @@
   if(maximum!=null&&result.count.gte(rank(maximum))){t.phase='complete';t.superProgress=B.ONE;return;}
   if(stop&&result.gained.gt(0)){
    t.phase='explicit';t.superEntryMultiplier=1;t.superElapsedSeconds=B.ZERO;
+   // Set the new rank's opening balances before any remaining live income.
+   // Frozen settlement and raw funding reach this same transition without a live remainder.
+   if(!I.has(state,'D10')){
+    M.setTreeQuantity(t,'sequenceWork',A.from(0));
+    if(!I.has(state,'D8'))M.setTreeQuantity(t,'construction',A.from(0));
+   }
    if(r.context.boosted){
     // This stopped interval earned the boost of the rank at its start.
     const factor=B.BN(1.2).pow(old),funding=result.balance.mul(factor);
@@ -295,8 +301,8 @@
   const record=withTail(C.create({n0:count,context:{boosted:r.context.boosted,award:1},funding:balance,acc}),L.subtract(A.words(remaining),[String(balance),String(acc)]));
   return {...prior,record,batches:B.ONE,count,gained:B.ONE,spent:fee,balance,acc,exactRank};
  }
- function settleTree(n,r,maximum,stop,batchLimit=null,seconds=0){
-  const old=rank(n.tree.rank);
+ function settleTree(state,r,maximum,stop,batchLimit=null,seconds=0){
+  const n=M.get(state),old=rank(n.tree.rank);
   let limit=maxCount(old,maximum);
   if(batchLimit!=null)limit=limit==null?B.BN(batchLimit):B.min(limit,batchLimit);
   if(stop)limit=limit==null?B.ONE:B.min(limit,1);
@@ -311,7 +317,7 @@
    x={...x,gained:x.count.sub(old)};
   }
   if(seconds>0)n.tree.superElapsedSeconds=B.add(n.tree.superElapsedSeconds,seconds);
-  writeTree(n,r,x,maximum,stop);
+  writeTree(state,r,x,maximum,stop);
   return x;
  }
  function advanceTree(state,seconds,maximum,stop=false,boosted=false,frozenIncome=null,factor=1){
@@ -321,7 +327,7 @@
    const current=rank(t.rank),single=stop&&current.add(1).eq(current);
    r=creditFunding(r,frozenIncome===null?treeIncome(state,seconds,single||!!r.context.unitFees,factor):frozenIncome,single||!!r.context.unitFees);
   }
-  return settleTree(n,r,maximum,stop,null,seconds);
+  return settleTree(state,r,maximum,stop,null,seconds);
  }
  function advanceTreeSingle(state,seconds,maximum,factor=1,credits=null){
   const n=M.get(state),t=n.tree,old=rank(t.rank);
@@ -337,7 +343,7 @@
    const income=treeIncome(state,seconds,single||!!r.context.unitFees,factor);
    if(A.compare(income,need)<0){
     used=seconds;remaining=0;
-    x=settleTree(n,creditFunding(r,income,single||!!r.context.unitFees),maximum,true,1,used);
+    x=settleTree(state,creditFunding(r,income,single||!!r.context.unitFees),maximum,true,1,used);
    }else{
     // D11's time-dependent speed requires D10, so funding here is linear.
     // Evaluate the shorter interval directly even when the other rounds to
@@ -349,11 +355,17 @@
     used=shorter?duration:seconds-duration;
     remaining=shorter?seconds-duration:duration;
     const paid=packFunding(C.create({...r,funding:target,acc:0}),debit);
-    x=settleTree(n,paid,maximum,true,1,used);
+    x=settleTree(state,paid,maximum,true,1,used);
    }
-  }else writeTree(n,x.record,x,maximum,true);
+  }else writeTree(state,x.record,x,maximum,true);
   if(I.has(state,'D8')){const gain=M.treeConstructionQuantityGain(state,used,factor);if(credits)credits.construction=gain;M.creditConstruction(t,gain);}
-  if(t.phase==='explicit'){M.setTreeQuantity(t,'sequenceWork',A.from(0));if(!I.has(state,'D8'))M.setTreeQuantity(t,'construction',A.from(0));const gain=M.treeConstructionQuantityGain(state,remaining,factor);if(credits)credits.construction=credits.construction?B.add(A.project(credits.construction),A.project(gain)):gain;M.creditConstruction(t,gain);M.addTreeQuantity(t,'sequenceWork',M.treeSequenceQuantityGain(state,gain));}return x;
+  if(t.phase==='explicit'){
+   const gain=M.treeConstructionQuantityGain(state,remaining,factor);
+   if(credits)credits.construction=credits.construction?B.add(A.project(credits.construction),A.project(gain)):gain;
+   M.creditConstruction(t,gain);
+   M.addTreeQuantity(t,'sequenceWork',M.treeSequenceQuantityGain(state,gain));
+  }
+  return x;
  }
  function frozenTree(n,state,seconds,profile){
   const branch=W.Core.State.shallowBranch(state);branch.meta={...state.meta,bigNumbers:n};
@@ -390,7 +402,7 @@
   }else if(kind==='tree-raw'){
    if(n.tree.phase!=='super'||!M.treeUnlocked(copy))throw Error('TREE work is not active');
    r=treeRecord(n.tree,false);r=creditFunding(r,treeFunds(input,rank(n.tree.rank),false),!!r.context.unitFees);
-   x=settleTree(n,r,M.maximumTree(copy),!I.has(copy,'D10')||!copy.treeSuperAutomationEnabled,operation.limit);
+   x=settleTree(copy,r,M.maximumTree(copy),!I.has(copy,'D10')||!copy.treeSuperAutomationEnabled,operation.limit);
   }else throw Error('Unknown closed rank operation');
   return {state:copy,result:x};
  }

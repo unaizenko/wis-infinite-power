@@ -4,31 +4,61 @@
  const EM=[[1,1/12],[3,-1/720],[5,1/30240],[7,-1/1209600],[9,1/47900160],[11,-691/1307674368000],[13,1/74724249600],[15,-3617/10670622842880000]];
  const FACT=[1];for(let k=1;k<=16;k++)FACT[k]=FACT[k-1]*k;
  const gauss=[];for(let i=0;i<16;i++){let z=Math.cos(Math.PI*(i+.75)/16.5),derivative=0;for(let j=0;j<16;j++){let p0=1,p1=z;for(let k=2;k<=16;k++){const p=((2*k-1)*z*p1-(k-1)*p0)/k;p0=p1;p1=p;}derivative=16*(z*p1-p0)/(z*z-1);const next=z-p1/derivative;if(Math.abs(next-z)<1e-16){z=next;break;}z=next;}gauss.push([z,2/((1-z*z)*derivative*derivative)]);}
- function powerSumCore(x,n,p){if(n.eq(0))return B.ZERO;if(n.eq(1))return x.pow(p);const log=C.log1p(n.sub(1).div(x)),diff=e=>x.pow(e).mul(C.expm1(log.mul(e)));let sum=diff(p+1).div(p+1).add(x.pow(p).add(x.add(n.sub(1)).pow(p)).div(2));for(const [order,coefficient] of EM){let d=coefficient;for(let k=0;k<order;k++)d*=p-k;sum=sum.add(diff(p-order).mul(d));}return sum;}
+ // Only the 32 terms of a single D6 quote share endpoints. Adjacent
+ // Euler-Maclaurin terms reuse differences at identical numeric exponents.
+ // Compute each Decimal expression as before; never combine weighted terms.
+ function powerSumCore(x,n,p,range){
+  if(n.eq(0))return B.ZERO;
+  if(n.eq(1))return x.pow(p);
+  const log=range?.log??C.log1p(n.sub(1).div(x));
+  const end=range?.end??x.add(n.sub(1));
+  if(range){range.log=log;range.end=end;}
+  const diff=e=>{
+   const hit=range?.diffs.get(e);
+   if(hit)return hit;
+   const value=x.pow(e).mul(C.expm1(log.mul(e)));
+   if(range)range.diffs.set(e,value);
+   return value;
+  };
+  let sum=diff(p+1).div(p+1).add(x.pow(p).add(end.pow(p)).div(2));
+  for(const [order,coefficient] of EM){
+   let d=coefficient;
+   for(let k=0;k<order;k++)d*=p-k;
+   sum=sum.add(diff(p-order).mul(d));
+  }
+  return sum;
+ }
  // This sum depends only on the two Decimal coordinates, exponent and
  // fixed coefficients above. Adjacent reservations can quote the same
  // endpoints. Retain no player state or eligibility, only completed sums.
  const polynomialPrices=new Map();
- function powerSum(x,n,p){
-  if(!W.Core.RankBudget?.Budget.activeSession()||n.lte(1))return calculatePowerSum(x,n,p);
-  if(!Number.isFinite(p)||!B.isFiniteBN(x)||!B.isFiniteBN(n))return calculatePowerSum(x,n,p);
+ function powerSum(x,n,p){return quotedSum(x,n,p,null);}
+ function quotedSum(x,n,p,series){
+  if(!W.Core.RankBudget?.Budget.activeSession()||n.lte(1))return calculatePowerSum(x,n,p,series);
+  if(!Number.isFinite(p)||!B.isFiniteBN(x)||!B.isFiniteBN(n))return calculatePowerSum(x,n,p,series);
   const memo=polynomialPrices;
   const key=[x.sign,x.layer,x.mag,n.sign,n.layer,n.mag,p].join('|');
   const previous=memo.get(key);
   if(previous)return B.Decimal.fromComponents_noNormalize(previous.sign,previous.layer,previous.mag);
-  const result=calculatePowerSum(x,n,p);
+  const result=calculatePowerSum(x,n,p,series);
   if(!B.isFiniteBN(result))return result;
   if(memo.size>=256)memo.delete(memo.keys().next().value);
   memo.set(key,{sign:result.sign,layer:result.layer,mag:result.mag});
   return result;
  }
- function calculatePowerSum(x,n,p){
-  if(p>=0||x.gte(64)||n.lte(1))return powerSumCore(x,n,p);
+ function calculatePowerSum(x,n,p,series){
+  if(p>=0||x.gte(64)||n.lte(1))return powerSumCore(x,n,p,series?.direct);
   // Fixed-shift Euler-Maclaurin: 16 boundary differences, independent of
   // count. Moving the expansion away from its singularity bounds the high
   // negative-power terms in the D6 binomial series.
-  let boundary=B.ZERO;for(let k=0;k<16;k++){const z=x.add(k);boundary=boundary.sub(z.pow(p).mul(C.expm1(C.log1p(n.div(z)).mul(p))));}
-  return powerSumCore(x.add(16),n,p).add(boundary);
+  let boundary=B.ZERO;
+  for(let k=0;k<16;k++){
+   const cached=series?.edge[k];
+   const z=cached?.z??x.add(k),log=cached?.log??C.log1p(n.div(z));
+   if(series&&!cached)series.edge[k]={z,log};
+   boundary=boundary.sub(z.pow(p).mul(C.expm1(log.mul(p))));
+  }
+  return powerSumCore(x.add(16),n,p,series?.shifted).add(boundary);
  }
  // Earlier anchored debits must be evaluated with the original rounded powers.
  const currentArithmetic=rules=>rules.costModel==null||rules.costModel==='anchored-v4';
@@ -53,7 +83,12 @@
   const a=25/16,x=g.sub(56);
   if(p===1){const pairs=n.mul(n.sub(1)),sum1=pairs.div(2),sum2=pairs.mul(n.mul(2).sub(1)).div(6);const square=currentArithmetic(rules)?x.mul(x):x.pow(2);let v=n.mul(square).add(x.mul(pairs)).add(sum2).mul(a);if(rules.d6)v=v.sub(n.mul(g).add(sum1));return v;}
   const shift=rules.d6?1/(2*a):0,offset=rules.d6?56/a+1/(4*a*a):0,z=x.sub(shift);let sum=B.ZERO,coefficient=1;
-  for(let j=0;j<(rules.d6?32:1);j++){sum=sum.add(powerSum(z,n,2*p-2*j).mul(coefficient));coefficient*=((p-j)/(j+1))*(-offset);}
+  // Do not mix direct and shifted endpoints or reuse data across quotes.
+  const series=rules.d6&&n.gt(1)?{direct:{diffs:new Map()},shifted:{diffs:new Map()},edge:[]}:null;
+  for(let j=0;j<(rules.d6?32:1);j++){
+   sum=sum.add(quotedSum(z,n,2*p-2*j,series).mul(coefficient));
+   coefficient*=((p-j)/(j+1))*(-offset);
+  }
   return sum.mul(Math.pow(a,p));
  }
  // Taylor jets contain derivative/k!. Fixed degree, never one operation per
