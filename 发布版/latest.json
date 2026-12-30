@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.6.0.2",
-  "versionCode": 60002,
+  "version": "0.6.0.3",
+  "versionCode": 60003,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.6.0.2/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.6.0.3/wis.apk",
     "mirror": null,
-    "sha256": "fc1b6f73e3d76c9b9a81175bf83d29c9dc73be67d22b063d08c23ea7febe2fd0",
-    "sizeBytes": 7910918
+    "sha256": "10014d5bf6bded23a28df6eb4f8cb8677eb2a501cb14b5c44245eb9b81487a04",
+    "sizeBytes": 7920718
   },
-  "notes": "优化科幻后期设备批购和大数结算，修复部分存档进度暂停的问题。TREE 极高阶解锁 D10 后，满足单阶条件即可自动升阶。修复「最弱魔物」等挑战及无限挑战反复要求确认、无法进入的问题。更新前建议先导出存档备份。",
-  "publishedAt": "2026-12-30T08:29:30Z"
+  "notes": "优化仙道天材地宝、高阶修炼和多体系兼修结算。减少武道自动化和共享资源运算中的重复计算，降低部分场景的卡顿。更新前建议先导出存档备份。",
+  "publishedAt": "2026-12-30T14:21:19Z"
 }
