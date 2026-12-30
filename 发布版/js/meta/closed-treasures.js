@@ -37,6 +37,7 @@
   if(anchor&&!(award.eq(1)||award.eq(2)))return curve;
   if(!anchor){
    const bounds=imprintBounds(rule.base,ratio,n0,award);
+   curve.sparsePricing=true;
    curve.quoteBounds=(m,places)=>m.gt(0)&&m.layer===0&&!m.eq(1)?bounds(m,places):null;
    return curve;
   }
@@ -71,6 +72,9 @@
    if(!Number.isSafeInteger(end))return null;
    return W.Core.Amount.words(decadeSum(start,end,stride));
   };
+  // Above layer zero this function always returns null. Bind the
+  // scalar price contract to the actual function, never a replacement.
+  curve.layeredScalarQuote=curve.quoteWords;
   // A rounded head equal to the last fee cannot by itself pay all earlier
   // fees. Their sum starts at 10^(E-d) and lies below its next coordinate.
   // Preserve the legacy published-count contract; only new awards use this.
@@ -205,8 +209,8 @@
   if(L.sign(words)<=0)return C.create({...record,funding:0,acc:L.value(words)});
   const total=A.fromParts(0,words);
   if(activePricing&&!memo&&key&&A.wordView(total)===words){
-   const head=products.fundingHead(words);
-   if(head)return C.create({...record,funding:head,acc:head});
+   const pair=products.fundingCoordinates(words);
+   if(pair)return C.create({...record,...pair});
   }
   const preparedTail=memo&&products.preparedView(tail),preparedWords=preparedTail&&products.positivePreparedView(words);
   let checkResidual=null;
@@ -561,7 +565,8 @@
  function createImprintCandidate(source){
   const state={...source,meta:{...source.meta}};
   if(postingOwner?.current()===source&&W.Core.Runtime.getState()===source&&
-     W.Core.Runtime.isProjection()&&!W.Core.State.isDraftContainer(source.meta))
+     W.Core.Runtime.isProjection()&&(!W.Core.State.isDraftContainer(source.meta)||
+      source.activeChallenge==='heavenlyFiveDeclines'))
    postingOwner.imprints={source,state,meta:null,maps:null};
   return state;
  }
@@ -574,7 +579,13 @@
   // A detached live candidate acquires its own eleven maps from the first
   // atomic posting of this synchronous slice. A different branch, replaced
   // map or suspension ends that ownership. Retain per-key rollback below.
-  const pass=!state.activeChallenge&&!m.infinity?.ringChallengeActive&&!m.infinity?.daluoPath?
+  // The decline changes the quoted gain, not map ownership. The first
+  // write still snapshots every map (including proxy-backed sources).
+  // Only the four detached body rewards on this synchronous pass can
+  // use the local rollback. Losing the owner restores full isolation.
+  const detachedDecline=detached&&group.source.activeChallenge==='heavenlyFiveDeclines'&&
+   state.activeChallenge==='heavenlyFiveDeclines';
+  const pass=(!state.activeChallenge||detachedDecline)&&!m.infinity?.ringChallengeActive&&!m.infinity?.daluoPath?
     (detached?group:postingOwner?.current()===state?postingOwner:null):null;
   const owned=pass&&pass.meta===m&&treasureMaps.every((name,i)=>m[name]===pass.maps[i]);
   if(!owned&&(!S.isDraftContainer?.(m)||
@@ -1109,7 +1120,18 @@
       const paid=yield ()=>curve.quoteBounds?.(lastSettlement.batches,64)?.hi??C.quoteWords(curve,lastSettlement.batches,lastSettlement.spent);
       const small=yield* fixedPurse(r,fundingTail,paid,(words,head)=>{
         const priced=baseCurve.withFunding?baseCurve.withFunding(head,()=>words):baseCurve;
-        if(!C.coversLedger(words,priced,lastSettlement.batches,lastSettlement.spent))return false;
+        const {batches:m,spent}=lastSettlement;
+        // Compaction changed the purse. For consecutive integer stock and
+        // batch grids, proving the same pair against it is sufficient.
+        // Recheck the receipt and both prices, never the previous order.
+        if(livePricing&&priced.sparsePricing&&n.layer===0&&m.layer===0&&Number.isSafeInteger(m.mag+1)&&
+           Number.isSafeInteger(n.mag+2)&&head.n0.layer===0&&Number.isSafeInteger(head.n0.mag)&&
+           (head.context.award==='1'||head.context.award==='2')&&lastSettlement.openingCost){
+         const paid=C.recordPayment(head,lastSettlement),upper=lastSettlement.openingCost;
+         if(C.paidCount(paid,n).eq(m)&&priced.cost(m).eq(spent)&&priced.cost(m.add(1)).eq(upper)&&
+            C.samePriceInterval(words,priced,m,spent,upper))return true;
+        }
+        if(!C.coversLedger(words,priced,m,spent))return false;
         const check=C.solve(C.recordPayment(head,lastSettlement),priced,{previous:n,fullFunds:words});
         return check.count.eq(n)&&check.spent.eq(lastSettlement.spent);
       });

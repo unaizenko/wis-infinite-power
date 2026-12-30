@@ -16,21 +16,28 @@
   // their ordered sum, including all signed ledger terms.
   const samePower=p===r||B.isDecimal(p)&&B.isDecimal(r)&&
     Object.is(p.sign,r.sign)&&Object.is(p.layer,r.layer)&&Object.is(p.mag,r.mag);
-  let pending;
-  const calculate=d=>{
+  // Adjacent trials can produce the very same immutable increment.
+  // Keep only the last completed pair inside this segment. A resumed
+  // trial still owns its separate partial products and payment test.
+  let pending,last;
+  const calculate=(d,local=false)=>{
    if(!C.isWorkActive()){
     const change=increment(start,d,p),first=product([a,change]);
     const second=natural?first:product([b,samePower?change:increment(start,d,r)]);
     return A.add(first,second);
    }
-   if(!pending || pending.delta!==d)pending={delta:d};
+   if(!pending || pending.delta!==d)pending={delta:d,version:F.capacityVersion()};
+   const prior=local&&last&&last.version===F.capacityVersion()?last:null;
    if (pending.firstIncrement == null) pending.firstIncrement = increment(start,d,p);
-   if (pending.firstTerm == null) pending.firstTerm = product([a,pending.firstIncrement]);
+   if (pending.firstTerm == null) pending.firstTerm =
+    prior&&prior.firstIncrement===pending.firstIncrement?prior.firstTerm:product([a,pending.firstIncrement]);
    if(!natural){
     if (pending.secondIncrement == null) pending.secondIncrement = samePower?pending.firstIncrement:increment(start,d,r);
-    if (pending.secondTerm == null) pending.secondTerm = product([b,pending.secondIncrement]);
+    if (pending.secondTerm == null) pending.secondTerm =
+     prior&&prior.secondIncrement===pending.secondIncrement?prior.secondTerm:product([b,pending.secondIncrement]);
    }
    const result=A.add(pending.firstTerm,natural?pending.firstTerm:pending.secondTerm);
+   last=local&&pending.version===F.capacityVersion()?pending:null;
    pending=undefined;
    return result;
   };
@@ -47,18 +54,24 @@
    const key=P.inputKey(words);
    return key!==null&&key.length<=2048?{words,key}:null;
   };
-  const fixed=parameters.map(smallWords);
-  if(fixed.some(v=>v===null))return calculate;
-  const prefix=JSON.stringify([natural,p,r,...fixed.map(v=>v.key)])+'|';
+  // A stock bound or an already priced band may close this interval
+  // without asking for a single price. Materialize its immutable operands
+  // only on the first actual probe in the original session.
   const memo=W.Core.RankExact.memo('martial-interval-prices');
+  let fixed,prefix;
   // Prepared signed products can share printed words with ordinary ledgers.
   const same=(words,prior)=>words===prior||!P.isPrepared(words)&&!P.isPrepared(prior)||P.samePreparedSum(words,prior);
   return delta=>{
    if(Budget.activeSession()!==session||!exact())return calculate(delta);
+   if(!fixed){
+    fixed=parameters.map(smallWords);
+    if(!fixed.includes(null))prefix=JSON.stringify([natural,p,r,...fixed.map(v=>v.key)])+'|';
+   }
+   if(prefix===undefined)return calculate(delta);
    const trial=smallWords(delta);if(!trial)return calculate(delta);
    const id=prefix+trial.key,entry=memo.get(id);
    if(entry?.session===session&&same(trial.words,entry.trial)&&fixed.every((v,i)=>same(v.words,entry.fixed[i].words)))return entry.price;
-   const price=calculate(delta);
+   const price=calculate(delta,true);
    if(memo.size>=64&&!memo.has(id))memo.delete(memo.keys().next().value);
    memo.set(id,{session,fixed,trial:trial.words,price});
    return price;
@@ -1272,7 +1285,7 @@
  function naturalAward(s,key,base,frozen,conservative=false){
   return finishStages(naturalAwardStages(s,key,base,frozen,conservative));
  }
- function* naturalAwardStages(s,key,base,frozen,conservative=false,quotedStock){
+ function* naturalAwardStages(s,key,base,frozen,conservative=false,quotedStock,incomeScope=null){
   const current=quotedStock??(yield ()=>stock(s,key));
   if(conservative)return yield ()=>conservativeGain({base,current,thresholds:thresholds(s,key)},1,true);
   if((yield ()=>A.project(current).layer)>=3){
@@ -1283,7 +1296,9 @@
   const rows=yield ()=>thresholds(s,key);
   const profile={kinds:1,base,current,thresholds:rows};
   if(frozen||!C.isWorkActive())return yield ()=>naturalGain(profile,1,{frozen});
-  return yield* naturalGainStages(profile,1);
+  // A private wind/cloud link can reuse a completed threshold coefficient.
+  // Never reuse the start stock, crossing decision, budget or awarded gain.
+  return yield* naturalGainStages(profile,1,incomeScope);
  }
  function frozenPassiveRate(s,key,p){
   const {current,exponent,integralInput,base,thresholds}=p;

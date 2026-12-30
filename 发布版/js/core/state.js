@@ -1715,18 +1715,23 @@
   // retains another old draft and resource reads grow progressively slower.
   function finishAssigned(value, seen = new WeakMap()) {
     if (!mutable(value)) return value;
-    if (draftOwners.has(value)) return draftOwners.get(value).finish(seen);
-    if (seen.has(value)) return seen.get(value);
+    const draft=draftOwners.get(value);
+    if (draft) return draft.finish(seen);
+    const resolved=seen.get(value);
+    if (resolved!==undefined) return resolved;
     let result = value;
     seen.set(value, value);
     for (const key of Object.keys(value)) {
-      const next = finishAssigned(value[key], seen);
+      // Only containers can contain draft links. Preserve the second
+      // read and comparison for accessors and replacement objects.
+      const item=value[key];
+      const next=item!==null&&typeof item==='object'?finishAssigned(item,seen):item;
       if (next !== value[key]) {
         if (result === value) result = Array.isArray(value) ? value.slice() : { ...value };
         result[key] = next;
       }
     }
-    seen.set(value, result);
+    if(result!==value)seen.set(value, result);
     return result;
   }
   function createDraft(source, { replayable = false, frame = source } = {}) {

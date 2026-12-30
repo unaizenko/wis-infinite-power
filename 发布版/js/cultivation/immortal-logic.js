@@ -803,7 +803,14 @@
   }
 
   function manaGainMultiplier(currentMana = stockValue('mana'),boundedBottleneck=false) {
-    return multiplyEffectGroups(manaMultiplierGroups(currentMana,boundedBottleneck));
+    const groups=manaMultiplierGroups(currentMana,boundedBottleneck);
+    const batch=WIS.Core.Effects.rateBatch(state);
+    if(!batch)return multiplyEffectGroups(groups);
+    // Passive and exploration sources share the product only if every
+    // resolved factor (including the current bottleneck) matches in order.
+    const rows=Object.values(groups).flat();
+    return batch.derive('immortal:mana:multiplier',rows.map(row=>row.value),
+      ()=>WIS.Core.Formulas.multiply(rows));
   }
 
   function bottleneckManaMultiplier(requirement, active, currentMana = stockValue('mana'),bounded=false) {

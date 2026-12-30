@@ -536,6 +536,8 @@
       function quantityInputCheck(state) {
         return captureSettlementInput(state,null);
       }
+      const snapshotKeys=Object.keys,snapshotArray=Array.isArray,finiteScalar=Number.isFinite;
+      const snapshotExtensible=Object.isExtensible;
       function captureSettlementInput(state,initial) {
         // A private work owns these exact containers. Compare all stored data
         // directly; unfamiliar JS objects keep the defensive serializer.
@@ -547,36 +549,39 @@
           return captureValue(value,copyItem);
         }
         function captureValue(value,copyItem){
-          if(value===null||typeof value==='string'||typeof value==='boolean'||typeof value==='number'&&Number.isFinite(value))return value;
+          if(value===null||typeof value==='string'||typeof value==='boolean'||typeof value==='number'&&finiteScalar(value))return value;
           if(!value||typeof value!=='object')throw unsupported;
           if(B.isDecimal(value)){
             decimals.push({value,prototype:prototypeOf(value),sign:value.sign,layer:value.layer,mag:value.mag});
             return copyItem?B.BN(value):value;
           }
-          const array=Array.isArray(value);
+          const array=snapshotArray(value);
           if(array?WIS.Core.Amount?.isCanonicalTail?.(value)||WIS.Meta.ClosedTreasures?.isRestoredInput?.(value):
              WIS.Core.FiniteProgress?.isCanonical(value)){
             // The parent records the reference. A non-extensible owner
             // cannot change its prototype, even while the slice is paused.
-            if(Object.isExtensible(value))extensible.push({value,prototype:prototypeOf(value)});
+            if(snapshotExtensible(value))extensible.push({value,prototype:prototypeOf(value)});
             return value;
           }
           const prototype=prototypeOf(value);
           // A single colour per owner distinguishes an active ancestor
           // from a fully checked alias. Cycles still use the serializer.
           const seen=visited.get(value);
-          if(seen)throw unsupported;
-          if(seen===false)return copyItem?copyItem(value):value;
-          visited.set(value,true);
+          if(seen){
+            if(!seen.done)throw unsupported;
+            return copyItem?copyItem(value):value;
+          }
           if(!array&&prototype!==Object.prototype&&prototype!==null||typeof value.toJSON==='function')throw unsupported;
           // Compact the private key list in place. Time registration is
           // independent of this candidate; every other stored field counts.
-          const keys=Object.keys(value),values=keys.length?new Array(keys.length):empty;
+          const keys=snapshotKeys(value),values=keys.length?new Array(keys.length):empty;
           // Sparse arrays, special species and non-index fields keep
           // Array.map semantics through the regular domain copier.
           let copy=copyItem?(array?prototype===Array.prototype&&keys.length===value.length&&
             value.constructor===Array&&value.map===Array.prototype.map?new Array(value.length):null:{}):null;
-          rows.push({value,prototype,array,length:array?value.length:null,keys,values});
+          const row={value,prototype,array,length:array?value.length:null,keys,values,done:false};
+          visited.set(value,row);
+          rows.push(row);
           let kept=0;
           // Estimate the size of a detached branch during the existing
           // validation walk. Sparse arrays still cost their entire length.
@@ -606,7 +611,7 @@
             values[kept++]=item;
             // Walk children from the same read. Each container's parent
             // already retains its exact identity for the next resume.
-            const scalar=item===null||typeof item==='string'||typeof item==='boolean'||typeof item==='number'&&Number.isFinite(item);
+            const scalar=item===null||typeof item==='string'||typeof item==='boolean'||typeof item==='number'&&finiteScalar(item);
             const entry=scalar?item:captureValue(item,copy?copyItem:null);
             if(copy){
               if(child==='__proto__')Object.defineProperty(copy,child,{value:entry,writable:true,enumerable:true,configurable:true});
@@ -614,7 +619,7 @@
             }
           }
           if(kept<keys.length)keys.length=values.length=kept;
-          visited.set(value,false);
+          row.done=true;
           return copy||(copyItem?copyItem(value):value);
         }
         try{

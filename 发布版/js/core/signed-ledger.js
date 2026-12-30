@@ -287,17 +287,70 @@
     return sum?[String(sum)+'e'+a.e]:[];
   }
   const wordText = w => injectedCache?.wordText(w) ?? `${w.c}e${w.e}`;
-  function wideDecimalSum(words){
+  // A late natural-treasure posting repeatedly normalizes the same low
+  // decimal words against a changing head. Prove once that no adjacent
+  // pair can merge or overlap, using mergeDecimalWords' signed width rules.
+  // The first correction can touch the head, so leave it out of the run.
+  let fixedTail=null;
+  function separatedTail(tail){
+    if(!Array.isArray(tail)||tail.length<12||tail.length>MAX_TERMS)return null;
+    const words=tail.slice(1);
+    let top,above,aboveWidth,previous;
+    for(const word of words){
+      if(typeof word!=='string'||word.length>8206||!ordinaryWord.test(word))return null;
+      const width=word.indexOf('e'),digits=width-(word[0]==='-'?1:0);
+      if(digits>8192)return null;
+      const e=Number(word.slice(width+1));
+      if(above===undefined)top=e+Math.max(MAX_DIGITS,digits)+1;
+      else{
+        const gap=above-e;
+        if(gap<digits||gap<=MAX_DIGITS&&gap+aboveWidth<=2*MAX_DIGITS)return null;
+      }
+      const d=project(word).abs();
+      if(previous&&!previous.gt(d))return null;
+      previous=d;above=e;aboveWidth=width;
+    }
+    return {words,top};
+  }
+  function withFundingTail(tail,fn){
+    const outer=fixedTail;
+    try{
+      fixedTail=settlementDepth&&WIS.Core.Amount?.enabled()?separatedTail(tail):null;
+      return fn();
+    }finally{fixedTail=outer;}
+  }
+  function normalizeHead(words,run){
+    const low=run.words,extra=words.length-low.length;
+    if(extra<0||extra>8||words.length>MAX_TERMS)return null;
+    const at=words.indexOf(low[0]);
+    if(at<0||at>extra)return null;
+    for(let i=1;i<low.length;i++)if(words[at+i]!==low[i])return null;
+    const head=words.slice(0,at).concat(words.slice(at+low.length));
+    const result=wideDecimalSum(head,run.top);
+    return result&&result.concat(low);
+  }
+  function fundingOrder(words,price){
+    if(!fixedTail||typeof price!=='string'||price[0]==='-'||!Array.isArray(words))return null;
+    const difference=normalizeHead(words.concat('-'+price),fixedTail);
+    // A single surviving high coefficient strictly dominates the sum of
+    // every disjoint lower position. Exact cancellation exposes the first
+    // signed low word. Never infer order from the projected balance.
+    if(!difference||difference.length>fixedTail.words.length+1)return null;
+    return difference[0][0]==='-'?-1:1;
+  }
+  function wideDecimalSum(words,minExponent=null){
   // The funding ledger often holds thousands of digits per term. Keep the
   // exact spelling until two coefficients actually need alignment. Apply
   // mergeDecimalWords' signed width and gap tests in the same stable order.
   // Overlap outside that budget still requires the general block reducer.
-  if(words.length<12||words.length>MAX_TERMS)return null;
-  if(!(words[words.length>>1]?.length>=512||words[0]?.length>=512||words[words.length-1]?.length>=512))return null;
+  if(minExponent===null){
+    if(words.length<12||words.length>MAX_TERMS)return null;
+    if(!(words[words.length>>1]?.length>=512||words[0]?.length>=512||words[words.length-1]?.length>=512))return null;
+  }
   // Keep at most two input/output pairs for this private math owner.
   // Exact string comparison also protects mutable input arrays on resume.
   const math=WIS.Core.CertifiedRankMath;
-  const memo=math?.hasMemoScope()?math.memo('wide-decimal-sums'):null;
+  const memo=minExponent===null&&math?.hasMemoScope()?math.memo('wide-decimal-sums'):null;
   if(memo)for(const entry of memo.values()){
    if(entry.input.length===words.length&&entry.input.every((v,i)=>v===words[i]))return entry.output.slice();
   }
@@ -315,6 +368,9 @@
      list.push({e:Number(word.slice(pos+1)),k:pos,t:word,c:null});
    }
   }
+  // A debit reaching the tail, or a head requiring the general block
+  // reducer below, must be normalized together with all old words.
+  if(minExponent!==null&&list.some(x=>x.e<minExponent))return null;
   list.sort((a,b)=>a.e-b.e);
   const out=[];
   for(const item of list){
@@ -341,6 +397,7 @@
 }
   function normalize(values, limit = MAX_TERMS) {
     if(limit===MAX_TERMS&&settlementDepth&&Array.isArray(values)&&values.length>=12&&WIS.Core.Amount?.enabled()){
+      if(fixedTail){const head=normalizeHead(values,fixedTail);if(head)return head;}
       const wide=wideDecimalSum(values);if(wide)return wide;
     }
     if (limit !== MAX_TERMS) return uncached_normalize(values, limit);
@@ -1109,7 +1166,7 @@
     if(word && word.c!==0n && word.e<0) throw new LedgerError("宝物数量不能包含小数");
     return parsed;
   }
-  WIS.Core.SignedLedger=Object.freeze({...bounded(MAX_TERMS),setCache,withSettlement,parseScalar,shortDecimalSum,shortTowerSum,settlementTowerSum,projectionDifference,trailingZeroCount,integerTrailingZeros,LedgerError,Credit,bounded,scale,integer,safeNormalize,negate,
+  WIS.Core.SignedLedger=Object.freeze({...bounded(MAX_TERMS),setCache,withSettlement,withFundingTail,fundingOrder,parseScalar,shortDecimalSum,shortTowerSum,settlementTowerSum,projectionDifference,trailingZeroCount,integerTrailingZeros,LedgerError,Credit,bounded,scale,integer,safeNormalize,negate,
     strict:Object.freeze({normalize,sign,add,subtract,compare}),decimalStepLedger,exactSign,expand,archiveChildren:page,MAX_TERMS,
     retryPrecision:()=>{retryGuardDigits=Math.min(65536,retryGuardDigits*2);}});
 }(window.WIS));

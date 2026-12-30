@@ -234,6 +234,13 @@
   }
   return x.mul(factor);
  }
+ // Addition in the bundled Decimal for two positive layer-one values
+ // (or a layer-one value and a positive scalar given by its log). Retain
+ // its operation order and its 17-decade cutoff, including equality.
+ function sumMagnitude(x,y){
+  const high=Math.max(x,y),low=Math.min(x,y),gap=high-low;
+  return gap>17?high:low+Math.log10(1+Math.pow(10,gap));
+ }
  function geometric(first,logStep){
   first=positive(first,'first cost');logStep=positive(logStep,'log ratio');
   const ratio=logStep.exp(),den=logStep.lt('1e-5')?expm1(logStep):ratio.sub(1);
@@ -247,12 +254,21 @@
     // the coordinate. pow10 then raises the layer. Subtracting one from
     // a positive layer-two value and dividing a layer-two product by a
     // normal scalar both preserve that coordinate in the bundled Decimal.
-    if(m.layer===1&&m.mag>=24&&m.mag<1e6&&logStep.sign===1&&logStep.layer===0&&logStep.mag>=1e-5&&
+    if(m.layer===1&&m.mag>=16&&m.mag<1e6&&logStep.sign===1&&logStep.layer===0&&logStep.mag>=1e-5&&
        ratio.layer===0&&ratio.mag>1.000001&&ratio.mag<1e10&&
        den.layer===0&&den.mag>1e-6&&den.mag<1e10&&first.sign>0&&first.mag>0){
      const exponent=m.mag+Math.log10(Math.log10(ratio.mag));
-     const value=first.mul(B.Decimal.fromComponents(1,2,exponent));
-     if(value.layer===2&&value.mag>=16&&Number.isFinite(value.mag))return value;
+     // Both the exponent and the price must remain on the indicated
+     // layers. The scalar divisor then cannot change a layer-two price.
+     if(exponent>=16){
+      if(first.layer===0)return B.Decimal.fromComponents(1,2,exponent);
+      if(first.layer===1||first.layer===2&&first.mag>=16){
+       const offset=first.layer===1?Math.log10(first.mag):first.mag;
+       return B.Decimal.fromComponents(1,2,sumMagnitude(exponent,offset));
+      }
+      const value=first.mul(B.Decimal.fromComponents(1,2,exponent));
+      if(value.layer===2&&value.mag>=16&&Number.isFinite(value.mag))return value;
+     }
     }
     const nativePower=ratio.layer===0&&m.layer===0&&m.lte(32)?Math.pow(ratio.toNumber(),m.toNumber()):NaN;
     const power=Number.isFinite(nativePower)?B.BN(nativePower):ratio.pow(m);
@@ -301,6 +317,10 @@
    return result;
   };
  }
+ // Most 64-place products have 127 or 128 digits. Exact powers of ten
+ // give the same shift as the general digit count without conversion.
+ const unit64=10n**64n,unit63=unit64/10n;
+ const min127=unit63*unit63,min128=min127*10n,min129=min128*10n;
  function geometricLadder(base,ratio,origin,award,places){
   function atom(v){
    const parts=/^(\d+)(?:\.(\d+))?(?:e\+?(-?\d+))?$/i.exec(String(v));
@@ -312,6 +332,10 @@
   if(!b||!q)return null;
   const one={lo:1n,hi:1n,e:0n};
   function bound(lo,hi,e){
+   if(places===64&&hi>=min127&&hi<min129){
+    const wide=hi>=min128,k=wide?unit64:unit63;
+    return {lo:lo/k,hi:(hi+k-1n)/k,e:e+(wide?64n:63n)};
+   }
    const shift=String(hi).length-places;
    if(shift<=0)return {lo,hi,e};
    const k=10n**BigInt(shift);
@@ -322,6 +346,7 @@
    if(!x)return y;
    if(x.e<y.e)return add(y,x);
    const gap=x.e-y.e;
+   if(!gap)return bound(x.lo+y.lo,x.hi+y.hi,y.e);
    if(gap>BigInt(places+1))return bound(x.lo,x.hi+1n,x.e);
    const k=10n**gap;
    return bound(x.lo*k+y.lo,x.hi*k+y.hi,y.e);
@@ -401,13 +426,26 @@
  }
  function ledgerOrder(words,model,m,cost,prepared=null,towerPrice=null){
   if(cost.eq(0))return W.Core.AmountLedger.sign(words);
+  if(model.naturalFunding&&!model.quoteBounds&&!model.quoteWords&&cost.sign===1){
+   const order=W.Core.SignedLedger.fundingOrder(words,String(cost));
+   if(order!==null)return order;
+  }
   const A=W.Core.Amount;
   let compare,firstBounds;
-  if(towerPrice&&!model.quoteWords&&cost.layer===2){
+  if(towerPrice&&cost.layer===2&&(!model.quoteWords||
+     m.layer>0&&model.quoteWords===model.layeredScalarQuote)){
    const order=towerPrice(cost);
    if(order!==null){
     firstBounds=model.quoteBounds?.(m,64);
     if(!firstBounds)return order;
+   }
+  }
+  if(model.sparsePricing&&cost.layer<=1&&m.layer===0&&words.length<16&&
+     !W.Core.State?.loadNormalizationId?.()){
+   firstBounds=model.quoteBounds(m,64);
+   if(firstBounds){
+    const order=A.sparsePriceOrder(words,firstBounds);
+    if(order!==null)return order;
    }
   }
   try{
@@ -521,13 +559,31 @@
   // only a seed. Both ledger comparisons below are still mandatory,
   // even when adding one batch does not change the projected inventory.
   let guess;
-  if(options.checkOpeningPrice&&!cap&&record.context.type==='exponential'&&
+  const integerSeed=options.allowNearSeed&&model.sparsePricing&&record.funding.layer===1&&words.length<16;
+  if((options.checkOpeningPrice||integerSeed)&&!cap&&record.context.type==='exponential'&&
      !W.Core.State?.loadNormalizationId?.()&&model.logStep?.gt(0)){
    const paid=price(old),successor=old.add(1),first=price(successor);
    if(first.gt(0)&&(model.compareFunds??compareFunds)(record,first)<0){
     guess=estimateResult(record,prev,old,prev,paid,{
      costCalls:successor.eq(old)?1:2,newton:0,binary:0,correction:0,fallback:false});
     guess.nextCost=first;
+   }else if(integerSeed&&
+            !model.compareFunds&&!model.withFunding&&!model.quoteWords&&(a.eq(1)||a.eq(2))&&
+            origin.layer===0&&prev.layer===0&&old.layer===0&&Number.isSafeInteger(origin.mag)&&Number.isSafeInteger(prev.mag)){
+    // A bracketed integer inverse needs no Newton correction. This only
+    // replaces the scalar estimate. The paid price, candidate and successor
+    // must still pass the signed-ledger checks below on this invocation.
+    const m=positive(model.seed(record.funding),'estimate').floor();
+    if(m.gt(old)&&m.layer===0&&Number.isSafeInteger(m.mag+1)&&
+       Number.isSafeInteger(origin.mag+a.mag*(m.mag+1))){
+     const count=published(record,m),next=m.add(1);
+     if(count.layer===0&&count.gt(prev)&&published(record,next).eq(count.add(a))){
+      const spent=price(m),upper=price(next);
+      if(upper.gt(spent)&&compareFunds(record,spent)>=0&&compareFunds(record,upper)<0)
+       guess=estimateResult(record,prev,m,count,spent,{
+        costCalls:prices.size,newton:0,binary:0,correction:0,fallback:false});
+     }
+    }
    }
   }
   if(!guess)guess=estimate(record,model,{...options,checkLedger:true},price);
@@ -553,16 +609,30 @@
   if(!inherited&&!affordable(old,paid))error('Published count exceeds funding','payment-proof');
   // Search only representable, whole awarded batches. No price equality
   // shortcut: adjacent batches may have the same projected price.
+  // Preserve the stock grid, including repeated coordinates. On this
+  // range multiplication by a scalar adds its log, and floor is identity.
+  // Never take the inverse of a rounded stock to authorize payment.
+  const layered=model.sparsePricing&&!replay&&a.layer===0&&a.mag>=1&&a.mag<=1024&&
+   (origin.layer===0||origin.layer===1&&origin.mag>=16)&&!B.coordinateArithmetic.active();
+  const stride=layered?Math.log10(a.mag):0,anchor=layered&&origin.sign?
+   (origin.layer===0?Math.log10(origin.mag):origin.mag):null;
+  function stockAt(m){
+   if(layered&&m.sign===1&&m.layer===1&&m.mag>=16&&m.mag<1e6){
+    const mag=m.mag+stride;
+    return B.Decimal.fromComponents(1,1,anchor===null?mag:sumMagnitude(mag,anchor));
+   }
+   return origin.add(a.mul(m)).floor();
+  }
   const represent=m=>{
    if(m.lte(old))return old;
-   const n=origin.add(a.mul(m)).floor();
+   const n=stockAt(m);
    return n.lte(prev)?old:m;
   };
   const at=m=>m.eq(guess.batches)?guess.spent:m.eq(old)?paid:
    guess.nextCost&&m.eq(old.add(1))?guess.nextCost:price(m);
   const fits=m=>m.eq(old)||((!cap||m.lte(cap))&&affordable(m,at(m)));
   const result=(m,nextCost,upper)=>{
-   const spent=at(m),count=m.eq(old)?prev:origin.add(a.mul(m)).floor();
+   const spent=at(m),count=m.eq(old)?prev:stockAt(m);
    const result={...guess,batches:m,count,gained:count.sub(prev),spent,
     balance:B.max(0,record.funding.sub(spent)),nextCost:m.eq(old)?nextCost:undefined};
    // Keep a post-purchase upper endpoint only when this solve actually
@@ -634,13 +704,17 @@
   // With a poor seed, repeated doubling can spend all 128 probes merely
   // reaching layer two. Rescue that case in layer/magnitude coordinates.
   // The bounds are hints only: every payment and successor still uses fits.
+  // A failed upper probe leaves the lower endpoint unchanged. Its
+  // successor is determined only by the two grids, never by the purse.
+  let previousLower,previousNext;
   const normalProbes=128,coordinateProbes=192;
   for(let i=0;i<normalProbes+coordinateProbes;i++){
    if(cap&&lo.gte(cap))return result(lo);
-   let next=represent(lo.add(1));
+   let next=lo===previousLower?previousNext:
+    layered&&lo.layer===1&&lo.mag>17?lo:represent(lo.add(1));
    if(next.lte(lo)){
     // Advance the public count by one coordinate, not a rounded-away batch.
-    const count=lo.eq(old)?prev:origin.add(a.mul(lo)).floor();
+    const count=lo.eq(old)?prev:stockAt(lo);
     const view=new DataView(new ArrayBuffer(8));view.setFloat64(0,count.mag);
     // Subtraction of a nonzero anchor can round several successive
     // inventory coordinates onto the same whole batch. Probe in order,
@@ -654,6 +728,7 @@
      code:'amount-unresolved',capacityReason:'batch-successor'
     });
    }
+   previousLower=lo;previousNext=next;
    if(cap&&next.gt(cap))return result(lo);
    if(hi&&next.gte(hi))return result(lo,cap&&hi.gt(cap)?undefined:at(hi),hi);
    if(!hi){
@@ -770,7 +845,9 @@
    }
    // Bisection in value space can round to hi for every high-layer
    // midpoint. Halve large gaps in magnitude, then verify as usual.
-   let middle=lo.add(hi).div(2).floor();
+   let middle=layered&&lo.layer===1&&hi.layer===1&&lo.mag>=16&&hi.mag<1e6?
+    B.Decimal.fromComponents(1,1,sumMagnitude(lo.mag,hi.mag)+Math.log10(0.5)):
+    lo.add(hi).div(2).floor();
    if(hi.layer>0 && (hi.layer>1 || hi.layer!==lo.layer || hi.mag-lo.mag>1 || middle.gte(hi))){
     const lower=lo.layer===hi.layer?lo.mag:
      lo.layer+1===hi.layer?Math.log10(Math.max(1,lo.mag)):0;

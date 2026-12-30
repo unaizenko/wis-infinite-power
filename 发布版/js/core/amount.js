@@ -502,11 +502,13 @@
       if(table)table.write(key,parts);
       return parts;
     }
-    let main=tower?L.project(words[0]):L.value(words);
+    // Keep the usual exact binding and signed recomposition checks below.
+    const fraction=wideCarry&&words.length===1&&words[0][0]==='@'&&WIS.Core.AmountProducts.fractionalParts(words);
+    let main=fraction?fraction.main:tower?L.project(words[0]):L.value(words);
     if(positive&&B.lte(main,0))main=WIS.Core.AmountProducts.value(words);
     if(!B.isFiniteBN(main)||B.lt(main,0)||positive&&!B.gt(main,0))fail('quantity projection unresolved','amount-unresolved');
     const text=String(main);
-    let tail=tower&&main.layer===2&&!Number.isInteger(main.mag)&&repeatedTowerTail(words[0],text);
+    let tail=fraction?fraction.tail:tower&&main.layer===2&&!Number.isInteger(main.mag)&&repeatedTowerTail(words[0],text);
     // The unprepared scalar and its displayed head are both small
     // decimal words. Align their integer coefficients exactly once.
     if(!tail&&main.layer<=1&&words.length===1&&words[0].length<=64&&
@@ -608,27 +610,39 @@
   // Range comparison is only an accelerator. Legal long signed decimal tails
   // can exceed a product-row quota during merging; the ledger can still prove
   // their exact order without truncating coefficients or raising that quota.
-  function sparseDecimalOrder(x,y){
+  function sparseDecimalOrder(x,y,price=false){
+    const maxLength=price?96:64;
     // A difference of the two leading integers is either zero or >= one
     // unit at the finer exponent. At most 14 remote signed terms each
     // smaller than 1/100 of that unit cannot reverse a nonzero difference.
     if(!x.length||!y.length||x.length+y.length>16)return null;
     const P=WIS.Core.AmountProducts;
     if(P.isPrepared(x)||P.isPrepared(y))return null;
-    const head=word=>word.length<=64&&/^([1-9]\d*)e(-?\d{1,12})$/.exec(word);
+    const head=word=>typeof word==='string'&&word.length<=maxLength&&/^([1-9]\d*)e(-?\d{1,12})$/.exec(word);
     const a=head(x[0]),b=head(y[0]);if(!a||!b)return null;
-    const ae=Number(a[2]),be=Number(b[2]),cut=Math.min(ae,be)-2;
+    const ae=Number(a[2]),be=Number(b[2]);
+    const left=ae+a[1].length,right=be+b[1].length;
+    // At least two decades apart: the smaller head is below 0.1 of
+    // the larger, and 14 terms below 0.001 each cannot close that gap.
+    const cut=price&&Math.abs(left-right)>=2?Math.max(left,right)-4:Math.min(ae,be)-2;
     for(const terms of [x,y])for(let i=1;i<terms.length;i++){
       const word=terms[i];
-      if(word.length>64)return null;
+      if(typeof word!=='string'||word.length>maxLength)return null;
       const term=/^-?([1-9]\d*)e(-?\d{1,12})$/.exec(word);
       if(!term||Number(term[2])+term[1].length>cut)return null;
     }
-    const left=ae+a[1].length,right=be+b[1].length;
     if(left!==right)return left<right?-1:1;
     const width=Math.max(a[1].length,b[1].length);
     const l=a[1].padEnd(width,'0'),r=b[1].padEnd(width,'0');
     return l===r?null:l<r?-1:1;
+  }
+  // Directed 64-digit price bounds include an exponent suffix. A tie
+  // or any overlap must go through the full amount and precision ladder.
+  function sparsePriceOrder(words,bounds){
+    if(!Array.isArray(words)||!enabled())return null;
+    const lower=sparseDecimalOrder(words,bounds.lo,true);
+    if(lower!==1||bounds.exact)return lower;
+    return sparseDecimalOrder(words,bounds.hi,true)===1?1:null;
   }
   // A wide decimal peak can contain thousands of zeroes between deposits.
   // When positive coefficients occupy disjoint positions, there is no
@@ -1160,5 +1174,5 @@
   let legacyDepth=0;
   const enabled=()=>WIS.Core.Config?.saveVersion>=75&&legacyDepth===0;
   function withLegacy(work){legacyDepth++;try{return work();}finally{legacyDepth--;}}
-  WIS.Core.Amount=Object.freeze({createProjectionScope,checkBinding,checkDomain,visitTails,recordCredit,creditFieldParts,price,sampledCredit,boundContinuousGain,compact,boundedFieldParts,isCanonicalTail:tail=>FieldTail.identity.has(tail)||WIS.Cultivation?.ClosedNatural?.isPageTail?.(tail)||WIS.Core.AmountProducts.isOwnedFundingWords(tail)||WIS.Core.AmountProducts.isIndexedTail(tail),isCanonicalAmount:value=>known.has(value),enabled,withLegacy,field,fieldParts,from:(value=0)=>from(value),fromParts,read,serialize,wordView,wordKey,words,orderedTowerAnchor,remoteTower:value=>AmountNode.remote(from(value)),add,addCredit,addWords,subtract,postedDelta,compare,compareProof,project,matchesProjection,normalize,splitInteger,integerPart,floor,scale,multiply,divide,isAmount:v=>known.has(v)||!!v&&typeof v==='object'&&v.kind==='wis-amount'});
+  WIS.Core.Amount=Object.freeze({createProjectionScope,checkBinding,checkDomain,visitTails,recordCredit,creditFieldParts,price,sampledCredit,boundContinuousGain,compact,boundedFieldParts,isCanonicalTail:tail=>FieldTail.identity.has(tail)||WIS.Cultivation?.ClosedNatural?.isPageTail?.(tail)||WIS.Core.AmountProducts.isOwnedFundingWords(tail)||WIS.Core.AmountProducts.isIndexedTail(tail),isCanonicalAmount:value=>known.has(value),enabled,withLegacy,field,fieldParts,from:(value=0)=>from(value),fromParts,read,serialize,wordView,wordKey,words,orderedTowerAnchor,remoteTower:value=>AmountNode.remote(from(value)),add,addCredit,addWords,subtract,postedDelta,compare,compareProof,sparsePriceOrder,project,matchesProjection,normalize,splitInteger,integerPart,floor,scale,multiply,divide,isAmount:v=>known.has(v)||!!v&&typeof v==='object'&&v.kind==='wis-amount'});
 }(window.WIS));

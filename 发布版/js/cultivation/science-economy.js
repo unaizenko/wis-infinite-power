@@ -397,10 +397,14 @@
     do{item=work.next();}while(!item.done);
     return item.value;
   }
+  const certifyDeviceAt=10n**32n;
   function* powerAreaParts(t){
     // t is twice the half-level boundary. Integral of n (n/1000)^0.15.
     const u=t<10n**12n?unit:orderOf(t).scale*10n**21n;
-    const certified=t>=10n**256n?yield* certifiedRoot(t,u):null;
+    // A 32-digit device boundary already produces a root operand
+    // thousands of bits wide. Accept the scaled inverse only after
+    // both integer neighbours are certified; retain the exact fallback.
+    const certified=t>=certifyDeviceAt?yield* certifiedRoot(t,u):null;
     if(t>=cooperativeLevel)yield;
     const r=certified??root20(t**3n*u**20n/8000000000n);
     return 5n*t*t*r/(43n*(u/unit));
@@ -439,7 +443,7 @@
     // input bit for each output and ample room for the fixed scale.
     const bytes=256+Math.ceil(7*digits/8);
     if(bytes>sharedBudget/2)return;
-    while(deviceAreas.size>=16||areaBytes+bytes>sharedBudget){
+    while(deviceAreas.size>=64||areaBytes+bytes>sharedBudget){
       const oldest=deviceAreas.keys().next().value;
       areaBytes-=deviceAreas.get(oldest).bytes;
       deviceAreas.delete(oldest);

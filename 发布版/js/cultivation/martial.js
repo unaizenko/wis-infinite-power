@@ -435,8 +435,12 @@
       // A single synchronous posting in an isolated resource draft has its
       // own rollback barrier. Multi-reward actions still stage all the maps.
       const closed=WIS.Meta.ClosedTreasures;
-      if(!candidate)candidate=ownedCore?s:options&&closed?.enabled(s)&&!s.activeChallenge?
-        closed.createImprintCandidate(s):{...s,meta:{...s.meta}};
+      if(!candidate){
+        const linked=options&&!s.activeChallenge||
+          s.activeChallenge==='heavenlyFiveDeclines'&&WIS.Core.Runtime.isProjection();
+        candidate=ownedCore?s:linked&&closed?.enabled(s)?
+          closed.createImprintCandidate(s):{...s,meta:{...s.meta}};
+      }
       if(options&&closed?.longPosting(candidate,key)){
         const posting=closed.createPosting(candidate,key,gain,input);
         let part;
@@ -485,7 +489,7 @@
         const current=yield ()=>complete(stocks,target);
         const flags={frozen:!!frozenStart};
         const gain=A?.enabled()
-          ? yield* WIS.Cultivation.MartialAmount.naturalAwardStages(stocks,target,base,flags.frozen,conservative,current)
+          ? yield* WIS.Cultivation.MartialAmount.naturalAwardStages(stocks,target,base,flags.frozen,conservative,current,options?.incomeScope)
           : yield ()=>ordinaryChangShengGain({kinds:1,base,current,thresholds:conversionThresholds(stocks,target)},1,flags);
         if(gain==null)return null;
         const adjusted=yield ()=>humanGain(gain,humanGainRule(stocks,target));

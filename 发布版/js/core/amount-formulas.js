@@ -268,6 +268,31 @@
   const words=A.wordView(value);
   return words.length===1 && /^[1-9e]/.test(words[0]);
  }
+ // Only after the native (no residual) branch. Multiply the two
+ // positive decimal coefficients exactly. If the existing 32-place
+ // log enclosure identifies one layer-one coordinate, no expanded
+ // product task is needed. A cold anchor or a midpoint falls through.
+ function decimalProductCell(word){
+  const c=C.context(32),point=c.directWordLog(word);
+  if(!point||point.negative)return null;
+  const {lo,hi}=point.log;
+  if(lo<=18n*c.scale&&hi>=-18n*c.scale)return null;
+  const mag=C.roundFraction(lo,c.scale);
+  return Math.abs(mag)<9e15&&mag===C.roundFraction(hi,c.scale)?
+   B.Decimal.fromComponents(1,1,mag):null;
+ }
+ function decimalProductPrice(a,b){
+  const x=A.wordView(a),y=A.wordView(b),P=W.Core.AmountProducts;
+  if(x.length!==1||y.length!==1||x[0].length+y[0].length>146||
+     P.isPrepared(x)||P.isPrepared(y))return null;
+  const term=/^([1-9]\d{0,127})e(-?\d{1,6})$/;
+  const l=term.exec(x[0]),r=l&&term.exec(y[0]);
+  if(!r||l[1].length+r[1].length>128)return null;
+  const e=Number(l[2])+Number(r[2]),order=l[1].length+r[1].length+e;
+  if(order<20&&order> -18)return null;
+  const word=String(BigInt(l[1])*BigInt(r[1]))+'e'+e;
+  return C.tryDirect('decimal-product|'+word,decimalProductCell,word,true);
+ }
  function productQuotient(numerators,denominators=[]){
   const input=capture('productQuotient',[numerators,denominators]);
   const n=input.numerators,d=input.denominators;
@@ -282,6 +307,10 @@
   if(activeProofs&&n.length+d.length===2&&n.length&&A.enabled()&&!B.coordinateArithmetic.active()&&
      W.Core.Runtime.isProjection()&&W.Core.Runtime.getMathPolicy()===W.Core.Runtime.MathPolicy.ONLINE_EXACT){
    const quotient=d.length===1;
+   if(!quotient){
+    const decimal=decimalProductPrice(n[0],n[1]);
+    if(decimal)return Object.freeze(decimal);
+   }
    if(!quotient||A.wordView(d[0]).length===1&&A.orderedTowerAnchor(A.wordView(n[0]))!==null){
     const x=A.remoteTower(quotient?n[0]:n[1]),other=x===null?null:A.remoteTower(quotient?d[0]:n[0]);
     if(other!==null&&(x||other)&&(quotient||hasTail(n[0])||hasTail(n[1]))){
@@ -915,14 +944,23 @@
  // The original logarithm proof uses String(mag) as an exact rational.
  // Return an enclosure in c's 32-place units, never a ledger coefficient.
  const terminalLogs=W.Core.AmountProducts.createLiteralCache(512);
+ // All callers supply two integer digits. The first six fractional
+ // digits have identical directed products, independent of sign and
+ // integer exponent. Resume at the next digit without regrouping.
+ const digitPrefixes=W.Core.AmountProducts.createLiteralCache(256,null,32768,128);
  function terminalTowerLog(mag){
   const hit=terminalLogs.get(mag);if(hit)return hit;
   const text=String(Math.abs(mag));
-  let lo=digitScale,hi=digitScale;
-  for(let i=3;i<text.length;i++){
-   const d=text.charCodeAt(i)-48;if(!d)continue;
-   const factor=towerDigit(i-3,d);
-   lo=lo*factor.lo/digitScale;hi=(hi*factor.hi+digitScale-1n)/digitScale;
+  const key=text.length>=9?text.slice(3,9):null;
+  const prefix=key&&digitPrefixes.get(key);
+  let lo=prefix?prefix.lo:digitScale,hi=prefix?prefix.hi:digitScale;
+  for(let i=prefix?9:3;i<text.length;i++){
+   const d=text.charCodeAt(i)-48;
+   if(d){
+    const factor=towerDigit(i-3,d);
+    lo=lo*factor.lo/digitScale;hi=(hi*factor.hi+digitScale-1n)/digitScale;
+   }
+   if(i===8)digitPrefixes.set(key,Object.freeze({lo,hi}),128);
   }
   const scale=10n**BigInt(Math.trunc(Math.abs(mag))-8);
   const result=Object.freeze(mag<0?{lo:-hi*scale,hi:-lo*scale}:{lo:lo*scale,hi:hi*scale});

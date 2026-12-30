@@ -357,14 +357,19 @@
 
   // The smooth projected cost at tower magnitudes is suitable for a secant
   // estimate. This returns a hint only; it cannot certify an affordable gain.
-  function projectedGainMagnitude(layer,highMag,budgetMag,price){
+  function projectedGainMagnitude(layer,highMag,budgetMag,price,stock=null){
     const B=WIS.Core.BigNum;
     const needed=mag=>{
       const amount=B.Decimal.fromComponents(1,layer,mag);
       const cost=B.div(amount,price(amount));
       return cost.sign>0 && cost.layer===layer?cost.mag:NaN;
     };
-    let previous=layer===1?highMag*.99:highMag-.01, guess=highMag;
+    // Adding a smaller layer-two amount to this stock keeps the
+    // projected price flat. Start the secant at the last such point
+    // when it is inside the original interval. Only the hint changes.
+    const edge=layer===2&&stock?.sign===1&&stock.layer===2&&stock.mag>=30&&
+      stock.mag<highMag&&stock.mag>highMag-.01;
+    let previous=layer===1?highMag*.99:edge?stock.mag:highMag-.01, guess=highMag;
     let previousCost=needed(previous),cost=needed(guess);
     for(let i=0;i<4 && cost!==previousCost;i++){
       const next=guess+(budgetMag-cost)*(guess-previous)/(cost-previousCost);
@@ -551,7 +556,9 @@
           // B6 price or a failed hint leaves the original exact checks below.
           // Use the exponent for layer one and the log-log coordinate for layer two.
           // Actual affordability and full-quantity neighbours remain authoritative.
-          const upper=projectedGainMagnitude(layer,highMag,projectedBudget.mag,projectedPrice);
+          const martial=completed&&exact&&(resource==='qi'||resource==='body');
+          const upper=projectedGainMagnitude(layer,highMag,projectedBudget.mag,projectedPrice,
+            martial?projectedStart:null);
           bits.setFloat64(0,upper);
           const seed=signBit+bits.getBigUint64(0);
           if(seed>=left && seed<=right){

@@ -1068,6 +1068,24 @@
   }
   return true;
  }
+ // A single bounded fractional tower projects to the unit tower.
+ // Subtract its decoded unit in the current work, using the same row
+ // arithmetic as slotSum. Mixed factors and aliases keep the full fold.
+ function fractionalParts(values){
+  if(!slots||values.length!==1||!W.Core.Amount?.enabled()||B.coordinateArithmetic.active())return null;
+  const rows=preparedInput(values);
+  if(!rows||rows.length!==1||values!==preparedWords.get(rows))return null;
+  const r=rows[0];
+  if(r.n<=0n||r.n>=shortTowerCoefficient||r.d!==1n||r.e>=0n||r.e< -48n)return null;
+  const mag=CanonicalFactors.coordinate(r.f);
+  if(!(mag>0))return null;
+  const text='ee'+mag,unit=prepare([text]);
+  if(unit.length!==1||unit[0].n!==1n||unit[0].d!==1n||unit[0].e!==0n||
+     CanonicalFactors.coordinate(unit[0].f)!==mag)return null;
+  const delta=combineSlot(r,unit[0],true);
+  if(!delta)return null;
+  return {main:B.Decimal.fromComponents_noNormalize(1,2,mag),tail:preparedWords.get(finalizedRows([delta]))};
+ }
  function hasTowerRemainder(values){
   const rows=preparedInput(values);
   if(rows?.length!==1)return false;
@@ -1082,12 +1100,15 @@
    const r=other[i];return row===r||row.n===r.n&&row.d===r.d&&rowKey(row)===rowKey(r);
   }));
  }
- // A positive short purse can project twice to its largest tower:
- // an exact leading coefficient greater than one leaves that same
- // tower with a positive coefficient after subtracting the printed head.
- // Require disjoint factors, canonical fractional coefficients and the
- // actual unit row in the current work. Never use a projection for payment.
- function fundingHead(values){
+ // Only canonical positive rows on distinct towers. At mag >= 24,
+ // even adjacent coordinates differ by over 10^9 decimal orders, while
+ // every coefficient and nonzero residual is in [10^-48,10^48).
+ // Both Decimal folds therefore select the same leading tower. Its
+ // residual sign is the exact coefficient minus one. Check the decoded
+ // unit in this scope. The signed ledger alone authorizes purchases.
+ function fundingHead(values){return shortFundingProjection(values,30,false);}
+ function fundingCoordinates(values){return shortFundingProjection(values,24,true);}
+ function shortFundingProjection(values,minimum,signed){
   if(!values||values.length<1||values.length>8||!W.Core.Amount?.enabled()||B.coordinateArithmetic.active())return null;
   const rows=preparedInput(values);
   if(!rows||values!==preparedWords.get(rows)||rowSigns.get(rows)!==1||rows.length!==values.length||rowKinds.get(rows)!==2)return null;
@@ -1095,16 +1116,18 @@
   for(let i=0;i<rows.length;i++){
    const r=rows[i];
    if(r.d!==1n||r.n>=shortTowerCoefficient||r.e>=0n||r.e< -48n)return null;
-   const coordinate=CanonicalFactors.coordinate(r.f);
+   const coordinate=CanonicalFactors.coordinate(r.f,minimum);
    if(!(coordinate>0))return null;
-   for(let j=0;j<i;j++)if(CanonicalFactors.coordinate(rows[j].f)===coordinate)return null;
+   for(let j=0;j<i;j++)if(CanonicalFactors.coordinate(rows[j].f,minimum)===coordinate)return null;
    if(coordinate>mag){leader=r;mag=coordinate;}
   }
-  if(leader.n<=towerShifts[Number(-leader.e)])return null;
+  const diff=leader.n-towerShifts[Number(-leader.e)];
+  if(!diff||!signed&&diff<0n)return null;
   const unit=prepare(['ee'+mag]);
   if(unit.length!==1||unit[0].n!==1n||unit[0].d!==1n||unit[0].e!==0n||
-     CanonicalFactors.coordinate(unit[0].f)!==mag)return null;
-  return B.Decimal.fromComponents_noNormalize(1,2,mag);
+     CanonicalFactors.coordinate(unit[0].f,minimum)!==mag)return null;
+  const funding=B.Decimal.fromComponents_noNormalize(1,2,mag);
+  return signed?{funding,acc:B.Decimal.fromComponents_noNormalize(diff<0n?-1:1,2,mag)}:funding;
  }
  // One minus a remote smaller tower. Check the actual signed numerator
  // after subtraction, including both coefficients. With these short rows
@@ -1652,7 +1675,7 @@
  // exponent by >23025. The leader's coefficient shifts it by at most 4096.
  // Keep the original search and exact comparison for overlapping prices.
  // In a short purse with one canonical factor per row, unequal
- // magnitudes at 30 or above differ by more than 10^12 decades.
+ // magnitudes at 24 or above differ by more than 10^9 decades.
  // Coefficients are in [10^-48,10^96). At an identical head the signed
  // difference from a unit must be checked in the original coefficient.
  function shortTowerPrice(words,list){
@@ -1661,14 +1684,14 @@
   for(let i=0;i<list.length;i++){
    const row=list[i];
    if(row.d!==1n||row.e< -48n||row.e>48n||abs(row.n)>=shortTowerCoefficient)return null;
-   const m=CanonicalFactors.coordinate(row.f);
-   if(!(m>=30))return null;
-   for(let j=0;j<i;j++)if(CanonicalFactors.coordinate(list[j].f)===m)return null;
+   const m=CanonicalFactors.coordinate(row.f,24);
+   if(!(m>=24))return null;
+   for(let j=0;j<i;j++)if(CanonicalFactors.coordinate(list[j].f,24)===m)return null;
    if(m>mag){mag=m;top=row;}
   }
   if(top.n<=0n)return null;
   return cost=>{
-   if(cost.sign!==1||cost.layer!==2||cost.mag<30||cost.mag>=100||
+   if(cost.sign!==1||cost.layer!==2||cost.mag<24||cost.mag>=100||
       !Number.isFinite(cost.mag)||String(cost)!=='ee'+cost.mag)return null;
    if(cost.mag!==mag)return cost.mag>mag?-1:1;
    const unit=top.e<0n?towerShifts[Number(-top.e)]:1n;
@@ -1680,7 +1703,7 @@
    if(price.length!==1||price[0]!=='ee'+mag||preparedInput(price))return null;
    const actual=prepare(price);
    if(actual.length!==1||actual[0].n!==1n||actual[0].d!==1n||actual[0].e!==0n||
-      CanonicalFactors.coordinate(actual[0].f)!==mag)return null;
+      CanonicalFactors.coordinate(actual[0].f,24)!==mag)return null;
    return top.e>0n||top.n>unit?1:top.n<unit?-1:null;
   };
  }
@@ -2750,7 +2773,7 @@
      rowKinds.get(full)!==2||header.length!==2)return null;
   for(let i=0;i<full.length;i++){
    const r=full[i];
-   if(r.e>=0n||r.e< -48n||!compactFactor(r)||!(CanonicalFactors.coordinate(r.f)>=30)||i&&compareRowKeys(full[i-1],r)>=0)return null;
+   if(r.e>=0n||r.e< -48n||!compactFactor(r)||!(CanonicalFactors.coordinate(r.f,24)>=24)||i&&compareRowKeys(full[i-1],r)>=0)return null;
    for(let j=0;j<i;j++)if(full[j].f.has(CanonicalFactors.atom(r.f)[0]))return null;
   }
   // Decode exactly once in this work. A raw header may have an active
@@ -4648,5 +4671,5 @@
     digits.length>4*width||!/^[0]+$/.test(digits.slice(width,-width));
   });
  };
- W.Core.AmountProducts=Object.freeze({createSettlementSlots,createLiteralCache,hasTowerRemainder,exactTowerCorrection,remoteTower,towerProduct,exactFractionArchive,boundedTowerFunding,fundingUpperWord,fractionalTowerCredit,positiveFundingBins,loadNormalizationSteps,fundingKinds,creditFundingTail,splitFundingHeader,retainFundingTail,isIndexedTail:words=>indexedTails.has(words),prepareFundingView,prepareTowerPrice,prepareFundingRun,fundingOrder,samePreparedSum,positivePreparedView,fundingHead,roundsComplementToOne,ownFundingWords,isOwnedFundingWords:words=>ownedFundingWords.has(words),economyPolicy,purseWords,sampledTowerWords,ordinaryTowerWords,belowTowerGrid,finiteEconomic,continuousPolicy,needsContinuousCompaction,splitInteger,compact,boundFundingArchive,tailPolicy,needsCompaction,termCount:values=>prepare(values).length,wordKinds,compareRanges,scalarBounds,prepareFormulaQuotient,numericIdentity,extendedView:values=>{const rows=preparedInput(values);return rows&&extendedRows.get(rows)?preparedWords.get(rows):null;},preparedView:values=>{const rows=preparedInput(values);return rows?preparedWords.get(rows):null;},extended:values=>{const rows=preparedInput(values);return rows?extendedRows.get(rows):null;},wordView:values=>preparedWords.get(prepare(values)),copyPrepared,sumView,isPrepared:values=>preparedInput(values)!==null,separatedPositiveProduct,mathWorkMemo,workMemo,inputKey,releaseWorkMemo,numericLog,coordinatePower10,isProduct,hasProduct,validate:raw=>{token(raw);return String(raw);},normalize,prepareNormalization,multiply,multiplyView,divide,divideView,sign,value,logarithm});
+ W.Core.AmountProducts=Object.freeze({createSettlementSlots,createLiteralCache,hasTowerRemainder,fractionalParts,exactTowerCorrection,remoteTower,towerProduct,exactFractionArchive,boundedTowerFunding,fundingUpperWord,fractionalTowerCredit,positiveFundingBins,loadNormalizationSteps,fundingKinds,creditFundingTail,splitFundingHeader,retainFundingTail,isIndexedTail:words=>indexedTails.has(words),prepareFundingView,prepareTowerPrice,prepareFundingRun,fundingOrder,samePreparedSum,positivePreparedView,fundingHead,fundingCoordinates,roundsComplementToOne,ownFundingWords,isOwnedFundingWords:words=>ownedFundingWords.has(words),economyPolicy,purseWords,sampledTowerWords,ordinaryTowerWords,belowTowerGrid,finiteEconomic,continuousPolicy,needsContinuousCompaction,splitInteger,compact,boundFundingArchive,tailPolicy,needsCompaction,termCount:values=>prepare(values).length,wordKinds,compareRanges,scalarBounds,prepareFormulaQuotient,numericIdentity,extendedView:values=>{const rows=preparedInput(values);return rows&&extendedRows.get(rows)?preparedWords.get(rows):null;},preparedView:values=>{const rows=preparedInput(values);return rows?preparedWords.get(rows):null;},extended:values=>{const rows=preparedInput(values);return rows?extendedRows.get(rows):null;},wordView:values=>preparedWords.get(prepare(values)),copyPrepared,sumView,isPrepared:values=>preparedInput(values)!==null,separatedPositiveProduct,mathWorkMemo,workMemo,inputKey,releaseWorkMemo,numericLog,coordinatePower10,isProduct,hasProduct,validate:raw=>{token(raw);return String(raw);},normalize,prepareNormalization,multiply,multiplyView,divide,divideView,sign,value,logarithm});
 }(window.WIS));

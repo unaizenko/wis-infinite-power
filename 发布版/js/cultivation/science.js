@@ -782,6 +782,16 @@
     }
     const stop=D.nextStop(x,l);
     let count=Math.min(available,D.blockLimit);
+    // Every full prefix buys at least the devices needed just before
+    // expansion two. Each target is nondecreasing, and price rounds the
+    // same discounted endpoints for the entire quote. An unpaid minimum
+    // leaves the ordinary single-device and single-expansion path intact.
+    // Keep the cooperative huge-level search and first-stop handling.
+    let minimum;
+    if(count>=8&&l<10n**256n&&cap<10n**256n&&(stop===null||l+l/100n<stop)){
+      minimum=yield* quote(2,D.expansionBlock(l,cap,2),false);
+      if(!minimum)return;
+    }
     let end=D.expansionBlock(l,cap,count);
     if(stop!==null&&end.level>=stop){
       let lo=0,hi=count;
@@ -824,7 +834,7 @@
     if(all)return all;
     // Incomplete credit or funding: keep the largest paid full prefix.
     // One expansion and a partial final row use the original device order.
-    let lo=1,hi=count,best;
+    let lo=minimum?2:1,hi=count,best=minimum;
     while(lo+1<hi){
       yield;
       const mid=(lo+hi)>>1;

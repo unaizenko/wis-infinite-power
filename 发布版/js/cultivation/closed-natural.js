@@ -5,6 +5,7 @@
  const demand=n=>n.lt(10)?B.BN(10).mul(B.ONE.div(.65).pow(n)):B.BN(2000).mul(B.ONE.div(.6).pow(n.sub(10)));
  function curve(r){
   const model=C.geometric(demand(r.n0),B.ONE.div(r.context.region===0?.65:.6).ln());
+  if(r.context.region===1&&r.fundingTail?.length>=12&&!paged(r))model.naturalFunding=true;
   // The first region contains at most ten individually published prices.
   if(r.context.unitFees&&r.context.region===0)model.quoteWords=m=>{
    if(!m.gt(0)||m.gt(10))return null;
@@ -187,7 +188,13 @@
  // dies with the generator. Check the live owner, header and every tail
  // word before reusing a completed read or credit after a proof yield.
  const retainedWork=new WeakMap();
- function natural(s,amount,frozen,resumeKey){const before=s.explorationRewards,oldLevel=s.naturalTreasureLevel;try{
+ function natural(s,amount,frozen,resumeKey){
+  const batch=s.explorationRewards?.naturalBatch;
+  if(batch?.context?.region===1&&!paged(batch)&&batch.fundingTail?.length>=12)
+   return W.Core.SignedLedger.withFundingTail(batch.fundingTail,()=>postNatural(s,amount,frozen,resumeKey));
+  return postNatural(s,amount,frozen,resumeKey);
+ }
+ function postNatural(s,amount,frozen,resumeKey){const before=s.explorationRewards,oldLevel=s.naturalTreasureLevel;try{
   const p=P.ensure(s),cap=decimal(frozen?.cap||P.capWords(s)),start=decimal(s.naturalTreasureLevel);
   if(!(frozen?.eligible??s.goldenCoreUnlocked)||start.gte(cap))return B.ZERO;
   const A=W.Core.Amount;
