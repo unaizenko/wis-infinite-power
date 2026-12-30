@@ -1,14 +1,14 @@
 {
   "schema": 1,
   "version": "0.6.0.3",
-  "versionCode": 60003,
+  "versionCode": 60004,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.6.0.3/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.6.0.3-r2/wis.apk",
     "mirror": null,
-    "sha256": "10014d5bf6bded23a28df6eb4f8cb8677eb2a501cb14b5c44245eb9b81487a04",
-    "sizeBytes": 7920718
+    "sha256": "dcb1bffc78553ec235bfc2a6baf627c14d4215f562039501a418bb16078dafdb",
+    "sizeBytes": 7920866
   },
-  "notes": "优化仙道天材地宝、高阶修炼和多体系兼修结算。减少武道自动化和共享资源运算中的重复计算，降低部分场景的卡顿。更新前建议先导出存档备份。",
-  "publishedAt": "2026-12-30T14:21:19Z"
+  "notes": "优化仙道天材地宝、高阶修炼和多体系兼修结算。减少武道自动化和共享资源运算中的重复计算，降低部分场景的卡顿。修复部分旧版 Android WebView 无法启动游戏的问题。更新前建议先导出存档备份。",
+  "publishedAt": "2026-12-30T14:40:27Z"
 }
