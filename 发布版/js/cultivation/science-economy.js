@@ -230,7 +230,7 @@
   }
   function expansion(x,l,capacity=cap(x)){
     if(H.active(x))return H.target(x);
-    l??=integer(x.limit);
+    if(l==null)l=integer(x.limit);
     let level=l+(l<30n?1n:l<50n?5n:l<retain?l/5n:l<faster?l/200n:l/100n);
     for(const stop of milestones)if(stop>l&&stop<level)level=stop;
     for(const plan of x.prefs.stages){
@@ -321,7 +321,7 @@
   }
   function stop(x,l){
     if(H.active(x))return x.prefs.stages.some(p=>cmp(p.limit,x.limit)===0);
-    l??=integer(x.limit);
+    if(l==null)l=integer(x.limit);
     return milestones.includes(l)||x.prefs.stages.some(p=>exactPreset(p.limit)===l);
   }
   function fraction(x,key,n,heat,s,l,old){
@@ -474,7 +474,7 @@
     const prior={};
     function oldLevel(key){
       if(!input||x.old[key]!==input.old[key])return integer(x.old[key]);
-      return prior[key]??=integer(input.old[key]);
+      return prior[key]??(prior[key]=integer(input.old[key]));
     }
     const half=x.reality?.owned.includes('M32'),memo=new Map();
     let bytes=0;

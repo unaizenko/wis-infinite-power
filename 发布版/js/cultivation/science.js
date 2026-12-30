@@ -520,7 +520,7 @@
   function* deviceQuote(s,x,manualKey=null,one=false){
     if(H.active(x)){
       if(!manualKey)activate(s,x);
-      else x.capacity??=D.cap(x);
+      else if(x.capacity==null)x.capacity=D.cap(x);
       return yield* tierQuote(s,x,manualKey,one);
     }
     const cap=D.cap(x),funds=manualKey?x.token:D.sub(x.token,x.reserved);
@@ -778,7 +778,7 @@
     function fits(bill){
       if(budget===undefined&&!D.ledger(spendable)&&spendable.length>4096&&
          Math.ceil(bill.toString(2).length*30103/100000)<spendable.length)return true;
-      return bill<=(budget??=wholeBudget(spendable));
+      return bill<=(budget??(budget=wholeBudget(spendable)));
     }
     const stop=D.nextStop(x,l);
     let count=Math.min(available,D.blockLimit);
