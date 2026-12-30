@@ -44,7 +44,47 @@
   function scienceFile(domain){
     return !!(domain?.cultivation?.systems?.science||domain?.core?.preferences?.cultivationAutomationTarget==='science');
   }
+  // A reset can clear the current tier while keeping a compact record,
+  // replay, lifetime statistic or a sealed challenge return point.
+  function wideFile(domain){
+    const x=domain?.cultivation?.systems?.science;
+    const text=domain?.meta?.challenges?.returnPoint?.text;
+    if(typeof text==='string'&&/"schemaVersion"\s*:\s*88\s*[,}]/.test(text.slice(0,200)))return true;
+    const wide=WIS.Cultivation?.ScienceTier?.wide;
+    if(!x||!wide)return false;
+    for(const r of [x,x.archive,x.replay]){
+      if(!r)continue;
+      if(typeof r.tierGrowth?.ticks==='string')return true;
+      for(const v of [r,r.old,r.stats?.total,r.stats?.current,r.rebuild,r.reality,r.trial,r.funds,r.accBatch,r.tierGrowth]){
+        if(v&&Object.values(v).some(wide))return true;
+      }
+      for(const owner of [r,r.reality,r.trial]){
+        if(owner?.incomePool&&Object.values(owner.incomePool).some(v=>wide(v)||typeof v==='string'&&v[0]==='!'))return true;
+      }
+      if(r.prefs?.stages?.some?.(p=>wide(p?.limit)))return true;
+    }
+    return false;
+  }
+  function scienceTierFile(domain){
+    const x=domain?.cultivation?.systems?.science;
+    const text=domain?.meta?.challenges?.returnPoint?.text;
+    if(typeof text==='string'&&/"schemaVersion"\s*:\s*87\s*[,}]/.test(text.slice(0,200)))return true;
+    if(!x)return false;
+    const compact=WIS.Cultivation?.ScienceTier?.compact;
+    for(const r of [x,x.archive,x.replay]){
+      if(!r)continue;
+      if(r.tier!==undefined||r.deviceReserve!==undefined)return true;
+      if(!compact)continue;
+      for(const v of [r,r.old,r.stats?.total,r.stats?.current,r.rebuild,r.reality,r.trial,r.funds,r.accBatch]){
+        if(v&&Object.values(v).some(compact))return true;
+      }
+      if(r.prefs?.stages?.some?.(p=>compact(p?.limit)))return true;
+    }
+    return false;
+  }
   function readerFormat(domain, recovery) {
+    if(wideFile(domain))return 21;
+    if(scienceTierFile(domain))return 20;
     if(WIS.Core.IncomePool?.has(domain))return 18;
     if(mysticFile(domain))return 17;
     if(adventurerFile(domain))return 14;
@@ -99,7 +139,7 @@
   const sparseEncoding=value=>value==='sparse-v1'||value==='sparse-v2';
   WIS.Core.SaveCompatibility = Object.freeze({
     sparseEncoding,fileFeatures,
-    readerFormat, mysticFile, adventurerFile, scienceFile, needsPaidReader, needsNaturalPages, needsChallengeHistory,
+    readerFormat, wideFile, scienceTierFile, mysticFile, adventurerFile, scienceFile, needsPaidReader, needsNaturalPages, needsChallengeHistory,
     requiresNewReader: (domain, recovery) => readerFormat(domain, recovery) > 2
   });
 }(window.WIS));
@@ -1220,6 +1260,21 @@
     if (!isRecord(parsed) || (parsed.game !== undefined && parsed.game !== "WIS-无限战力系统"))
       throw Error("不是WIS存档");
     verifyBindings(parsed);
+    const wide=WIS.Core.SaveCompatibility.wideFile(parsed.data??parsed);
+    if(wide){
+      if(parsed.schemaVersion!==88||parsed.version!==88||parsed.scienceLedgerVersion!==1)
+        throw Error('科幻宽指数账本版本与内容不匹配');
+      parsed={...parsed,version:87,schemaVersion:87};
+    }else if(parsed.version===88||parsed.schemaVersion===88||parsed.scienceLedgerVersion!==undefined)
+      throw Error('科幻宽指数账本缺少对应记录');
+    if(wide||WIS.Core.SaveCompatibility.scienceTierFile(parsed.data??parsed)){
+      const base=parsed.scienceTierBaseVersion;
+      if(parsed.schemaVersion!==87||parsed.version!==87||!Number.isInteger(base)||base<76||base>86)
+        throw Error('科幻高段版本与内容不一致');
+      parsed={...parsed,version:base,schemaVersion:base};
+    }else if(parsed.schemaVersion===87||parsed.version===87||parsed.scienceTierBaseVersion!==undefined){
+      throw Error('科幻高段存档缺少对应内容');
+    }
     // Keep the existing independent content and receipt checks under the
     // optional wrapper. A reader unaware of reserves must reject the file.
     if(WIS.Core.IncomePool?.has(parsed.data??parsed)){
@@ -1407,7 +1462,7 @@
         // Large challenge files validate two sets of exact ledgers. Re-entering
         // a suspended proof can consume a short slice before its next operation.
         // Amortize that prefix while respecting the caller's hard operation cap.
-        if ((input.schemaVersion>=79&&input.schemaVersion<=86) && options?.deadline!==undefined && options.minimumOperations===undefined)
+        if ((input.schemaVersion>=79&&input.schemaVersion<=88) && options?.deadline!==undefined && options.minimumOperations===undefined)
           options={...options,minimumOperations:Math.min(32,options.maximumOperations??256)};
         try{const next=inner.advance(options);if(next.done)release();return next;}catch(error){release();throw error;}
       },
@@ -1774,13 +1829,17 @@
       throw Error('缺少当前挑战的恢复记录');
     const fileVersion = pages?81:paid?80:point?79:pending?78:baseSchemaVersion;
     const innerVersion=mystic?85:adv?84:sci?83:historyFile?82:fileVersion;
+    const wide=WIS.Core.SaveCompatibility.wideFile(state);
+    const tier=wide||WIS.Core.SaveCompatibility.scienceTierFile(state),contentVersion=pooled?86:innerVersion;
     const trainingComboPrefix = options.trainingComboPrefix ?? state.core.runtime.timeLedger.pendingContinuousTime.length;
     if(pending && (!Number.isSafeInteger(trainingComboPrefix)||trainingComboPrefix<0||trainingComboPrefix>state.core.runtime.timeLedger.pendingContinuousTime.length))throw Error('无效的连击结算边界');
     return {
       game: "WIS-无限战力系统",
       encoding: WIS.Core.Config.saveVersion>=76?"sparse-v2":"sparse-v1",
-      schemaVersion: pooled?86:innerVersion,
-      version: pooled?86:innerVersion,
+      schemaVersion: wide?88:tier?87:contentVersion,
+      version: wide?88:tier?87:contentVersion,
+      ...(wide?{scienceLedgerVersion:1}:{}),
+      ...(tier?{scienceTierBaseVersion:contentVersion}:{}),
       ...(pooled?{incomePoolBaseVersion:innerVersion}:{}),
       ...(mystic?{mysticBaseVersion:historyFile?82:fileVersion}:adv?{adventurerBaseVersion:historyFile?82:fileVersion}:sci?{scienceBaseVersion:historyFile?82:fileVersion}:{}),
       ...(historyFile?{challengeBaseVersion:fileVersion}:{}),

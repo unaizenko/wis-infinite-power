@@ -65,7 +65,7 @@ function commandValue(s){const c={nextSeq:s.nextSeq,journal:D.clone(s.journal)};
 const stateValue=s=>({initial:s.checkpoint?null:s.initial,checkpoint:s.checkpoint?JSON.parse(s.checkpoint):null,revision:s.revision});
 // The confirmed Worker frame is the storage baseline. Historical rows
 // stay in their original units until a load and the next full proposal.
-const packedFormat=format=>Number.isInteger(format)&&format>=15&&format<=19;
+const packedFormat=format=>Number.isInteger(format)&&format>=15&&format<=21;
 function stateReaderFormat(value){
  const checkpoint=value.checkpoint;
  let engine=checkpoint?.engine;
@@ -74,6 +74,8 @@ function stateReaderFormat(value){
  }
  // A new science or adventurer record has retired historical fields.
  const systems=engine?.snapshot?.domain?.cultivation?.systems;
+ if(g.WIS?.Core?.SaveCompatibility?.wideFile?.(engine?.snapshot?.domain))return 21;
+ if(g.WIS?.Core?.SaveCompatibility?.scienceTierFile?.(engine?.snapshot?.domain))return 20;
  if(systems?.science?.version===3||systems?.adventurer?.version===2)return 19;
  if(g.WIS?.Core?.IncomePool?.has(engine?.snapshot?.domain))return 18;
  if(g.WIS?.Core?.SaveCompatibility?.mysticFile?.(engine?.snapshot?.domain))return 17;

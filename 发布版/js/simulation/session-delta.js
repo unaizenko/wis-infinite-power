@@ -11,6 +11,14 @@ function freeze(value){if(value&&typeof value==='object'&&!Object.isFrozen(value
 function smallerTextPatch(a,b,path){
  let prefix=0,suffix=0;while(prefix<Math.min(a.length,b.length)&&a[prefix]===b[prefix])prefix++;
  while(suffix<Math.min(a.length,b.length)-prefix&&a[a.length-1-suffix]===b[b.length-1-suffix])suffix++;
+ // In decimal fields no JSON escaping changes the wire length. The
+ // common path cancels, so compare just the fixed operation overhead
+ // before allocating and stringifying either full multi-megabyte op.
+ if(b.length>=4096&&/^[0-9.]+$/.test(b)){
+  const overhead=JSON.stringify({text:{prefix,suffix,value:''}}).length-JSON.stringify({value:''}).length;
+  if(prefix+suffix<=overhead)return null;
+  return {path,text:{prefix,suffix,value:b.slice(prefix,b.length-suffix)}};
+ }
  const patch={path,text:{prefix,suffix,value:b.slice(prefix,b.length-suffix)}};
  const size=JSON.stringify(patch).length;
  return size<b.length+2||size<JSON.stringify({path,value:b}).length?patch:null;
@@ -256,7 +264,11 @@ function applyShared(base,ops,pathsMode=false){
    if(parents)parents[depth+1]=parent;
   }
   const k=keys[keys.length-1];key(parent,k);
-  Object.defineProperty(parent,k,{value:replacement(parent[k],op),enumerable:true,writable:true,configurable:true});
+  // A copied JSON parent owns writable data properties. Assign an
+  // existing leaf directly. A new key must never invoke an inherited setter.
+  const next=replacement(parent[k],op);
+  if(has.call(parent,k))parent[k]=next;
+  else Object.defineProperty(parent,k,{value:next,enumerable:true,writable:true,configurable:true});
  }
  for(const node of copies)Object.freeze(node);return value;
 }

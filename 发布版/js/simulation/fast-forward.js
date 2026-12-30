@@ -222,11 +222,13 @@ module.exports={create};
 // Pure caches keyed by the complete validated inputs, never by game time or by
 // a mutable state identity. No approximate merging, tail removal or stale N.
 function create(){
-  const maps={project:new Map(),normalize:new Map(),decimalWord:new Map()},powers=new Map();
-  const orders={project:[],normalize:[],decimalWord:[]},cursors={project:0,normalize:0,decimalWord:0};
+  // The same accessor handles three independent FIFO tables. Keep the
+  // queue, cursor and character charge next to the map they describe.
+  const bucket=()=>({map:new Map(),order:[],cursor:0,used:0});
+  const projection=bucket(),normalization=bucket(),decimals=bucket(),powers=new Map();
   const small=WIS.Core.smallNumericCaches,foreground=WIS.Core.foregroundNumericCaches;
   const capacity=small?1024:foreground?4096:8192,limit=small?196608:foreground?524288:1048576;
-  const used={project:0,normalize:0,decimalWord:0},unchanged=Symbol();
+  const unchanged=Symbol();
   function charge(kind,key,v){
     let size=key.length;
     if(kind==='normalize'&&v!==unchanged)for(let i=0;i<v.length;i++)size+=v[i].length;
@@ -251,7 +253,10 @@ function create(){
     if(kind==='project'&&ownedLiteral)return calculate(word(input));
     // A single string has a lossless key disjoint from JSON arrays.
     // Defer building the input array until a miss. Never retain the caller's array.
-    const map=maps[kind];
+    const table=kind==='normalize'?normalization:kind==='decimalWord'?decimals:
+      kind==='project'?projection:null;
+    if(!table)throw new TypeError('Unknown ledger cache table');
+    const map=table.map;
     let key,prepared;
     if(kind!=='normalize')key=prepared=word(input);
     else if(input.length===1&&0 in input){
@@ -272,14 +277,14 @@ function create(){
     // An unchanged singleton is fully represented by the key. Return a
     // fresh array on every hit. Bound the rest by both entry and text cost.
     const same=kind==='normalize'&&typeof prepared==='string'&&value.length===1&&value[0]===prepared;
-    const entry=same?unchanged:value,order=orders[kind],size=charge(kind,key,entry);
+    const entry=same?unchanged:value,order=table.order,size=charge(kind,key,entry);
     if(size>65536||map.has(key))return value;
-    let cursor=cursors[kind];
-    while(map.size>=capacity||used[kind]+size>limit){
-      const old=order[cursor];used[kind]-=charge(kind,old,map.get(old));
+    let cursor=table.cursor;
+    while(map.size>=capacity||table.used+size>limit){
+      const old=order[cursor];table.used-=charge(kind,old,map.get(old));
       map.delete(old);order[cursor]=undefined;cursor=(cursor+1)%capacity;
     }
-    cursors[kind]=cursor;order[(cursor+map.size)%capacity]=key;used[kind]+=size;
+    table.cursor=cursor;order[(cursor+map.size)%capacity]=key;table.used+=size;
     if(kind==='project')map.set(key,{sign:value.sign,layer:value.layer,mag:value.mag});
     else map.set(key,kind==='normalize'&&!same?value.slice():entry);
     return value;

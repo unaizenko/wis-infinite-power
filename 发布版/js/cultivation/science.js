@@ -1,6 +1,7 @@
 (function defineScienceActions(W){
   'use strict';
   const B=W.Core.BigNum,C=W.Cultivation.ScienceConfig,D=W.Cultivation.ScienceEconomy,M=W.Cultivation.ScienceModel;
+  const H=W.Cultivation.ScienceTier;
   const Replay=W.Cultivation.ScienceReplay;
   const {get,active,level,has,won}=M;
   const Reality=W.Cultivation.Reality,RM=W.Cultivation.RealityModel;
@@ -14,7 +15,12 @@
     return B.mul(base[i],B.pow([100,0,1e7,100,C.battery.growth,0,1e8,1e8,1000,40][i],n));
   };
   function relicCredits(s,x,inputs,prior){
-    const eligible=Object.keys(inputs).map(Number).filter(i=>prior.tech[C.relics[i][1]]&&B.gt(D.project(inputs[i]),0));
+    const projected=[];
+    const eligible=Object.keys(inputs).map(Number).filter(i=>{
+      if(!prior.tech[C.relics[i][1]])return false;
+      projected[i]=D.project(inputs[i]);
+      return B.gt(projected[i],0);
+    });
     if(!eligible.length)return;
     const min=Math.min(...eligible.map(i=>prior.stock[i]));
     const lowest=eligible.filter(i=>prior.stock[i]===min);
@@ -28,7 +34,7 @@
       const mult=(has(s,8)?1.1:1)*(i>=6&&has(s,1)?1.05:1)*Reality.progress(s,prior)*(t.P06?1.5:1)*(i===9?1:1+.03*metal)*spice*(t.P08&&lowest.includes(i)?1.5:1)*
         (empire?(prior.discovery===i?4:2):1)*(t.M20&&(i===5||i===10)?1.25:1);
       const rate=B.mul(factor,mult);
-      credits.push([i,i===5||i===10?D.timedCredit(rate,inputs[i]):B.mul(D.project(inputs[i]),rate)]);
+      credits.push([i,i===5||i===10?D.timedCredit(rate,inputs[i]):B.mul(projected[i],rate)]);
     }
     return {credits,focus};
   }
@@ -45,7 +51,7 @@
     }
     inputs[8]=token;
     inputs[5]=x.foil?productionSeconds:0;
-    inputs[10]=x.tech.T2&&B.gt(token,0)?productionSeconds:0;
+    inputs[10]=x.tech.T2&&B.gt(D.project(token),0)?productionSeconds:0;
     return inputs;
   }
   // One steady second or a single isolated action, with the same eligibility,
@@ -268,12 +274,16 @@
   function allocate(s,x,income,defer){
     const p=x.prefs;
     if(!has(s,2)||!p.auto.research){release(x);return;}
+    // With no current or future research target, the complete reservation
+    // would be released this same pass. Deferred automation still banks it.
+    const first=defer?null:order(s,x);
+    if(first&&!first.length&&(!x.tech.M09||!order(s,x,true).length)){release(x);return;}
     x.reserved=D.add(x.reserved,D.mul(income,p.ratio/100));
     // The earmark is part of the wallet and may not borrow rounded-off income.
     if(D.cmp(x.reserved,x.token)>0)x.reserved=x.token;
     if(defer)return; // Reserve each credit, spend only at the automation boundary.
     for(let round=0;round<C.research.length*3;round++){
-      const targets=order(s,x);
+      const targets=round===0?first:order(s,x);
       if(!targets.length){
         const future=x.tech.M09&&order(s,x,true)[0]?.id;
         const keep=future&&x.tech.M09?D.mul(D.price(x,future),x.tech.M09*.25):'0';
@@ -287,7 +297,7 @@
         remaining=D.sub(remaining,funds[id]);
       }
       const n=targets.length;
-      const share=n===3?String(BigInt(remaining.split('.')[0])/3n):D.mul(remaining,1/n);
+      const share=n===3?D.ledger(remaining)?H.ratio(remaining,3):String(BigInt(remaining.split('.')[0])/3n):D.mul(remaining,1/n);
       for(const {id} of targets)funds[id]=D.add(funds[id],share);
       x.funds=funds;
       const hit=targets.find(v=>D.cmp(funds[v.id],v.cost)>=0);
@@ -296,8 +306,85 @@
       if(!research(s,x,hit.id))throw Error('研发报价已经变化');
     }
   }
+  // Activation belongs exclusively to a private action or settlement
+  // candidate. Merely reading a save, rendering or cancelling is inert.
+  function activate(s,x){
+    if(!H.active(x)||x.tier===1)return;
+    const cap=D.cap(x);
+    Replay.enterTier(s,x);
+    x.limit=H.encode(x.limit);
+    x.capacity=H.device(H.rank(cap));
+    for(const k of M.devices){
+      x[k]=H.device(H.rank(x[k]));
+      x.old[k]=H.device(H.rank(x.old[k]));
+    }
+    for(const stage of x.prefs.stages)if(H.high(stage.limit))stage.limit=H.encode(stage.limit);
+    if(x.rebuild)for(const k of ['peak','best','record'])
+      if(H.high(x.rebuild[k]))x.rebuild[k]=H.encode(x.rebuild[k]);
+  }
+  function* tierQuote(s,x,manual,one){
+    const price=D.tierPrices(x,s.activeChallenge==='sciHeat',s);
+    const a=x.prefs.auto,mode=manual?0:deviceMode(s,x);
+    const generators=manual||!M.available(s,x,5n)?[]:['joules','power'].filter(k=>a[k]);
+    const immediate=!manual&&a.expand&&(mode===3||!a.wait)&&M.available(s,x,10n)&&
+      canExpand(s,{...x,acc:x.capacity});
+    return yield* H.purchase(x,price,manual,one,mode,immediate,a.acc&&M.available(s,x,6n),generators);
+  }
+  function tierPayment(x,fee){
+    if(D.cmp(fee,0)<=0||!H.canPay(x,x.token,fee))throw Error('高段设备付款无效');
+    const credit=x.deviceReserve||'0';
+    // A debit smaller than a wallet quantum must not vanish or be
+    // charged again on every single purchase. Carry any excess payment.
+    if(D.cmp(credit,fee)>=0){
+      x.deviceReserve=D.sub(credit,fee);
+    }else{
+      const due=D.sub(fee,credit),opening=x.token;
+      // Preserve the older quantum-sized prepayment on the device
+      // branch, but settle the difference as an exact signed sum.
+      if(H.compact(opening)){
+        const candidate=H.sub(opening,due);
+        if(D.cmp(candidate,x.reserved)>=0&&D.cmp(D.sub(opening,candidate),due)>=0)x.token=candidate;
+        else if(!pay(x,due))throw Error('高段设备余额发生变化');
+      }else if(!pay(x,due))throw Error('高段设备余额发生变化');
+      const debit=D.sub(opening,x.token);
+      if(D.cmp(debit,due)<0)throw Error('高段设备扣款不足');
+      x.deviceReserve=D.sub(debit,due);
+    }
+    if(x.deviceReserve==='0')delete x.deviceReserve;
+    else x.deviceReserve=W.Cultivation.ScienceLedger.page(x.deviceReserve);
+  }
+  function installTierQuote(s,x,inputs,q){
+    const acc=D.sub(q.acc,x.acc),joules=D.sub(q.joules,x.joules);
+    if(acc==='0'&&joules==='0'&&q.power===x.power)return false;
+    tierPayment(x,q.fee);
+    if(x.reality)x.reality.paid=W.Cultivation.ScienceLedger.page(D.add(x.reality.paid,q.fee));
+    for(const k of M.devices)x[k]=q[k];
+    inputs[0]=D.add(inputs[0],joules);
+    if(M.available(s,x,20000n))inputs[9]=D.add(inputs[9],acc);
+    if(x.tech.T1===3)inputs[4]=D.add(inputs[4],q.gen);
+    return true;
+  }
+  function installTierExpansion(s,x,inputs,n,capacity,count,previous){
+    const from=x.limit;
+    if(H.compare(n,from)<=0)return false;
+    const points=seedPoints(x);
+    if(points){
+      const total=(x.seedProgress??0)+points;
+      x.seeds=Math.min(20,x.seeds+Math.floor(total/2));
+      x.seedProgress=x.seeds===20?0:total%2;
+    }
+    x.capacity=capacity;
+    delete x.tierGrowth;
+    x.limit=H.encode(n);
+    for(const k of M.devices)x.old[k]=previous?previous[k]:x[k];
+    Replay.setCredit(x,D.stop(x)?0:D.sub(Replay.credit(x)??1,count));
+    Replay.remember(s,x);
+    inputs[3]=D.add(inputs[3],D.sub(x.limit,from));
+    applyStages(x,from,x.limit);
+    return true;
+  }
   function canExpand(s,x){
-    if(BigInt(x.acc)!==D.cap(x))return false;
+    if(H.active(x)?H.rank(x.acc)!==H.rank(D.cap(x)):D.integer(x.acc)!==D.cap(x))return false;
     if(s.activeChallenge==='sciBrain'&&level(x)>=50n)return false;
     return level(x)<D.retain||D.cmp(Replay.credit(x)??1,1)>=0;
   }
@@ -311,7 +398,8 @@
     if(!canExpand(s,x))return false;
     return commitExpansion(s,x,inputs,D.expansion(x),1);
   }
-  function commitExpansion(s,x,inputs,{level:n,capacity},count){
+  function commitExpansion(s,x,inputs,{level:n,capacity},count,previous=null){
+    if(typeof n==='string')return installTierExpansion(s,x,inputs,n,capacity,count,previous);
     if(n<=level(x))return false;
     const keep=M.expansionRetention(s,x,n);
     const points=seedPoints(x);
@@ -327,16 +415,17 @@
     if(!keep.generators){x.token='0';W.Core.IncomePool?.clear(x,'token');release(x);}
     if(level(x)>=D.retain)Replay.setCredit(x,D.sub(Replay.credit(x)??1,count));
     else if(n>=D.retain)Replay.setCredit(x,0);
-    x.capacity=String(capacity);
+    x.capacity=previous&&D.integer(x.acc)===capacity?x.acc:D.integerText(capacity);
     const delta=n-level(x);
-    x.limit=String(n);
+    x.limit=D.integerText(n);
     if(D.stop(x)&&n>=D.retain)Replay.setCredit(x,0);
     Replay.remember(s,x);
+    const oldAcc=previous?D.integerText(previous.acc):null;
     for(const k of M.devices){
-      x.old[k]=x[k];
+      x.old[k]=previous?(previous[k]===previous.acc?oldAcc:String(previous[k])):x[k];
       if(!(k==='acc'?keep.acc:keep.generators))x[k]='1';
     }
-    inputs[3]=D.add(inputs[3],delta);
+    inputs[3]+=delta;
     applyStages(x,n-delta,n);
     return true;
   }
@@ -344,14 +433,26 @@
     // A saved plan need not be sorted. Only the last crossed level survives.
     let latest=from,stage;
     for(const v of x.prefs.stages){
-      const threshold=BigInt(v.limit);
-      if(threshold>latest&&threshold<=to){latest=threshold;stage=v;}
+      const threshold=v.limit;
+      if(D.cmp(threshold,latest)>0&&D.cmp(threshold,to)<=0){latest=threshold;stage=v;}
     }
     if(stage){x.funds={};x.prefs.mode=stage.mode;x.prefs.ratio=stage.ratio;}
+  }
+  function growTier(s,x,ticks){
+    // Re-evaluate one uninterrupted stretch from its first value, not
+    // from a previously rounded endpoint. Expansion seals the stretch.
+    const prior=x.limit,anchor=x.tierGrowth??{limit:prior,ticks:0};
+    const sum=BigInt(anchor.ticks)+BigInt(ticks);
+    const total=sum<=9007199254740991n?Number(sum):String(sum);
+    x.limit=H.grow(anchor,total);
+    x.tierGrowth={limit:anchor.limit,ticks:total};
+    applyStages(x,prior,x.limit);
+    Replay.remember(s,x);
   }
   // Count earned tenths before compounding. Only actual expansions
   // award seeds and device space. The remainder is always in game seconds.
   function* growLimiter(s,x,seconds,unit,options){
+    activate(s,x);
     const from=level(x);
     if(from<D.selfGrowth||!(seconds>0))return;
     // V6 stored [0, 1) unused seconds. Consume any full tenths once on
@@ -366,12 +467,25 @@
     if(tail!=='0'&&D.decimal(x.growthRemainder)!==tail)x.growthRemainderExact=tail;
     else delete x.growthRemainderExact;
     if(!ticks)return;
+    if(x.tier===1)return growTier(s,x,ticks);
+    const cut=x.limit.length+Math.ceil(ticks/20000)>=H.gate?10n**BigInt(H.gate-1):null;
     const block=Math.max(1,Math.min(2048,Math.floor(1000000/x.limit.length)));
     let to=from;
     // Each tick floors independently. Keep the local cursor private until installation.
     for(let i=0;i<ticks;){
       const end=Math.min(ticks,i+block);
-      for(;i<end;i++)to+=to/10000n;
+      for(;i<end;i++){
+        to+=to/10000n;
+        if(cut&&to>=cut){
+          if(!x.capacity)x.capacity=String(D.cap(x));
+          x.limit=D.integerText(to);
+          applyStages(x,from,to);
+          Replay.remember(s,x);
+          activate(s,x);
+          if(ticks>i+1)growTier(s,x,ticks-i-1);
+          return;
+        }
+      }
       if(i<ticks&&options.projection){
         unit.options.onPhase?.('science-growth');
         options.onCommitProgress?.('science-growth');
@@ -379,36 +493,56 @@
       }
     }
     if(!x.capacity)x.capacity=String(D.cap(x));
-    x.limit=String(to);
+    x.limit=D.integerText(to);
     applyStages(x,from,to);
     Replay.remember(s,x);
   }
   function rebuildDuration(seconds){
     return D.mul(seconds,Replay.reward('0').factor);
   }
-  const counters=()=>({0:0,3:0,4:'0',9:0});
-  const full=(x,k)=>BigInt(x[k])>=(k==='acc'?D.cap(x):BigInt(x.acc));
+  const counters=()=>({0:0n,3:0n,4:0n,9:0n});
+  function wholeBudget(v){
+    if(W.Cultivation.ScienceLedger.sparse(v)){
+      if(H.digits(v)>70000n)return 10n**70000n;
+      const words=W.Cultivation.ScienceLedger.words(v);
+      const pairs=words.map(t=>t.split('e').map(BigInt)),shift=pairs.reduce((n,[,e])=>e<n?e:n,0n);
+      return pairs.reduce((v,[c,e])=>v+c*10n**(e-shift),0n)/10n**(-shift);
+    }
+    if(H.tiny(v))return 0n;
+    if(!H.compact(v))return BigInt(v.split('.')[0]);
+    // The lower tier never quotes beyond one 16,384-jump block.
+    // Even a maximal legacy capacity has fewer than 30k digits.
+    return H.order(v)>70000?10n**70000n:BigInt(v.slice(0,72))*10n**BigInt(v.slice(74));
+  }
+  const full=(x,k)=>H.active(x)?H.rank(x[k])>=H.rank(k==='acc'?D.cap(x):x.acc):BigInt(x[k])>=(k==='acc'?D.cap(x):D.integer(x.acc));
   // A quote owns its device cursors. No intermediate price, payment or level
   // is visible to the game, including when a worker pauses midway through a row.
   function* deviceQuote(s,x,manualKey=null,one=false){
+    if(H.active(x)){
+      if(!manualKey)activate(s,x);
+      else x.capacity??=D.cap(x);
+      return yield* tierQuote(s,x,manualKey,one);
+    }
     const cap=D.cap(x),funds=manualKey?x.token:D.sub(x.token,x.reserved);
-    const q={acc:BigInt(x.acc),joules:BigInt(x.joules),power:BigInt(x.power),fee:0n,gen:0n};
-    const budget=BigInt(funds.split('.')[0]),price=D.batchPrices(x,s.activeChallenge==='sciHeat',s);
+    const q={acc:D.integer(x.acc),joules:D.integer(x.joules),power:D.integer(x.power),fee:0n,gen:0n};
+    const budget=wholeBudget(funds),price=D.batchPrices(x,s.activeChallenge==='sciHeat',s);
     // Search complete rows first. A partial final row follows the same key
     // order, including the linked prefix and duplicate acc in Token priority.
     function* run(keys,rows,linked=1){
       if(rows<=0n)return true;
       const counts=new Map();
       for(const k of keys)counts.set(k,(counts.get(k)||0n)+1n);
-      const quote=n=>{
+      function* quote(n){
         let fee=0n,gen=0n;
         for(const [k,count] of counts){
-          const amount=price(k,q[k],q[k]+n*count);
+          const end=q[k]+n*count;
+          if((x.capacity||x.limit).length>=4096)yield* price.prepare(q[k],end,D.integer(x.old[k]));
+          const amount=price(k,q[k],end);
           fee+=amount;
           if(k!=='acc')gen+=amount;
         }
         return {fee,gen};
-      };
+      }
       const remaining=budget-q.fee;
       let lo=0n,hi=rows,best={fee:0n,gen:0n};
       if(rows>1n)yield;
@@ -416,14 +550,27 @@
       // Bracket with actual bills before pricing a distant full-cap endpoint.
       let upper;
       if(rows>65536n){
+        // Price a likely affordable full endpoint once. Bit lengths are
+        // a search hint only; even a miss re-enters the ordinary bracket.
+        const bits=rows.toString(2).length;
+        if(bits>256&&remaining.toString(2).length>=Math.floor(bits*2.15)){
+          const fullBill=yield* quote(rows);
+          if(fullBill.fee<=remaining){
+            q.fee+=fullBill.fee;q.gen+=fullBill.gen;
+            for(const [k,count] of counts)q[k]+=rows*count;
+            yield;
+            return true;
+          }
+          yield;
+        }
         for(let n=1n;n<rows;n=n===1n?65536n:n*n){
-          const bill=quote(n);
+          const bill=yield* quote(n);
           if(bill.fee>remaining){hi=n;upper=bill;break;}
           lo=n;best=bill;
           yield;
         }
       }
-      if(!upper)upper=quote(rows);
+      if(!upper)upper=yield* quote(rows);
       if(upper.fee<=remaining){lo=rows;best=upper;}
       else {
         // For huge gaps, bracket the affordable order of magnitude first.
@@ -436,7 +583,7 @@
             if(!lo)mid=1n;
             else if(hi>lo*4n)mid=1n<<BigInt((hi.toString(2).length+lo.toString(2).length-1)>>1);
             else{
-              const slope=upper.fee-quote(hi-1n).fee;
+              const slope=upper.fee-(yield* quote(hi-1n)).fee;
               if(slope>0n){
                 const step=(upper.fee-remaining)/slope||1n;
                 // If the tangent leaves the bracket, interpolate between
@@ -446,7 +593,7 @@
               }
             }
           }
-          const r=quote(mid);
+          const r=yield* quote(mid);
           if(r.fee<=remaining){lo=mid;best=r;}else{hi=mid;upper=r;}
           yield;
         }
@@ -535,14 +682,18 @@
     }
   }
   function commitQuote(s,x,inputs,q){
-    const acc=q.acc-BigInt(x.acc),joules=q.joules-BigInt(x.joules);
-    if(!acc&&!joules&&q.power===BigInt(x.power))return false;
-    if(!pay(x,q.fee))throw Error('设备批购余额发生变化');
-    if(x.reality)x.reality.paid=D.add(x.reality.paid,q.fee);
-    for(const k of M.devices)x[k]=String(q[k]);
-    if(joules)inputs[0]=D.add(inputs[0],joules);
-    if(acc&&M.available(s,x,20000n))inputs[9]=D.add(inputs[9],acc);
-    if(q.gen&&x.tech.T1===3)inputs[4]=D.add(inputs[4],q.gen);
+    if(q.tier)return installTierQuote(s,x,inputs,q);
+    const acc=q.acc-D.integer(x.acc),joules=q.joules-D.integer(x.joules);
+    if(!acc&&!joules&&q.power===D.integer(x.power))return false;
+    const fee=x.token.length>=4096?String(q.fee):q.fee;
+    if(!pay(x,fee))throw Error('设备批购余额发生变化');
+    if(x.reality)x.reality.paid=D.add(x.reality.paid,fee);
+    x.acc=D.integerText(q.acc);
+    x.joules=q.joules===q.acc?x.acc:String(q.joules);
+    x.power=q.power===q.acc?x.acc:String(q.power);
+    if(joules)inputs[0]+=joules;
+    if(acc&&M.available(s,x,20000n))inputs[9]+=acc;
+    if(q.gen&&x.tech.T1===3)inputs[4]+=q.gen;
     return true;
   }
   const deviceMode=(s,x)=>has(s,31)?x.prefs.deviceMode||0:0;
@@ -555,7 +706,8 @@
        (x.tech.G02&&x.seeds<20)||(wait&&(!a.joules||!a.power)))return;
     const count=Math.min(1024,Math.floor(x.credit??0));
     if(count<2)return;
-    const budget=BigInt(D.sub(x.token,x.reserved).split('.')[0]);
+    const available=D.sub(x.token,x.reserved);
+    const budget=wholeBudget(available);
     if(!budget)return;
     // Each payment fills the cap BEFORE its expansion. Keep every rounded
     // limiter step and stop on the first milestone or player preset.
@@ -577,8 +729,8 @@
         return mode!==3&&a[k]&&target>current?target:current;
       };
       const joules=generator('joules'),power=generator('power');
-      const gen=price('joules',BigInt(x.joules),joules)+price('power',BigInt(x.power),power);
-      return {acc,joules,power,gen,fee:gen+price('acc',BigInt(x.acc),acc)};
+      const gen=price('joules',D.integer(x.joules),joules)+price('power',D.integer(x.power),power);
+      return {acc,joules,power,gen,fee:gen+price('acc',D.integer(x.acc),acc)};
     }
     // An incomplete final row still goes through the normal device strategy.
     let lo=1,hi=path.length-1;
@@ -592,6 +744,94 @@
       else hi=n;
     }
     if(best)return {q:best,target:path[lo],count:lo};
+  }
+  // Above the last milestone every device is retained, the limiter
+  // surcharge is constant, and no seed or research event intervenes.
+  // Price a whole prefix by its two ends, retaining the levels just BEFORE
+  // the last expansion separately from the final (possibly refilled) row.
+  function* highExpansionQuote(s,x,wait){
+    const a=x.prefs.auto,l=level(x);
+    if(l<D.selfGrowth||Replay.locked(s)||!a.acc||!a.expand||
+       !M.available(s,x,10n)||!M.available(s,x,6n)||!M.available(s,x,5n)||
+       (x.tech.G02&&x.seeds<20)||(wait&&(!a.joules||!a.power)))return;
+    const mode=deviceMode(s,x),cap=D.cap(x),from={};
+    const price=D.batchPrices(x,false,s,true);
+    for(const k of M.devices){
+      from[k]=D.integer(x[k]);
+      if(from[k]>cap||price.oldLevel(k)>from[k])return;
+    }
+    if(from.joules>from.acc||from.power>from.acc)return;
+    const credit=Replay.credit(x);
+    // The numeric view can round up near an integer. Only bounded whole
+    // credits from the exact companion may authorize the final refill.
+    const available=x.credit>D.blockLimit?D.blockLimit+1:
+      typeof credit==='number'?Math.floor(credit):Number(credit.split('.')[0]);
+    if(!Number.isSafeInteger(available)||available<2)return;
+    const spendable=D.sub(x.token,x.reserved).split('.')[0];
+    // Tiny wallets should keep the cheap near-end search. This heuristic
+    // selects an algorithm only; every accepted bill is still checked.
+    if(spendable==='0'||!D.ledger(spendable)&&spendable.length+8<x.acc.length)return;
+    let budget;
+    // A bit length b is strictly below 10^ceil(0.30103*b).
+    // Only skip parsing an obviously larger purse. The final pay()
+    // still checks and debits the full decimal amount, including reserves.
+    function fits(bill){
+      if(budget===undefined&&!D.ledger(spendable)&&spendable.length>4096&&
+         Math.ceil(bill.toString(2).length*30103/100000)<spendable.length)return true;
+      return bill<=(budget??=wholeBudget(spendable));
+    }
+    const stop=D.nextStop(x,l);
+    let count=Math.min(available,D.blockLimit);
+    let end=D.expansionBlock(l,cap,count);
+    if(stop!==null&&end.level>=stop){
+      let lo=0,hi=count;
+      while(lo+1<hi){
+        yield;
+        const mid=(lo+hi)>>1,probe=D.expansionBlock(l,cap,mid);
+        if(probe.level<stop)lo=mid;
+        else {hi=mid;end=probe;}
+      }
+      if(hi<2)return;
+      count=hi;
+      // Capacity uses the level before the jump, even if the preset
+      // cuts the jump short. Reaching the preset discards unused credit.
+      end.level=stop;
+    }
+    function* quote(n,target,refill){
+      const previous=target.previous;
+      const goal=wait?previous:mode===1?(previous+1n)/2n:previous-1n;
+      const generator=k=>mode!==3&&a[k]&&goal>from[k]?goal:from[k];
+      const old={acc:previous,joules:generator('joules'),power:generator('power')};
+      const acc=refill?target.capacity:previous;
+      const joules=refill&&a.joules?acc:old.joules;
+      const power=refill&&a.power?acc:old.power;
+      yield;
+      yield* price.prepare(from.acc,acc);
+      const fee=price('acc',from.acc,acc);
+      if(!fits(fee))return;
+      yield;
+      yield* price.prepare(from.joules,joules);
+      yield* price.prepare(from.power,power);
+      const gen=price('joules',from.joules,joules)+price('power',from.power,power);
+      if(!fits(fee+gen))return;
+      return {q:{acc,joules,power,gen,fee:fee+gen},target,count:n,old,refill};
+    }
+    if(count===available&&end.level!==stop){
+      const filled=yield* quote(count,end,true);
+      if(filled)return filled;
+    }
+    const all=yield* quote(count,end,false);
+    if(all)return all;
+    // Incomplete credit or funding: keep the largest paid full prefix.
+    // One expansion and a partial final row use the original device order.
+    let lo=1,hi=count,best;
+    while(lo+1<hi){
+      yield;
+      const mid=(lo+hi)>>1;
+      const q=yield* quote(mid,D.expansionBlock(l,cap,mid),false);
+      if(q){best=q;lo=mid;}else hi=mid;
+    }
+    return best;
   }
   function* finishQuote(work,options){
     let q;
@@ -609,12 +849,31 @@
     }
     const wait=a.wait&&deviceMode(s,x)!==3;
     for(;;){
+      activate(s,x);
+      if(x.tier===1&&a.expand&&x.credit>=2&&M.available(s,x,10n)&&M.available(s,x,6n)&&M.available(s,x,5n)&&s.activeChallenge!=='sciBrain'){
+        const prices=D.tierPrices(x,s.activeChallenge==='sciHeat',s);
+        const block=yield* finishQuote(H.prefix(x,prices,Replay.credit(x),deviceMode(s,x),wait),options);
+        if(block){
+          commitQuote(s,x,inputs,block.q);
+          commitExpansion(s,x,inputs,block.target,block.count,block.old);
+          if(block.refill||D.stop(x))break;
+        }
+      }else if(x.tier!==1&&a.expand&&x.credit>=2&&level(x)>=D.selfGrowth){
+        const block=yield* finishQuote(highExpansionQuote(s,x,wait),options);
+        if(block){
+          commitQuote(s,x,inputs,block.q);
+          commitExpansion(s,x,inputs,block.target,block.count,block.old);
+          if(block.refill||D.stop(x))break;
+          if(options.rewardDeadline){options.onCommitProgress?.('science');yield;}
+          if(block.count===D.blockLimit)continue;
+        }
+      }
       const q=yield* finishQuote(deviceQuote(s,x),options);
       commitQuote(s,x,inputs,q);
       if(!a.expand||!M.available(s,x,10n)||!full(x,'acc')||
          wait&&!(full(x,'joules')&&full(x,'power'))||!expand(s,x,inputs)||D.stop(x))break;
       if(options.rewardDeadline){options.onCommitProgress?.('science');yield;}
-      if(x.credit>=2){
+      if(x.credit>=2&&!H.active(x)){
         const batch=yield* finishQuote(expansionBatch(s,x,wait),options);
         if(batch){
           commitQuote(s,x,inputs,batch.q);
@@ -640,9 +899,10 @@
       p.selected=p.selected.includes(v)?p.selected.filter(a=>a!==v):[...p.selected,v];
     }else if(k==='priority'&&Object.prototype.hasOwnProperty.call(C.byId,v)){
       p.priority=[v,...p.priority.filter(a=>a!==v)];p.mode=4;
-    }else if(k==='stage'&&M.available(s,x,30000000000n)&&typeof v==='string'&&/^\d+$/.test(v)&&BigInt(v)>level(x)&&(p.stages.length<24||p.stages.some(a=>a.limit===D.decimal(v)))){
-      p.stages=p.stages.filter(a=>a.limit!==D.decimal(v));
-      p.stages.push({limit:D.decimal(v),ratio:p.ratio,mode:p.mode});
+    }else if(k==='stage'&&M.available(s,x,30000000000n)&&typeof v==='string'&&/^\d+$/.test(v)&&D.cmp(D.decimal(v),x.limit)>0&&(p.stages.length<24||p.stages.some(a=>a.limit===D.decimal(v)))){
+      const limit=H.high(v)&&H.active(x)?H.encode(v):D.decimal(v);
+      p.stages=p.stages.filter(a=>D.cmp(a.limit,limit)!==0);
+      p.stages.push({limit,ratio:p.ratio,mode:p.mode});
       p.stages.sort((a,b)=>D.cmp(a.limit,b.limit));
     }else if(k==='clearStages')p.stages=[];
     else return false;
@@ -673,7 +933,7 @@
       commit(){
         if(!ready||!valid())throw Error('批购已取消或计算尚未完成');
         closed=true;
-        if(!allowed||q[k]===BigInt(source[k])||key!==fingerprint())return false;
+        if(!allowed||(q.tier?H.rank(q[k])===H.rank(source[k]):q[k]===BigInt(source[k]))||key!==fingerprint())return false;
         const candidate=W.Core.State.cloneForSimulation(s);
         const ok=R.withState(candidate,()=>execute(candidate,'buy',k,true,q));
         if(ok)R.setState(candidate);
@@ -693,9 +953,10 @@
       return undefined;
     }
     if(main.trial&&op!=='sign')return false;
-    if(op==='buy')return M.devices.includes(k)&&!full(x,k)&&D.cmp(x.token,cost(s,x,k))>=0;
+    if(op==='buy')return M.devices.includes(k)&&!full(x,k)&&
+      (H.active(x)?H.canPay(x,x.token,cost(s,x,k)):D.cmp(x.token,cost(s,x,k))>=0);
     if(op==='research')return !reason(s,x,k)&&D.cmp(x.token,D.price(x,k))>=0;
-    if(op==='expand')return canExpand(s,x)&&D.expansion(x).level>level(x);
+    if(op==='expand')return canExpand(s,x)&&D.cmp(D.expansion(x).level,x.limit)>0;
     if(op==='sign')return k===true&&!W.Cultivation.Mystic?.frozen(s)&&!W.Cultivation.Adventurer?.inHeart(s)&&!main.replay&&!x.remaining&&D.cmp(x.token,'1')>=0;
     return undefined;
   }
@@ -741,6 +1002,7 @@
       return true;
     }
     const x=JSON.parse(JSON.stringify(Replay.view(s))),t=x.tech,inputs=counters();
+    if(op==='buy'||op==='expand')activate(s,x);
     let ok=false;
     switch(op){
       case 'buy':{
@@ -748,7 +1010,7 @@
         const count=v===true?null:1,from=x[k],balance=x.token;
         const q=prepared||advanceQuote(deviceQuote(s,x,k,count===1));
         if(!commitQuote(s,x,inputs,q))break;
-        if(k==='acc'&&v===true)x.accBatch={from,to:x.acc,paid:D.sub(balance,x.token)};
+        if(k==='acc'&&v===true)x.accBatch={from,to:x.acc,paid:q.tier?q.fee:D.sub(balance,x.token)};
         ok=true;
         break;
       }
@@ -857,22 +1119,23 @@
       const online=!unit.options?.offline&&!unit.options?.frozenOffline;
       // Only the active main run or replay banks offline credit. Challenges keep their online rules.
       const earnCredit=online||!Replay.locked(s);
+      activate(s,x);
       const speed=Replay.speed(s,x);
       const sustained=x.rebuild&&x.rebuild.best!=='0';
       const rebuilding=Replay.rebuilding(s,x);
       const bonus=sustained?Replay.boost(s,x):1;
       yield* growLimiter(s,x,seconds,unit,options);
       let duration=D.decimal(seconds);
-      if(bonus>1)duration=D.mul(duration,bonus);
+      if(B.gt(bonus,1))duration=D.mul(duration,W.Core.BigNum.isDecimal(bonus)?D.decimal(bonus):bonus);
       else if(rebuilding)duration=rebuildDuration(seconds);
       if(earnCredit&&level(x)>=D.retain){
-        Replay.setCredit(x,D.add(Replay.credit(x)??0,D.mul(seconds,speed)));
+        Replay.setCredit(x,D.add(Replay.credit(x)??0,D.mul(seconds,W.Core.BigNum.isDecimal(speed)?D.decimal(speed):speed)));
       }
-      const gain=D.mul(D.mul(science.rate,duration),unit.productionFactor||1);
+      const gain=D.production(science.rate,duration,unit.productionFactor||1,H.active(x));
       const opening=x.token;
       const payment=W.Core.IncomePool.decimalPayment(x,'token',opening,gain);
       x.age=clock.add(x.age,seconds);x.token=payment.balance;M.earned(x,'token',payment.received,x.token);
-      produced=unit.flow?W.Simulation.RateReceipts.decimalCredit(unit.flow,'token',gain,opening,x.token):gain;
+      produced=unit.flow?W.Simulation.RateReceipts.decimalCredit(unit.flow,'token',gain,opening,x.token,payment.received):gain;
       advanceGenes(s,x,seconds,science.generatorRates);
       naturalInputs(inputs,prior,science.generatorRates,gain,seconds*(unit.productionFactor??1));
       // Bidirectional supply still counts the actual credited power share.

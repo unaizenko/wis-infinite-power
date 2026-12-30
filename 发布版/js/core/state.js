@@ -908,11 +908,19 @@
   // A domain clone visits hundreds of dense and sparse arrays. Reuse the
   // callback, keeping native map's hole, species and ownership semantics.
   const cloneSharedItem=item=>clone(item,true),cloneStoredItem=item=>clone(item,false);
+  // Every branded tail and every sealed restore queue is an array.
+  // Certified finite-progress points are records. Filter by shape before
+  // asking the respective owner, never by the contents of save data.
+  function sharedNumeric(value,array){
+    return array?WIS.Core.Amount?.isCanonicalTail?.(value)||WIS.Meta?.ClosedTreasures?.isRestoredInput?.(value):
+      WIS.Core.FiniteProgress?.isCanonical(value);
+  }
   function clone(value,shareNumeric=false) {
     if (value === null || typeof value !== "object") return value;
     if (isDecimal(value)) return BN(value);
-    if(shareNumeric&&(WIS.Core.FiniteProgress?.isCanonical(value)||WIS.Core.Amount?.isCanonicalTail?.(value)||Array.isArray(value)&&WIS.Meta?.ClosedTreasures?.isRestoredInput?.(value)))return value;
-    if (Array.isArray(value)) return value.map(shareNumeric?cloneSharedItem:cloneStoredItem);
+    const array=Array.isArray(value);
+    if(shareNumeric&&sharedNumeric(value,array))return value;
+    if(array)return value.map(shareNumeric?cloneSharedItem:cloneStoredItem);
     const result = {};
     for (const key of Object.keys(value)) {
       const item=value[key],entry=item&&typeof item==='object'?clone(item,shareNumeric):item;
@@ -1083,6 +1091,16 @@
     treasureViews.delete(domain);
     return Object.defineProperties(domain, legacyDescriptors);
   }
+  // Only private settlement frames share these stateless accessors. The
+  // installed domain keeps its own configurable fields. Drafts install four
+  // roots, never this wrapper, its prototype, or another receiver's view.
+  const settlementAliases=Object.freeze(Object.defineProperties({},legacyDescriptors));
+  const settlementFrames=new WeakSet();
+  function privateFrame(roots){
+    settlementFrames.add(roots);
+    return Object.setPrototypeOf(roots,settlementAliases);
+  }
+  const wrapperFor=source=>settlementFrames.has(source)?privateFrame:attachLegacyAliases;
 
   function fromFlat(flatInput) {return normalizationTask('fromFlat',[flatInput],()=>fromFlatSteps(flatInput));}
   function* fromFlatSteps(flatInput) {
@@ -1282,9 +1300,11 @@
   // Reuse that read to detach the first draft. Shared aliases, clocks and
   // unfamiliar arrays can still request the ordinary clone of a subtree.
   function cloneSettlementInput(state,capture) {
-    const result={core:capture(state,'core',cloneSharedItem),powerSystem:capture(state,'powerSystem',cloneSharedItem),
-      cultivation:capture(state,'cultivation',cloneSharedItem),meta:capture(state,'meta',cloneSharedItem)};
-    return WIS.Meta.UniverseCoefficients.bindLegacyView(attachLegacyAliases(inheritCredits(state,result)));
+    const result=capture?inheritCredits(state,{
+      core:capture(state,'core',cloneSharedItem),powerSystem:capture(state,'powerSystem',cloneSharedItem),
+      cultivation:capture(state,'cultivation',cloneSharedItem),meta:capture(state,'meta',cloneSharedItem)
+    }):cloneDomain(state,true);
+    return WIS.Meta.UniverseCoefficients.bindLegacyView(privateFrame(result));
   }
 
   function cloneForSimulation(state) {
@@ -1468,7 +1488,10 @@
       if(current.universe){
         domain.meta.achievements.sci14=true;
         const r=current.reality;
-        current.psionic=r.owned.includes('P22')?1+.03*WIS.Cultivation.RealityModel.view(domain,current).Uc:1;
+        // P22 here belongs to the frozen main run. During a trial the
+        // temporary n/b/h wallet has its own, separately computed factor.
+        const main=current.trial?{...current,trial:undefined}:current;
+        current.psionic=r.owned.includes('P22')?1+.03*WIS.Cultivation.RealityModel.view(domain,main).Uc:1;
         if(current.universe>=2)domain.meta.achievements.sci18=true;
         if(r.high)domain.meta.achievements.sci19=true;
         if(current.universe===3)for(const id of ['infiniteBox','systemMastery','sci26'])domain.meta.achievements[id]=true;
@@ -1684,31 +1707,34 @@
       return this.copy;
     }
   }
-  function createDraft(source, { replayable = false } = {}) {
-    const nodes=new WeakSet(),changedNodes=replayable?new Set():null;
-    const mutable=v=>v && typeof v==='object' && !WIS.Core.BigNum.isDecimal(v)&&!WIS.Core.FiniteProgress?.isCanonical(v)&&!WIS.Core.Amount?.isCanonicalTail?.(v)&&!(Array.isArray(v)&&WIS.Meta?.ClosedTreasures?.isRestoredInput?.(v));
-    // Spread-built replacement objects can contain proxies several levels
-    // below the assigned value. Resolve those on commit; otherwise each tick
-    // retains another old draft and resource reads grow progressively slower.
-    function finishAssigned(value, seen = new WeakMap()) {
-      if (!mutable(value)) return value;
-      if (draftOwners.has(value)) return draftOwners.get(value).finish(seen);
-      if (seen.has(value)) return seen.get(value);
-      let result = value;
-      seen.set(value, value);
-      for (const key of Object.keys(value)) {
-        const next = finishAssigned(value[key], seen);
-        if (next !== value[key]) {
-          if (result === value) result = Array.isArray(value) ? value.slice() : { ...value };
-          result[key] = next;
-        }
+  function mutable(value){
+    return value&&typeof value==='object'&&!isDecimal(value)&&!sharedNumeric(value,Array.isArray(value));
+  }
+  // Spread-built replacement objects can contain proxies several levels
+  // below the assigned value. Resolve those on commit; otherwise each tick
+  // retains another old draft and resource reads grow progressively slower.
+  function finishAssigned(value, seen = new WeakMap()) {
+    if (!mutable(value)) return value;
+    if (draftOwners.has(value)) return draftOwners.get(value).finish(seen);
+    if (seen.has(value)) return seen.get(value);
+    let result = value;
+    seen.set(value, value);
+    for (const key of Object.keys(value)) {
+      const next = finishAssigned(value[key], seen);
+      if (next !== value[key]) {
+        if (result === value) result = Array.isArray(value) ? value.slice() : { ...value };
+        result[key] = next;
       }
-      seen.set(value, result);
-      return result;
     }
+    seen.set(value, result);
+    return result;
+  }
+  function createDraft(source, { replayable = false, frame = source } = {}) {
+    const nodes=new WeakSet(),changedNodes=replayable?new Set():null;
     const owner={nodes,mutable,changedNodes,finishAssigned};
     const roots=Object.fromEntries(['core','powerSystem','cultivation','meta'].map(k=>[k,new Branch(owner,source[k])]));
-    const state=attachLegacyAliases(Object.fromEntries(Object.entries(roots).map(([k,n])=>[k,n.proxy])));
+    const wrap=wrapperFor(frame);
+    const state=wrap(Object.fromEntries(Object.entries(roots).map(([k,n])=>[k,n.proxy])));
     // Nested commits install plain roots. Keep subsequent writes inside this
     // draft: a materialized unchanged root may still share the live source.
     for(const key of Object.keys(roots)){
@@ -1720,7 +1746,7 @@
     // Source containers and already materialized results are never modified.
     if(replayable)replayableDrafts.add(state);
     const reset=replayable?()=>{for(const node of changedNodes)node.reset();changedNodes.clear();for(const [key,node]of Object.entries(roots))state[key]=node.proxy;}:undefined;
-    return {state,...(reset?{reset}:{}),finishValue:finishAssigned,finish:()=>{const seen=new WeakMap();return attachLegacyAliases(Object.fromEntries(Object.keys(roots).map(k=>[k,finishAssigned(state[k],seen)])));}};
+    return {state,...(reset?{reset}:{}),finishValue:finishAssigned,finish:()=>{const seen=new WeakMap();return wrap(Object.fromEntries(Object.keys(roots).map(k=>[k,finishAssigned(state[k],seen)])));}};
   }
 
   // A statistic's existing head and this owned tail are one quantity. Neither
@@ -1820,7 +1846,7 @@
     );
   }
 
-  const shallowBranch = state => attachLegacyAliases({...state});
+  const shallowBranch = state => wrapperFor(state)({...state});
   const presentationPreferenceKeys = Object.freeze(['theme', 'buttonConfirmationEnabled','challengeConfirmationEnabled','disableAutoOnCultivationReset','askOfflineReward']);
   WIS.Core.State = Object.freeze({ rockLevelForReset:domain=>validateLoadedRockLevel(domain,true),fixedOfflinePreferences,presentationPreferenceKeys,restoreCheckpointAchievements,recoverResetLedger,normalizeTimeLedger,createLoadNormalizationScope,loadNormalizationId:()=>loadNormalizationScope?.id,isSealedLoadInput,normalizationTask,statisticKeys,createMigrationContext,readStatistic,setStatistic,addStatistic,addStatisticOperation,maxStatistic,validateRankSchema, validateContainerShapes, updateLifetimeStatistics, createDraft, isDraftContainer:value=>draftOwners.has(value), isReplayableDraft:state=>replayableDrafts.has(state), shallowBranch, defaults, fieldGroups, fresh, freshWork, normalize, normalizeDomain, migrate, fromFlat, toFlat, toSerializable, cloneSettlementInput, cloneForSimulation, domainView });
 }(window.WIS));

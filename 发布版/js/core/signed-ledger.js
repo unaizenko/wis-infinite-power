@@ -111,6 +111,11 @@
     literalProjections.set(text,entry);literalProjectionCharacters+=characters;
     touchProjection(entry);
   }
+  // Reuse the three unary adapters across lookups without passing the
+  // cache's optional arguments into normalizers with a second parameter.
+  const projectCached=raw=>uncached_project(raw);
+  const parseCached=raw=>uncached_decimalWord(raw);
+  const normalizeCached=words=>uncached_normalize(words);
   function project(raw) {
     const text=typeof raw==='string'?raw:typeof raw==='number'?String(raw):null,eligible=WIS.Core.Amount?.enabled()&&text!==null&&text.length<=8192;
     const hit=eligible&&literalProjections.get(text);
@@ -119,7 +124,7 @@
       return Decimal.fromComponents_noNormalize(hit.sign,hit.layer,hit.mag);
     }
     const literal=eligible&&WIS.Core.BigNum.isNumericText(text);
-    const cache = injectedCache,result=cache ? cache.get('project', raw, prepared => uncached_project(prepared),literal) : uncached_project(raw);
+    const cache = injectedCache,result=cache ? cache.get('project', raw, projectCached,literal) : uncached_project(raw);
     if(literal)rememberProjection(text,result);
     return result;
   }
@@ -216,7 +221,7 @@
   // separated / higher-layer words stay separate instead of being rounded away.
   function decimalWord(text) {
     const cache = injectedCache;
-    return cache ? cache.get('decimalWord', text, prepared => uncached_decimalWord(prepared)) : uncached_decimalWord(text);
+    return cache ? cache.get('decimalWord', text, parseCached) : uncached_decimalWord(text);
   }
   function trailingZeroCount(digits) {
     let end = digits.length;
@@ -282,7 +287,62 @@
     return sum?[String(sum)+'e'+a.e]:[];
   }
   const wordText = w => injectedCache?.wordText(w) ?? `${w.c}e${w.e}`;
+  function wideDecimalSum(words){
+  // The funding ledger often holds thousands of digits per term. Keep the
+  // exact spelling until two coefficients actually need alignment. Apply
+  // mergeDecimalWords' signed width and gap tests in the same stable order.
+  // Overlap outside that budget still requires the general block reducer.
+  if(words.length<12||words.length>MAX_TERMS)return null;
+  if(!(words[words.length>>1]?.length>=512||words[0]?.length>=512||words[words.length-1]?.length>=512))return null;
+  // Keep at most two input/output pairs for this private math owner.
+  // Exact string comparison also protects mutable input arrays on resume.
+  const math=WIS.Core.CertifiedRankMath;
+  const memo=math?.hasMemoScope()?math.memo('wide-decimal-sums'):null;
+  if(memo)for(const entry of memo.values()){
+   if(entry.input.length===words.length&&entry.input.every((v,i)=>v===words[i]))return entry.output.slice();
+  }
+  const list=[];
+  for(const word of words){
+   if(typeof word!=='string'||word.length>8206)return null;
+   if(word.length<=96){
+     if(!/^-?\d+(?:\.\d+)?(?:e[+-]?\d{1,12})?$/.test(word))return null;
+     const p=exactWord(word);
+     if(!p||p.e>9999999999999n||p.e< -9999999999999n)return null;
+     if(p.c)list.push({e:Number(p.e),t:p._canonical,k:p._coefficientLength,c:p.c});
+   }else{
+     const pos=word.indexOf('e'),i=word[0]==='-'?1:0;
+     if(pos<1+i||pos-i>8192||word.charCodeAt(i)===48||!/^-?[1-9]\d*e(?:0|-?[1-9]\d{0,11})$/.test(word))return null;
+     list.push({e:Number(word.slice(pos+1)),k:pos,t:word,c:null});
+   }
+  }
+  list.sort((a,b)=>a.e-b.e);
+  const out=[];
+  for(const item of list){
+    const tail=out[out.length-1],gap=tail?item.e-tail.e:0;
+    if(tail&&gap<=MAX_DIGITS&&gap+item.k<=2*MAX_DIGITS){
+      if(tail.c===null)tail.c=BigInt(tail.t.slice(0,tail.k));
+      const right=item.c??BigInt(item.t.slice(0,item.k));
+      tail.c+=right*10n**BigInt(gap);
+      if(!tail.c)out.pop();
+      else tail.t=null;
+    }else{
+      if(tail){
+        const width=tail.t?tail.k-(tail.t[0]==='-'?1:0):String(tail.c<0n?-tail.c:tail.c).length;
+        if(width>gap)return null;
+      }
+      out.push(item);
+    }
+  }
+  const result=out.map(x=>{const t=x.t||String(x.c)+'e'+x.e;return {t,d:project(t).abs()}}).sort((a,b)=>b.d.cmp(a.d)).map(x=>x.t);
+  if(memo&&memo.size<2&&words.every(t=>typeof t==='string')){
+   memo.set(memo.size,{input:words.slice(),output:result.slice()});
+  }
+  return result;
+}
   function normalize(values, limit = MAX_TERMS) {
+    if(limit===MAX_TERMS&&settlementDepth&&Array.isArray(values)&&values.length>=12&&WIS.Core.Amount?.enabled()){
+      const wide=wideDecimalSum(values);if(wide)return wide;
+    }
     if (limit !== MAX_TERMS) return uncached_normalize(values, limit);
     if(settlementDepth&&WIS.Core.Amount?.enabled()&&Array.isArray(values)){
       if(!values.length)return [];
@@ -295,7 +355,7 @@
       }
     }
     const cache = injectedCache;
-    return cache ? cache.get('normalize', values, prepared => uncached_normalize(prepared)) : uncached_normalize(values);
+    return cache ? cache.get('normalize', values, normalizeCached) : uncached_normalize(values);
   }
   // Use the cached spelling when available. A private scaled coefficient
   // can be thousands of digits wide and need only an integer width test.
@@ -440,13 +500,16 @@
   function shortTowerSum(values){return groupTowers(values,false);}
   function settlementTowerSum(values){return groupTowers(values,true);}
   const shortTowerKey=Symbol(),wideTowerKey=Symbol();
+  const shortResidual=/^-?[1-9]\d{0,127}e(?:0|-?[1-9]\d{0,11})$/;
+  const wideResidual=/^-?[1-9]\d{0,511}e(?:0|-?[1-9]\d{0,11})$/;
+  const narrowTower=/^-?ee(-?[2-9]\d\.\d{1,17})(?:\*([1-9]\d{0,63}))?$/;
+  const wideTower=/^-?ee(-?[2-9]\d\.\d{1,17})(?:\*([1-9]\d{0,255}))?$/;
   function groupTowers(values,wide){
     if(!values.length||values.length>(wide?32:12))return null;
-    const residual=wide?/^-?[1-9]\d{0,511}e(?:0|-?[1-9]\d{0,11})$/:/^-?[1-9]\d{0,127}e(?:0|-?[1-9]\d{0,11})$/;
-    const tower=wide?/^-?ee(-?[2-9]\d\.\d{1,17})(?:\*([1-9]\d{0,255}))?$/:/^-?ee(-?[2-9]\d\.\d{1,17})(?:\*([1-9]\d{0,63}))?$/;
+    const residual=wide?wideResidual:shortResidual,tower=wide?wideTower:narrowTower;
     // Only a private arithmetic scope can reuse a validated signed parse.
     // Keep the two repetition limits separate. Never cache a sum or its array.
-    let parsed,decimal=null,first,firstCount,second,secondCount,groups=null;
+    let parsed,decimal=null,first,firstCount,firstText,second,secondCount,secondText,groups=null;
     for(const raw of values){
       if(typeof raw!=='string'||raw.length>(wide?528:160))return null;
       const start=raw[0]==='-'?1:0;
@@ -471,15 +534,16 @@
 
       // The two signed endpoints of a posting fit in registers. Keep
       // descending order without a map, a key array or a comparison sort.
-      if(first===undefined){first=mag;firstCount=signed;continue;}
+      const spelling=raw.endsWith('*1')?raw.slice(0,-2):raw;
+      if(first===undefined){first=mag;firstCount=signed;firstText=spelling;continue;}
       if(!groups){
-        if(first===mag){firstCount+=signed;continue;}
+        if(first===mag){firstCount+=signed;firstText=null;continue;}
         if(second===undefined){
-          if(mag>first){second=first;secondCount=firstCount;first=mag;firstCount=signed;}
-          else{second=mag;secondCount=signed;}
+          if(mag>first){second=first;secondCount=firstCount;secondText=firstText;first=mag;firstCount=signed;firstText=spelling;}
+          else{second=mag;secondCount=signed;secondText=spelling;}
           continue;
         }
-        if(second===mag){secondCount+=signed;continue;}
+        if(second===mag){secondCount+=signed;secondText=null;continue;}
         groups=new Map();groups.set(first,firstCount);groups.set(second,secondCount);
       }
       groups.set(mag,(groups.get(mag)||0n)+signed);
@@ -487,20 +551,30 @@
     if(first===undefined)return null;
     if(second===undefined&&decimal===null){
       if(!firstCount)return [];
-      const n=firstCount<0n?-firstCount:firstCount;
-      return [(firstCount<0n?'-ee':'ee')+first+(n===1n?'':'*'+n)];
+      return [firstText||towerText(first,firstCount)];
     }
     const result=[];
-    function append(mag,n){
-      if(!n)return;
-      if(mag<0&&decimal){result.push(decimal);decimal=null;}
-      const count=n<0n?-n:n;
-      result.push((n<0n?'-ee':'ee')+mag+(count===1n?'':'*'+count));
+    if(groups){
+      for(const mag of [...groups.keys()].sort((a,b)=>b-a))
+        decimal=appendTower(result,mag,groups.get(mag),null,decimal);
+    }else{
+      decimal=appendTower(result,first,firstCount,firstText,decimal);
+      if(second!==undefined)decimal=appendTower(result,second,secondCount,secondText,decimal);
     }
-    if(groups)for(const mag of [...groups.keys()].sort((a,b)=>b-a))append(mag,groups.get(mag));
-    else{append(first,firstCount);if(second!==undefined)append(second,secondCount);}
     if(decimal)result.push(decimal);
     return result;
+  }
+  function towerText(mag,n){
+    const count=n<0n?-n:n;
+    return (n<0n?'-ee':'ee')+mag+(count===1n?'':'*'+count);
+  }
+  // A validated unmerged term keeps its canonical spelling. Only merged
+  // signed counts need another integer and magnitude conversion.
+  function appendTower(result,mag,n,text,decimal){
+    if(!n)return decimal;
+    if(mag<0&&decimal){result.push(decimal);decimal=null;}
+    result.push(text||towerText(mag,n));
+    return decimal;
   }
   function countedTowerSum(values) {
     if(values.length<1||values.length>2)return null;
@@ -950,7 +1024,8 @@
     error.recoverable=true;
     throw error;
   }
-  const negate = terms => terms.map(t=>String(t).startsWith("-") ? String(t).slice(1) : "-"+t);
+  const negateWord=t=>String(t).startsWith("-")?String(t).slice(1):"-"+t;
+  const negate=terms=>terms.map(negateWord);
   const add = (terms, amount, limit = MAX_TERMS) => normalize([...terms, ...amount], limit);
   const subtract = (terms, amount, limit = MAX_TERMS) => add(terms, negate(amount), limit);
   const compare = (terms, amount, limit = MAX_TERMS) => sign(safeNormalize([...terms,...negate(amount)],limit),limit);

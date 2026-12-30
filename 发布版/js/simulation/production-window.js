@@ -24,6 +24,15 @@
     return words.length<=4&&!WIS.Core.AmountProducts.isPrepared(words)&&
       words.every(w=>w.length<=256&&/^-?[1-9]\d*e-?\d{1,12}$/.test(w));
   }
+  // Only retain short exact base-ten or single-factor operands. Hidden
+  // product rows must agree as well as their spelling (matches below).
+  function integrable(value){
+    const words=A.wordView(value);
+    return words.length<=4&&words.every(w=>w.length<=128&&(
+      /^-?[1-9]\d*e-?\d{1,12}$/.test(w)||
+      /^-?ee-?\d{2,3}\.\d{1,17}(?:\*[1-9]\d{0,23})?$/.test(w)||
+      /^-?@ratio:1:/.test(w)&&WIS.Core.AmountProducts.isPrepared(words)));
+  }
   // One reservation owns one graph. A node is refreshed on demand when
   // any input changes. No snapshots, action callbacks or mutable Decimals
   // survive the evaluation, and a failed operation cannot replace a node.
@@ -42,19 +51,18 @@
       if(last && last.seconds===seconds && same(rate,last.rate))return last.value;
       const R=WIS.Core.Runtime;
       const share=prior&&typeof key==='string'&&key.length<=64&&Number.isFinite(seconds)&&
-        A.enabled()&&!B.coordinateArithmetic.active()&&R.isProjection()&&R.getMathPolicy()===R.MathPolicy.ONLINE_EXACT&&portable(rate);
+        A.enabled()&&!B.coordinateArithmetic.active()&&R.isProjection()&&R.getMathPolicy()===R.MathPolicy.ONLINE_EXACT&&integrable(rate);
       if(share){
         const item=prior.get(key)?.find(entry=>entry.seconds===seconds);
         if(item&&item.seconds===seconds){
-          const x=A.wordView(rate),y=A.wordView(item.rate);
-          if(x.length===y.length&&x.every((w,i)=>w===y[i])){
+          if(matches(rate,item.rate)){
             products.set(key,item);return item.value;
           }
         }
       }
       const value=A.multiply(rate,seconds),item={rate,seconds,value};
       products.set(key,item);
-      if(share&&(prior.has(key)||prior.size<64)&&portable(value)){
+      if(share&&(prior.has(key)||prior.size<64)&&integrable(value)){
         // A short prefix and its complement must not evict the full
         // cadence on every visit. Keep each exact duration distinct.
         const bucket=prior.get(key)||[];
@@ -71,7 +79,7 @@
 
   // A rate may depend on counted towers and prepared rational stocks.
   // Keep the same length limits. Prepared operands also need exact row
-  // equality on a hit. Results and integrated credits keep the plain gate.
+  // equality on a hit. General formula outputs keep the plain gate.
   function rateOperand(value) {
     const words=A.wordView(value);
     return words.length<=4&&words.every(w=>w.length<=256&&(
@@ -96,10 +104,18 @@
     if(!A.isCanonicalAmount(value)||!A.isCanonicalAmount(saved))return false;
     const x=A.wordView(value),y=A.wordView(saved);
     if(x===y)return true;
-    if(x.length!==y.length||!x.every((w,i)=>w===y[i]))return false;
+    if(x.length!==y.length)return false;
+    for(let i=0;i<x.length;i++)if(x[i]!==y[i])return false;
     const P=WIS.Core.AmountProducts;
     return !P.isPrepared(x)&&!P.isPrepared(y)||P.samePreparedSum(x,y);
   }
+  function matchesInputs(args,inputs){
+    const length=args.length;
+    if(length!==inputs.length)return false;
+    for(let i=0;i<length;i++)if(i in args&&!matches(args[i],inputs[i]))return false;
+    return true;
+  }
+  const captureOperand=value=>capture(value,true);
   function restore(value) {
     return value&&typeof value==='object'&&!A.isCanonicalAmount(value)
       ? B.Decimal.fromComponents_noNormalize(value.sign,value.layer,value.mag) : value;
@@ -115,16 +131,16 @@
       function derive(id,args,compute) {
         if(closed||args.length>96||typeof id!=='string'||id.length>96)return compute();
         const last=nodes.get(id);
-        if(last&&last.inputs.length===args.length&&args.every((v,i)=>matches(v,last.inputs[i])))
+        if(last&&matchesInputs(args,last.inputs))
           return restore(last.result);
         if(!last&&nodes.size>=192)return compute();
-        const inputs=args.map(value=>capture(value,true));
+        const inputs=args.map(captureOperand);
         if(inputs.includes(undefined))return compute();
         const value=compute();
         if(!closed){
           // A single unprepared tower has no hidden rows or signed
-          // correction. Only the pure galaxy node can reuse it. Keep
-          // the separate integrated-credit gate decimal-only.
+          // correction. Only the pure galaxy node can reuse it here,
+          // outside the general result cache.
           let result=capture(value);
           if(result===undefined&&id.startsWith('galaxy:')&&A.isCanonicalAmount(value)){
             const words=A.wordView(value);
@@ -135,7 +151,51 @@
         }
         return value;
       }
-      return Object.freeze({policy,derive,usable:()=>!closed,discard(){closed=true;},publish(){
+      // The source vector normally changes every tick. Revalidate just
+      // the changed leaves, keeping their original order and exact text.
+      // A cached sum can also survive a pure multiplier/exponent change.
+      function* region(id,values,stages){
+        const F=WIS.Core.Formulas,key='region|'+id;
+        if(closed||!A.enabled()||B.coordinateArithmetic.active()||values.length>32||
+           stages.multipliers?.length!==1||stages.exponents?.length!==1||stages.softcaps?.length||
+           policy!==WIS.Core.Runtime.MathPolicy.ONLINE_EXACT)
+          return yield* F.regionQuantitySteps(values,stages);
+        const old=nodes.get(key),last=old?.parts?.length===values.length?old:null;
+        const multiplier=stages.multipliers[0],exponent=stages.exponents[0];
+        const inputs=[],parts=[];
+        let unchanged=!!last;
+        for(let i=0;i<values.length;i++){
+          const x=values[i],prior=last?.inputs[i];
+          if(prior!==undefined&&matches(x,prior)){
+            inputs.push(prior);parts.push(last.parts[i]);
+          }else{
+            unchanged=false;
+            inputs.push(captureOperand(x));parts.push(F.quantityAddend(x));
+          }
+        }
+        if(unchanged&&last.result&&matches(multiplier,last.multiplier)&&matches(exponent,last.exponent))
+          return last.result;
+        const sum=unchanged&&last.sum|| (yield ()=>{
+          const terms=[];
+          for(const term of parts){
+            if(typeof term==='string')terms.push(term);
+            else if(term)terms.push(...term);
+          }
+          return WIS.Core.AmountLedger.sign(terms)<=0?A.from(0):A.fromParts(0,terms);
+        });
+        const result=yield* F.quantityStageSteps(sum,stages);
+        if(!closed&&(old||nodes.size<192)){
+          // Unsupported operands are never reused, even when two undefined
+          // capture results coincide. Do not retain their expanded text.
+          for(let i=0;i<inputs.length;i++)if(inputs[i]===undefined)parts[i]=null;
+          const m=captureOperand(multiplier),e=captureOperand(exponent);
+          nodes.set(key,{inputs,parts,multiplier:m,exponent:e,
+            sum:integrable(sum)?sum:null,
+            result:m!==undefined&&e!==undefined&&integrable(result)?result:null});
+        }
+        return result;
+      }
+      return Object.freeze({policy,derive,region,usable:()=>!closed,discard(){closed=true;},publish(){
         if(!closed){closed=true;committed={policy,nodes};}
       }});
     }

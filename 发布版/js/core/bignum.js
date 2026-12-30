@@ -35,6 +35,19 @@
   }
   function decodeDecimal(value) {
     if (typeof value === 'number' && Number.isFinite(value)) return finiteNumber(value);
+    if(typeof value==='string'){
+      if(value.length===1){
+        const digit=value.charCodeAt(0)-48;
+        if(digit>=0&&digit<=9)return finiteNumber(digit);
+      }
+      // Canonical non-integral layer-two coordinates are already in the
+      // vendor's normalized envelope. Keep a fresh Decimal per read.
+      if(value.length<=23&&value[0]==='e'&&value[1]==='e'){
+        const magnitude=Number(value.slice(2)),a=Math.abs(magnitude);
+        if(a>=20&&a<100&&!Number.isInteger(a)&&'ee'+magnitude===value)
+          return Decimal.fromComponents_noNormalize(1,2,magnitude);
+      }
+    }
     // Restrict the shortcut to complete decimal literals. The library uses
     // parseFloat before splitting the exponent, except at <=1e-307.
     if (typeof value === 'string' && value.length <= 96 &&
@@ -345,8 +358,8 @@
   }
   function clampMin(value, lower = ZERO) { return max(value, lower); }
   function clampMax(value, upper = ONE) { return min(value, upper); }
-  function sum(values, initial = ZERO) { return values.reduce((total, value) => add(total, value), BN(initial)); }
-  function product(values, initial = ONE) { return values.reduce((total, value) => mul(total, value), BN(initial)); }
+  function sum(values, initial = ZERO) { return values.reduce(add, BN(initial)); }
+  function product(values, initial = ONE) { return values.reduce(mul, BN(initial)); }
   function toNumber(value, fallback = 0) {
     const result = BN(value).toNumber();
     return Number.isFinite(result) ? result : fallback;

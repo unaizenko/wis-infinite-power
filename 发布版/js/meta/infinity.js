@@ -210,7 +210,7 @@
     const x=s.cultivation.systems.science;
     if(x&&WIS.Cultivation.Science.active(s)){
       if(x.reality&&!x.trial){
-        const {p,amp}=WIS.Cultivation.RealityModel.view(s,x),reality=1+.15*p*amp('R11');
+        const reality=WIS.Cultivation.RealityModel.fractalFactor(s,x);
         m=B.mul(m,reality);
         if(parts)parts.reality=reality;
       }

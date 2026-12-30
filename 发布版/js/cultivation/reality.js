@@ -33,8 +33,7 @@
   }
   function progress(s,x){
     if(!x.reality)return 1;
-    const {has,Vc,p}=R.view(s,x);
-    return (has('P23')?1+.04*p:1)*(has('P24')?1.30*(1+.04*Vc):1);
+    return R.relicProgress(s,x);
   }
   function extra(s,x,i,amount,room=Number.MAX_SAFE_INTEGER){
     const r=run(x);
@@ -379,7 +378,9 @@
     if(!shot||!x.reality)return;
     const r=run(x),seconds=unit.seconds,offline=unit.options?.offline||unit.options?.frozenOffline;
     const factor=unit.productionFactor||1,dt=D.mul(seconds,factor);
-    const income=D.mul(shot.hm,hmSeconds===seconds?dt:D.mul(hmSeconds,factor));
+    const duration=hmSeconds===seconds?dt:D.mul(hmSeconds,factor);
+    const income=B.isDecimal(shot.hm)&&(shot.hm.layer>1||shot.hm.layer===1&&Math.abs(shot.hm.mag)>=4096)?
+      W.Cultivation.ScienceTier.times(shot.hm,duration):D.mul(shot.hm,duration);
     const opening=r.hm,T=W.Simulation.RateReceipts;
     const payment=W.Core.IncomePool.decimalPayment(r,'hm',opening,income);
     r.age=W.Simulation.SettlementClock.add(r.age,seconds);r.hm=payment.balance;
@@ -392,7 +393,7 @@
     // feeds these factors. A trial posts n/b/h in this loop, so its next
     // reward must re-read the just-credited inputs. Never span automation.
     const sample=x.trial?null:{factors:null};
-    reward(s,x,0,income,sample);
+    reward(s,x,0,D.project(income),sample);
     const keys=[...W.Meta.UniverseCoefficients.keys];keys.splice(2,0,H().key);
     for(let i=0;i<4;i++){
       let delta;

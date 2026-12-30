@@ -205,7 +205,11 @@
     return rawKeys.map((key,j)=>{
       if(!B.gt(raw[j],0))return B.ZERO;
       const total=j===2?H.rate(s,true):rates[key];
-      return B.gt(total,0)?B.min(1,B.div(raw[j],total)):B.ZERO;
+      if(!B.gt(total,0))return B.ZERO;
+      // A projected tower reciprocal loses the numerator. Freeze the exact
+      // ratio so a matching posted tower can cancel before decimal conversion.
+      if((total.layer>=2||raw[j].layer>=2)&&B.lt(raw[j],total))return A.divide(raw[j],total);
+      return B.min(1,B.div(raw[j],total));
     });
   }
   // Public awards use WIS frozen offline intervals. Cut them at the next
@@ -225,17 +229,29 @@
     if(!a.stage)return;
     const read=j=>{
       const key=rawKeys[j],v=income.quantities?.[key]??income.gains[key]??0;
-      const share=plan.shares[j];
-      if(!B.gt(share,0)||A.compare(v,0)<=0)return '0';
+      const share=plan.shares[j],exact=A.isAmount(share);
+      if((exact?A.compare(share,0)<=0:!B.gt(share,0))||A.compare(v,0)<=0)return '0';
       const accepted=confirmed?.[key]??W.Core.ResourcePrecision?.increase(plan.stocks[j],A.from(v))??A.from(v);
-      const q=B.eq(share,1)?accepted:A.scale(accepted,share);
+      if(A.compare(accepted,0)===0)return '0';
+      const q=!exact&&B.eq(share,1)?accepted:A.multiply(accepted,share);
       try{return M.decimal(q);}catch(e){
-        if(!A.words(q).some(term=>term.includes('@')))throw e;
+        if(e.code)throw e; // Never reinterpret a cancelled proof or ledger fault.
+        // Test the net product, never the share alone. A receipt below
+        // the smallest expandable word cannot fund a decimal progress unit.
+        if(A.compare(q,0)>0&&A.compare(q,'1e-'+D.wordExponentLimit)<0)return '0';
         // A shared wallet can retain a rational debit tail. Its credited
         // share need not have a finite decimal expansion. Only a verified
         // downward result can fund the finite, non-spendable receipt.
         const certified=W.Core.ResourcePrecision?.limit(q);
         if(!certified||A.compare(certified,q)>0)throw e;
+        // Cut only trailing fractional digits outside the word range.
+        // Never expand a tower exponent or round a partial unit upward.
+        const words=A.wordView(certified);
+        const row=words.length===1&&/^([1-9]\d*)e-(\d+)$/.exec(words[0]);
+        if(row&&Number(row[2])>D.wordExponentLimit){
+          const keep=row[1].length-(Number(row[2])-D.wordExponentLimit);
+          return keep>0?D.addWord('0',row[1].slice(0,keep)+'e-'+D.wordExponentLimit):'0';
+        }
         return M.decimal(certified);
       }
     };

@@ -1,12 +1,13 @@
 (function defineScienceUI(W){
   'use strict';
   const S=W.Cultivation.Science,C=W.Cultivation.ScienceConfig,D=W.Cultivation.ScienceEconomy;
+  const T=W.Cultivation.ScienceTier;
   const Replay=W.Cultivation.ScienceReplay;
   const R=W.Core.Runtime,B=W.Core.BigNum,H=W.Meta.HighMultiverse;
   const $=id=>document.getElementById(id);
   function create(ctx){
     const actions=ctx.session?ctx.session.facade('science',S):S;
-    const f=n=>ctx.format(D.projectBalance(String(n)),3);
+    const f=n=>ctx.format(D.projectBalance(W.Cultivation.ScienceLedger.paged(n)?n:String(n)),3);
     const text=ctx.setTextIfChanged,reading=W.UI.Reading;
     function hide(node,value){if(node.hidden!==value)node.hidden=value;}
     function disable(node,value){if(node.disabled!==value)node.disabled=value;}
@@ -158,12 +159,12 @@
     // A tiny shortfall can distinguish a disabled button from a ready one.
     // For a near purchase, preserve the small ledger tail alongside the price.
     const tinyGap=n=>String(n).length<=16&&D.cmp(n,'0.01')<0;
-    function deviceLevel(level,cap){
-      const current=f(level),limit=f(cap);
+    function deviceLevel(level,cap,raw=level,maximum=cap){
+      const current=f(raw),limit=raw===maximum?current:f(maximum);
       if(level>cap)return current+'（保留等级）';
       if(level<cap&&current===limit){
         if(cap<1000000n)return level+' / '+cap;
-        return current+' · 差 '+f(cap-level)+' 级';
+        return current+' · 差 '+f(D.sub(maximum,raw))+' 级';
       }
       return current+' / '+limit;
     }
@@ -176,15 +177,16 @@
       meter.setAttribute('aria-hidden','true');
       const unit=k==='acc'?'Token':k==='joules'?'J':'战力';
       reading.link(row.info,()=>{
-        const s=R.getState(),x=Replay.view(s),limit=k==='acc'?D.cap(x):BigInt(x.acc);
+        const s=R.getState(),x=Replay.view(s),ceiling=k==='acc'?D.cap(x):x.acc;
+        const limit=T.active(x)?T.rank(ceiling):BigInt(ceiling);
         const available=D.sub(x.token,x.reserved);
-        const level=BigInt(x[k]),held=['持有 Token',quoteValue(x.token)];
-        const rows=[['等级',deviceLevel(level,limit)],level>limit&&['当前上限',f(limit)],
+        const level=T.active(x)?T.rank(x[k]):BigInt(x[k]),held=['持有 Token',quoteValue(x.token)];
+        const rows=[['等级',deviceLevel(level,limit,x[k],ceiling)],level>limit&&['当前上限',f(ceiling)],
           held,['研发预留',quoteValue(x.reserved)],['未预留',quoteValue(available)]];
         if(level<limit){
           const cost=S.cost(s,x,k);
           rows.push(['下一级',quoteValue(cost)+' Token']);
-          if(D.cmp(x.token,cost)<0){
+          if(T.active(x)?!T.canPay(x,x.token,cost):D.cmp(x.token,cost)<0){
             const gap=D.sub(cost,x.token);
             const close=tinyGap(gap)&&D.cmp(cost,1000)<0&&x.token.length<=16;
             if(close)held[1]=x.token;
@@ -208,7 +210,8 @@
         }
         if(k!=='acc')detail.push('生成器等级上限取决于累加器等级。');
         detail.push('批购会升到当前余额和上限允许的最高等级。手动购买可使用研发预留。',
-          '升级按新旧等级的累计价差收费。折扣相同时，批购与逐次升级同价。');
+          T.active(x)?'高段设备按 36 位有效数字的刻度升级，累计价格保留 72 位。超出钱包精度的预付款可抵扣后续设备费。':'升级按新旧等级的累计价差收费。折扣相同时，批购与逐次升级同价。');
+        if(x.deviceReserve)rows.push(['设备预付余额',f(x.deviceReserve)+' Token']);
         return {title:name,lead:posted?.text??row.info.textContent,rows,detail,
           detailTitle:k==='acc'?'当前产出试算':x.replaying?'计算过程':'升级规则',refresh:true,resources:k==='acc'?['token']:[k,'token'],
           sources:k==='acc'||x.replaying||x.trial?[]:[k==='joules'?'scienceJ':'sciencePower']};
@@ -226,23 +229,25 @@
       });
       batch.dataset.scienceBatch=k;
       batch.title='按累计价差购买到当前余额可负担的最高等级';
-      return (s,x,r)=>{
-        const cap=k==='acc'?D.cap(x):BigInt(x.acc),level=BigInt(x[k]),max=level>=cap;
+      return (s,x,r,quote)=>{
+        const high=T.active(x),ceiling=k==='acc'?D.cap(x):x.acc;
+        const cap=high?T.rank(ceiling):BigInt(ceiling),level=high?T.rank(x[k]):BigInt(x[k]),max=level>=cap;
+        const maximum=k==='acc'?(x.capacity||String(cap)):x.acc;
         // Keep the numerator exact even when levels exceed Number.MAX_VALUE.
-        const fill=cap<=0n?0:max?1000:Number(level*1000n/cap);
+        const fill=cap<=0n?0:max?1000:high?Math.floor(1000*B.toNumber(B.div(D.project(x[k]),D.project(ceiling)))):Number(level*1000n/cap);
         if(!meter.hasAttribute('value')||meter.value!==fill)meter.value=fill;
-        text(row.title,name+'  '+deviceLevel(level,cap));
+        text(row.title,name+'  '+deviceLevel(level,cap,x[k],maximum));
         const info=k==='acc'?tokenRateText(x,r)
           :'试算 +'+W.UI.Format.systemValue(r)+' '+unit+'/秒';
         text(row.info,info);
         const b=k==='acc'&&x.accBatch;
         const receipt=b?b.from+' → '+b.to+'，支付 '+b.paid+' Token':'';
         if(row.info.title!==receipt)row.info.title=receipt;
-        const levels=x[k]+' / '+String(cap);
+        const levels=x[k]+' / '+maximum;
         if(row.title.title!==levels)row.title.title=levels;
-        const cost=max?null:S.cost(s,x,k);
+        const cost=max?null:quote(k,level);
         text(batch,pendingBatch===k?'批购中':'批购');
-        const missing=!max&&D.cmp(x.token,cost)<0;
+        const missing=!max&&(high?!T.canPay(x,x.token,cost):D.cmp(x.token,cost)<0);
         const label=max||x.trial?'':f(cost)+' Token';
         text(price,label.length>12?'':label?' '+label:'');
         let hint='';
@@ -256,7 +261,7 @@
         else if(D.cmp(x.reserved,0)>0)hint=D.cmp(D.sub(x.token,x.reserved),cost)<0?
           '升级会动用研发预留':'批购可能动用研发预留';
         const hints=[label.length>12?'下一级 '+label:'',hint];
-        if(!max&&k==='acc'&&BigInt(x.acc)<BigInt(x.old.acc)){
+        if(!max&&k==='acc'&&D.cmp(x.acc,x.old.acc)<0){
           const pct=D.repurchasePercent(S.level(x));
           if(pct<100n)hints.push('重购至 '+f(x.old.acc)+' 级，费用再乘 '+pct+'%（已计入）');
         }
@@ -264,7 +269,7 @@
           const keep=S.expansionRetention(s,x,D.expansion(x).level);
           if(!keep.acc)hints.push('自动扩容时累加器回到 1 级'+(keep.generators?'':'，清空剩余 Token'));
         }
-        if(b)hints.push('上次批购 +'+f(BigInt(b.to)-BigInt(b.from))+' 级');
+        if(b)hints.push('上次批购 +'+f(D.sub(b.to,b.from))+' 级');
         text(row.hint,hints.filter(Boolean).join(' · '));
         if(x.trial){text(row.info,frozen);text(row.hint,'退出挑战后可继续升级');}
         const disabled=locked()||!!x.trial||max||missing;
@@ -416,12 +421,13 @@
       // Opening or refreshing the reading may precede the next action-card paint.
       function expansionInfo(s,x){
         const l=S.level(x),target=D.expansion(x);
-        const title='上限器 '+f(l)+' → '+f(target.level)+' 级';
+        const title=(T.active(x)?'高段 · ':'')+'上限器 '+f(x.limit)+' → '+f(target.level)+' 级';
         const keep=S.expansionRetention(s,x,target.level);
         const ready=!x.trial&&target.level!==l&&S.canExpand(s,x);
         const points=ready?S.seedPoints(x):0;
-        const delta=target.capacity-D.cap(x);
-        const increase='设备等级上限 '+f(D.cap(x))+' → '+f(target.capacity)+' 级'+(delta>10n?'（+'+f(delta)+'）':'');
+        const delta=T.active(x)?D.sub(target.capacity,D.cap(x)):target.capacity-D.cap(x);
+        const currentCapacity=f(x.capacity||D.cap(x)),nextCapacity=f(target.capacity);
+        const increase='设备等级上限 '+currentCapacity+' → '+nextCapacity+' 级'+(D.cmp(delta,10)>0?'（+'+f(delta)+'）':'');
         const reset=!keep.generators?'清空 Token 和预留，三台设备重置至 1 级。':!keep.acc?'保留 Token、预留和生成器，累加器回到 1 级。':'保留 Token、预留和全部设备。';
         const next=nextMilestone(s,x,l);
         const gap=next?next.n-l:0n;
@@ -435,10 +441,10 @@
         const available=typeof credit==='string'?credit.split('.')[0]:Math.floor(credit);
         const wait=l>=D.retain?'每游戏秒可扩容 '+f(Replay.speed(s,x))+' 次 · 当前可扩容 '+(available>Number.MAX_SAFE_INTEGER?f(available):available)+' 次':'';
         const capacity=l<D.retain||available>=1;
-        const reason=!ready&&target.level!==l?(BigInt(x.acc)<D.cap(x)?'需累加器满级':!capacity?'等待扩容额度':'本挑战已达扩容上限'):'';
+        const reason=!ready&&target.level!==l?(D.cmp(x.acc,D.cap(x))<0?'需累加器满级':!capacity?'等待扩容额度':'本挑战已达扩容上限'):'';
         const policy=S.has(s,31)?'购买策略 · '+C.deviceModes[S.deviceMode(s,x)]:'';
-        const growth=l>=D.selfGrowth?'自增长 · 每 0.1 游戏秒 +0.01%（下次 +'+f(l/10000n)+' 级），离线有效':'';
-        const percent=l>=D.proportional?'扩容额外增加设备上限 '+f(l/100000n)+' 级（已计入）':'';
+        const growth=l>=D.selfGrowth?'自增长 · 每 0.1 游戏秒 +0.01%（下次 +'+f(T.active(x)?T.times(x.limit,'0.0001'):l/10000n)+' 级），离线有效':'';
+        const percent=l>=D.proportional?'扩容额外增加设备上限 '+f(T.active(x)?T.times(x.limit,'0.00001'):l/100000n)+' 级（已计入）':'';
         const bonus=points?'本次扩容 +'+points+' 点':'';
         const seed=x.tech.G02&&x.seeds<20?seedStatus(x):'';
         const unlock=l===0n?'开放基因、机械':next&&next.n===target.level?milestoneBrief(next):'';
@@ -447,8 +453,8 @@
           '扩容至 30 级起保留 Token、研发预留和两台生成器。获得「无损扩容」可提前保留。';
         const first=l===0n&&!x.trial;
         const rows=x.trial?[frozen]:[
-          ['设备等级上限',f(D.cap(x))+' → '+f(target.capacity)+' 级'],
-          first&&['Token 产量','×1.46'], ['累加器',f(x.acc)+' / '+f(D.cap(x))+' 级'],
+          ['设备等级上限',currentCapacity+' → '+nextCapacity+' 级'],
+          first&&['Token 产量','×1.46'], ['累加器',f(x.acc)+' / '+currentCapacity+' 级'],
           reset,reason,first&&unlock];
         const idle=l>=D.retain&&!Replay.locked(s)?'离线也会积累扩容额度，最多保留 1 游戏秒。离线期间不自动购买设备或扩容。':'';
         const detail=x.trial?[]:[discount,retention,seed,bonus,growth,percent,policy,pace,wait,idle,!first&&hint].filter(Boolean);
@@ -457,8 +463,15 @@
       }
       return (s,x)=>{
         const rate=S.previewTokenRate(s,x);
-        const rates=S.generators(s,x);generators.forEach((fn,i)=>fn(s,x,rates[i]));
-        acc(s,x,rate);
+        // Share only the integral endpoints of this synchronous paint.
+        // Manual actions still revalidate against the live wallet.
+        let prices;
+        const quote=(key,level)=>{
+          if(!prices)prices=T.active(x)?D.tierPrices(x,s.activeChallenge==='sciHeat',s):D.batchPrices(x,s.activeChallenge==='sciHeat',s);
+          return prices(key,level);
+        };
+        const rates=S.generators(s,x);generators.forEach((fn,i)=>fn(s,x,rates[i],quote));
+        acc(s,x,rate,quote);
         const {title,keep,ready,info,hint,notes}=expansionInfo(s,x);
         text(limit.title,title);
         text(expand,!keep.generators?'扩容并清零':'免费扩容');
@@ -968,8 +981,9 @@
       };
     }
     const treasureList=catalog('treasure-list'),challengeList=catalog('challenge-list');
-    function rewardText(score){
-      const {factor,speed}=Replay.reward(score);
+    function rewardText(score,tier=false){
+      const {factor,speed:raw}=Replay.reward(score);
+      const speed=tier||T.compact(score)?Replay.adjustedSpeed(raw):raw;
       return 'Token ×'+f(factor)+'，Hm ×'+f(factor)+'，上限器 1.2 亿级起每游戏秒可扩容 '+f(speed)+' 次';
     }
     function replayText(s,x){
@@ -984,7 +998,7 @@
         !a.enabled?'加成已关闭，可在科幻 → 自动化中开启':
         x.replay?'重演期间主线加成暂停':'';
       const status=active?(s.activeChallenge?'科幻挑战中生效':'主线持续生效'):paused;
-      if(a.best!=='0')return '有效成绩 '+f(a.best)+' 级 · '+status+' · '+rewardText(a.best);
+      if(a.best!=='0')return '有效成绩 '+f(a.best)+' 级 · '+status+' · '+rewardText(a.best,x.tier===1);
       const score=a.record==='0'?'暂无有效成绩':'历史最佳仅作记录，本轮暂无有效成绩';
       const guide=score+' · 成绩不封顶，重演上限器达到 1 级后手动结算，改用成绩倍率';
       if(!Replay.bonusAllowed(s,x)||s.meta.infinity.daluoPath&&!s.activeChallenge&&!x.trial)
@@ -1041,7 +1055,7 @@
           '副本上限器达到 1.2 亿、1e12、1e21 级时，每游戏秒分别可扩容 1、2、4 次。超过 1e21 级后，副本等级每增至 10 倍，扩容速度再乘 1.08，区间内连续增长。',
           '主线和重演副本离线时也会积累扩容额度。手动与自动扩容共用，闲置额度最多保留 1 游戏秒。重演期间只有副本积累，离线时不自动扩容。',
           '成绩 1.2 亿级时 Token 和 Hm 均为 ×100，每游戏秒可扩容 32 次。此后至 1e21 级，成绩每增至 10 倍，产量倍率加 20，每游戏秒的扩容额度加 4 次。',
-          '超过 1e21 级后，成绩每增至 10 倍，Token 和 Hm 的产量倍率与扩容速度都再乘 1.08。区间内连续增长。'],refresh:true};
+          '超过 1e21 级后，成绩每增至 10 倍，Token 和 Hm 的产量倍率与基础扩容速度都再乘 1.08。上限器进入 15,000 位高段或已结算高段成绩后，每游戏秒 5 万次以上的扩容增速逐渐放缓，趋近 10 万次。等级继续增长。'],refresh:true};
       });
       replay.row.dataset.challengeKey=C.replay.id;
       replay.row.dataset.catalogSystem='科幻';
@@ -1053,11 +1067,11 @@
         const main=S.get(s),run=main?.replay;
         replay.row.hidden=!S.active(s)||!Replay.unlocked(s);
         if(replay.row.hidden)return;
-        const a=main.rebuild,improves=run&&BigInt(run.limit)>BigInt(a.best);
+        const a=main.rebuild,improves=run&&D.cmp(run.limit,a.best)>0;
         text(replay.title,run?'文明重演 · 本次 '+f(run.limit)+' 级':'文明重演');
         text(replay.hint,[
           run&&S.level(run)>=D.retain?'副本每游戏秒可扩容 '+f(Replay.speed(s,run))+' 次':'',
-          run?'现在结算'+(improves?'可获 '+rewardText(run.limit):a.best==='0'?'无奖励，需先提升上限器':'不会提高有效成绩'):'',
+          run?'现在结算'+(improves?'可获 '+rewardText(run.limit,main.tier===1):a.best==='0'?'无奖励，需先提升上限器':'不会提高有效成绩'):'',
           s.meta.infinity.daluoPath==='science'?'大罗兼修中，以本轮结算的成绩加成':'',
           replayText(s,main),
           main.archive?'可接续 '+f(main.archive.limit)+' 级':'',

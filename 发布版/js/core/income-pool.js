@@ -125,10 +125,12 @@
       eligible=loss&&saved?A.add(saved,loss):loss||saved;
     }
     let result=ordinary,rest=eligible;
-    if(pending&&!P.negligible(normal,A.wordView(eligible))){
+    const unpaid=pending&&A.wordView(eligible);
+    if(unpaid&&!P.negligible(normal,unpaid)&&
+        !(P.places===24&&W.Core.AmountProducts.belowTowerGrid(A.wordView(normal),unpaid))){
       // A payment may have shortened the gap. Re-evaluate the grid once
       // on the settled balance plus all unpaid terms, never on a debit.
-      const sum=A.addWords(normal,A.wordView(eligible),true);
+      const sum=A.addWords(normal,unpaid,true);
       const posted=P.limit(sum,normal);
       if(posted&&A.compare(posted,normal)>0){
         rest=A.subtract(eligible,A.subtract(posted,normal));
@@ -164,16 +166,42 @@
   }
   function decimalReserve(owner,key){
     const word=owner.incomePool?.[key];
+    if(W.Cultivation.ScienceLedger?.paged(word))return word;
+    if(word?.[0]==='!')return word.slice(1);
+    if(word&&(key==='token'||key==='hm')&&(owner.tier===1||Number(word.split('e')[1])>maxDecimalExponent))return W.Cultivation.ScienceTier.encode(word);
     return word?economy().addWord('0',word,maxDecimalExponent):'0';
   }
-  function validDecimal(key,word){
+  function validDecimal(key,word,wide=false){
+    if((key==='token'||key==='hm')&&W.Cultivation.ScienceLedger?.paged(word))return W.Cultivation.ScienceLedger.valid(word);
+    if((key==='token'||key==='hm')&&typeof word==='string'&&word[0]==='!'){
+      const v=word.slice(1),S=W.Cultivation;
+      return v!=='0'&&(S.ScienceLedger.valid(v)||S.ScienceTier.compact(v)||S.ScienceTier.tiny(v)||v.length<=10002&&S.ScienceEconomy.money(v)&&S.ScienceLedger.fromWords([v])===v);
+    }
+    if(wide&&(key==='token'||key==='hm')&&typeof word==='string'&&/^[1-9](?:\d{0,46}[1-9])?e[1-9]\d{6,14}$/.test(word))return true;
     if(typeof word!=='string'||word.length>64||!(/^[1-9](?:\d{0,46}[1-9])?e(?:0|-?[1-9]\d{0,6})$/).test(word))return false;
     const e=Number(word.split('e')[1]);
     return Math.abs(e)<=maxDecimalExponent&&(key!=='balance'||e>=0);
   }
-  function saveDecimal(owner,key,rest,released=false){
-    const word=encodeDecimal(rest);
-    if(word&&!validDecimal(key,word)){
+  function compactReserve(rest){
+    const [c,e]=rest.split('e+'),head=c.slice(0,decimalDigits).replace(/0+$/,'');
+    return head+'e'+(BigInt(e)+BigInt(c.length-head.length));
+  }
+  function saveDecimal(owner,key,rest,released=false,exact=false){
+    const tier=(key==='token'||key==='hm')&&W.Cultivation.ScienceTier?.compact(rest);
+    const scientific=key==='token'||key==='hm';
+    if(scientific&&W.Cultivation.ScienceTier?.tiny(rest)){set(owner,key,'!'+rest);return;}
+    if(scientific&&W.Cultivation.ScienceLedger?.sparse(rest)){
+      const L=W.Cultivation.ScienceLedger,v=L.page(rest);
+      set(owner,key,L.paged(v)?v:'!'+v);return;
+    }
+    const word=tier?compactReserve(rest):encodeDecimal(rest);
+    if(exact&&!tier&&word&&W.Cultivation.ScienceLedger.cmp(rest,word)!==0){set(owner,key,'!'+rest);return;}
+    // A compact reserve may have more than 48 significant digits, or
+    // carry into a wider exponent. Retain its exact value in that case.
+    if(tier&&(!validDecimal(key,word,true)||W.Cultivation.ScienceTier.encode(word)!==rest)){
+      set(owner,key,'!'+rest);return;
+    }
+    if(word&&!validDecimal(key,word,tier)){
       // Never persist a value the reader cannot expand. A credit beyond the
       // cap cannot replace earlier savings or replay an already paid sum.
       if(released)clear(owner,key);
@@ -184,12 +212,23 @@
   function decimal(owner,key,before,gain,credit=economy().income,raw){
     if(gain==='0')return before;
     const D=economy(),regular=credit===D.income;
+    if(regular&&P.active()&&(key==='token'||key==='hm')&&
+       (D.ledger(before)||D.ledger(gain)||W.Cultivation.ScienceLedger?.paged(owner.incomePool?.[key])||owner.incomePool?.[key]?.[0]==='!')){
+      const L=W.Cultivation.ScienceLedger;
+      const previous=decimalReserve(owner,key);
+      const total=L.add(L.add(previous,before),gain);
+      const posted=D.credited(before,total);
+      const pending=L.sub(total,posted);
+      saveDecimal(owner,key,pending,false,true);
+      return posted;
+    }
     const full=raw??D.add(before,gain);
     const normal=regular?D.credited(before,full):credit(before,gain,full);
     if(!P.active()||full===before)return normal;
     const prior=owner.incomePool?.[key];
     if(!prior&&normal===full)return normal;
-    const total=prior?D.addWord(full,prior,maxDecimalExponent):full;
+    const total=prior?(key==='token'||key==='hm')&&(owner.tier===1||W.Cultivation.ScienceTier.compact(full)||Number(prior.split('e')[1])>maxDecimalExponent)?
+      D.add(full,W.Cultivation.ScienceTier.encode(prior)):D.addWord(full,prior,maxDecimalExponent):full;
     const after=!prior?normal:regular?D.credited(before,total):credit(before,D.sub(total,before),total);
     if(after===normal&&normal===full)return normal;
     saveDecimal(owner,key,D.sub(total,after),after!==normal);
@@ -233,7 +272,7 @@
     // Return points use a canonical, uncompressed WorkerProtocol header.
     // Inspect only that header even if the frozen state is several MB.
     const text=s?.meta?.challenges?.returnPoint?.text;
-    return typeof text==='string'&&/"schemaVersion"\s*:\s*86\s*[,}]/.test(text.slice(0,200));
+    return typeof text==='string'&&/"(?:schemaVersion|scienceTierBaseVersion)"\s*:\s*86\s*[,}]/.test(text.slice(0,200));
   }
   function invalid(){throw Object.assign(Error('小额收益累计池格式或容量无效'),{code:'income-pool-invalid'});}
   function validate(s){
@@ -244,7 +283,7 @@
       for(const [key,entry] of Object.entries(pool)){
         if(!keys.includes(key))invalid();
         if(finite){
-          if(!validDecimal(key,entry))invalid();
+          if(!validDecimal(key,entry,owner.tier===1||!!W.Cultivation.ScienceTier?.compact(owner[key])))invalid();
         }else{
           if(!Array.isArray(entry)||entry.length<1||entry.length>maxTerms||entry.some(v=>typeof v!=='string'||!v.length)||!fits(entry))invalid();
           try{

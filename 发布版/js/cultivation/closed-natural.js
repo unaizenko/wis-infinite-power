@@ -183,11 +183,20 @@
   }
   return C.creditFunding(r,input,true);
  }
- function natural(s,amount,frozen){const before=s.explorationRewards,oldLevel=s.naturalTreasureLevel;try{
+ // Only the zero-input retained stage supplies a key. Its private cursor
+ // dies with the generator. Check the live owner, header and every tail
+ // word before reusing a completed read or credit after a proof yield.
+ const retainedWork=new WeakMap();
+ function natural(s,amount,frozen,resumeKey){const before=s.explorationRewards,oldLevel=s.naturalTreasureLevel;try{
   const p=P.ensure(s),cap=decimal(frozen?.cap||P.capWords(s)),start=decimal(s.naturalTreasureLevel);
   if(!(frozen?.eligible??s.goldenCoreUnlocked)||start.gte(cap))return B.ZERO;
   const A=W.Core.Amount;
-  let r=p.naturalBatch?readBatch(p.naturalBatch):C.creditFunding(
+  const rawBatch=p.naturalBatch;
+  const canResume=resumeKey&&typeof resumeKey==='object'&&rawBatch?.context?.region===1&&!rawBatch.context.naturalPages&&rawBatch.fundingTail?.length>=12&&amount===B.ZERO;
+  const cursor=canResume&&retainedWork.get(resumeKey);
+  const stamp=canResume&&JSON.stringify([rawBatch.kind,rawBatch.version,rawBatch.context,rawBatch.paidBatches,...[rawBatch.n0,rawBatch.funding,rawBatch.acc,cap,start].map(item=>B.isDecimal(item)?[item.sign,item.layer,item.mag]:item)]);
+  const reusing=cursor&&cursor.raw===rawBatch&&cursor.stamp===stamp&&cursor.owner===s&&cursor.tail.length===rawBatch.fundingTail.length&&cursor.tail.every((t,j)=>t===rawBatch.fundingTail[j]);
+  let r=reusing?cursor.base:p.naturalBatch?readBatch(p.naturalBatch):C.creditFunding(
    C.create({n0:start,context:{region:start.lt(10)?0:1,award:1,unitFees:true}}),F.quantity(p.natural),true);
   const input=Array.isArray(amount)?A.fromParts(0,amount):A.from(amount);
   let level=start,balance=r.funding,change;
@@ -198,7 +207,8 @@
   }
   if(paged(prior))postLong();
   else try{
-   r=credit(r,input);
+   r=reusing?cursor.credit:credit(r,input);
+   if(canResume&&!reusing)retainedWork.set(resumeKey,{raw:rawBatch,stamp,owner:s,tail:rawBatch.fundingTail.slice(),base:prior,credit:r});
    for(let region=0;region<2;region++){
     const previousLevel=level;
     const end=r.context.region===0?B.min(cap,10):cap,x=C.settleLedger(r,curve(r),{previous:level,limit:B.max(0,end.sub(level)),retainedDebt:!r.fundingTail?.length});level=x.count;balance=x.balance;change=x.change;

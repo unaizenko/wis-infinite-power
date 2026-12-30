@@ -16,7 +16,28 @@
   const characters=raw.length+value.denominator.length+value.terms.reduce((n,word)=>n+word.length,0);if(characters>65536)return;
   parsedRatios.set(raw,value,characters);return true;
  }
- function readRatio(raw){
+ // A display checkpoint needs validity, not a reduced pair. After the
+ // regular page and field checks, these literals always fit BEFORE gcd:
+ // a 512-digit coefficient/denominator shifted by at most 999 places, or
+ // a canonical layer-two atom with a bounded integer count. Neither
+ // reduction nor a leading negation can make them wider. Project the
+ // literal, but never install a reduced ratio or reuse an arithmetic proof.
+ function boundedWireFraction(data){
+  if(data.terms.length!==1||Q.limits.digits<1511||
+     !Object.prototype.hasOwnProperty.call(data,'terms')||!Object.prototype.hasOwnProperty.call(data,'denominator')||
+     !/^[1-9]\d{0,511}$/.test(data.denominator)||!W.Core.Amount?.enabled())return false;
+  const term=data.terms[0];
+  if(/^[1-9]\d{0,511}e(?:0|-?[1-9]\d{0,2})$/.test(term)){
+   L.project(term);
+   return true;
+  }
+  const atom=/^(ee(-?[2-9]\d\.\d{1,17}))(?:\*[1-9]\d{0,255})?$/.exec(term);
+  if(!atom||String(Number(atom[2]))!==atom[2])return false;
+  L.project(atom[1]);
+  return true;
+ }
+ function readRatio(raw){return decodeRatio(raw,false);}
+ function decodeRatio(raw,wire){
   if(typeof raw!=='string'||raw.length>1048576)fail('rational quantity page capacity','amount-unresolved');
   if(W.Core.Amount?.enabled()){const hit=parsedRatios.get(raw);if(hit)return hit;}
   // Ordinary immutable records already belong to parsedRatios. Reserve
@@ -26,9 +47,10 @@
   const m=/^(-?)(@ratio:.*?)(?:\*([1-9]\d*))?$/.exec(raw);if(!m||!m[2].startsWith(PREFIX)||m[3]?.length>2048)fail('rational quantity page version/format');
   let data;try{data=JSON.parse(m[2].slice(PREFIX.length));}catch(e){fail('rational quantity page JSON');}
   if(!data||Array.isArray(data)||Object.keys(data).sort().join(',')!=='denominator,terms'||typeof data.denominator!=='string'||!Array.isArray(data.terms)||data.terms.some(v=>typeof v!=='string'||isRatio(v)))fail('rational quantity page shape');
+  if(wire&&!m[3]&&boundedWireFraction(data))return;
   let value=Q.read(data);if(m[1])value=Q.negate(value);if(m[3])value=Q.multiply(value,Q.decimal(m[3]));if(!rememberRatio(raw,value)&&cache)cache.set(raw,value);return value;
  }
- function validate(raw){if(P.isProduct(raw)){P.validate(raw);return String(raw);}if(isRatio(raw)){readRatio(raw);return String(raw);}for(const word of L.expand([raw])){if(isRatio(word)){readRatio(word);continue;}const m=/^(.*?)(?:\*([1-9]\d*))?$/.exec(String(word));if(!m||m[2]?.length>2048||!B.isNumericText(m[1])||!(B.parseFinite(m[1])||B.isFiniteBN(L.project(m[1]))))fail('quantity numeric word invalid');}return String(raw);}
+ function validate(raw,purpose){if(P.isProduct(raw)){P.validate(raw);return String(raw);}if(isRatio(raw)){if(purpose==='wire')decodeRatio(raw,true);else readRatio(raw);return String(raw);}for(const word of L.expand([raw])){if(isRatio(word)){readRatio(word);continue;}const m=/^(.*?)(?:\*([1-9]\d*))?$/.exec(String(word));if(!m||m[2]?.length>2048||!B.isNumericText(m[1])||!(B.parseFinite(m[1])||B.isFiniteBN(L.project(m[1]))))fail('quantity numeric word invalid');}return String(raw);}
  const hasRatio=values=>!!(P.wordKinds(values)&2);
  function toQ(values){
   if(P.hasProduct(values))fail('Product quantity cannot be read as a plain rational','amount-unresolved');

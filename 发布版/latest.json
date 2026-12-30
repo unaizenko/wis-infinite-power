@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.6.0.1",
-  "versionCode": 60001,
+  "version": "0.6.0.2",
+  "versionCode": 60002,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.6.0.1/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.6.0.2/wis.apk",
     "mirror": null,
-    "sha256": "2992b61429bb8ec283f3aa9787071bcd7b6bb1bfffc97ef27a666175705e9c74",
-    "sizeBytes": 7839400
+    "sha256": "fc1b6f73e3d76c9b9a81175bf83d29c9dc73be67d22b063d08c23ea7febe2fd0",
+    "sizeBytes": 7910918
   },
-  "notes": "优化神秘学书库、图鉴刷新和离线结算。修复部分存档在 TREE 升阶、神秘学自动升阶时可能暂停结算的问题。更新前建议先导出存档备份。",
-  "publishedAt": "2026-12-29T15:46:07Z"
+  "notes": "优化科幻后期设备批购和大数结算，修复部分存档进度暂停的问题。TREE 极高阶解锁 D10 后，满足单阶条件即可自动升阶。修复「最弱魔物」等挑战及无限挑战反复要求确认、无法进入的问题。更新前建议先导出存档备份。",
+  "publishedAt": "2026-12-30T08:28:13Z"
 }

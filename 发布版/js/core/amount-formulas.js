@@ -331,10 +331,42 @@
  }
  // Only the terminal rounding proof consumes these certified log
  // anchors. The immutable inputs retain their full signed ledgers.
- function terminalCell(key,calculate){
+ // For an already certified isolated tower, raising to n/d adds
+ // log10(n/d) to its absolute layer-two coordinate. The exact log is
+ // at least 10^30 and the exponent at least .01. The existing 230000
+ // decade allowance therefore contributes less than 10^-22 to this
+ // coordinate. Require BOTH endpoints with a wider 10^-20 guard to
+ // round identically. Keep the signed ledger for every other decision.
+ const exponentOffsets=W.Core.AmountProducts.createLiteralCache(128,null,32768,512);
+ function shiftedCoordinate(spec){
+  const {mag,q,ratio}=spec;
+  const a=Math.abs(mag);
+  if(!(a>=20&&a<100)||Number.isInteger(a))return null;
+  const c=C.context(32),text=String(a),point=text.indexOf('.');
+  if(point!==2)return null;
+  let offset=exponentOffsets.get(ratio);
+  if(!offset){
+   const bound=c.div(c.logFraction(q.n,q.d),c.logFraction(10n,1n));
+   offset=Object.freeze({lo:bound.lo,hi:bound.hi});
+   exponentOffsets.set(ratio,offset,ratio.length+72);
+  }
+  const center=BigInt(text.slice(0,point)+text.slice(point+1).padEnd(32,'0'));
+  // In [20,30) accept only (1+x)^p - 1 on an unscaled x=10^(10^a).
+  // Each unit shift changes its respective log by <1. With p>=.01
+  // the relative error in p*10^a is then <101/10^20. A guard of
+  // 10^-17 in the final coordinate covers both shifts, including a
+  // possible rounding midpoint. Ambiguity retains the full proof.
+  const guard=a<30?1000000000000000n:1000000000000n;
+  let rounded;
+  try{rounded=c.roundScalarComponent({lo:center+offset.lo-guard,hi:center+offset.hi+guard});}
+  catch(e){if(e.code==='rank-cost-unresolved')return null;throw e;}
+  return Number.isFinite(rounded)?B.Decimal.fromComponents(1,2,mag<0?-rounded:rounded):null;
+ }
+ function terminalCell(key,calculate,mag=0,q=null,ratio=null){
   const prior=terminalLogs.get(key);
   if(prior!==undefined)return Object.freeze(B.Decimal.fromComponents_noNormalize(1,2,prior));
-  const result=C.withWork(()=>C.task('amount-cell|'+key,calculate));
+  const id='amount-cell|'+key;
+  const result=C.withWork(()=>(mag?C.tryDirect(id,shiftedCoordinate,{mag,q,ratio},true):null)??C.task(id,calculate));
   if(!result)return null;
   if(result.layer===2&&result.sign===1)terminalLogs.set(key,result.mag,key.length+16);
   return Object.freeze(result);
@@ -348,7 +380,9 @@
   // Ordinary powers and logs have a native branch for inputs without
   // tails. Only skip their preparation if the full operand has a tail.
   const words=A.wordView(input.value);
-  if(!increment&&!shifted&&words.length<2&&!W.Core.AmountProducts.hasTowerRemainder(words))return null;
+  if(!increment&&!shifted&&words.length<2&&!W.Core.AmountProducts.hasTowerRemainder(words)){
+   if(!words[0]?.startsWith('ee')||!words[0].includes('*')||!input.value.tail.length)return null;
+  }
   if(log){
    // Keep the independent signed gap proof of shortTowerResult. A zero
    // anchor for the divisor certifies a bounded, strictly positive scalar.
@@ -359,9 +393,19 @@
   }
   const {n,d}=input.q;
   if(n===d||n*100n<d||n>10n*d||d>10n**64n)return null;
-  const x=A.remoteTower(input.value),y=increment?A.remoteTower(input.delta):0;
+  let x=A.remoteTower(input.value);
+  const y=increment?A.remoteTower(input.delta):0;
+  if(x===null&&shifted&&words.length===1&&/^ee2\d\.\d{1,17}$/.test(words[0])&&
+     !W.Core.AmountProducts.isPrepared(words)){
+   const mag=Number(words[0].slice(2));
+   if('ee'+mag===words[0])x=mag;
+  }
   if(x===null||y===null||!x&&!y||shifted&&x<=0||op==='powerRatio'&&A.remoteTower(input.divisor)!==0)return null;
-  return terminalCell(op+'|'+x+'|'+y+'|'+n+'/'+d,()=>shortTowerResult(input));
+  // For an increment, right + (p-1)*max(left,right) has this form
+  // only if the delta supplies the maximum. Close or reversed cases
+  // keep the two independently directed operands.
+  const mag=increment?(y&&y>=x?y:0):x,ratio=n+'/'+d;
+  return terminalCell(op+'|'+x+'|'+y+'|'+ratio,()=>shortTowerResult(input),mag,input.q,ratio);
  }
  function evaluate(input){
   if(activeProofs){
@@ -464,6 +508,53 @@
   }
   return null;
  }
+ // Keep the encoder stable across evaluations. The result cache and
+ // the suspended task still supply distinct owners of the exact inputs.
+ function encodeFactors(values,owner){
+  let text='';
+  for(let i=0;i<values.length;i++)text+=(i?',':'')+formulaIdentity(values[i],owner);
+  return text;
+ }
+ function encodeFormula(input,owner){
+  const policy=W.Core.Runtime?.getMathPolicy?.(),coordinate=B.coordinateArithmetic.active(),enabled=A.enabled();
+  // Fixed arity production queries use the same complete owner-local IDs
+  // as the general encoder. No traversal of Amount or Decimal objects.
+  if(input.operation==='powerIncrement'&&typeof input.exponent==='number'&&Number.isFinite(input.exponent)){
+   return 'increment|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner)+'/'+formulaIdentity(input.delta,owner)+'^'+input.exponent;
+  }
+  if(input.operation==='logOnePlusRatio'||input.operation==='logRatio'){
+   return input.operation+'|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner)+'/'+formulaIdentity(input.divisor,owner);
+  }
+  if((input.operation==='power'||input.operation==='powerRatio'||input.operation==='powerOnePlusRatio'||input.operation==='powerOnePlusMinusOne')&&
+     typeof input.exponent==='number'&&Number.isFinite(input.exponent)&&!input.boundedRounding&&!input.capacityExponent){
+   return input.operation+'|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner)+'/'+formulaIdentity(input.divisor,owner)+'^'+input.exponent;
+  }
+  if(input.operation==='powerOnePlusMinusOne'&&input.exactFraction&&!input.boundedRounding)
+   return 'shifted-fraction|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner)+'^'+input.q.n+'/'+input.q.d;
+  if(input.operation==='powerWithExponent'&&!input.boundedRounding)
+   return 'powerWithExponent|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner)+'/'+formulaIdentity(input.exponentValue,owner);
+  // Captured Decimal powers have both an exact rational and a native
+  // coordinate. Keep BOTH: a printed Decimal is not an identity. These
+  // are the complete fields of the fixed-arity capture above.
+  if(input.q&&B.isDecimal(input.exponent)&&input.exponent.layer===0&&
+     !input.boundedRounding&&!input.capacityExponent&&!input.exactFraction&&
+     (input.operation==='powerIncrement'||input.operation==='power'||input.operation==='powerRatio'||
+      input.operation==='powerOnePlusRatio'||input.operation==='powerOnePlusMinusOne')){
+   const other=input.operation==='powerIncrement'?input.delta:input.divisor;
+   return 'decimal|'+input.operation+'|'+policy+'|'+coordinate+'|'+enabled+'|'+
+     formulaIdentity(input.value,owner)+'/'+formulaIdentity(other,owner)+'^'+
+     input.exponent.sign+','+input.exponent.mag+'|'+input.q.n+'/'+input.q.d;
+  }
+  if(input.operation==='log10'&&!input.boundedRounding)
+   return 'log10|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner);
+  if(input.operation==='productQuotient'){
+   // The ordered factor lists, rounding branch and owner are all significant.
+   // Encode just their complete quantity identities, without serializing
+   // the public amount object or traversing its projection.
+   return 'product|'+policy+'|'+coordinate+'|'+enabled+'|'+!!input.boundedRounding+'|'+encodeFactors(input.numerators,owner)+'/'+encodeFactors(input.denominators,owner);
+  }
+  return JSON.stringify([policy,coordinate,enabled,input],(_,v)=>typeof v==='bigint'?String(v):A.isAmount(v)?{quantityIdentity:formulaIdentity(v,owner)}:v);
+ }
  function evaluateInWork(input){
   // Formula results are pure immutable components. A rank owner spans the
   // candidate's source and later proof works; every full input has a strict
@@ -475,52 +566,8 @@
    runtime.getMathPolicy()===runtime.MathPolicy.ONLINE_EXACT&&W.Core.RankBudget?.Budget.activeSession()
     ?activeProofs.select(input.operation):null;
   const shared=gate?activeProofs:null;
-  const identities=shared?shared.identities:W.Core.RankExact.memo('amount-formula-input-identities'),encode=owner=>{
-   const policy=W.Core.Runtime?.getMathPolicy?.(),coordinate=B.coordinateArithmetic.active(),enabled=A.enabled();
-   // Fixed arity production queries use the same complete owner-local IDs
-   // as the general encoder. No traversal of Amount or Decimal objects.
-   if(input.operation==='powerIncrement'&&typeof input.exponent==='number'&&Number.isFinite(input.exponent)){
-    return 'increment|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner)+'/'+formulaIdentity(input.delta,owner)+'^'+input.exponent;
-   }
-   if(input.operation==='logOnePlusRatio'||input.operation==='logRatio'){
-    return input.operation+'|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner)+'/'+formulaIdentity(input.divisor,owner);
-   }
-   if((input.operation==='power'||input.operation==='powerRatio'||input.operation==='powerOnePlusRatio'||input.operation==='powerOnePlusMinusOne')&&
-      typeof input.exponent==='number'&&Number.isFinite(input.exponent)&&!input.boundedRounding&&!input.capacityExponent){
-    return input.operation+'|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner)+'/'+formulaIdentity(input.divisor,owner)+'^'+input.exponent;
-   }
-   if(input.operation==='powerOnePlusMinusOne'&&input.exactFraction&&!input.boundedRounding)
-    return 'shifted-fraction|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner)+'^'+input.q.n+'/'+input.q.d;
-   if(input.operation==='powerWithExponent'&&!input.boundedRounding)
-    return 'powerWithExponent|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner)+'/'+formulaIdentity(input.exponentValue,owner);
-   // Captured Decimal powers have both an exact rational and a native
-   // coordinate. Keep BOTH: a printed Decimal is not an identity. These
-   // are the complete fields of the fixed-arity capture above.
-   if(input.q&&B.isDecimal(input.exponent)&&input.exponent.layer===0&&
-      !input.boundedRounding&&!input.capacityExponent&&!input.exactFraction&&
-      (input.operation==='powerIncrement'||input.operation==='power'||input.operation==='powerRatio'||
-       input.operation==='powerOnePlusRatio'||input.operation==='powerOnePlusMinusOne')){
-    const other=input.operation==='powerIncrement'?input.delta:input.divisor;
-    return 'decimal|'+input.operation+'|'+policy+'|'+coordinate+'|'+enabled+'|'+
-      formulaIdentity(input.value,owner)+'/'+formulaIdentity(other,owner)+'^'+
-      input.exponent.sign+','+input.exponent.mag+'|'+input.q.n+'/'+input.q.d;
-   }
-   if(input.operation==='log10'&&!input.boundedRounding)
-    return 'log10|'+policy+'|'+coordinate+'|'+enabled+'|'+formulaIdentity(input.value,owner);
-   if(input.operation==='productQuotient'){
-    // The ordered factor lists, rounding branch and owner are all significant.
-    // Encode just their complete quantity identities, without serializing
-    // the public amount object or traversing its projection.
-    const list=values=>{
-     let text='';
-     for(let i=0;i<values.length;i++)text+=(i?',':'')+formulaIdentity(values[i],owner);
-     return text;
-    };
-    return 'product|'+policy+'|'+coordinate+'|'+enabled+'|'+!!input.boundedRounding+'|'+list(input.numerators)+'/'+list(input.denominators);
-   }
-   return JSON.stringify([policy,coordinate,enabled,input],(_,v)=>typeof v==='bigint'?String(v):A.isAmount(v)?{quantityIdentity:formulaIdentity(v,owner)}:v);
-  };
-  const encoded=encode(identities),resultKey=shared?shared.prefix+encoded:encoded;
+  const identities=shared?shared.identities:W.Core.RankExact.memo('amount-formula-input-identities');
+  const encoded=encodeFormula(input,identities),resultKey=shared?shared.prefix+encoded:encoded;
   const memo=W.Core.AmountProducts.workMemo('amount-formula-results');
   if(memo?.has(resultKey)){const v=memo.get(resultKey);return Object.freeze(B.Decimal.fromComponents_noNormalize(v.sign,v.layer,v.mag));}
   if(shared){
@@ -532,7 +579,7 @@
   }
   // Always use the private proof identity on a miss. Admission changes and
   // LRU eviction cannot invalidate a suspended task's key.
-  const key='amount-formula|'+encode();
+  const key='amount-formula|'+encodeFormula(input);
   const short=activeProofs&&!input.boundedRounding&&!input.capacityExponent&&!input.exactFraction&&
    (input.operation==='powerOnePlusMinusOne'||input.operation==='logOnePlusRatio')&&
    A.enabled()&&!B.coordinateArithmetic.active()&&runtime.isProjection()&&runtime.getMathPolicy()===runtime.MathPolicy.ONLINE_EXACT;

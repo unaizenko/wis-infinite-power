@@ -354,7 +354,7 @@
     if (!canRestoreChallenge(key) || point?.key !== key || typeof point.text !== "string" ||
         point.id !== returnId(key, point.text)) throw Error("挑战恢复记录与当前挑战不符");
     const base = WIS.Simulation.WorkerProtocol.decode(point.text);
-    if (![76,77,80,81,82,83,84,85,86].includes(base?.schemaVersion) || base.version !== base.schemaVersion ||
+    if (![76,77,80,81,82,83,84,85,86,87,88].includes(base?.schemaVersion) || base.version !== base.schemaVersion ||
         !WIS.Core.SaveCompatibility.sparseEncoding(base.encoding) || base.offlineRecovery !== undefined ||
         base.data?.meta?.challenges?.returnPoint !== undefined || base.data?.meta?.challenges?.activeChallenge)
       throw Error("挑战恢复记录格式无效");
@@ -369,7 +369,8 @@
       // Only the receipt layer changes. Keep the sealed input and any
       // history, science or adventurer wrappers intact for the normal reader.
       if(before!==paid){
-        const layer=base.schemaVersion===86?'incomePoolBaseVersion':'schemaVersion';
+        const outer=base.schemaVersion>=87?'scienceTierBaseVersion':'schemaVersion';
+        const layer=base[outer]===86?'incomePoolBaseVersion':outer;
         const wrapper=base[layer]===85?'mysticBaseVersion':base[layer]===84?'adventurerBaseVersion':
           base[layer]===83?'scienceBaseVersion':layer;
         const field=base[wrapper]===82?'challengeBaseVersion':wrapper;
@@ -454,7 +455,6 @@
     runtime.call("resetCultivationPage");
   }
 
-  const formatInfinityPoints=value=>runtime.call("format",value,0);
   // Only explicit opt-out skips entry prompts. Abandonment and recovery
   // retain their own confirmation and return-point checks.
   function entryRewards(key) {
@@ -466,11 +466,13 @@
     const active=infinite
       ? !challenge.ringReset && WIS.Meta.Infinity.has(state,'C2') && state.cultivationAutomationTarget==="immortal"
       : challenge.system==="immortal" || keepsImmortal;
-    const adv=WIS.Cultivation.Adventurer,career=adv.get(state);
+    const adv=WIS.Cultivation.Adventurer,tier=adv.get(state)&&adv.inheritance(state);
     let growth="";
-    if(career && adv.inheritance(state)){
+    if(tier){
+      // Session confirmation matches the full prompt. Growth can accrue while
+      // it is open, so describe the rule and let reset price it at entry.
       growth=infinite||key==='advQuest4'?"本次不继承职业者成长值。":
-        "本次继承 "+adv.inheritedGrowth(state,career,key)+" 点职业者成长值。";
+        "按入场时职业者累计成长值的 "+tier.percent+"% 继承，向下取整，最多 "+tier.cap+" 点。";
     }
     const mahayana=reset.mahayanaNotice(state,active);
     const counts=infinite?"":active&&mahayana?"本轮散功次数归零。":"本轮散功、转世次数归零。";
@@ -483,8 +485,10 @@
     if (!challenge || !challengeStartable(challengeKey)) return;
     if(challenge.resetLevel==='infinity') {
       const I=WIS.Meta.Infinity,v=I.previewRebirth(state,{challengeKey});if(!v.allowed)return false;
-      const retainedClock=WIS.Simulation.Compensation.eligibleAtEnqueue(state)?'剩余双倍时间保留。':'';
-      if(challenge.ringReset?!confirmEntry(challengeKey,`开启无限挑战「${challenge.name}」将保留累计游玩时间、成就、无限点数、无限强化、自动化开关和手动升级记录，清空其他游戏进度（包括宝物和挑战记录）；不获得本次转生点数。${WIS.Core.Reset.challengeSummary(state,"outer")}可在挑战期间进行其他挑战及转生。退出不恢复原进度。${retainedClock}`):!confirmEntry(challengeKey,`开启无限挑战「${challenge.name}」将进行一次无限转生，获得 ${formatInfinityPoints(v.points)} 无限点数，重置行动、强化与体系进度，并按无限转生规则保留宝物和强化。${WIS.Core.Reset.challengeSummary(state,"infinity")}挑战计时从0开始。退出不恢复原进度。${retainedClock}`))return false;
+      const retainedClock='入场时如有剩余双倍时间，将予以保留。';
+      // TREE and point multipliers can advance during confirmation. Quote the
+      // rule here and pay the current amount in the rebirth transaction.
+      if(challenge.ringReset?!confirmEntry(challengeKey,`开启无限挑战「${challenge.name}」将保留累计游玩时间、成就、无限点数、无限强化、自动化开关和手动升级记录，清空其他游戏进度（包括宝物和挑战记录）；不获得本次转生点数。${WIS.Core.Reset.challengeSummary(state,"outer")}可在挑战期间进行其他挑战及转生。退出不恢复原进度。${retainedClock}`):!confirmEntry(challengeKey,`开启无限挑战「${challenge.name}」将进行一次无限转生。入场时达到 TREE(${WIS.Meta.InfinityConfig.minimumTree}) 即按当时进度结算无限点数，未达到则为 0 点。重置行动、强化与体系进度，并按无限转生规则保留宝物和强化。${WIS.Core.Reset.challengeSummary(state,"infinity")}挑战计时从0开始。退出不恢复原进度。${retainedClock}`))return false;
       try {runtime.call('infinityRebirth',{challengeKey,expectedRebirthCount:v.rebirthCount});switchPage('challenges');render();showNotice(`已开启无限挑战：${challenge.name}`);return true;}
       catch(error){console.error(`WIS infinite challenge start failed: ${challengeKey}`,error);showNotice('无限挑战启动失败，进度已保留');return false;}
     }

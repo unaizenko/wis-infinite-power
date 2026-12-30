@@ -214,8 +214,12 @@
   }
   function createPrivateOperationWork(operation,owner,{numericScope=null}={}){
     const spec=privateOperations.get(operation);if(!spec)return null;
-    const R=WIS.Core.Runtime,C=WIS.Core.CertifiedRankMath,roots=['core','powerSystem','cultivation','meta'],inputs=roots.map(k=>owner[k]),policy=R.getMathPolicy();let closed=false;
-    const current=()=>!closed&&exactEnabled()&&R.isProjection()&&R.getState()===owner&&spec.owner===owner&&R.getMathPolicy()===policy&&roots.every((k,i)=>owner[k]===inputs[i])&&spec.isCurrent();
+    const R=WIS.Core.Runtime,C=WIS.Core.CertifiedRankMath;
+    const {core,powerSystem,cultivation,meta}=owner,policy=R.getMathPolicy();
+    let closed=false;
+    const current=()=>!closed&&exactEnabled()&&R.isProjection()&&R.getState()===owner&&
+      spec.owner===owner&&R.getMathPolicy()===policy&&owner.core===core&&owner.powerSystem===powerSystem&&
+      owner.cultivation===cultivation&&owner.meta===meta&&spec.isCurrent();
     if(!current())throw Object.assign(Error('Private operation owner changed'),{code:'rank-work-stale'});
     const work=C.createWork(spec.prepare,{isCurrent:current,numericScope});
     let postingResult=null;
@@ -231,12 +235,31 @@
       install(){const result=work.result();if(work.diagnostics().status!=='done'||(spec.posting&&result.posting&&!postingResult))throw Error('Private operation incomplete');closed=true;return spec.posting?spec.apply(result,postingResult):spec.apply(result);},
       cancel(){closed=true;postingResult=null;work.cancel();}};
   }
+  // Compare the captured data again at every resume and install. Reuse
+  // one loop for all owners, including a nested income reserve. Keep the
+  // original signed-zero semantics and the separate mutable tail copy.
+  function sameNumericFields(owner,keys,values,components,tails){
+    for(let i=0,length=keys.length;i<length;i++){
+      if(!(i in keys))continue;
+      const value=owner[keys[i]],c=components[i],tail=tails[i];
+      if(!Object.is(value,values[i])||c&&(!Object.is(value.sign,c[0])||
+         !Object.is(value.layer,c[1])||!Object.is(value.mag,c[2])))return false;
+      if(tail){
+        if(value.length!==tail.length)return false;
+        for(let j=0;j<tail.length;j++)if(j in tail&&!Object.is(value[j],tail[j]))return false;
+      }
+    }
+    return true;
+  }
+  const numericComponents=v=>WIS.Core.BigNum.isDecimal(v)?[v.sign,v.layer,v.mag]:null;
+  const mutableTail=v=>Array.isArray(v)&&!Object.isFrozen(v)?v.slice():null;
   function numericInputCurrent(owner,keys){
-    const values=keys.map(key=>owner[key]),components=values.map(v=>WIS.Core.BigNum.isDecimal(v)?[v.sign,v.layer,v.mag]:null),tails=values.map(v=>Array.isArray(v)&&!Object.isFrozen(v)?v.slice():null);
+    const values=keys.map(key=>owner[key]),components=values.map(numericComponents),tails=values.map(mutableTail);
     const pool=keys.includes('incomePool')&&owner.incomePool;
-    const reserveCurrent=pool?numericInputCurrent(pool,Object.keys(pool)):null;
-    const slots=pool&&Object.keys(pool).length;
-    return ()=>(!reserveCurrent||Object.keys(pool).length===slots&&reserveCurrent())&&keys.every((key,i)=>{const v=owner[key],c=components[i],tail=tails[i];return Object.is(v,values[i])&&(!c||Object.is(v.sign,c[0])&&Object.is(v.layer,c[1])&&Object.is(v.mag,c[2]))&&(!tail||v.length===tail.length&&tail.every((word,j)=>Object.is(v[j],word)));});
+    const poolKeys=pool&&Object.keys(pool);
+    const reserveCurrent=pool?numericInputCurrent(pool,poolKeys):null;
+    return ()=>(!reserveCurrent||Object.keys(pool).length===poolKeys.length&&reserveCurrent())&&
+      sameNumericFields(owner,keys,values,components,tails);
   }
   function quantityInputCurrent(value){
     if(!value||typeof value!=='object'||WIS.Core.Amount.isCanonicalAmount(value))return ()=>true;

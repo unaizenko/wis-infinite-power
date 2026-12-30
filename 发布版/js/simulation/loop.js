@@ -77,7 +77,7 @@
         const percentile=p=>sorted[Math.ceil(sorted.length*p)-1]??0;
         distribution={workSampleCount:sorted.length,workP50Ms:percentile(.5),workP95Ms:percentile(.95)};
       }
-      return {...timing,...distribution,startup:startup&&{...startup}};
+      return {...timing,...distribution,receiptSeconds:committedRates?.seconds??0,startup:startup&&{...startup}};
     }
     let discardFailure=null,timeoutFailures=0,lastOnlineFailure=null;
     // Only a same-build checkpoint may re-arm a stopped reservation. Exported diagnostics never pause imports.
@@ -103,6 +103,20 @@
     const onlineWatchdogNow=context.onlineWatchdogNow||monotonicNow;
     // Rates describe an installed settlement. Effect scratch rates may be cleared by save or action work.
     let committedRates=null,lastRatePresentation=null;
+    // A checkpoint can commit several ticks. Only send the earlier net
+    // samples as volatile telemetry; the last is in the published view.
+    const batchReadings=[];
+    function takeReadings(){
+      const tail=batchReadings.pop();
+      if(!tail||!batchReadings.length)return;
+      const list=batchReadings.splice(0);
+      if(tail.receipt!==committedRates||tail.receipt.at===-Infinity)return;
+      const end=monotonicNow();
+      return list.map(({receipt:r,paid,lost})=>({
+        age:Math.max(0,end-r.at),seconds:r.seconds,partial:!!r.partial,paid,lost,
+        rates:r.rates,net:r.net
+      }));
+    }
     const rateIdentity=()=>context.rateIdentity?.()||[getState()];
     const sameRateIdentity=(a,b)=>a.length===b.length&&a.every((v,i)=>v===b[i]);
     const highOrder=()=>String(getState().meta?.highMultiverse?.order??3);
@@ -213,10 +227,11 @@
         }catch(_){}
         Object.freeze(consumed);Object.freeze(net);
       }
-      committedRates={identity,source,rates:Object.freeze(rates),consumed,net,theoretical,order,graham,at:monotonicNow(),
+      committedRates={identity,source,seconds,rates:Object.freeze(rates),consumed,net,theoretical,order,graham,at:monotonicNow(),
         partial:source==='online'&&partialIncome(result.logicalTickRemaining)?{gains,spent,uncredited,withCarry,beforeCarry,changes,changeTerms:sealedChanges(changeTerms),seconds}:null};
     }
     function markActionRatesHistorical() {
+      batchReadings.length=0;
       if(!committedRates)return;
       if(!sameRateIdentity(committedRates.identity,rateIdentity())){committedRates=null;return;}
       committedRates.at=-Infinity;
@@ -600,6 +615,7 @@
         theoretical:theoretical&&Object.freeze(theoretical),at:-Infinity};
     }
     function restore(snapshot,actionLedger=null,publishedRates=null){
+      batchReadings.length=0;
       committedRates=checkpointRates(publishedRates,snapshot.tickRemaining);
       invalidateOnlineScheduler();
       lastOnlineFailure=snapshot.lastOnlineFailure?{...snapshot.lastOnlineFailure}:null;
@@ -943,6 +959,15 @@
           progressed=true;steps++;publishedSinceRender=true;timeoutFailures=0;lastOnlineFailure=null;
           const clock=clockMath.divide(processed,part.speed);
           timing.commits++;timing.committedClock+=clock;
+          if(context.rateIdentity){
+            const prior=batchReadings[batchReadings.length-1]?.receipt;
+            if(!committedRates||prior&&(!sameRateIdentity(prior.identity,committedIdentity)||
+                prior.order!==committedRates.order||prior.graham!==committedRates.graham))batchReadings.length=0;
+            if(committedRates){
+              if(batchReadings.length>=12)batchReadings.shift();
+              batchReadings.push({receipt:committedRates,paid:timing.committedClock,lost:timing.discardedClock});
+            }
+          }
           sampleStartup();
           part.clock=Math.max(0,clockMath.subtract(part.clock,clock));
           onlineAccumulator=Math.max(0,clockMath.subtract(onlineAccumulator,clock));
@@ -1326,7 +1351,7 @@
         ...(onlineFailure?{retryScheduled:onlineFailure.retryAt!==undefined,overloadDuringFailure:lastOnlineFailure?.overloadDuringFailure||0}:{}),pendingDiscard:ledger().pendingDiscard||onlineIntervals.find(p=>p.source==='discard')||null}),
       isDeferredActionPending:()=>!!deferredAction||!!queuedAction,
       isImportHoldActive:()=>!!importHold,
-      onlineTiming,lastOnlineFailure:()=>lastOnlineFailure&&{...lastOnlineFailure},
+      onlineTiming,takeReadings,lastOnlineFailure:()=>lastOnlineFailure&&{...lastOnlineFailure},
       snapshot:()=>({lastTickAt,onlineAccumulator,tickRemaining,...(onlineFailure?{candidatePaused:true,timeoutFailures}:{}),...(lastOnlineFailure?{lastOnlineFailure:{...lastOnlineFailure}}:{}),...(trainingPrefix!==null?{trainingComboPrefix:trainingPrefix}:{}),onlineIntervals:onlineIntervals.map(part=>({...part}))}),
       restore,restoreAfterActionReset,
       getUnprocessedOnlineClockSeconds:()=>onlineAccumulator,

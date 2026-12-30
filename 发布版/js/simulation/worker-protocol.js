@@ -2,23 +2,49 @@
   'use strict';
   // Transfer normalized Decimal components, never its structured-cloned plain
   // object or a rounded display string. Ordinary JSON saves remain compatible.
-  function pack(value, checkpoint) {
+  const reusableCheckpoints=new WeakSet();
+  // The session supplies only its own detached, acknowledged wire tree.
+  // Always read live leaves again. Only unchanged *encoded* branches can
+  // be shared, so an in-place edit can never change a previous checkpoint.
+  function pack(value, checkpoint, previous) {
     if(typeof value==='string'){
       if(checkpoint?.deferText)checkpoint.minimumLength+=value.length+2;
       return value;
     }
-    if(value?.kind==='wis-amount')return WIS.Core.Amount.serialize(WIS.Core.Amount.read(value));
+    if(value?.kind==='wis-amount'){
+      const out=WIS.Core.Amount.serialize(WIS.Core.Amount.read(value));
+      if(checkpoint?.session){Object.freeze(out.tail);Object.freeze(out);}
+      return out;
+    }
     if(WIS.Core.BigNum.isDecimal(value)) {
       if(!value.isFinite()||value.isNan())throw Error('Worker Decimal 非有限');
       if(checkpoint?.deferText)checkpoint.minimumLength+=20; // {"$wisDecimal":[0,0,0]}
-      return {$wisDecimal:[value.sign || 0,value.layer || 0,value.mag || 0]};
+      const sign=value.sign||0,layer=value.layer||0,mag=value.mag||0;
+      const bits=previous&&Object.prototype.hasOwnProperty.call(previous,'$wisDecimal')&&previous.$wisDecimal;
+      if(Array.isArray(bits)&&bits.length===3&&bits[0]===sign&&bits[1]===layer&&bits[2]===mag&&
+          Object.keys(previous).length===1)return previous;
+      const out={$wisDecimal:[sign,layer,mag]};
+      if(checkpoint?.session){Object.freeze(out.$wisDecimal);Object.freeze(out);}
+      return out;
     }
     if(Array.isArray(value)){
       if(!checkpoint)return value.map(item=>pack(item));
       if(checkpoint.deferText)checkpoint.minimumLength+=2+Math.max(0,value.length-1);
-      const result=[];
-      for(let i=0;i<value.length;i++)result.push(pack(value[i],checkpoint) ?? null);
-      return result;
+      const old=Array.isArray(previous)?previous:null;
+      let result=old?null:[],i=0;
+      for(;i<value.length;i++){
+        const before=old&&i<old.length?old[i]:undefined,item=pack(value[i],checkpoint,before)??null;
+        if(!result){
+          if(Object.is(item,before))continue;
+          result=old.slice(0,i);
+        }
+        result.push(item);
+      }
+      if(!result){
+        if(old.length===i)return old;
+        result=old.slice(0,i);
+      }
+      return checkpoint.session?Object.freeze(result):result;
     }
     if(value&&typeof value==='object'){
       if(!checkpoint){
@@ -35,17 +61,24 @@
         checkpoint.customJSON=true;
         return pack(value);
       }
-      const result=Object.create(null);
-      let fields=0;
+      const old=previous&&typeof previous==='object'&&Object.getPrototypeOf(previous)===null?previous:null;
+      const prior=old&&Object.keys(old);
+      let result=old?null:Object.create(null),fields=0;
       for(const key of Object.keys(value)){
-        const item=pack(value[key],checkpoint);
-        if(item!==undefined){
-          if(checkpoint.deferText)checkpoint.minimumLength+=key.length+3+(fields++?1:0);
-          result[key]=item;
-        }
+        const before=old?.[key],item=pack(value[key],checkpoint,before);
+        if(item===undefined)continue;
+        if(checkpoint.deferText)checkpoint.minimumLength+=key.length+3+(fields?1:0);
+        if(!result&&prior[fields]===key&&Object.is(before,item)){fields++;continue;}
+        if(!result)result=prefix(old,prior,fields);
+        result[key]=item;
+        fields++;
       }
       if(checkpoint.deferText)checkpoint.minimumLength+=2;
-      return result;
+      if(!result){
+        if(fields===prior.length)return old;
+        result=prefix(old,prior,fields);
+      }
+      return checkpoint.session?Object.freeze(result):result;
     }
     if(checkpoint){
       if(typeof value==='bigint')throw TypeError('Worker checkpoint contains BigInt');
@@ -59,8 +92,17 @@
     if(typeof value==='number'&&!Number.isFinite(value))throw Error('Worker 数值非有限');
     return value;
   }
-  function encodeCheckpoint(value,deferText=false) {
-    const mode={customJSON:false,deferText,minimumLength:0},packed=pack(value,mode);
+  function prefix(old,keys,count){
+    const out=Object.create(null);
+    for(let i=0;i<count;i++){const key=keys[i];out[key]=old[key];}
+    return out;
+  }
+  function encodeCheckpoint(value,deferText=false,previous) {
+    // An explicit third argument (null on the first revision) opts in.
+    // A caller's shallow freeze or a custom JSON hook gives no ownership.
+    const session=arguments.length>=3,mode={customJSON:false,deferText,minimumLength:0,session};
+    const packed=pack(value,mode,deferText&&reusableCheckpoints.has(previous)?previous:undefined);
+    if(session&&!mode.customJSON&&packed&&typeof packed==='object')reusableCheckpoints.add(packed);
     if(!deferText||mode.customJSON){
       const text=JSON.stringify(packed);
       return {text,packed:mode.customJSON?JSON.parse(text):packed,minimumLength:text?.length||0};
@@ -69,9 +111,9 @@
     let text;
     return {packed,minimumLength:mode.minimumLength,get text(){return text??(text=JSON.stringify(packed));}};
   }
-  function validateWords(words) {
+  function validateWords(words,purpose) {
     const ledger=WIS.Core.AmountLedger;
-    for(const word of ledger.expand(words))ledger.validate(word);
+    for(const word of ledger.expand(words))ledger.validate(word,purpose);
   }
 
   // Proofs are private to one confirmed owner and one successful frame.
@@ -83,12 +125,12 @@
       let remainingWords=16384,remainingChars=2*1024*1024;
       function verify(words,source,field) {
         if(typeof source!=='string'||source.length>64||words.length<64||words.length>remainingWords||next.length>=32){
-          validateWords(words);return;
+          validateWords(words,'wire');return;
         }
         let chars=0;
         for(const word of words){
           chars+=word.length;
-          if(chars>remainingChars||word.length>16384){validateWords(words);return;}
+          if(chars>remainingChars||word.length>16384){validateWords(words,'wire');return;}
         }
         remainingWords-=words.length;remainingChars-=chars;
         const prior=previous[next.length],old=prior?.source===source&&prior.field===field?prior.words:null;
@@ -100,7 +142,7 @@
         }
         if(start<end){
           const changed=old?words.slice(start,end).filter((word,i)=>word!==old[start+i]):words;
-          validateWords(changed);
+          validateWords(changed,'wire');
         }
         if(start===words.length&&old?.length===words.length){next.push(prior);return;}
         // A parsed word may be a slice of a much larger JSON message. Own the
@@ -140,13 +182,23 @@
   }
   function unpack(value,verify,mirror=false) {
     if(value?.kind==='wis-amount')return WIS.Core.Amount.read(value);
-    if(Array.isArray(value))return value.map(item=>unpack(item,verify,mirror));
+    if(Array.isArray(value)){
+      if(!verify)return value.map(item=>unpack(item,verify,mirror));
+      // The confirmed tree is JSON. Keep fresh mutable children for the
+      // consumer, with no callback or recursive call per scalar entry.
+      const result=new Array(value.length);
+      for(let i=0;i<result.length;i++){
+        const item=value[i];
+        if(item!==undefined||i in value)result[i]=item&&typeof item==='object'?unpack(item,verify):item;
+      }
+      return result;
+    }
     if(value&&typeof value==='object') {
       if(Object.prototype.hasOwnProperty.call(value,'$wisDecimal')) {
         const c=value.$wisDecimal;
         if(Object.keys(value).length!==1||!Array.isArray(c)||c.length!==3||
-          ![-1,0,1].includes(c[0])||!Number.isInteger(c[1])||c[1]<0||!c.every(Number.isFinite))throw Error('Worker Decimal 编码无效');
-        const n=Decimal.fromComponents_noNormalize(...c);
+          c[0]!==-1&&c[0]!==0&&c[0]!==1||!Number.isInteger(c[1])||c[1]<0||!Number.isFinite(c[2]))throw Error('Worker Decimal 编码无效');
+        const n=Decimal.fromComponents_noNormalize(c[0],c[1],c[2]);
         if(!n.isFinite()||n.isNan())throw Error('Worker Decimal 无效');
         return n;
       }

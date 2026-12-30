@@ -72,6 +72,68 @@
     sessionMaxWorkMs:online.maxWorkMs,ackBlockedMs:lastTiming.ackBlockedMs-first.ackBlockedMs,
     buildMs:lastTiming.buildMs-first.buildMs};
   }
+  // Presentation only. Keep the two small rate maps, never a domain or
+  // checkpoint. Unobserved payments must not inherit the last visible rate.
+  const incomeSamples=[];
+  let incomeBoundary=null,lastIncome=null;
+  function observeIncome(engine,key,online,earlier){
+   const reading=engine.publishedRates,s=engine.snapshot.domain,rt=s.core?.runtime;
+   const owner=key&&key+'|'+s.meta?.bigNumbers?.gIndex+'|'+s.meta?.highMultiverse?.order;
+   if(!owner||!Number.isFinite(online?.commits)||reading?.source!=='online'||!reading.rates||reading.stopped||
+      engine.status?.clockSuspended||rt?.timeLedger?.awaySince!=null){
+    incomeBoundary=lastIncome=null;incomeSamples.length=0;return;
+   }
+   const now=monotonic(),n=online.commits;
+   if(!incomeBoundary||incomeBoundary.owner!==owner||n<incomeBoundary.n||n>incomeBoundary.n+1+(earlier?.length||0)||
+      online.registeredClock<incomeBoundary.registered||now<incomeBoundary.at){
+    incomeSamples.length=0;lastIncome=null;
+    incomeBoundary={owner,n:incomeBoundary&&owner===incomeBoundary.owner&&n>incomeBoundary.n+1?n-1:n,at:now,registered:online.registeredClock};
+   }
+   if(n===incomeBoundary.n)return;
+   incomeBoundary.at=now;incomeBoundary.registered=online.registeredClock;
+   if(earlier?.length&&n-incomeBoundary.n===earlier.length+1){
+    for(const x of earlier)if(!x.partial)incomeSamples.push({...x,at:now-x.age});
+   }
+   incomeBoundary.n=n;
+   const seconds=online.receiptSeconds;
+   if(!(seconds>0)||!Number.isFinite(seconds)){incomeSamples.length=0;lastIncome=null;return;}
+   const pending=engine.loop?.onlineIntervals?.reduce((sum,p)=>sum+(p.source==='online'?p.clock:0),0)??0;
+   lastIncome={at:now,seconds,net:reading.net,rates:reading.rates,pending,
+    paid:online.committedClock,lost:online.discardedClock,partial:!!reading.partialSeconds};
+   if(lastIncome.partial)return; // the closing receipt includes the whole split
+   incomeSamples.push(lastIncome);
+   while(incomeSamples.length>160||incomeSamples.length>1&&incomeSamples[1].at<=now-10000)incomeSamples.shift();
+  }
+  function recentIncome(resource){
+   const B=W.Core.BigNum,field=resource+'PerSecond';
+   if(!lastIncome)return null;
+   const amount=x=>{
+    const v=x.net?.[field]??x.rates[field];
+    // Extra batched samples came through structured clone.
+    const rate=B.isDecimal(v)||typeof v==='number'?v:B.Decimal.fromComponents_noNormalize(v.sign,v.layer,v.mag);
+    return B.mul(rate,x.seconds);
+   };
+   if(lastIncome.rates[field]==null)return null;
+   const out={seconds:lastIncome.seconds,delta:amount(lastIncome),partial:lastIncome.partial};
+   if(lastIncome.partial)return out;
+   const now=monotonic();let complete=false,game=0,total=B.ZERO,real=B.ZERO,first=lastIncome;
+   for(let i=incomeSamples.length-1;i>=0;i--){
+    const x=incomeSamples[i];if(x.rates[field]==null)break;
+    const within=now-x.at<10000;
+    const value=amount(x);
+    if(!complete&&game+x.seconds<=1+1e-9){game+=x.seconds;total=B.add(total,value);}else complete=true;
+    if(within&&i>0&&now-incomeSamples[i-1].at<=10000&&incomeSamples[i-1].rates[field]!=null){
+     first=incomeSamples[i-1];real=B.add(real,value);
+    }
+    if(!within&&game>=1-1e-9)break;
+   }
+   if(game>0)Object.assign(out,{game,total});
+
+   const elapsed=(now-first.at)/1000;
+   if(elapsed>=1&&elapsed<=10&&first!==lastIncome)Object.assign(out,{elapsed,average:B.div(real,elapsed),
+    paid:lastIncome.paid-first.paid,lost:lastIncome.lost-first.lost,pending:lastIncome.pending});
+   return out;
+  }
   function samplePressure(engine,changedOwner,online){
    const ledger=engine.snapshot.domain.core?.runtime?.timeLedger,t=engine.loop;
    if(changedOwner||!foregroundBusy()){pressureCount=0;pressureUntil=0;}
@@ -299,6 +361,8 @@
    // Snapshot allocation is not a new preview lifecycle. Owner epochs and discrete
    // commits are; old checkpoints without a version conservatively retire work.
    const s=engine.snapshot.domain,key=typeof engine.presentationVersion==='string'?JSON.stringify([frame.slot,frame.epoch,engine.presentationVersion,s.powerSystem.active,s.cultivation.active,s.cultivation.additional,s.activeChallenge]):null;
+   try{observeIncome(engine,key,frame.timing?.online,frame.incomeReadings);}
+   catch(_){incomeBoundary=lastIncome=null;incomeSamples.length=0;}
    if(key===null||key!==previewKey){previewKey=key;previewOwner={};}
    install(engine.snapshot,engine.tick,engine.rates,previewOwner,packed?.engine?.snapshot?.domain);
    // Seed loaded history before rendering or replaying this owner’s pending commands.
@@ -824,7 +888,7 @@
    nativeActive(value){nativeInactive=!value;if(starting||!active||closed)return;if(held){observeAfterCancellation();return;}void (value?resumeForeground():save({closing:true})).catch(error);},facade:(group,original)=>W.Simulation.SessionActions.facade(group,original,dispatch),
    withManual(meta,fn){const old=manual;manual=meta;try{return fn();}finally{manual=old;}},
    requestQuote:(...args)=>active&&!held&&!busy&&!closed&&!view?.status?.locked&&controller?.requestQuote?.(...args)||null,
-   busy:()=>busy>0||held,view:()=>view,save,exportSave,exportConfirmedSave,rescueMemory,rescueSave:()=>store.rescueSave(),beginImport,noteImportCancellation,rollbackImport,importPrepared,
+   busy:()=>busy>0||held,view:()=>view,recentIncome,save,exportSave,exportConfirmedSave,rescueMemory,rescueSave:()=>store.rescueSave(),beginImport,noteImportCancellation,rollbackImport,importPrepared,
    setDevSpeed:value=>foregroundCommand({type:'devSpeed',value}),
    resumeAfterExitFailure:()=>view?.frozen&&wakePaused?resumeForeground():Promise.resolve(),
    preferenceReceipt:(key,value)=>foregroundCommand({type:'preference',key,value}),

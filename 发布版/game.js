@@ -69,7 +69,10 @@
     },
     onBalance(){if(initialLoadComplete&&!scrolling())UI.refreshBalanceWindow();},
     allowBalance(){return !initialLoadComplete||(!scrolling()&&UI.wantsBalanceWindow());},
-    onDisplayOwnerChange:()=>{UI.cancelActiveHolds();UI.resetAchievementPresentation();},
+    onDisplayOwnerChange:()=>{
+      WIS.Cultivation.ScienceEconomy?.clearDeviceAreas();
+      UI.cancelActiveHolds();UI.resetAchievementPresentation();
+    },
     onFirstOnlineSettlement:()=>UI.onFirstOnlineSettlement(),
     install(snapshot,tick,rates,owner,wire){
       const next=session.readonly(WIS.Core.State.cloneForSimulation(snapshot.domain));
@@ -663,7 +666,10 @@
   function commitImportTransaction(transaction) {
     if (!transaction?.token) return { released: false, elapsedSeconds: 0 };
     const result = simulationLoop.finishImportHold(transaction.token, { accountElapsed: false });
-    if (result.released) WIS.Core.Save.finishStorageTransaction(transaction.previous.storage);
+    if (result.released) {
+      WIS.Cultivation.ScienceEconomy?.clearDeviceAreas();
+      WIS.Core.Save.finishStorageTransaction(transaction.previous.storage);
+    }
     return result;
   }
 
@@ -723,6 +729,7 @@
     requestQuote:(...args)=>session?.requestQuote?.(...args),
     confirmedDomain:root=>confirmedPreview&&confirmedPreview.root===root?confirmedPreview.wire:null,
     getCommittedRates:()=>session?.active()?session.view().publishedRates:simulationLoop?.getCommittedRates(),
+    recentIncome:resource=>session?.active()?session.recentIncome?.(resource):null,
     onNativeAppState: active => session?session.nativeActive(active):simulationLoop?.setNativeAppActive(active),
     canChangeForegroundSpeed:()=>simulationLoop?.canChangeForegroundSpeed?.()!==false,
     captureForegroundTime: (now = Date.now()) => simulationLoop?.captureForegroundTime?.(now) ?? 0,

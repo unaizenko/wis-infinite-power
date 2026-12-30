@@ -1,6 +1,7 @@
 (function defineScienceModel(W) {
   'use strict';
   const C=W.Cultivation.ScienceConfig,D=W.Cultivation.ScienceEconomy,B=W.Core.BigNum;
+  const H=W.Cultivation.ScienceTier;
   const Replay=W.Cultivation.ScienceReplay;
   const RM=W.Cultivation.RealityModel;
   const {add,mul,div,pow,log10,gte}=B;
@@ -76,12 +77,13 @@
   }
   function available(s,x,n){
     if(blocked(s,n))return false;
-    if(level(x)>=n)return true;
+    if(atLevel(x,n))return true;
     if(retained(s,x,n))return n!==D.retain||atSurface(s,x);
     // Challenge automation still requires its own milestones.
     return (n===5n||n===6n||n===10n)&&(!!x.replaying||!Replay.locked(s)&&Replay.active(s,x));
   }
   function expansionRetention(s,x,target){
+    if(H.compact(target))return {generators:true,acc:true};
     return {generators:target>=D.keepToken||retained(s,x,D.keepToken),
       acc:target>=D.retain||available(s,x,D.retain)};
   }
@@ -94,11 +96,11 @@
   const emptyStats=()=>({token:'0',hm:'0',peakToken:'0',peakHm:'0'});
   function earned(x,key,gain,balance){
     const peak=key==='token'?'peakToken':'peakHm';
-    for(const row of [x.stats.total,x.stats.current]){
-      row[key]=D.income(row[key],gain);
-      const high=D.ordinary(balance);
-      if(D.cmp(high,row[peak])>0)row[peak]=high;
-    }
+    const {total,current}=x.stats,opening=total[key],high=D.ordinary(balance);
+    total[key]=D.income(opening,gain);
+    current[key]=current[key]===opening?total[key]:D.income(current[key],gain);
+    if(D.cmp(high,total[peak])>0)total[peak]=high;
+    if(D.cmp(high,current[peak])>0)current[peak]=high;
   }
   function remember(x,id){
     if(!x.learned.includes(id))x.learned.push(id);
@@ -151,9 +153,9 @@
        ![x.fed,x.signal].every(v=>B.parseFinite(v)&&B.gte(v,0)))fail();
     if(x.accBatch!==undefined){
       const b=x.accBatch;
-      if(!record(b)||!D.grade(b.from)||!D.grade(b.to)||!money(b.paid)||D.integer(b.from)<1n||D.integer(b.to)>D.cap(x)||
-         D.integer(b.to)<=D.integer(b.from)||D.cmp(b.paid,0)<=0||
-         (b.resetAt!==undefined&&(!D.grade(b.resetAt)||D.integer(b.resetAt)<1n||D.integer(b.resetAt)>D.integer(x.limit)||!money(b.cleared))))fail();
+      if(!record(b)||!D.grade(b.from)||!D.grade(b.to)||!money(b.paid)||D.cmp(b.from,1)<0||(H.active(x)?H.rank(b.to)>H.rank(D.cap(x)):D.cmp(b.to,D.cap(x))>0)||
+         D.cmp(b.to,b.from)<=0||D.cmp(b.paid,0)<=0||
+         (b.resetAt!==undefined&&(!D.grade(b.resetAt)||D.cmp(b.resetAt,1)<0||D.cmp(b.resetAt,x.limit)>0||!money(b.cleared))))fail();
     }
     if(x.geneCooldown!==undefined&&(!x.tech.G06||!Number.isFinite(x.geneCooldown)||x.geneCooldown<=0||x.geneCooldown>C.geneInterval))fail();
     if(x.prefs.auto.gene!==undefined&&typeof x.prefs.auto.gene!=='boolean')fail();
@@ -161,20 +163,37 @@
     if(Object.entries(x.history).some(([key,v])=>!['first','best','expand','signed','boxFirst','boxBest'].includes(key)||!Number.isFinite(v)||v<0))fail();
     if(x.elapsed<0||x.age>x.elapsed+Math.max(1,x.elapsed*1e-6)||x.lastTrain>x.age||x.focus>=0&&!x.tech[C.relics[x.focus][1]])fail();
     if(x.universe&&!x.tech.E3||x.locks&&!x.tech.G06||x.skill&&!x.tech.P03)fail();
-    if(!D.grade(x.limit))fail();
+    if(!D.grade(x.limit)||H.compact(x.limit)&&H.order(x.limit)<H.gate)fail();
+    if(x.tier!==undefined&&(x.tier!==1||!H.compact(x.limit)||!D.grade(x.capacity)))fail();
+    if(x.tierGrowth!==undefined){
+      const a=x.tierGrowth;
+      if(x.tier!==1||!record(a)||!H.compact(a.limit)||H.order(a.limit)<H.gate||
+         !(Number.isSafeInteger(a.ticks)&&a.ticks>0||
+           typeof a.ticks==='string'&&/^[1-9]\d{15,4095}$/.test(a.ticks)&&BigInt(a.ticks)>9007199254740991n)||H.grow(a,a.ticks)!==x.limit)fail();
+    }
+    if(x.tier===1){
+      for(const k of devices){
+        if(!D.grade(x[k])||!D.grade(x.old[k])||H.device(H.rank(x[k]))!==x[k]||
+           H.device(H.rank(x.old[k]))!==x.old[k])fail();
+      }
+      if(H.device(H.rank(x.capacity))!==x.capacity)fail();
+    }else if([x.acc,x.joules,x.power,x.capacity,...Object.values(x.old)].some(H.compact))fail();
+    if(H.compact(x.limit)&&x.tier!==1)fail();
+    if(x.deviceReserve!==undefined&&(!H.active(x)||!money(x.deviceReserve)))fail();
     const tail=x.growthRemainderExact;
     if(tail!==undefined&&(!D.money(tail)||tail.length>326||!tail.startsWith('0.0')||
        D.growthView(tail)!==x.growthRemainder||D.decimal(x.growthRemainder)===tail))fail();
     if(x.growthRemainder!==undefined&&(!Number.isFinite(x.growthRemainder)||x.growthRemainder<0||x.growthRemainder>=1||level(x)<D.selfGrowth))fail();
-    if(x.capacity!=null&&(!D.grade(x.capacity)||D.integer(x.capacity)<10n||D.integer(x.capacity)>D.maxCapacity(D.integer(x.limit))))fail();
+    if(x.capacity!=null&&(!D.grade(x.capacity)||D.cmp(x.capacity,10)<0||
+       (H.compact(x.limit)?!H.fitsCapacity(x):D.cmp(x.capacity,D.maxCapacity(D.integer(x.limit)))>0)))fail();
     for(const k of devices){
-      if(!D.grade(x[k])||!D.grade(x.old[k])||D.integer(x.old[k])<1n||D.integer(x[k])<1n||D.integer(x[k])>D.cap(x)||D.integer(x.old[k])>D.cap(x))fail();
+      if(!D.grade(x[k])||!D.grade(x.old[k])||D.cmp(x.old[k],1)<0||D.cmp(x[k],1)<0||D.cmp(x[k],D.cap(x))>0||D.cmp(x.old[k],D.cap(x))>0)fail();
     }
     if(x.milestoneLevel===undefined)x.milestoneLevel=0;
     if(x.surfaceReached===undefined)x.surfaceReached=false;
     if(!range(x.milestoneLevel,lastTier)||typeof x.surfaceReached!=='boolean')fail();
     // Generators may exceed the reset accumulator until the surface milestone.
-    for(const key of ['joules','power'])if(BigInt(x[key])>BigInt(x.acc)&&
+    for(const key of ['joules','power'])if(D.cmp(x[key],x.acc)>0&&
       (level(x)===0n||level(x)<30n&&(x.milestoneLevel<30||s&&!has(s,32))||level(x)>=D.retain||x[key]!==x.old[key]))fail();
     for(const [id,n] of Object.entries(x.tech)){
       if(!valid(id)||x.version!==1&&id[0]==='U'||!range(n,C.byId[id][3],1)||C.byId[id][2].some(k=>!x.tech[k]))fail();
@@ -185,7 +204,7 @@
     if(!range(p.deviceMode,C.deviceModes.length-1))fail();
     if(p.hideCompleted!==undefined&&typeof p.hideCompleted!=='boolean')fail();
     if(!record(p.auto)||!range(p.ratio,100)||!range(p.mode,4)||!Array.isArray(p.stages)||p.stages.length>24||
-       p.stages.some(v=>!D.grade(v.limit)||D.integer(v.limit)<(x.milestoneLevel>=3e10?1n:30000000000n)||!range(v.mode,4)||!range(v.ratio,100)))fail();
+       p.stages.some(v=>!D.grade(v.limit)||D.cmp(v.limit,x.milestoneLevel>=3e10?1n:30000000000n)<0||!range(v.mode,4)||!range(v.ratio,100)))fail();
     if(!Object.keys(settings().auto).every(k=>typeof p.auto[k]==='boolean')||
        !['trained','foil','ignite','overclock','claimed'].every(k=>typeof x[k]==='boolean')||
        (x.foil&&(!x.tech.M14||x.tech.T1!==3||x.tech.T2!==2))||(x.ignite&&!x.tech.M12))fail();
@@ -247,9 +266,17 @@
   }
   const gates=['3','18','42','550','18000','550000','3.5e6','1.2e8','5e10','6e13','1e17','2e18','2e20'].map(D.integer);
   const early=[['1e16','5e29','1e29'],['2e17','2e31','4e30'],['5e18','1e33','2e32']];
-  const level=x=>BigInt(x.limit);
+  // All gates are at or below selfGrowth. Actual production and
+  // construction always read x.limit, never this milestone sentinel.
+  const level=x=>H.compact(x.limit)?D.selfGrowth:x.limit.length>=128?D.integer(x.limit):BigInt(x.limit);
   const equal=x=>x.acc===x.joules&&x.acc===x.power;
-  const isOpen=(x,i)=>level(x)>=gates[i]||i>=10&&x.early[i-10];
+  // Persisted levels are validated canonical unsigned integers. No
+  // parsing of a many-thousand-digit integer for a small milestone.
+  function atLevel(x,n){
+    if(typeof x.limit!=='string'||x.limit.length<128||typeof n!=='bigint'||n<0n)return level(x)>=n;
+    return H.compact(x.limit)?D.cmp(x.limit,n)>=0:D.comparePrice(x.limit,String(n))>=0;
+  }
+  const isOpen=(x,i)=>atLevel(x,gates[i])||i>=10&&x.early[i-10];
   function removes(s,stage){
     if(!active(s)||!get(s))return false;
     const i=W.Core.Config.softcaps.findIndex(a=>a.name===stage.name);
@@ -264,7 +291,8 @@
     if(!x.tech.G05||!x.tech.G20||Number(x[key])<=k+1)return B.ZERO;
     const ratio=div(B.sub(D.project(x[key]),1),k);
     const z=Math.max(0,Number(log10(ratio))*Math.LN10);
-    if(!x.reality||!RM.acquired(x,'G26'))return k*z;
+    if(!x.reality||!RM.acquired(x,'G26'))
+      return Number.isFinite(k*z)?k*z:mul(k*Math.LN10,log10(ratio));
     // expm1 preserves the first level over the limit. Very large levels
     // require a layered exponent even when the logarithm is still finite.
     return z<13000?k*Math.expm1(.05*z)/.05:mul(k/.05,B.sub(pow(ratio,.05),1));
@@ -408,8 +436,8 @@
     return steps?Object.assign(steps,{acc,limit,machines,raw,final,output,reality,rate,capped,bonus,contract,collection,midgame,result}):result;
   }
   function penalize(s,key,stock,rate){
-    if(stock.split('.')[0].length<101)return rate;
-    return W.Core.Penalties.applyGoogolPenalty(key,D.exact(stock),rate,s);
+    if(H.tiny(stock)||!D.ledger(stock)&&stock.split('.')[0].length<101)return rate;
+    return W.Core.Penalties.applyDecimalGoogolPenalty(key,stock,rate,s);
   }
   // Only direct income is priced here. Receipts and linked rewards already
   // inherit any multiplier through the credited resource.
@@ -433,7 +461,7 @@
     const x=get(s);
     if(!x)return false;
     const l=level(x);
-    return ({sciBrain:l>=50n&&equal(x)&&BigInt(x.acc)===D.cap(x),sciRevolt:l>=1200n,sciEmpire:l>=20000n&&empireCount(x)>=3,
+    return ({sciBrain:l>=50n&&equal(x)&&D.cmp(x.acc,D.cap(x))===0,sciRevolt:l>=1200n,sciEmpire:l>=20000n&&empireCount(x)>=3,
       sciForest:l>=550000n&&(x.trained||x.forestTrained===true),sciHeat:l>=3000000n,sciAnswer:l>=3000000n&&!!x.tech.T2&&D.progressLeft(x.signal,1500)==='0'})[key];
   }
   function record(s,x){

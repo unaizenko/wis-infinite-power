@@ -49,6 +49,10 @@
     }
     // Never round an Amount through its projected BigNum. Include signed residual terms.
     function decimal(terms,initial='0',length=initial.length){
+      if(D.ledger(initial)){
+        const L=W.Cultivation.ScienceLedger;
+        return L.fromWords([...L.words(initial),...terms]);
+      }
       let up=initial,down='0';
       for(const term of terms){
         const v=String(term);
@@ -57,7 +61,7 @@
         else up=D.addWord(up,v,length);
       }
       const result=D.sub(up,down);
-      if(hm&&result.length>=8200)throw Error('科幻资源余额超出存档范围');
+      if(hm&&!D.ledger(result)&&result.length>=8200)throw Error('科幻资源余额超出存档范围');
       return result;
     }
     function replace(x,v,credit=false){
@@ -78,10 +82,16 @@
       if(D.cmp(balance(x),fee)<0)return false;
       if(!hm)return S.pay(x,fee);
       W.Cultivation.Reality.debit(s,x,fee);
-      if(x.reality.spent.length>=8200)throw Error('Hm 累计消耗超出存档范围');
+      if(!D.ledger(x.reality.spent)&&x.reality.spent.length>=8200)throw Error('Hm 累计消耗超出存档范围');
       return true;
     }
-    const exact=(s,a)=>decimal(W.Core.Amount.words(a),'0',balance(S.get(s)).length);
+    const exact=(s,a)=>{
+      const v=balance(S.get(s));
+      const terms=W.Core.Amount.words(a);
+      if(D.ledger(v)&&terms.every(w=>/^-?\d+(?:\.\d+)?(?:e[+-]?\d{1,4096})?$/.test(w)))
+        return W.Cultivation.ScienceLedger.fromWords(terms);
+      return decimal(terms,'0',v.length);
+    };
     const available=s=>!!S.get(s)&&(!hm||!!S.get(s).reality)&&!W.Cultivation.ScienceReplay.isolated(s);
     W.Core.Registries.resources.register({
       id:'cultivation.science.'+key,kind:'cultivation',owner:'science',shortName:key,snapshot:false,exactFees:true,storage:'finite-decimal',

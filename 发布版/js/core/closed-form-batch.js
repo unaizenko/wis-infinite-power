@@ -9,14 +9,24 @@
  // locally without changing the global Decimal serialization contract.
  function decimalJSON(){return this.layer===0?String(this.sign*this.mag):this.toString();}
  const decimalDescriptor=Object.freeze({value:decimalJSON});
- const decimal=(value,label='value')=>{let n=B.parseFinite(value);if(!n)error('Invalid '+label);
-  const native=typeof value==='string'&&n.layer===0?Number(value):NaN;
-  if(Number.isFinite(native))n=B.BN(native);
-  const result=B.Decimal.fromComponents(n.sign,n.layer,n.mag);
+ function decimal(value,label='value'){
+  // A bounded integer is already a finite binary64 value on layer zero.
+  // Keep the batch-local JSON descriptor on a fresh object in both paths.
+  let result;
+  if(typeof value==='number'&&Number.isSafeInteger(value)&&Math.abs(value)<9e15||
+     typeof value==='string'&&/^-?\d{1,15}$/.test(value)){
+   result=B.BN(Number(value));
+  }else{
+   let n=B.parseFinite(value);
+   if(!n)error('Invalid '+label);
+   const native=typeof value==='string'&&n.layer===0?Number(value):NaN;
+   if(Number.isFinite(native))n=B.BN(native);
+   result=B.Decimal.fromComponents(n.sign,n.layer,n.mag);
+  }
   if(result.layer===0)Object.defineProperty(result,'toJSON',decimalDescriptor);
   return result;
- };
- const positive=(value,label)=>{const n=decimal(value,label);if(n.lt(0))error('Negative '+label);return n;};
+ }
+ const positive=(value,label)=>{const n=decimal(value,label);if(n.sign<0)error('Negative '+label);return n;};
  function copy(value){
   if(!value||typeof value!=='object')return value;
   if(B.isDecimal(value))return decimal(value);
@@ -35,18 +45,32 @@
  // Store the exact Decimal coordinate used by the quote. Scientific display
  // strings and the rounded inventory are both lossy at large magnitudes.
  function encodePaid(m){return m.layer+'|'+m.mag;}
- function decodePaid(value){
+ // Only validated primitive coordinates are reusable. Each caller still
+ // verifies the receipt against its own award, inventory and exact funds.
+ // Do not retain a slice of the source JSON or lend a mutable Decimal.
+ const paidCoordinates=new Map(),paidKeys=new Array(128);
+ let nextPaid=0;
+ function decodePaid(value,validateOnly=false){
   if(typeof value!=='string'||value.length>64)error('Invalid paid batch coordinate');
-  const [layer,mag]=value.split('|').map(Number);
+  const hit=paidCoordinates.get(value);
+  if(hit)return validateOnly?undefined:B.Decimal.fromComponents_noNormalize(1,hit.layer,hit.mag);
+  const separator=value.indexOf('|');
+  if(separator<=0||separator!==value.lastIndexOf('|'))error('Invalid paid batch coordinate');
+  const layer=Number(value.slice(0,separator)),mag=Number(value.slice(separator+1));
   if(!Number.isSafeInteger(layer)||layer<0||!Number.isFinite(mag)||mag<=0)error('Invalid paid batch coordinate');
   const m=B.Decimal.fromComponents(1,layer,mag);
-  if(!m.isFinite()||!m.floor().eq(m)||encodePaid(m)!==value)error('Invalid paid batch coordinate');
-  return m;
+  const canonical=encodePaid(m);
+  if(!m.isFinite()||!m.floor().eq(m)||canonical!==value)error('Invalid paid batch coordinate');
+  if(paidCoordinates.size===paidKeys.length)paidCoordinates.delete(paidKeys[nextPaid]);
+  paidKeys[nextPaid]=canonical;
+  nextPaid=(nextPaid+1)%paidKeys.length;
+  paidCoordinates.set(canonical,Object.freeze({layer:m.layer,mag:m.mag}));
+  return validateOnly?undefined:m;
  }
  function create({n0=0,context={},funding=0,acc=0,paidBatches}={}){
   const n=positive(n0,'anchor');if(!n.floor().eq(n))error('Noninteger anchor');
   const record={kind:'wis-closed-batch',version:1,n0:n,context:copy(context),funding:positive(funding,'funding'),acc:decimal(acc,'acc')};
-  if(paidBatches!==undefined){decodePaid(paidBatches);record.version=2;record.paidBatches=paidBatches;}
+  if(paidBatches!==undefined){decodePaid(paidBatches,true);record.version=2;record.paidBatches=paidBatches;}
   return record;
  }
  function read(record){
@@ -186,14 +210,30 @@
  function log1p(x){
   x=decimal(x);
   if(x.lte(-1))error('log1p domain');
-  // For a normalized |x| <= 1e-20 every correction in the small-x
-  // polynomial is over 17 decimal orders below 1. Each ordered Decimal
-  // add/sub therefore returns 1, and x * 1 keeps its signed coordinate.
-  if(x.layer>=1&&x.mag<=-20)return x;
-  if(x.abs().lt('1e-5'))return x.mul(B.ONE.sub(x.div(2)).add(x.pow(2).div(3)).sub(x.pow(3).div(4)).add(x.pow(4).div(5)));
+  if(x.layer>=1&&x.mag<=-18)return x;
+  if(x.abs().lt('1e-5'))return smallCorrection(x,true);
   return x.add(1).ln();
  }
- function expm1(x){x=decimal(x);if(x.abs().lt('1e-5'))return x.mul(B.ONE.add(x.div(2)).add(x.pow(2).div(6)).add(x.pow(3).div(24)).add(x.pow(4).div(120)));return x.exp().sub(1);}
+ function expm1(x){
+  x=decimal(x);
+  if(x.layer>=1&&x.mag<=-18)return x;
+  if(x.abs().lt('1e-5'))return smallCorrection(x,false);
+  return x.exp().sub(1);
+ }
+ // Keep the order of the original Decimal polynomials. All partial
+ // factors lie in (0.99999,1.00001). For |x|<=1e-9 the quadratic
+ // correction is <=3.34e-19. For |x|<=1e-6 the cubic is <=2.5e-19,
+ // and below 1e-5 the fourth is <=2e-21. The vendor's layer gap
+ // exceeds 17 orders for every omitted add/sub. For |x|<=1e-18
+ // even x/2 vanishes, so the caller can return the detached x.
+ function smallCorrection(x,log){
+  let factor=log?B.ONE.sub(x.div(2)):B.ONE.add(x.div(2));
+  if(x.layer===0&&x.mag>1e-9){
+   factor=factor.add(x.pow(2).div(log?3:6));
+   if(x.mag>1e-6)factor=log?factor.sub(x.pow(3).div(4)):factor.add(x.pow(3).div(24));
+  }
+  return x.mul(factor);
+ }
  function geometric(first,logStep){
   first=positive(first,'first cost');logStep=positive(logStep,'log ratio');
   const ratio=logStep.exp(),den=logStep.lt('1e-5')?expm1(logStep):ratio.sub(1);
@@ -776,12 +816,21 @@
   if(model.key)return W.Core.CertifiedRankMath.task('closed-solve|'+key,start);
   const it=start();let n=it.next();while(!n.done)n=it.next(typeof n.value==='function'?n.value():undefined);return n.value;
  }
+ // Each successful quote adds exactly one key. Keep the generator
+ // shared but its map, callback and suspended work private to the solve.
+ function* estimateCost(m,memo,price,model){
+  const key=String(m);
+  if(memo.has(key))return memo.get(key);
+  const value=yield ()=>price?price(m):positive(model.cost(m),'cost');
+  memo.set(key,value);
+  return value;
+ }
  function* solveSteps(r,model,{previous,limit,checkLedger,price}){
   const comparePrice=model.compareFunds??compareFunds;
   const a=positive(r.context.award??1,'award'),prev=positive(previous,'previous count');if(!a.gt(0))error('Zero award');
   const origin=r.n0,old=paidCount(r,prev);if(prev.lt(origin))error('External count change requires reanchor');
-  const cap=limit==null?null:old.add(positive(limit,'limit').floor()),funds=r.funding,memo=new Map();let calls=0,newton=0,binary=0,correction=0,fallback=false;
-  function* cost(m){const key=String(m);if(memo.has(key))return memo.get(key);calls++;const c=yield ()=>price?price(m):positive(model.cost(m),'cost');memo.set(key,c);return c;}
+  const cap=limit==null?null:old.add(positive(limit,'limit').floor()),funds=r.funding,memo=new Map();let newton=0,binary=0,correction=0,fallback=false;
+  const cost=m=>estimateCost(m,memo,price,model);
   const paid=yield* cost(old);
   if(!checkLedger&&!coversPublished(r,paid))error('Published count exceeds funding','payment-proof');
   const adjacent=(v,up)=>{if(v.layer===0&&v.lt(1e12))return v.add(up?1:-1).floor();const bits=new DataView(new ArrayBuffer(8));bits.setFloat64(0,v.mag);bits.setBigUint64(0,bits.getBigUint64(0)+((v.mag>=0)===up?1n:-1n));return B.Decimal.fromComponents(v.sign,v.layer,bits.getFloat64(0)).floor();};
@@ -798,7 +847,7 @@
    return {count,m};
   };
   function output(candidate,spent){
-   return estimateResult(r,prev,candidate.m,candidate.count,spent,{costCalls:calls,newton,binary,correction,fallback});
+   return estimateResult(r,prev,candidate.m,candidate.count,spent,{costCalls:memo.size,newton,binary,correction,fallback});
   }
   const original={count:prev,m:old};if(cap!==null&&cap.lte(old))return output(original,paid);
   const first=yield* cost(old.add(1));
@@ -830,7 +879,7 @@
   // Correct representable published counts, not unobservable batch ULPs at a
   // huge anchor. Two steps in either direction; no bisection after convergence.
   fallback=!converged;
-  const remaining=()=>fallback||calls<(model.maximumNormalCosts??Infinity);
+  const remaining=()=>fallback||memo.size<(model.maximumNormalCosts??Infinity);
   let candidate=representation(m),spent=yield* cost(candidate.m);
   for(let j=0;j<2&&remaining()&&(comparePrice(r,spent)<0||cap!==null&&candidate.m.gt(cap));j++){
    correction++;candidate=representation(B.max(old,adjacent(candidate.count,false).sub(origin).div(a).floor()));spent=yield* cost(candidate.m);

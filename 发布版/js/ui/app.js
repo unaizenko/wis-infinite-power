@@ -3129,6 +3129,9 @@
     const status=publicationStatus(context.getCommittedRates?.());
     const rate=status.published?.rates?.[field.resource+"PerSecond"];
     const view=rateView(rate,status,field);
+    if(view.receipt&&view.receipt.source==='在线'){
+      try{view.receipt.history=context.recentIncome?.(field.resource);}catch(_){/* display only */}
+    }
     if(view.receipt && field.hint && field.rate===rate)view.receipt.hint=field.hint;
     return view;
   }
@@ -3148,7 +3151,7 @@
     }
     const hint=breakdown||current==null||(compactResources?.matches&&!phoneExpanded)?'':
       relativeGrowthHint(key,current,rate,byId(key).textContent,rateText);
-    const title=`最近一次已确认的${source}自动产出，按实际结算的游戏秒数计算。\n`+
+    const title=`最近一次已确认的${source}自动产出，按实际结算的游戏秒数折算，非过去一秒合计。\n`+
       (breakdown||`产出 ${gross} · 自动消耗 0${unit}/秒 · 净增 ${gross}`)+
       (gtBN(receipt.theoretical,rate)?'\n理论产出 +'+WIS.UI.Format.readout(receipt.theoretical,show)+unit+'/秒，受库存精度限制。':
         gtBN(rate,receipt.theoretical)?'\n理论产出 +'+WIS.UI.Format.readout(receipt.theoretical,show)+unit+'/秒，实际入账含此前累计的收益。':'')+

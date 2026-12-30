@@ -242,8 +242,8 @@
     s.explorationRewards=base;
     s.explorationRewards={...base,natural:F().create(demandAt(s),amountModel()?amountInput(words):project(words))};
   }
-  function natural(s,amount,frozen) {
-    if(WIS.Meta.ClosedTreasures?.enabled(s))return WIS.Cultivation.ClosedNatural.natural(s,amount,frozen);
+  function natural(s,amount,frozen,resumeKey) {
+    if(WIS.Meta.ClosedTreasures?.enabled(s))return WIS.Cultivation.ClosedNatural.natural(s,amount,frozen,resumeKey);
     const p=ensure(s),ceiling=frozen?.cap||capWords(s);
     if(!(frozen?.eligible??s.goldenCoreUnlocked))return B.ZERO;
     const gain=amountModel()?amountInput(amount):Array.isArray(amount)?project(amount):B.BN(amount);
@@ -282,14 +282,14 @@
       remainingSeconds:B.div(B.max(0,B.sub(100,p.seize)),rate)});
     return rows;
   }
-  function settleRetained(s) {
-    if(WIS.Meta.ClosedTreasures?.enabled(s))return atomicNatural(s,B.ZERO);
+  function settleRetained(s,resumeKey) {
+    if(WIS.Meta.ClosedTreasures?.enabled(s))return atomicNatural(s,B.ZERO,undefined,resumeKey);
     const p=ensure(s);
     if(s.goldenCoreUnlocked&&belowCap(s)&&(amountModel()?WIS.Core.Amount.compare(F().quantity(p.natural),p.natural.requirement)>=0:B.gte(p.natural.carry,p.natural.remaining)))return atomicNatural(s,B.ZERO);
     return B.ZERO;
   }
-  function atomicNatural(s,amount,frozen){const progress=s.explorationRewards,level=s.naturalTreasureLevel;
-    try{return natural(s,amount,frozen);}catch(error){s.explorationRewards=progress;s.naturalTreasureLevel=level;WIS.Core.Effects?.invalidate?.();throw error;}}
+  function atomicNatural(s,amount,frozen,resumeKey){const progress=s.explorationRewards,level=s.naturalTreasureLevel;
+    try{return natural(s,amount,frozen,resumeKey);}catch(error){s.explorationRewards=progress;s.naturalTreasureLevel=level;WIS.Core.Effects?.invalidate?.();throw error;}}
   WIS.Cultivation.ExplorationProgress=Object.freeze({fresh,ensure,validate,natural:atomicNatural,settleRetained,seize,view,boundaries,levelWords,capWords,belowCap,
     math:Object.freeze({normalize,add,minus,compare,project,input,cumulative,integer,logValue})});
 }(window.WIS));

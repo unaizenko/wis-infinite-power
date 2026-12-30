@@ -253,26 +253,26 @@
    try {
     const A=W.Core.Amount,P=W.Core.AmountProducts;
     const before=yield ()=>fundingWords(record,tail);
-    const packed=yield ()=>P.finiteEconomic(before,48,false);
+    const packed=yield ()=>P.purseWords(before);
     // A tower may lose the whole positive change if rounded together
     // with a paid coordinate. Keep that price and compact only the rest.
     const paid=Array.isArray(spent)?spent:[String(spent)];
     let cell=packed;
-    if(paid.length===1&&(yield ()=>L.compare(packed.words,paid)<0)){
+    if(paid.length===1&&(yield ()=>L.compare(packed,paid)<0)){
 
       const rest=yield ()=>L.subtract(before,paid);
       if((yield ()=>L.sign(rest))<=0)return null;
-      const afterPaid=yield ()=>P.finiteEconomic(rest,48,false);
-      if(afterPaid.words.length!==1)return null;
-      cell={words:yield ()=>L.add(paid,afterPaid.words)};
+      const afterPaid=yield ()=>P.purseWords(rest);
+      if(afterPaid.length!==1)return null;
+      cell=yield ()=>L.add(paid,afterPaid);
     }
-    if(!cell.words.length||cell.words.length>2)return null;
-    const anchor=yield ()=>C.create({...record,funding:A.project(A.fromParts(0,cell.words)),acc:0});
-    const out=yield ()=>L.subtract(cell.words,[String(anchor.funding)]);
+    if(!cell.length||cell.length>2)return null;
+    const anchor=yield ()=>C.create({...record,funding:A.project(A.fromParts(0,cell)),acc:0});
+    const out=yield ()=>L.subtract(cell,[String(anchor.funding)]);
     if(out.length>3||out.some(w=>w.length>384))return null;
     const after=yield ()=>fundingWords(anchor,out);
     const same=yield ()=>effective(anchor,out,after);
-    if(L.compare(after,cell.words)!==0)return null;
+    if(L.compare(after,cell)!==0)return null;
     const valid=yield ()=>{
       const residual=L.subtract(after,paid),gap=L.subtract(before,after);
       if(L.sign(residual)<0||L.sign(gap)<0)return false;

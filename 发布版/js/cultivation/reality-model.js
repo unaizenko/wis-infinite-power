@@ -2,7 +2,8 @@
   'use strict';
   const B=W.Core.BigNum,D=W.Cultivation.ScienceEconomy,C=W.Cultivation.RealityConfig;
   const {add,mul,div,pow,log10,BN}=B;
-  const L=n=>B.toNumber(B.min(1e30,log10(add(1,D.project(n))))),log=n=>L(n)*Math.LN10;
+  const ceiling=Object.freeze(BN(1e30));
+  const L=n=>B.toNumber(B.min(ceiling,log10(add(B.ONE,D.project(n))))),log=n=>L(n)*Math.LN10;
   // Shared coefficients can predate this science run. A continuous tail keeps
   // the initial slope and approaches twice the threshold, even for +Infinity.
   const soften=(value,start)=>value<=start?value:start*(2-start/value);
@@ -49,7 +50,7 @@
   function validate(x,s){
     const fail=()=>{throw Error('现实操纵存档无效');};
     const int=(n,max=Number.MAX_SAFE_INTEGER)=>Number.isSafeInteger(n)&&n>=0&&n<=max;
-    const money=n=>typeof n==='string'&&n.length<8200&&D.decimal(n)===n;
+    const money=n=>typeof n==='string'&&(n.length<8200||D.ledger(n))&&D.decimal(n)===n;
     const list=(a,n,check)=>Array.isArray(a)&&a.length===n&&a.every(check);
     const unique=(a,check)=>Array.isArray(a)&&new Set(a).size===a.length&&a.every(check);
     const tech=id=>typeof id==='string'&&Object.prototype.hasOwnProperty.call(C.byId,id);
@@ -94,27 +95,45 @@
       for(const k of ['boxTime','complete','first','bestTime'])if(r[k]!=null&&(!Number.isFinite(r[k])||r[k]<0))fail();
     }
   }
-  function view(s,x=get(s),preview=null){
-    const r=run(x);
-    if(!r)return null;
-    const U=W.Meta.UniverseCoefficients,H=W.Meta.HighMultiverse,k=preview?.k??tier(s,x),phase=stage(x);
-    const n=x.trial?r.n:U.amount(s,U.keys[0]),b=phase<2?0:x.trial?r.b:U.amount(s,U.keys[1]);
-    const h=preview?.h??(k<3?0:x.trial?r.h:H.amount(s)),u=L(n),v=L(b),p=L(r.peak);
-    const box=phase===3?L(U.amount(s,U.keys[2])):0,z=soften(box,10),expression=Math.min(box,20);
-    // Keep unlocks, G33 and the saved order exact. Only the production
-    // formulas use a finite order so M29 drops fit the safe integer stock.
-    const order=Math.min(k,1e15),industry=soften(v,100),g35Boost=1+.05*soften(p,20);
-    const w=k<3?0:L(x.trial?r.best:H.get(s).peak);
+  // Lightweight readers use the same live tech, trial and slot rules
+  // as a full production view without projecting unrelated balances.
+  function access(s,x,r=run(x),k=tier(s,x),phase=stage(x)){
     const win=i=>!!x.wins[i];
     const has=id=>r.owned.includes(id)&&(C.byId[id][2]===-1?phase===3:k>=C.byId[id][2])&&
       !(r.id===1&&id[0]==='G'||r.id===5&&id[0]==='R');
     const law=id=>has(id)&&(id==='R04'||has('P36')||r.laws.slice(0,slots(s,x,k)).includes(id));
     const amp=id=>!law(id)?0:!C.enhanced.includes(id)?1:1+(has('P33')?.1:0)+(has('P36')&&x.prefs.reality.boost===id?(win(5)?.35:.25):0);
+    return {r,k,phase,win,has,law,amp};
+  }
+  const universe=(s,x,r,U=W.Meta.UniverseCoefficients)=>x.trial?r.n:U.amount(s,U.keys[0]);
+  const multiverse=(s,x,r,phase,U=W.Meta.UniverseCoefficients)=>phase<2?0:x.trial?r.b:U.amount(s,U.keys[1]);
+  const boxLog=(s,phase,U=W.Meta.UniverseCoefficients)=>phase===3?L(U.amount(s,U.keys[2])):0;
+  const completed=(s,has)=>has('P30')?Object.values(s.meta.achievements).filter(v=>v===true).length:0;
+  function relicProgress(s,x){
+    const {has,r,phase}=access(s,x);
+    return (has('P23')?1+.04*L(r.peak):1)*(has('P24')?1.30*(1+.04*Math.min(L(multiverse(s,x,r,phase)),12)):1);
+  }
+  function fractalFactor(s,x){
+    const {r,amp}=access(s,x);
+    return 1+.15*L(r.peak)*amp('R11');
+  }
+  function view(s,x=get(s),preview=null){
+    const r=run(x);
+    if(!r)return null;
+    const U=W.Meta.UniverseCoefficients,H=W.Meta.HighMultiverse,k=preview?.k??tier(s,x),phase=stage(x);
+    const n=universe(s,x,r,U),b=multiverse(s,x,r,phase,U);
+    const h=preview?.h??(k<3?0:x.trial?r.h:H.amount(s)),u=L(n),v=L(b),p=L(r.peak);
+    const box=boxLog(s,phase,U),z=soften(box,10),expression=Math.min(box,20);
+    // Keep unlocks, G33 and the saved order exact. Only the production
+    // formulas use a finite order so M29 drops fit the safe integer stock.
+    const order=Math.min(k,1e15),industry=soften(v,100),g35Boost=1+.05*soften(p,20);
+    const w=k<3?0:L(x.trial?r.best:H.get(s).peak);
+    const {win,has,law,amp}=access(s,x,r,k,phase);
     const Dg=1+(has('G25')?.03*v:0)+(has('G31')?.025*p:0)+(win(1)?.12:0)+(has('G36')?.02*expression:0);
     const E=(1+.04*r.fac[4]+(has('M24')?.02*industry:0))*(1+.02*r.stock[4])*(win(2)?1.1:1)*(achieved(s,28)?1.05:1);
     const W3=1+.025*r.fac[2]*E*p,ten=has('M29')?1+.02*Math.min(20,Math.floor(k/10)):1;
     const Uc=Math.min(u,12),Vc=Math.min(v,12);
-    const count=has('P30')?Object.values(s.meta.achievements).filter(v=>v===true).length:0;
+    const count=completed(s,has);
     return {r,k,order,industry,n,b,h,u,v,z,expression,g35Boost,p,w,phase,has,law,amp,win,Dg,E,W3,ten,Uc,Vc,count};
   }
   function devices(s,x,preview,computed=null){
@@ -136,7 +155,7 @@
   function effects(s){
     const x=get(s);
     if(!x?.reality||x.trial||!active(s))return [];
-    const {has,k,p,count}=view(s,x),list=[];
+    const {has,k,r}=access(s,x),p=has('G31')?L(r.peak):0,count=completed(s,has),list=[];
     for(const target of ['joules','power']){
       const put=(id,name,layer,value)=>list.push({id:'science'+id+target,name,group:'科幻',target,layer,value});
       if(has('G31'))put('G31','概念生命','regionMultiplier',1+.05*p);
@@ -187,7 +206,10 @@
   const promotionDiscount=(r,level=r.sim[1])=>r.owned.includes('M27')?
     10+(r.owned.includes('M36')?2*Math.min(5,level):0):0;
   function rates(s,x=get(s),preview=null,computed=null,outputs=null){
-    const {r,n,b,h,order:k,u,v,w,p,phase,has,amp,win,Dg,E,W3}=computed||view(s,x,preview);
+    // Engineering reads the same tier and balances in this synchronous
+    // quote. Never carry the view into the next rate or device purchase.
+    if(!computed)computed=view(s,x,preview);
+    const {r,n,b,h,order:k,u,v,w,p,phase,has,amp,win,Dg,E,W3}=computed;
     const [j,combat]=outputs||W.Cultivation.Science.engineeringGenerators(s,x,preview,computed),R=L(B.min(div(j,10),combat))/50;
     const compress=y=>10*Math.log1p(log(div(y,10)));
     const both=(has('G29')?1+.01*k*Dg:1)*(has('M28')?1+.25*Math.log10(k):1)*(win(3)?1.15:1)*
@@ -213,12 +235,12 @@
   function globalProgress(s){
     const x=get(s);
     if(!x?.reality||!active(s))return 1;
-    const {has,z,amp}=view(s,x);
+    const {has,phase,amp}=access(s,x),z=has('P35')?soften(boxLog(s,phase),10):0;
     return (1+.45*amp('R09'))*(has('P35')?1+.12*z:1);
   }
   function speed(s){
     const x=s?.cultivation?.systems?.science;
     return x?.reality&&active(s)&&view(s,x).law('R05')?1.2:1;
   }
-  W.Cultivation.RealityModel=Object.freeze({fresh,options,run,stage,tier,slots,acquired,achieved,migrate,validate,view,devices,token,dimensionExponent,effects,hm,captureHm,investment,recovery,promotionDiscount,rates,globalProgress,speed,L});
+  W.Cultivation.RealityModel=Object.freeze({fresh,options,run,stage,tier,slots,acquired,achieved,migrate,validate,view,relicProgress,fractalFactor,devices,token,dimensionExponent,effects,hm,captureHm,investment,recovery,promotionDiscount,rates,globalProgress,speed,L});
 })(window.WIS);

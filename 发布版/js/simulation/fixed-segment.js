@@ -179,7 +179,8 @@
     if(options.evolutionPlan||options.mapPlan||options.compiledResources)return WIS.Simulation.LegacySettlementCheckpoints.retired();
     const started=clock();
     const income=options.onlineIncome&&scopes&&WIS.Core.Amount?.enabled()&&!options.offline&&!options.frozenOffline?incomeRecovery():null;
-    const retained=()=>{options.onPhase?.('retained-progress');WIS.Meta.TreasureProgress.ensure(state);if(!options.frozenOffline)WIS.Cultivation.ExplorationProgress.settleRetained(state);};
+    const resumeKey={};
+    const retained=()=>{options.onPhase?.('retained-progress');WIS.Meta.TreasureProgress.ensure(state);if(!options.frozenOffline)WIS.Cultivation.ExplorationProgress.settleRetained(state,resumeKey);};
     yield ()=>scopes?R.withState(state,()=>E.withFrozenState(state,retained)):retained();
     const snapshot=yield ()=>{options.onPhase?.('snapshot');return options.borrowSources?state:S.cloneForSimulation(state);};
     const scope=scopes?E.createFrozenScope(snapshot):null;if(scope)scopes.push(scope);
@@ -411,7 +412,7 @@
           base.meta = {...base.meta};
           for (const key of keys)if (current[key] !== undefined) base.meta[key] = current[key];
         }
-        const draft=unit.options.borrowSources ? S.createDraft(base) : null;
+        const draft=unit.options.borrowSources ? S.createDraft(base,{frame:unit.snapshot}) : null;
         const shadow=draft?draft.state:base;
         const before=draft?base:S.toSerializable(shadow);
         let operations=0, purchased=0;

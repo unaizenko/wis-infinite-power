@@ -119,7 +119,27 @@
 
   function quantityModel(){if(!WIS.Core.Amount?.enabled())throw Object.assign(Error('Exact formula model disabled'),{code:'amount-model-disabled'});return WIS.Core.Amount;}
   function quantityFactor(raw){const A=quantityModel();if(A.isAmount(raw))return A.from(raw);const value=raw&&typeof raw==='object'&&!isDecimal(raw)?raw.value:raw,n=WIS.Core.BigNum.parseFinite(value);if(!n||n.lt(0))throw Object.assign(Error('Quantity formula factor invalid'),{code:'formula-representation'});return A.from(value);}
-  function quantitySum(values,clampEach){const A=quantityModel(),L=WIS.Core.AmountLedger,words=[];for(const raw of values){if(A.isAmount(raw)){words.push(...A.wordView(raw));continue;}const n=WIS.Core.BigNum.parseFinite(raw);if(!n)throw Object.assign(Error('Quantity formula addend invalid'),{code:'formula-representation'});if(clampEach&&n.lt(0))continue;L.validate(String(raw));words.push(String(raw));}return L.sign(words)<=0?A.from(0):A.fromParts(0,words);}
+  // A source is validated in its original representation. In particular a
+  // Decimal's literal is not interchangeable with a rounded Amount head.
+  function quantityAddend(raw,clampEach=true){
+    const A=quantityModel();
+    if(A.isAmount(raw))return A.wordView(raw);
+    const n=WIS.Core.BigNum.parseFinite(raw);
+    if(!n)throw Object.assign(Error('Quantity formula addend invalid'),{code:'formula-representation'});
+    if(clampEach&&n.lt(0))return null;
+    const text=String(raw);
+    WIS.Core.AmountLedger.validate(text);
+    return text;
+  }
+  function quantitySum(values,clampEach){
+    const A=quantityModel(),L=WIS.Core.AmountLedger,words=[];
+    for(const raw of values){
+      const term=quantityAddend(raw,clampEach);
+      if(typeof term==='string')words.push(term);
+      else if(term)words.push(...term);
+    }
+    return L.sign(words)<=0?A.from(0):A.fromParts(0,words);
+  }
   function* quantityStageSteps(value,{multipliers=[],exponents=[],softcaps=[]}={}){
     const A=quantityModel(),factors=[];let exponent=ONE;
     for(const raw of multipliers)factors.push(yield ()=>quantityFactor(raw));
@@ -158,7 +178,7 @@
   }
   function quantityPowerSoftcap(value,threshold,exponent){const A=quantityModel(),t=quantityFactor(threshold);value=A.from(value);if(A.compare(t,0)<=0)throw Object.assign(Error('Quantity softcap threshold invalid'),{code:'formula-representation'});if(A.compare(value,t)<=0)return value;return A.multiply(t,A.from(WIS.Core.AmountFormulas.powerRatio(value,t,exponent)));}
 
-  WIS.Core.Formulas = Object.freeze({ sourceQuantity,regionQuantity,sourceQuantitySteps,regionQuantitySteps,quantityStageSteps,quantityPowerSoftcap,quantitySmoothPowerSoftcap,
+  WIS.Core.Formulas = Object.freeze({ quantityAddend,sourceQuantity,regionQuantity,sourceQuantitySteps,regionQuantitySteps,quantityStageSteps,quantityPowerSoftcap,quantitySmoothPowerSoftcap,
     descriptor, operationTypes, effectValue, multiply, applyExponent, applySoftcaps,
     smoothPowerSoftcap, diminishingMultiplierExponent, applyDiminishingMultiplier,
     source, region

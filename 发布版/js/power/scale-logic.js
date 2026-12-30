@@ -1947,9 +1947,11 @@
   function quantityPreSoftcap(values,kind){
     return WIS.Core.Effects.runFrozenSteps(null,null,()=>quantityPreSoftcapSteps(values,kind));
   }
-  function* quantityRegionSteps(values,kind){
+  function* quantityRegionSteps(values,kind,part='total'){
     const F=WIS.Core.Formulas;
     const stages=yield ()=>({multipliers:[kind==='joules'?jMultiplier():powerMultiplier()],exponents:[kind==='joules'?jGainExponent():powerGainExponent()]});
+    const rates=WIS.Core.Effects.rateBatch(state);
+    if(rates?.region)return yield* rates.region(kind+'|'+part,values,stages);
     return yield* F.regionQuantitySteps(values,stages);
   }
   function* quantityAfterRegionSteps(value){
@@ -1960,8 +1962,8 @@
     const dao=yield ()=>WIS.Cultivation.ImmortalLogic.daoTimeLawExponent();
     return yield* F.quantityStageSteps(value,{exponents:[dao]});
   }
-  function* quantityPreSoftcapSteps(values,kind){
-    const region=yield* quantityRegionSteps(values,kind);
+  function* quantityPreSoftcapSteps(values,kind,part){
+    const region=yield* quantityRegionSteps(values,kind,part);
     return yield* quantityAfterRegionSteps(region);
   }
   function quantityPowerSource(value,id){const A=WIS.Core.Amount,gain=A.from(value),exponent=activePowerSourceChallengeExponent(id);return exponent>=1?gain:A.from(WIS.Core.AmountFormulas.powerOnePlusMinusOne(gain,exponent));}
@@ -2049,7 +2051,7 @@
       const normal=quantityOnce.steps('normal',function*(){
         const hasMana=yield ()=>mana.some(v=>A.compare(v,0)>0);
         if(!hasMana)return total.amount;
-        const region=yield* quantityRegionSteps(normalSources,'joules');
+        const region=yield* quantityRegionSteps(normalSources,'joules','normal');
         if(!WIS.Cultivation.ImmortalLogic.qiRefiningChallengeActive?.()){
           // The first exponent can round both complete sums into the same cell.
           // Identical canonical words then feed every remaining stage, including
@@ -2723,7 +2725,7 @@
       const mana=quantityOnce('manaSources',()=>manaDescriptors.map(value));
       const total=quantityOnce.steps('total',()=>quantityPreSoftcapSteps([...normalSources,...mana],'power'));
       if(!splitMana&&!WIS.Core.AmountProducts.preparedView(A.wordView(total)))return {normal:total,mana:A.from(0)};
-      const normal=quantityOnce.steps('normal',function*(){const hasMana=yield ()=>mana.some(v=>A.compare(v,0)>0);return hasMana?yield* quantityPreSoftcapSteps(normalSources,'power'):total;});return Object.freeze({normal,mana:A.subtract(total,normal)});});
+      const normal=quantityOnce.steps('normal',function*(){const hasMana=yield ()=>mana.some(v=>A.compare(v,0)>0);return hasMana?yield* quantityPreSoftcapSteps(normalSources,'power','normal'):total;});return Object.freeze({normal,mana:A.subtract(total,normal)});});
     return automaticRateProfile('power',quantityOnce,componentQuantities,componentRates);
   }
 

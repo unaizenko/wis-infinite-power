@@ -180,9 +180,10 @@
   }
   // Finite-decimal wallets retain canonical strings. Subtract those
   // strings before projecting, even when the UI renders identical heads.
-  function decimalCredit(flow,key,planned,before,after){
+  function decimalCredit(flow,key,planned,before,after,received){
     const D=WIS.Cultivation.ScienceEconomy;
-    const delta=D.sub(after,before);
+    // decimalPayment already subtracted the same two confirmed balances.
+    const delta=received??D.sub(after,before);
     if(flow){
       const value=D.projectBalance(delta);
       report(flow,key,D.projectBalance(planned),value);
@@ -236,6 +237,7 @@
     if(!value)return null;
     if(Array.isArray(value))return A.fromParts(0,value);
     const raw=P.decimalReserve(owner,field);
+    if(C.ScienceLedger?.paged(raw))return A.from(C.ScienceEconomy.projectBalance(raw));
     return field.startsWith('stock')?C.Mystic.exact(raw):C.ScienceEconomy.exact(raw);
   }
   function settlementBalance(s,key){
@@ -255,6 +257,30 @@
     }
     return null;
   }
+  // Integer Token wallets may have hundreds of thousands of digits.
+  // Resolve the sign and all carries in the decimal domain first. Retain
+  // the original word decomposition on split receipts and reset paths.
+  function netChange(opening,closing,key,flow,split){
+    const A=WIS.Core.Amount;
+    if(!split&&(key==='token'||key==='hm')){
+      const {ScienceEconomy:D,ScienceReplay:R}=WIS.Cultivation;
+      const balance=x=>key==='token'?x?.token:(x?.trial||x?.reality)?.hm;
+      const a=balance(R.view(opening)),b=balance(R.view(closing));
+      if(a!=null&&b!=null&&(D.ledger(a)||D.ledger(b))){
+        const sign=D.cmp(b,a),v=!sign?'0':sign>0?D.sub(b,a):D.sub(a,b);
+        return {order:sign,delta:A.from(D.projectBalance(v))};
+      }
+      if((a?.length>=8192||b?.length>=8192)&&D.grade(a)&&D.grade(b)&&!WIS.Cultivation.ScienceTier.compact(a)&&!WIS.Cultivation.ScienceTier.compact(b)){
+        const sign=Math.sign(D.comparePrice(b,a));
+        return {order:sign,delta:!sign?A.from(0):D.exact(sign>0?D.sub(b,a):D.sub(a,b))};
+      }
+    }
+    const start=key==='construction'&&flow.constructionReset?A.from(0):settlementBalance(opening,key);
+    const end=settlementBalance(closing,key);
+    if(start==null||end==null)return null;
+    const order=A.compare(end,start);
+    return {order,delta:order===0?A.from(0):order>0?A.subtract(end,start):A.subtract(start,end)};
+  }
   // Resolve cancellation before sending a candidate across the Worker boundary.
   // Only the signed difference is transmitted. Full balances stay in the ledger.
   function reconcileNet(result,opening,closing,split=false){
@@ -269,11 +295,9 @@
       try{
         // Keep the same opening as the gross receipt, even if automation has
         // spent the new points or re-entered super construction since then.
-        const start=key==='construction'&&flow.constructionReset?A.from(0):settlementBalance(opening,key);
-        const end=settlementBalance(closing,key);
-        if(start==null||end==null)continue;
-        const order=A.compare(end,start);
-        const delta=order===0?A.from(0):order>0?A.subtract(end,start):A.subtract(start,end);
+        const change=netChange(opening,closing,key,flow,split);
+        if(!change)continue;
+        const {order,delta}=change;
         const value=order<0?B.sub(0,A.project(delta)):A.project(delta);
         // A normal signed change is bounded by withdrawals and deposits.
         // A wallet replaced by a reset must not manufacture income or fees.

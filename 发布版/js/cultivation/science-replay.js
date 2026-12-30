@@ -12,6 +12,12 @@
   const compoundSpeed=round(baseSpeed+4*compoundStart);
   function scoreDecades(score,n=Number(score)){
     if(Number.isFinite(n))return Math.log10(n/last);
+    const H=W.Cultivation.ScienceTier;
+    if(H.compact(score)){
+      const n=H.digits(score);
+      if(n>9007199254740991n)return W.Core.BigNum.log10(H.project(score));
+      return Number(n-16n)+Math.log10(Number(score.slice(0,16))/last);
+    }
     const digits=String(score);
     return digits.length-16+Math.log10(Number(digits.slice(0,16))/last);
   }
@@ -20,6 +26,8 @@
   // Above 1e21 the run's cost compensation also tracks the expansion rate.
   const replayTokenExponent=.11+Math.log10(decadeGrowth);
   function compoundGrowth(decades){
+    const B=W.Core.BigNum;
+    if(B.isDecimal(decades))return B.pow(decadeGrowth,B.sub(decades,compoundStart));
     const extra=decades-compoundStart,growth=decadeGrowth**extra;
     // Check the largest base before rounding any of the three rates.
     return Number.isFinite(compoundBase*growth*1e9)?growth:W.Core.BigNum.pow(decadeGrowth,extra);
@@ -55,7 +63,7 @@
   const initial=peak=>({peak,best:'0',record:'0',enabled:true});
   const unlocked=s=>W.Meta.Achievements.has(s,W.Cultivation.ScienceConfig.replay.unlockAchievementKey);
   function remember(s,x){
-    if(x.rebuild&&!x.replaying&&!x.trial&&regular(s)&&BigInt(x.limit)>BigInt(x.rebuild.peak))x.rebuild.peak=x.limit;
+    if(x.rebuild&&!x.replaying&&!x.trial&&regular(s)&&D.cmp(x.limit,x.rebuild.peak)>0)x.rebuild.peak=x.limit;
   }
   function reset(x,old,kind){
     const a=old.rebuild||initial(old.limit);
@@ -86,19 +94,37 @@
     return productionActive(s,x)?reward(x.rebuild.best).factor:1;
   }
   const active=(s,x)=>!x.trial&&productionActive(s,x);
-  function speed(s,x){
+  function rawSpeed(s,x){
     if(x.replaying){
-      const level=BigInt(x.limit);
+      const level=W.Cultivation.ScienceModel.level(x);
       if(level<D.selfGrowth)return level<10n**12n?1:2;
       return scaled(4,compoundGrowth(scoreDecades(x.limit)));
     }
     return active(s,x)?reward(x.rebuild.best).speed:1;
   }
+  // Keep both value and slope continuous at 50k. At extreme scores
+  // each second still buys more expansion, with a finite rate asymptote.
+  // No level cap, clock compression or device-dependent branch.
+  function adjustedSpeed(v){
+    if(W.Core.BigNum.gte(v,'1e22'))return 100000;
+    return W.Core.BigNum.lte(v,50000)?v:round(100000-2500000000/Number(v));
+  }
+  function speed(s,x){
+    const v=rawSpeed(s,x);
+    return x.tier===1||W.Cultivation.ScienceTier.compact(x.rebuild?.best)?adjustedSpeed(v):v;
+  }
+  function enterTier(s,x){
+    if(x.tier===1)return;
+    x.tier=1;
+    // Keep banked whole purchases and fractional credit until the same
+    // one-second cap used on speed toggles. Never reset an old meter.
+    capCredit(x,speed(s,x));
+  }
   // Automation and the UI use the numeric view. Retain a decimal companion
   // only when conversion to Number would lose part of a purchase credit.
   const credit=x=>x.creditExact??x.credit;
   function creditView(value){
-    const n=Number(value);
+    const n=W.Cultivation.ScienceLedger.sparse(value)?Number(D.project(value)):Number(value);
     // Only the numeric view saturates. Purchases and the one-second cap use creditExact.
     if(n===Infinity)return Number.MAX_VALUE;
     // A fraction just below an integer must never enable a purchase early.
@@ -130,7 +156,7 @@
   }
   function boost(s,x){
     if(x.replaying){
-      if(BigInt(x.limit)<=D.selfGrowth)return 10;
+      if(D.cmp(x.limit,D.selfGrowth)<=0)return 10;
       const B=W.Core.BigNum;
       return B.mul(10,B.pow(B.div(D.project(x.limit),'1e21'),replayTokenExponent));
     }
@@ -146,7 +172,7 @@
     if(x.credit!=null&&(!Number.isFinite(x.credit)||x.credit<0))fail();
     if(x.creditExact!==undefined){
       if(x.credit==null||!D.money(x.creditExact))fail();
-      if(!Number.isFinite(Number(x.creditExact))&&x.credit!==Number.MAX_VALUE)fail();
+      if(!W.Cultivation.ScienceLedger.sparse(x.creditExact)&&!Number.isFinite(Number(x.creditExact))&&x.credit!==Number.MAX_VALUE)fail();
       // An older client may have spent or capped the numeric balance alone.
       // Never restore its stale companion over the newer transaction.
       if(creditView(x.creditExact)!==x.credit){
@@ -167,9 +193,9 @@
       x.rebuild=initial(s&&!regular(s)?'0':x.limit);
     }
     const a=x.rebuild;
-    if(!a||![a.peak,a.best,a.record].every(grade)||BigInt(a.best)>BigInt(a.record)||typeof a.enabled!=='boolean')fail();
+    if(!a||![a.peak,a.best,a.record].every(grade)||D.cmp(a.best,a.record)>0||typeof a.enabled!=='boolean')fail();
     if(legacy&&!missing){
-      if(!grade(a.boundary)||BigInt(a.boundary)>BigInt(a.peak)||
+      if(!grade(a.boundary)||D.cmp(a.boundary,a.peak)>0||
          !Number.isFinite(a.spent)||a.spent<0||a.spent>60)fail();
       delete a.boundary;delete a.spent;
     }else if(a.boundary!==undefined||a.spent!==undefined)fail();
@@ -177,20 +203,21 @@
     if(x.replay&&(x.trial||s&&(locked(s)||!unlocked(s))))fail();
     restoreCredit(x,fail);
     if(x.credit!=null&&D.cmp(credit(x),reward(a.best).speed)>0)fail();
+    if((x.tier===1||W.Cultivation.ScienceTier.compact(a.best))&&x.credit!=null&&D.cmp(credit(x),100000)>0)fail();
     for(const y of [x.archive,x.replay]){
       if(y===undefined)continue;
       if(!y||y.replay||y.archive)fail();
       // Old saves bounded the run by the main peak. Check that relationship
       // once, before removing the obsolete stop from both live and saved runs.
       if(y.ceiling!==undefined){
-        if(y.replaying!==undefined||!grade(y.ceiling)||!grade(y.limit)||BigInt(y.limit)>BigInt(y.ceiling)||
-           (y===x.replay?y.ceiling!==a.peak:BigInt(y.ceiling)>BigInt(a.peak)))fail();
+        if(y.replaying!==undefined||!grade(y.ceiling)||!grade(y.limit)||D.cmp(y.limit,y.ceiling)>0||
+           (y===x.replay?y.ceiling!==a.peak:D.cmp(y.ceiling,a.peak)>0))fail();
         delete y.ceiling;y.replaying=true;
       }
       W.Cultivation.ScienceModel.validate(y,s,true);
     }
     if(x.archive&&!checkpointLevel(x.archive.limit)&&
-       (x.archive.limit==='0'||BigInt(x.archive.limit)>BigInt(a.record)))fail();
+       (x.archive.limit==='0'||D.cmp(x.archive.limit,a.record)>0))fail();
   }
   function edit(s,main,op){
     if(op==='toggle'){
@@ -202,10 +229,12 @@
     if(locked(s)||main.trial||!unlocked(s))return false;
     if(op==='finish'&&main.replay){
       const level=main.replay.limit,a=main.rebuild;
-      if(BigInt(level)>BigInt(a.record))a.record=level;
-      if(BigInt(level)>BigInt(a.best))a.best=level;
+      if(D.cmp(level,a.record)>0)a.record=level;
+      if(D.cmp(level,a.best)>0)a.best=level;
       checkpoint(main,true);
-      delete main.replay;return true;
+      delete main.replay;
+      if(W.Cultivation.ScienceTier.compact(a.best))capCredit(main,speed(s,main));
+      return true;
     }
     if(W.Cultivation.Mystic?.frozen(s)||W.Cultivation.Adventurer?.inHeart(s)||main.replay||!(op==='start'||op==='resume'&&main.archive))return false;
     const run=op==='start'?W.Cultivation.ScienceModel.fresh():copy(main.archive);
@@ -220,10 +249,10 @@
   function checkpoint(main,settled=false){
     const run=main.replay,archive=main.archive;
     if(!run||run.limit==='0'||!settled&&!checkpointLevel(run.limit))return;
-    if(archive&&BigInt(archive.limit)>BigInt(run.limit))return;
+    if(archive&&D.cmp(archive.limit,run.limit)>0)return;
     // A resumed run can bank more credit without gaining a level.
     if(archive?.limit===run.limit&&(!settled||D.cmp(credit(run)??0,credit(archive)??1)<=0))return;
     main.archive=copy(run);
   }
-  W.Cultivation.ScienceReplay=Object.freeze({reward,locked,isolated,view,initial,unlocked,remember,reset,restore,bonusAllowed,rebuilding,hmFactor,active,speed,credit,setCredit,capCredit,boost,validate,validateMembership,edit,checkpoint});
+  W.Cultivation.ScienceReplay=Object.freeze({reward,locked,isolated,view,initial,unlocked,remember,reset,restore,bonusAllowed,rebuilding,hmFactor,active,speed,adjustedSpeed,enterTier,credit,setCredit,capCredit,boost,validate,validateMembership,edit,checkpoint});
 }(window.WIS));

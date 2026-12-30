@@ -87,6 +87,14 @@
         if(A.compare(A.scale(rest,'1e24'),head)<0)return head;
       }
       return W.Core.CertifiedRankMath.withWork(()=>{
+        // A separated positive tower has a certified one-unit maximum
+        // loss below 10^-22 of this balance. Only the unchanged prepared
+        // view can consume that proof without rebuilding the error.
+        const lower=places===24&&P.ordinaryTowerWords(words);
+        if(lower){
+          const direct=A.fromParts(0,lower);
+          if(A.wordView(direct)===lower)return direct;
+        }
         const result=P.finiteEconomic(words,places,false,true);
         if(!result.words.length)return null;
         const next=A.fromParts(0,result.words);
@@ -180,7 +188,11 @@
   // Finite-decimal owners use canonical unsigned strings, including integer
   // wallets. Keep their existing wire format without a Number conversion.
   function decimal(text){
-    if(!active()||text.length<=places)return text;
+    if(!active())return text;
+    const tier=W.Cultivation?.ScienceTier;
+    if(W.Cultivation?.ScienceLedger?.sparse(text))return W.Cultivation.ScienceLedger.round(text,places);
+    if(text.length<=places)return text;
+    if(tier?.compact(text)||tier?.tiny(text))return tier.round(text,places);
     const point=text.indexOf('.'),whole=point<0?text.length:point;
     const first=text.search(/[1-9]/);
     if(first<0)return '0';

@@ -178,7 +178,9 @@ function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},on
    const timing=Object.freeze({...m.timing,confirmationMs:Math.max(0,(g.performance?.now?.()??0)-receivedAt)});
    o.sessionBalance=m.sessionBalance===true;
    o.sessionQuotes=m.sessionQuotes===true;
-   display=Object.freeze(Object.defineProperty({slot:o.slot,epoch:o.epoch,revision:m.revision,get payload(){return text();}},'timing',{value:timing}));error=null;
+   display=Object.freeze(Object.defineProperties({slot:o.slot,epoch:o.epoch,revision:m.revision,get payload(){return text();}},{
+    timing:{value:timing},incomeReadings:{value:m.incomeReadings}
+   }));error=null;
    // The durable revision and its owner are installed. The worker can resume
    // while the main thread decodes and presents the same immutable checkpoint.
    send(o,{type:'ack',revision:m.revision});

@@ -284,22 +284,43 @@
    }
   }
  }
- // A one-target action still has an exact successor when the absolute
- // Decimal counter cannot move by one. Close earlier published work at its
- // existing price, debit ONE current fee and start the new target with the
- // balance. Use the ordinary two-coordinate funding record for persistence.
+ // D10 keeps the normal bulk quote whenever it can advance. If the
+ // projected count cannot move by one, the exact rank can still advance
+ // at the same price as a manual target. Never bypass a zero limit.
  function solveTreeBatch(t,r,limit){
   const old=rank(t.rank),model=treeModel(r);
-  if(!W.Core.Amount?.enabled()||limit==null||!B.eq(limit,1)||!old.add(1).eq(old))
+  if(!A?.enabled()||!old.add(1).eq(old)||(limit!=null&&B.lt(limit,1)))
    return settleFunding(r,model,{previous:old,limit});
-  const prior=settleFunding(r,model,{previous:old,limit:0});
+  const single=limit!=null&&B.eq(limit,1);
+  const prior=settleFunding(r,model,{previous:old,limit:single?0:limit});
+  if(prior.gained.gt(0))return prior;
   const anchored=reanchorFunding(r,prior),fee=treePrice(old,r.context.boosted);
   if(!fee.gt(0)||(anchored.fundingTail?.length?L.strict.compare(fundingWords(anchored),[String(fee)]):C.compareFunds(anchored,fee))<0)return prior;
-  const funds=A.fromParts(0,fundingWords(anchored)),remaining=A.subtract(funds,fee);
+  const funds=A.fromParts(0,fundingWords(anchored)),firstChange=A.subtract(funds,fee);
+  // Consecutive manual fees are identical while the projected starting
+  // rank is unchanged. Find the end of that run without iterating per rank.
+  // Use exact signed quantities for every comparison, never projected funds.
+  let steps=1;
+  if(!single&&A.compare(firstChange,fee)>=0){
+   const fits=m=>(limit==null||B.lte(m,limit))&&
+    rank(R.add(t.rank,m-1)).eq(old)&&A.compare(funds,A.scale(fee,m))>=0;
+   let high=2;
+   while(fits(high)){
+    steps=high;
+    if(high===Number.MAX_SAFE_INTEGER)break;
+    high=Math.min(high*2,Number.MAX_SAFE_INTEGER);
+   }
+   while(high-steps>1){
+    const mid=steps+Math.floor((high-steps)/2);
+    if(fits(mid))steps=mid;else high=mid;
+   }
+  }
+  const debit=steps===1?fee:A.scale(fee,steps),remaining=steps===1?firstChange:A.subtract(funds,debit);
   const balance=A.project(remaining),acc=L.value(L.subtract(A.words(remaining),[String(balance)]));
-  const exactRank=R.add(t.rank,1),count=rank(exactRank);
+  const exactRank=R.add(t.rank,steps),count=rank(exactRank);
   const record=withTail(C.create({n0:count,context:{boosted:r.context.boosted,award:1},funding:balance,acc}),L.subtract(A.words(remaining),[String(balance),String(acc)]));
-  return {...prior,record,batches:B.ONE,count,gained:B.ONE,spent:fee,balance,acc,exactRank};
+  return {...prior,record,batches:B.BN(steps),count,gained:B.BN(steps),spent:project(debit),
+   ...(steps>1?{debit:A.words(debit),change:A.words(remaining)}:{}),balance,acc,exactRank};
  }
  function settleTree(state,r,maximum,stop,batchLimit=null,seconds=0){
   const n=M.get(state),old=rank(n.tree.rank);
@@ -324,8 +345,8 @@
   const n=M.get(state),t=n.tree;
   let r=treeRecord(t,boosted);
   if(seconds>0){
-   const current=rank(t.rank),single=stop&&current.add(1).eq(current);
-   r=creditFunding(r,frozenIncome===null?treeIncome(state,seconds,single||!!r.context.unitFees,factor):frozenIncome,single||!!r.context.unitFees);
+   const current=rank(t.rank),exactCredit=current.add(1).eq(current)||!!r.context.unitFees;
+   r=creditFunding(r,frozenIncome===null?treeIncome(state,seconds,exactCredit,factor):frozenIncome,exactCredit);
   }
   return settleTree(state,r,maximum,stop,null,seconds);
  }
@@ -401,7 +422,9 @@
    x=settleFunding(r,G.model(r.n0,r.context),{previous:rank(n.gIndex),limit});writeG(n,r,x);
   }else if(kind==='tree-raw'){
    if(n.tree.phase!=='super'||!M.treeUnlocked(copy))throw Error('TREE work is not active');
-   r=treeRecord(n.tree,false);r=creditFunding(r,treeFunds(input,rank(n.tree.rank),false),!!r.context.unitFees);
+   const current=rank(n.tree.rank);
+   r=treeRecord(n.tree,false);
+   r=creditFunding(r,treeFunds(input,current,false),!!r.context.unitFees||current.add(1).eq(current));
    x=settleTree(copy,r,M.maximumTree(copy),!I.has(copy,'D10')||!copy.treeSuperAutomationEnabled,operation.limit);
   }else throw Error('Unknown closed rank operation');
   return {state:copy,result:x};

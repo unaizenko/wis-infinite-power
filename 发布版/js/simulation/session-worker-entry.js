@@ -235,7 +235,7 @@ snapshot.saveText=null;snapshot.saveRef=saveRef;
 const frame={engine:snapshot,receipts,high};
 let payload,encoding='full';
 if(incremental){
- const encoded=P.encodeCheckpoint(frame,!!acknowledged);
+ const encoded=P.encodeCheckpoint(frame,!!acknowledged,acknowledged);
  proposalValue=encoded.packed;
  if(acknowledged){
   const changes=self.SessionDelta.compactDiff(acknowledged,proposalValue);
@@ -248,6 +248,8 @@ proposal={type:'checkpoint',revision:revision+1,payload,...(incremental?{encodin
  // Telemetry is not part of the signed payload, save, delta or journal.
  proposal.sessionQuotes=!!(incremental&&W.Simulation.PureMathWork);
  proposal.sessionBalance=typeof engine.createBalancePreview==='function';
+ const readings=engine.loop?.takeReadings?.();
+ if(readings)proposal.incomeReadings=readings;
  proposal.timing={lastAckMs,lastBuildMs,ackBlockedMs,buildMs,online:engine.onlineTiming?.()};
  emit(proposal);}
  // A one-shot nudge if the page's next interval is late. It carries no

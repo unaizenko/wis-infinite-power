@@ -37,15 +37,108 @@
 
   // At this scale the integer part of log10(stock) can itself contain
   // thousands of digits. Retain the fraction needed to locate the next decade.
-  // Newton from above gives floor(n^(1/10)) by integer arithmetic.
-  function* tenthRoot(n) {
-    let x = 1n << BigInt(Math.ceil(n.toString(2).length / 10));
-    for (;;) {
-      const next = (9n * x + n / x**9n) / 10n;
-      if (next >= x) return x;
-      x = next;
-      yield;
+  // Directed binary bounds for 10^fraction. The normal log context has
+  // at most 512 decimal places; a tower may need thousands just for the
+  // integral part. Cache only the pure ln(10) interval at a given precision.
+  const logTenBounds=new Map();
+  function* logTen(bits){
+    if(logTenBounds.has(bits))return logTenBounds.get(bits);
+    // ln(10) = 6 atanh(1/3) + 2 atanh(1/9). Each integer division
+    // loses < 1 unit per term; after the first zero power the tail is < 2.
+    const unit=1n<<bits;
+    let lo=0n,hi=0n;
+    for(const [d,w] of [[3n,6n],[9n,2n]]){
+      let v=unit/d,k=1n,sum=0n;
+      while(v){
+        sum+=v/k;v/=d*d;k+=2n;
+        if(k%256n===1n)yield;
+      }
+      lo+=w*sum;hi+=w*(sum+k/2n+2n);
     }
+    const bounds={lo,hi};
+    if(logTenBounds.size>=4)logTenBounds.delete(logTenBounds.keys().next().value);
+    logTenBounds.set(bits,bounds);
+    return bounds;
+  }
+  function* fractionalPower(unit,decimals){
+    if(!decimals)return {lo:unit,hi:unit};
+    // Reduce the argument by 2^h. x < 2^(2-h); terms after the
+    // truncation contribute < 2 fixed-point units including the tail.
+    const length=unit.toString(2).length,h=Math.ceil(Math.sqrt(length))+3;
+    const bits=BigInt(Math.ceil((length+2*h+64)/256)*256);
+    const one=1n<<bits,scale=10n**BigInt(decimals.length)<<BigInt(h);
+    const log=yield* logTen(bits),num=BigInt(decimals);
+    const xLo=log.lo*num/scale,xHi=(log.hi*num+scale-1n)/scale;
+    let lo=one,hi=one,a=one,b=one;
+    const end=Math.ceil(Number(bits)/(h-2));
+    for(let i=1;i<=end;i++){
+      const den=BigInt(i)<<bits;
+      a=a*xLo/den;b=(b*xHi+den-1n)/den;
+      lo+=a;hi+=b;
+      if(i%16===0)yield;
+    }
+    hi+=2n;
+    for(let i=0;i<h;i++){
+      lo=lo*lo>>bits;
+      hi=(hi*hi+one-1n)>>bits;
+      if(i%16===15)yield;
+    }
+    return {lo:unit*lo>>bits,hi:(unit*hi+one-1n)>>bits};
+  }
+
+  // A layer-two production rate is defined by its canonical decimal
+  // coordinate m. Bound 10^m, then 10^fraction, without materializing
+  // the actual wallet. Both sides must select the same 72-digit word.
+  function scienceRateWord(m){
+    const inverse=m<0;m=Math.abs(m);
+    const [order,dec='']=String(m).split('.');
+    if(!(m>=15&&m<4096))throw Error('科幻生产指数超出当前保存协议');
+    if(!dec)return (inverse?'1e-':'1e')+10n**BigInt(order);
+    function run(g){let p;do{p=g.next();}while(!p.done);return p.value;}
+    for(const places of [88,128,192]){
+      const unit=10n**BigInt(places),z=run(fractionalPower(unit*10n**BigInt(order),dec));
+      const e=z.lo/unit;if(z.hi/unit!==e)continue;
+      const sig=(v,side)=>run(fractionalPower(10n**80n,(v%unit).toString().padStart(places,'0')))[side]/1000000000n;
+      if(inverse&&(z.lo%unit===0n||z.hi%unit===0n))continue;
+      const a=sig(inverse?unit-z.hi%unit:z.lo,'lo'),b=sig(inverse?unit-z.lo%unit:z.hi,'hi');
+      if(a===b)return a+'e'+(inverse?-e-72n:e-71n);
+    }
+    throw Error('科幻生产倍率未能确定舍入边界');
+  }
+  // Only project the already certified integer, never the wallet or the
+  // comparison itself. Plain integers beyond Number.MAX_VALUE parse as zero
+  // in the compatibility adapter. Round the full significand exactly once.
+  function stepValue(count){
+    const text=String(count);
+    if(text.length<309||text.length===309&&Number.isFinite(Number(text)))return BN(text);
+    if(!/^[1-9]\d+$/.test(text))throw Error('Invalid B6 decade count');
+    return BN(Number(text[0]+'.'+text.slice(1))+'e'+(text.length-1));
+  }
+  // For a layer-two anchor 10^(10^m), the count is
+  // floor((10^m + log10(relative) - origin)/10). At m >= 480 a
+  // relative correction bounded by 1000, including a one-step left limit,
+  // changes the normalized significand by less than 10^-40. Certify the
+  // projected step count at both endpoints. Never derive a payment
+  // boundary or an exact integer count from this projection.
+  function* projectedSteps(stock,amount){
+    const A=WIS.Core.Amount;
+    const relative=yield ()=>A.divide(stock,A.from(amount));
+    if((yield ()=>A.compare(relative,'1e-1000'))<0||
+       (yield ()=>A.compare(relative,'1e1000'))>0)return null;
+    if(amount.layer>2)return div(log10(amount),10);
+    const [order,digits='']=String(amount.mag).split('.');
+    const scale=10n**40n;
+    const {lo,hi}=yield* fractionalPower(scale,digits);
+    const a=Number((lo-1n)+'e-40'),b=Number((hi+1n)+'e-40');
+    if(a!==b)return null;
+    return BN(a+'e'+(Number(order)-1));
+  }
+  function projectedDecade(stock,amount,origin){
+    if(amount.layer<2||amount.mag<0||amount.layer===2&&amount.mag<480||origin!==100||
+       !WIS.Core.Amount.wordView(stock).some(w=>!/^[-+]?\d/.test(w)))return null;
+    const C=WIS.Core.CertifiedRankMath;
+    return C.withWork(()=>C.task('googol-projected-steps|'+JSON.stringify(WIS.Core.Amount.wordView(stock)),
+      ()=>projectedSteps(stock,amount)));
   }
 
   const towerCoordinates = new Map();
@@ -54,15 +147,7 @@
     if (towerCoordinates.has(key)) return towerCoordinates.get(key);
     const [orderText, decimals = ''] = String(magnitude).split('.');
     const order = BigInt(orderText), guard = 10n**BigInt(places);
-    const unit = guard * 10n**order, weight = unit**9n;
-    let lo = unit, hi = unit;
-    // Read 0.d1...dn from right to left: each digit contributes a tenth root.
-    for (const digit of [...decimals].reverse()) {
-      const scale = weight * 10n**BigInt(digit);
-      lo = yield* tenthRoot(lo * scale);
-      const n = hi * scale, root = yield* tenthRoot(n);
-      hi = root**10n === n ? root : root + 1n;
-    }
+    const {lo,hi}=yield* fractionalPower(guard*10n**order,decimals);
     const base = lo / (10n * guard) * 10n;
     const result = {base, lo:lo-base*guard, hi:hi-base*guard};
     if (towerCoordinates.size >= 8) towerCoordinates.delete(towerCoordinates.keys().next().value);
@@ -100,7 +185,7 @@
         if(symbolic)return {steps:div(log10(projected),10),atBoundary:lowerExact,
           next:yield ()=>A.multiply(anchor,next)};
         const count=(exponent-BigInt(origin))/10n;
-        return {count:String(count),steps:BN(String(count)),atBoundary:lowerExact,
+        return {count:String(count),steps:stepValue(count),atBoundary:lowerExact,
           nextExponent:exponent+10n};
       }
     }
@@ -109,16 +194,32 @@
 
   function googolDecade(stock,projected,origin) {
     const A=WIS.Core.Amount,C=WIS.Core.CertifiedRankMath;
-    const wide = projected.layer>2 && projected.mag>0 || projected.layer===2 && projected.mag>=512;
+    // Reserve one normal proof interval (32 decimal places) beyond the
+    // integer log coordinate before comparing adjacent decade boundaries.
+    const wide = projected.layer>2 && projected.mag>0 ||
+      projected.layer===2 && Math.ceil(projected.mag)+32>=512;
     // Literal decimal exponents already encode their full integer part. Keep
     // using that exact coordinate, in particular for a computed boundary ±1.
-    if (wide && A.wordView(stock).some(word=>!/^[-+]?\d/.test(word))) {
-      const result=C.withWork(()=>C.task('googol-tower-decade|'+JSON.stringify(A.wordView(stock)),()=>largeDecade(stock,projected,origin)));
+    const canAnchor=projected.layer>=2&&projected.mag>0&&
+      A.wordView(stock).some(word=>!/^[-+]?\d/.test(word));
+    const anchored=()=>C.withWork(()=>C.task('googol-tower-decade|'+JSON.stringify(A.wordView(stock)),
+      ()=>largeDecade(stock,projected,origin)));
+    if(wide&&canAnchor){
+      const result=anchored();
       if(result)return result;
     }
-    const count=WIS.Core.AmountFormulas.logarithmBucket(stock,origin,10);
+    let count;
+    try{count=WIS.Core.AmountFormulas.logarithmBucket(stock,origin,10);}
+    catch(error){
+      // A near-boundary comparison can run out of precision even earlier.
+      // Retry only this unproved comparison, never cancellation or stale work.
+      if(!canAnchor||wide||error.code!=='amount-unresolved'||error.message!=='Product comparison unresolved')throw error;
+      const result=anchored();
+      if(!result)throw error;
+      return result;
+    }
     const exponent=BigInt(origin)+10n*BigInt(count);
-    return {count,steps:BN(count),atBoundary:leftBoundary!==null && A.compare(stock,'1e'+exponent)===0,
+    return {count,steps:stepValue(count),atBoundary:leftBoundary!==null && A.compare(stock,'1e'+exponent)===0,
       nextExponent:exponent+10n};
   }
 
@@ -145,11 +246,15 @@
     let penaltyCount=null;
     if(delayed&&whole){
       const origin=thresholdLog10.toNumber();
-      const decade=googolDecade(whole,amount,origin);
+      // A multiplier needs no materialized count. Details keep exact
+      // counts whenever the boundary can be represented in this format.
+      const projected=(!includeDetails||(amount.layer>2||amount.mag>=4096)&&!Number.isInteger(amount.mag))&&
+        projectedDecade(whole,amount,origin);
+      const decade=projected?{steps:projected}:googolDecade(whole,amount,origin);
       penaltyCount=decade.count;
       penaltySteps=decade.steps;
       if(leftBoundary?.resource===key && decade.atBoundary && A.compare(whole,leftBoundary.amount)===0 && gt(penaltySteps,0))
-        penaltySteps=decade.count===undefined ? sub(penaltySteps,1) : BN(String(BigInt(decade.count)-1n));
+        penaltySteps=decade.count===undefined ? sub(penaltySteps,1) : stepValue(BigInt(decade.count)-1n);
     }else{
       penaltySteps=delayed?div(excess,10).floor():excess;
       if(delayed && leftBoundary?.resource===key && (A?.isAmount(leftBoundary.amount)?A.compare(amount,leftBoundary.amount)===0:amount.eq(leftBoundary.amount)) &&
@@ -194,11 +299,32 @@
     const bucket=x=>(x-BigInt(origin)*scale)/(10n*scale);
     const count=bucket(bounds.lo);
     if(count!==bucket(bounds.hi))return null;
-    const strength=getGoogolPenaltyStrength(currentState),penaltySteps=BN(String(count));
+    const strength=getGoogolPenaltyStrength(currentState),penaltySteps=stepValue(count);
     return evaluateMultiplier(baseQ,penaltySteps,strength,add(thresholdLog10,mul(penaltySteps,10)),true);
   }
   function googolPenaltyMultiplier(resource, currentAmount, currentState) {
     return evaluateGoogolPenalty(resource, currentAmount, currentState, false);
+  }
+
+  // A canonical decimal wallet under B6 needs only the exact decade for
+  // its multiplier. Left limits, full details and continuous rates still
+  // take the complete amount through the normal proof.
+  function applyDecimalGoogolPenalty(resource,text,rate,state){
+    const D=WIS.Cultivation.ScienceEconomy,key=resourceKey(resource);
+    const origin=thresholdLog10.toNumber(),baseQ=CONFIG.resources[key];
+    if(baseQ&&leftBoundary===null&&Number.isSafeInteger(origin)&&
+       WIS.Meta.Infinity.has(state,'B6')&&D.money(text)&&!WIS.Core.Amount.isAmount(rate)){
+      const dot=text.indexOf('.'),tier=WIS.Cultivation.ScienceTier;
+      const order=tier?.compact(text)||WIS.Cultivation.ScienceLedger?.sparse(text)?
+        tier.digits(text)-1n:BigInt((dot<0?text.length:dot)-1);
+      if(order>origin){
+        const steps=stepValue((order-BigInt(origin))/10n);
+        const factor=evaluateMultiplier(baseQ,steps,getGoogolPenaltyStrength(state),
+          add(thresholdLog10,mul(steps,10)),true,false,key);
+        return mul(max(ZERO,BN(rate)),factor);
+      }
+    }
+    return applyGoogolPenalty(resource,D.exact(text),rate,state);
   }
 
   function applyQuantityGoogolMultiplier(rate,factor,bounded=false){
@@ -499,8 +625,8 @@
     cultivationGainBase, cultivationCountExponent, cultivationGainExponent, applyCultivationGain, cultivationGain,
     GOOGOL_PENALTY: "googolPenalty",
     withGoogolPenaltyLeftLimit,prepareImmutableScope,
-    getGoogolPenaltyStrength,
-    googolPenaltyDetails,multiplierForTowerInterval,
+    getGoogolPenaltyStrength,scienceRateWord,
+    googolPenaltyDetails,multiplierForTowerInterval,applyDecimalGoogolPenalty,
     nextGoogolPenaltyBoundary,
     googolPenaltyMultiplier,
     applyQuantityGoogolMultiplier,applyGoogolPenalty, settleGoogolGain, prepareGoogolGain, tinyGoogolBound, freeTargetCovered

@@ -539,16 +539,29 @@
       function captureSettlementInput(state,initial) {
         // A private work owns these exact containers. Compare all stored data
         // directly; unfamiliar JS objects keep the defensive serializer.
-        const B=WIS.Core.BigNum,skip=key=>key==='timeLedger'||key==='lastUpdateAt',unsupported={},visited=new WeakMap(),rows=[],empty=[];
+        const B=WIS.Core.BigNum,skip=key=>key==='timeLedger'||key==='lastUpdateAt',unsupported={},visited=new WeakMap();
+        const rows=[],decimals=[],extensible=[],empty=[],roots={};
         let copyFields=0;
         function capture(owner,key,copyItem){
-          const value=owner[key];if(value===null||typeof value==='string'||typeof value==='boolean'||typeof value==='number'&&Number.isFinite(value))return value;
+          const value=owner[key];roots[key]=value;
+          return captureValue(value,copyItem);
+        }
+        function captureValue(value,copyItem){
+          if(value===null||typeof value==='string'||typeof value==='boolean'||typeof value==='number'&&Number.isFinite(value))return value;
           if(!value||typeof value!=='object')throw unsupported;
-          const prototype=prototypeOf(value);
-          if(B.isDecimal(value)){rows.push({owner,key,value,prototype,decimal:true,sign:value.sign,layer:value.layer,mag:value.mag});return copyItem?B.BN(value):value;}
+          if(B.isDecimal(value)){
+            decimals.push({value,prototype:prototypeOf(value),sign:value.sign,layer:value.layer,mag:value.mag});
+            return copyItem?B.BN(value):value;
+          }
           const array=Array.isArray(value);
-          if(WIS.Core.Amount?.isCanonicalTail?.(value)||WIS.Core.FiniteProgress?.isCanonical(value)||
-             array&&WIS.Meta.ClosedTreasures?.isRestoredInput?.(value)){rows.push({owner,key,value,prototype,immutable:true});return value;}
+          if(array?WIS.Core.Amount?.isCanonicalTail?.(value)||WIS.Meta.ClosedTreasures?.isRestoredInput?.(value):
+             WIS.Core.FiniteProgress?.isCanonical(value)){
+            // The parent records the reference. A non-extensible owner
+            // cannot change its prototype, even while the slice is paused.
+            if(Object.isExtensible(value))extensible.push({value,prototype:prototypeOf(value)});
+            return value;
+          }
+          const prototype=prototypeOf(value);
           // A single colour per owner distinguishes an active ancestor
           // from a fully checked alias. Cycles still use the serializer.
           const seen=visited.get(value);
@@ -563,6 +576,7 @@
           // Array.map semantics through the regular domain copier.
           let copy=copyItem?(array?prototype===Array.prototype&&keys.length===value.length&&
             value.constructor===Array&&value.map===Array.prototype.map?new Array(value.length):null:{}):null;
+          rows.push({value,prototype,array,length:array?value.length:null,keys,values});
           let kept=0;
           // Estimate the size of a detached branch during the existing
           // validation walk. Sparse arrays still cost their entire length.
@@ -590,23 +604,16 @@
             }
             if(i!==kept)keys[kept]=child;
             values[kept++]=item;
-            // Populate in the source order, including the independent clock.
+            // Walk children from the same read. Each container's parent
+            // already retains its exact identity for the next resume.
+            const scalar=item===null||typeof item==='string'||typeof item==='boolean'||typeof item==='number'&&Number.isFinite(item);
+            const entry=scalar?item:captureValue(item,copy?copyItem:null);
             if(copy){
-              if(child==='__proto__')Object.defineProperty(copy,child,{value:item,writable:true,enumerable:true,configurable:true});
-              else copy[child]=item;
+              if(child==='__proto__')Object.defineProperty(copy,child,{value:entry,writable:true,enumerable:true,configurable:true});
+              else copy[child]=entry;
             }
           }
           if(kept<keys.length)keys.length=values.length=kept;
-          rows.push({owner,key,value,prototype,decimal:false,array,length:array?value.length:null,keys,values});
-          // Scalar leaves are already captured above.
-          // Keep ownership and shape checks for every container at each resume.
-          for(let i=0;i<values.length;i++){
-            const item=values[i],name=keys[i];
-            const scalar=item===null||typeof item==='string'||typeof item==='boolean'||typeof item==='number'&&Number.isFinite(item);
-            if(scalar)continue;
-            const next=capture(value,name,copy?copyItem:null);
-            if(copy)copy[name]=next;
-          }
           visited.set(value,false);
           return copy||(copyItem?copyItem(value):value);
         }
@@ -621,9 +628,15 @@
         const check=()=>{
           const objectProto=Object.prototype,arrayProto=Array.prototype;
           const plain=noEnumerableKeys(objectProto),arrays=plain&&noEnumerableKeys(arrayProto);
-          for(const row of rows){const value=row.owner[row.key];if(value!==row.value||prototypeOf(value)!==row.prototype)return false;
-            if(row.immutable)continue;
-            if(row.decimal){if(!sameValue(value.sign,row.sign)||!sameValue(value.layer,row.layer)||!sameValue(value.mag,row.mag))return false;continue;}
+          if(state.core!==roots.core||state.powerSystem!==roots.powerSystem||state.cultivation!==roots.cultivation||state.meta!==roots.meta)return false;
+          for(const row of decimals){
+            const value=row.value;
+            if(prototypeOf(value)!==row.prototype||!sameValue(value.sign,row.sign)||!sameValue(value.layer,row.layer)||!sameValue(value.mag,row.mag))return false;
+          }
+          for(const row of extensible)if(prototypeOf(row.value)!==row.prototype)return false;
+          for(const row of rows){
+            const value=row.value;
+            if(prototypeOf(value)!==row.prototype)return false;
             if(row.array&&value.length!==row.length||typeof value.toJSON==='function')return false;
             const direct=row.prototype===null||row.prototype===objectProto&&plain||row.prototype===arrayProto&&arrays;
             let index=0;
@@ -960,7 +973,7 @@
             if((unit.deferredMartial||unit.deferredChangSheng)&&!retainStart)unit.snapshot=S.cloneForSimulation(candidate);
             const draft=retainStart&&!fork?S.createDraft(candidate):null;
             if(fork){
-              candidate=S.cloneForSimulation(candidate);
+              candidate=S.cloneSettlementInput(candidate);
               onlineMetrics.domainClones++;
             }else if(draft)candidate=draft.state;
             R.setState(candidate);
@@ -1064,8 +1077,10 @@
           let lastBoundary=began,longestPart=0,entryRates;
           // Install the private arithmetic owner once per synchronous slice.
           // Each sub-operation still gets a fresh effect snapshot.
-          const runSlice=()=>withBudget(advanceParts);
-          const runPriced=livePrices&&liveSampling(candidate,timeSegment)?()=>livePrices.run(runSlice,()=>candidate):runSlice;
+          const runPriced=livePrices&&liveSampling(candidate,timeSegment)?()=>livePrices.run(advanceParts,()=>candidate):advanceParts;
+          // The projection scope selects its safe scalar range on entry.
+          // Install this job's owner first, and unwind both on every yield.
+          const runSlice=()=>withBudget(proofs?()=>proofs.projections.run(()=>proofs.formulas.run(runPriced)):advanceParts);
           function advanceParts(){
             do {
               const stage=costStage;
@@ -1092,7 +1107,7 @@
           }
           try{
             R.setState(candidate);entryRates={...WIS.tmp.rates};restoreTransient(transient);WIS.tmp.tick=candidateTick;
-            R.withMathPolicy(R.MathPolicy.ONLINE_EXACT,()=>R.withProjection(()=>R.withOfflineExecution(()=>R.withRandomSource(candidateRandom,proofs?()=>proofs.projections.run(()=>proofs.formulas.run(runPriced)):runSlice))));
+            R.withMathPolicy(R.MathPolicy.ONLINE_EXACT,()=>R.withProjection(()=>R.withOfflineExecution(()=>R.withRandomSource(candidateRandom,runSlice))));
             transient=transients();candidateTick=WIS.tmp.tick;rates={...WIS.tmp.rates};
           }catch(error){closeWork();throw error;}
           finally{
@@ -1142,6 +1157,7 @@
         const roots=value?.roots;
         if(!roots||roots[0]!==state.core||roots[1]!==state.powerSystem||roots[2]!==state.cultivation||roots[3]!==state.meta)throw Error('在线段起始状态已改变');
         WIS.Core.Amount?.checkDomain(value.candidate);
+        WIS.Cultivation?.ScienceTier?.checkCandidate(value.candidate,state);
         onlinePrepared.delete(token);
         // New time registration belongs to the live queue, never to the candidate.
         value.candidate.core.runtime.timeLedger=state.core.runtime.timeLedger;
@@ -1253,6 +1269,7 @@
               const wins=WIS.Meta.Challenges.takeWins(original);
               const finished=draft.finish();
               WIS.Core.Amount?.checkDomain(finished);
+              WIS.Cultivation?.ScienceTier?.checkCandidate(finished,previous);
               if(wins)for(const {key,repeat} of wins)WIS.Meta.Challenges.noteWin(finished.meta.challenges,key,repeat);
               Object.assign(original,finished);
             }

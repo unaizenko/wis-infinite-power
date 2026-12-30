@@ -640,6 +640,18 @@
       ["自动消耗",(B.gt(cost,0)?"−":"")+per(cost)],
       [zero?"收支持平":loss?"净减少":"净增加",per(B.abs(net))]
     ];
+    const h=receipt.history;
+    if(h){
+      const signed=v=>(B.lt(v,0)?"−":B.gt(v,0)?"+":"")+show(B.abs(v))+unit;
+      const span=n=>Number(n.toFixed(3));
+      rows.push([(h.partial?"本拍已结":"本拍净增")+" · "+span(h.seconds)+" 游戏秒",signed(h.delta)]);
+      if(h.game)rows.push(["最近 "+span(h.game)+" 游戏秒净增",signed(h.total)]);
+      if(h.elapsed){
+        rows.push(["近 "+span(h.elapsed)+" 现实秒平均",signed(h.average)+"/现实秒"],
+          ["已结算 · 待结 · 舍弃",span(h.paid)+" · "+span(h.pending)+" · "+span(h.lost)+" 秒"],
+          "按连续确认的自动收支统计。待结为当前队列，其余时间为窗口内的现实秒数。");
+      }
+    }
     let pending;
     try{pending=WIS.Simulation.RateReceipts.pendingBalance(state(),receipt.resource);}catch(_){}
     if(pending)rows.push(["当前待入账",F.readout(WIS.Core.Amount.project(pending),show)+unit]);
@@ -716,7 +728,7 @@
     }
     if (notes[key]&&!combined) rows.push(notes[key]);
     if(martial)rows.push(...martial.rows);
-    if (receipt && !combined&&!big&&!coefficient)rows.push(martial?"按结算游戏时间折算，含被动产出和自动兑换。":"按最近结算的游戏秒数折算。");
+    if (receipt && !combined&&!big&&!coefficient)rows.push(martial?"按结算游戏时间折算，含被动产出和自动兑换。":"上方秒速按最近确认的游戏时间折算。例如 0.1 游戏秒结算一拍，本拍净增是该拍秒速的十分之一。");
     return {title:label+" · "+(receipt?"收支":"详情"),lead:receipt?rateHeadline(view,show,big?.symbol||coefficient?.symbol):"",receipt,rows,
       detail,detailTitle,sections:big?.sections||martial?.sections,links:big?.links,
       sources:sources(key,s),sourceTitle:combined||coefficient?"当前产出试算":"产出来源与计算",
