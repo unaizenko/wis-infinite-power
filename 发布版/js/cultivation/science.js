@@ -18,7 +18,8 @@
     const projected=[];
     const eligible=Object.keys(inputs).map(Number).filter(i=>{
       if(!prior.tech[C.relics[i][1]])return false;
-      projected[i]=D.project(inputs[i]);
+      projected[i]=i===9&&inputs[9]===inputs[0]&&projected[0]!==undefined?
+        projected[0]:D.project(inputs[i]);
       return B.gt(projected[i],0);
     });
     if(!eligible.length)return;
@@ -155,12 +156,14 @@
       const first=at-(count-1)*C.geneInterval;
       const old=first-x.lastTrain>(won(s,3)?120:60)?0:x.skill;
       x.skill=Math.min(5,old+count);x.lastTrain=at;
+      for(const row of [x.stats.total,x.stats.current])row.skill=Math.max(row.skill,x.skill);
     }
   }
   function train(s,gain){
     if(!active(s)||Replay.isolated(s))return;
     const x=get(s),A=W.Core.Amount;
     drop(s,x,{1:x.locks,2:A?.isAmount(gain)?A.project(gain):gain});
+    M.countEvent(x,'training');
     trainingEffects(s,x,gain,x.age,1);
     M.record(s,x);
   }
@@ -176,6 +179,7 @@
   function geneTrain(s,x,strength,count,at){
     // Only the first session can change the lock tier for a fixed output.
     const old=x.locks;
+    M.countEvent(x,'genes',count);
     trainingEffects(s,x,strength,at,count);
     if(count>1&&old!==x.locks){
       drop(s,x,{1:old,2:strength},x,1);
@@ -420,9 +424,12 @@
     x.limit=D.integerText(n);
     if(D.stop(x)&&n>=D.retain)Replay.setCredit(x,0);
     Replay.remember(s,x);
-    const oldAcc=previous?D.integerText(previous.acc):null;
+    // Equal endpoints can share the immutable decimal text, including
+    // the two generators left at the starting level by mode 3.
+    const before=previous?new Map():null;
     for(const k of M.devices){
-      x.old[k]=previous?(previous[k]===previous.acc?oldAcc:String(previous[k])):x[k];
+      if(previous&&!before.has(previous[k]))before.set(previous[k],D.integerText(previous[k]));
+      x.old[k]=previous?before.get(previous[k]):x[k];
       if(!(k==='acc'?keep.acc:keep.generators))x[k]='1';
     }
     inputs[3]+=delta;
@@ -685,12 +692,12 @@
     if(q.tier)return installTierQuote(s,x,inputs,q);
     const acc=q.acc-D.integer(x.acc),joules=q.joules-D.integer(x.joules);
     if(!acc&&!joules&&q.power===D.integer(x.power))return false;
-    const fee=x.token.length>=4096?String(q.fee):q.fee;
+    const fee=x.token.length>=4096?D.integerText(q.fee):q.fee;
     if(!pay(x,fee))throw Error('设备批购余额发生变化');
     if(x.reality)x.reality.paid=D.add(x.reality.paid,fee);
     x.acc=D.integerText(q.acc);
-    x.joules=q.joules===q.acc?x.acc:String(q.joules);
-    x.power=q.power===q.acc?x.acc:String(q.power);
+    x.joules=q.joules===q.acc?x.acc:D.integerText(q.joules);
+    x.power=q.power===q.acc?x.acc:q.power===q.joules?x.joules:D.integerText(q.power);
     if(joules)inputs[0]+=joules;
     if(acc&&M.available(s,x,20000n))inputs[9]+=acc;
     if(q.gen&&x.tech.T1===3)inputs[4]+=q.gen;
@@ -702,7 +709,7 @@
   // research or income updates occur until the automation loop returns.
   function* expansionBatch(s,x,wait){
     const a=x.prefs.auto,mode=deviceMode(s,x);
-    if(!a.acc||Replay.locked(s)||level(x)<D.retain||
+    if(!a.acc||level(x)<D.retain||
        (x.tech.G02&&x.seeds<20)||(wait&&(!a.joules||!a.power)))return;
     const count=Math.min(1024,Math.floor(x.credit??0));
     if(count<2)return;
@@ -718,7 +725,7 @@
       if(D.stop(x,next.level))break;
       if((i+1)%64===0)yield;
     }
-    const price=D.batchPrices(x,false,s);
+    const price=D.batchPrices(x,s.activeChallenge==='sciHeat',s);
     function quote(n){
       const acc=path[n-1].capacity;
       // With immediate expansion, Token priority buys half, balanced and
@@ -751,11 +758,11 @@
   // the last expansion separately from the final (possibly refilled) row.
   function* highExpansionQuote(s,x,wait){
     const a=x.prefs.auto,l=level(x);
-    if(l<D.selfGrowth||Replay.locked(s)||!a.acc||!a.expand||
+    if(l<D.selfGrowth||!a.acc||!a.expand||
        !M.available(s,x,10n)||!M.available(s,x,6n)||!M.available(s,x,5n)||
        (x.tech.G02&&x.seeds<20)||(wait&&(!a.joules||!a.power)))return;
     const mode=deviceMode(s,x),cap=D.cap(x),from={};
-    const price=D.batchPrices(x,false,s,true);
+    const price=D.batchPrices(x,s.activeChallenge==='sciHeat',s,true);
     for(const k of M.devices){
       from[k]=D.integer(x[k]);
       if(from[k]>cap||price.oldLevel(k)>from[k])return;
@@ -772,12 +779,13 @@
     // selects an algorithm only; every accepted bill is still checked.
     if(spendable==='0'||!D.ledger(spendable)&&spendable.length+8<x.acc.length)return;
     let budget;
+    const width=D.ledger(spendable)?H.digits(spendable):BigInt(spendable.length);
     // A bit length b is strictly below 10^ceil(0.30103*b).
     // Only skip parsing an obviously larger purse. The final pay()
     // still checks and debits the full decimal amount, including reserves.
     function fits(bill){
-      if(budget===undefined&&!D.ledger(spendable)&&spendable.length>4096&&
-         Math.ceil(bill.toString(2).length*30103/100000)<spendable.length)return true;
+      if(budget===undefined&&width>4096n&&
+         BigInt(Math.ceil(bill.toString(2).length*30103/100000))<width)return true;
       return bill<=(budget??(budget=wholeBudget(spendable)));
     }
     const stop=D.nextStop(x,l);
@@ -793,19 +801,24 @@
       if(!minimum)return;
     }
     let end=D.expansionBlock(l,cap,count);
-    if(stop!==null&&end.level>=stop){
+    // Challenges used to switch curves on the first individual jump into
+    // the compact tier. Keep that whole jump, then price its refill there.
+    // 1.01^200 < 10, so most blocks need no large boundary integer.
+    const gate=s.activeChallenge&&x.limit.length+Math.ceil(count/200)>=H.gate?10n**BigInt(H.gate-1):null;
+    const boundary=gate!==null&&(stop===null||gate<stop)?gate:stop;
+    if(boundary!==null&&end.level>=boundary){
       let lo=0,hi=count;
       while(lo+1<hi){
         yield;
         const mid=(lo+hi)>>1,probe=D.expansionBlock(l,cap,mid);
-        if(probe.level<stop)lo=mid;
+        if(probe.level<boundary)lo=mid;
         else {hi=mid;end=probe;}
       }
       if(hi<2)return;
       count=hi;
       // Capacity uses the level before the jump, even if the preset
       // cuts the jump short. Reaching the preset discards unused credit.
-      end.level=stop;
+      if(stop!==null&&end.level>=stop)end.level=stop;
     }
     function* quote(n,target,refill){
       const previous=target.previous;
@@ -826,7 +839,7 @@
       if(!fits(fee+gen))return;
       return {q:{acc,joules,power,gen,fee:fee+gen},target,count:n,old,refill};
     }
-    if(count===available&&end.level!==stop){
+    if(count===available&&end.level!==stop&&(gate===null||end.level<gate)){
       const filled=yield* quote(count,end,true);
       if(filled)return filled;
     }
@@ -858,6 +871,9 @@
       if(!B.eq(open,closed))x.foil=B.gt(open,closed);
     }
     const wait=a.wait&&deviceMode(s,x)!==3;
+    // A basic challenge can use the replay speed even though entering a replay
+    // is locked. Brain's level-50 stop must still go through canExpand.
+    const batchable=!Replay.locked(s)||(s.activeChallenge!=='sciBrain'&&Replay.bonusAllowed(s,x));
     for(;;){
       activate(s,x);
       if(x.tier===1&&a.expand&&x.credit>=2&&M.available(s,x,10n)&&M.available(s,x,6n)&&M.available(s,x,5n)&&s.activeChallenge!=='sciBrain'){
@@ -868,14 +884,14 @@
           commitExpansion(s,x,inputs,block.target,block.count,block.old);
           if(block.refill||D.stop(x))break;
         }
-      }else if(x.tier!==1&&a.expand&&x.credit>=2&&level(x)>=D.selfGrowth){
+      }else if(batchable&&x.tier!==1&&a.expand&&x.credit>=2&&level(x)>=D.selfGrowth){
         const block=yield* finishQuote(highExpansionQuote(s,x,wait),options);
         if(block){
           commitQuote(s,x,inputs,block.q);
           commitExpansion(s,x,inputs,block.target,block.count,block.old);
           if(block.refill||D.stop(x))break;
           if(options.rewardDeadline){options.onCommitProgress?.('science');yield;}
-          if(block.count===D.blockLimit)continue;
+          if(block.count===D.blockLimit||(s.activeChallenge&&H.active(x)))continue;
         }
       }
       const q=yield* finishQuote(deviceQuote(s,x),options);
@@ -883,7 +899,9 @@
       if(!a.expand||!M.available(s,x,10n)||!full(x,'acc')||
          wait&&!(full(x,'joules')&&full(x,'power'))||!expand(s,x,inputs)||D.stop(x))break;
       if(options.rewardDeadline){options.onCommitProgress?.('science');yield;}
-      if(x.credit>=2&&!H.active(x)){
+      // After a single purchase clears an old discount or the last seed,
+      // retry the challenge's tier-aware quote before buying another row.
+      if(batchable&&x.credit>=2&&!H.active(x)&&(!s.activeChallenge||level(x)<D.selfGrowth)){
         const batch=yield* finishQuote(expansionBatch(s,x,wait),options);
         if(batch){
           commitQuote(s,x,inputs,batch.q);

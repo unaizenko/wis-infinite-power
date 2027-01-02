@@ -99,7 +99,7 @@
       recordCurrentAchievements:A.recordCurrent,
       notifyNewAchievements:noop,markAchievementsDirty:noop,showNotice:noop,requestRender:noop,
       formatElapsedTime:WIS.UI.Format.elapsedTime,format:WIS.UI.Format.number,resetOnlineAccumulators:noop,
-      checkpoint:()=>host.checkpoint(),checkpointIntervalMs:100,yieldToHost:privateCandidate=>host.yield(privateCandidate),snapshotState:snapshot,restoreState:restore,
+      checkpoint:()=>host.checkpoint(),checkpointIntervalMs:100,yieldToHost:(privateCandidate,offlineTail)=>host.yield(privateCandidate,offlineTail),snapshotState:snapshot,restoreState:restore,
       snapshotTransient:()=>({power:WIS.Power.Scale.snapshotTreasureTransient(),cultivation:WIS.Cultivation.Immortal.snapshotTreasureTransient()}),
       restoreTransient:p=>{WIS.Power.Scale.restoreTreasureTransient(p.power);WIS.Cultivation.Immortal.restoreTreasureTransient(p.cultivation);},
       setLastTickAt(now){const ledger=state.core.runtime.timeLedger;if(ledger.awaySince===null)state.core.runtime.timeLedger={...ledger,boundaryAt:Math.max(ledger.boundaryAt,now)};},

@@ -186,12 +186,12 @@
       { key:"greatHeavenlyVenerable", system:"仙道", name:"大天尊", description:"突破第三步·空劫。", reward:() => `根据本源数量提升法力、仙灵力、仙力、元力、涅力获取；当前 ×${format(greatHeavenlyVenerableMultiplier(state),4)}`, check: () => (WIS.Cultivation.Xiuzhen.get(state).highestRealm || 0)>=10 },
       { key:"universe", name:"宇宙", description:"抵达单体宇宙量级。", reward:() => `根据宇宙意志数量降低普通宝物进度需求；当前 ÷${format(ordinaryTreasureRequirementDivisor(state),4)}`, check: () => mysticUniverse(state)||adventurerUniverse(state)||!!state.cultivation.systems.science?.universe||hasAchievement("sci14")||(WIS.Cultivation.Xiuzhen.get(state).highestRealm || 0)>=7 || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state) },
       { key:"infinityPower", name:"无限之力", description:"拥有至少1000单体宇宙系数N。", reward:"无限点数获取基础值+3（参与获取倍率计算）", check: inputs => inputs.coefficient(1000) },
-      { key:"eternalWitness", name:"一证永证", description:"完成无限挑战·圆环之理。", reward:"普通无限转生（含终末清算）、重置无限强化及快速入场保留体系挑战（含现实挑战）、已购三尸入口、有效纪录和文明重演快照。圆环、大罗入场除外", check: () => challengeCompletionCount("infinityRing")>0 },
+      { key:"eternalWitness", name:"一证永证", description:"完成无限挑战·圆环之理。", reward:"普通无限转生（含终末清算）、重置无限强化及快速入场保留体系挑战（含现实挑战）、已购三尸入口、有效纪录和文明重演快照。圆环之理、大罗兼修期间暂时清空，通关或退出时恢复，首次通关圆环也生效。", check: () => challengeCompletionCount("infinityRing")>0 },
       { key: "infantTransformationImmortal", system: "仙道", name: "婴变为仙", description: "解锁仙道·修真道·婴变。", reward: "解锁仙道挑战·阴虚阳实", check: () => (WIS.Cultivation.Xiuzhen?.get(state).highestRealm || 0) >= 2 },
       { key: "powerOne", name: "战力 1", description: "获得至少 1 战力。", reward: "解锁强化界面", check: inputs => inputs.total(1) },
       { key: "five", name: "战五渣", description: "累计获得 5 战力。", reward: "战力获取 ×1.05", check: inputs => inputs.total(5) },
       { key: "brick", name: "爆砖", description: "拥有 200 战力。", reward: "每个已达成成就提供 +0.1 J/秒", check: () => state.brickUnlocked },
-      { key: "trueBrick", name: "真爆砖", description: "一次锻炼获得 200 战力。", reward: "健身等级上限 +20", check: inputs => inputs.single(200) },
+      { key: "trueBrick", name: "真爆砖", description: "一次锻炼获得 200 战力。", reward: "健身等级上限 +20", singleTraining: true, check: inputs => inputs.single(200) },
       { key: "lightningFiveWhip", name: "闪电五连鞭", description: "2 秒内手动点击 5 次锻炼，可在锻炼区免费练习。", reward: "可以通过长按代替点击" },
       { key: "trainingUp", name: "练起来", description: "游戏时间达到10 分钟。", reward: "解锁统计界面", check: () => state.totalElapsedSeconds >= 600 },
       { key: "aspireImmortality", system: "仙道", name: "我欲成仙", description: "解锁炼气。", reward: "每个已解锁仙道境界使法力获取 ×1.2", check: () => state.qiRefiningUnlocked },
@@ -280,6 +280,7 @@
                 : scaleIndex === 14
                   ? "获得本成就且当前战力达到 1e100 时，解锁「行动·大数」。"
                   : "奖励：后续加入",
+          singleTraining: true,
           check: inputs => inputs.scale(scale)
         }
       );
@@ -330,10 +331,10 @@
 
   // Eligibility is sampled anew for every quote or commit. Read each complete
   // balance at most once and never evaluate the condition of an earned reward.
-  function achievementInputs() {
+  function achievementInputs(single) {
     const A = WIS.Core.Amount, full = A?.enabled();
     const reached = (amount, threshold) => full ? A.compare(amount, threshold) >= 0 : gte(amount, threshold);
-    let power, single, coefficient;
+    let power, coefficient;
     return {
       earned: state.meta.achievements,
       total(threshold) {
@@ -360,7 +361,7 @@
   function achievementDefinitions() {
     const inputs = achievementInputs();
     return orderedAchievements().map(rule => {
-      const { check, ...row } = rule;
+      const { check, singleTraining, ...row } = rule;
       row.completed = isCompleted(rule, inputs);
       if (typeof row.description === "function") row.description = row.description();
       if (typeof row.reward === "function") row.reward = row.reward(row.completed);
@@ -386,11 +387,25 @@
   }
 
   function recordCurrentAchievements() {
-    const inputs = achievementInputs(), pending = [];
+    return recordEligible(orderedAchievements());
+  }
+
+  // A confirmed training result may be too small to change stored power.
+  // Test only single-training rules against this attempt, never its preview
+  // or an accumulated balance. Keep a rejected repeat a complete no-op.
+  function recordProtectedTraining(gain) {
+    return recordEligible(orderedAchievements().filter(rule => rule.singleTraining), gain);
+  }
+
+  function recordEligible(rules, trainingGain) {
+    const inputs = achievementInputs(trainingGain), pending = [];
     // A grant can change other qualifications. Finish every check against
     // the same pre-grant state, then record in the original catalog order.
-    for (const rule of orderedAchievements()) {
+    for (const rule of rules) {
       if (rule.check && !recorded(inputs.earned, rule.key) && rule.check(inputs)) pending.push(rule.key);
+    }
+    if (trainingGain !== undefined && pending.length) {
+      WIS.Core.State.maxStatistic(state, "maxSinglePowerGain", trainingGain);
     }
     for (const key of pending) WIS.Meta.Achievements.record(state, key);
     return pending.length > 0;
@@ -452,8 +467,9 @@
     unlockedKeys(state) {
       return Object.keys(state.meta.achievements || {}).filter((key) => state.meta.achievements[key]);
     },
+    pathCatalog:()=>orderedAchievements().filter(a=>a.system==='仙道'||a.system==='武道').map(({key,name,system})=>({key,name,system})),
     hasCurrent: hasAchievement, definitions: achievementDefinitions, states: achievementStates, completedCountForJ,
-    recordCurrent: recordCurrentAchievements, notifyNew: notifyNewAchievements,
+    recordCurrent: recordCurrentAchievements, recordProtectedTraining, notifyNew: notifyNewAchievements,
     createPresentation, beyondFractalReward,
     isTrainingCombo, trainingClickTarget: RAPID_TRAINING_CLICK_TARGET, trainingWindowMs: RAPID_TRAINING_CLICK_WINDOW_MS,
     achievementsUnlocked, upgradesUnlocked, cultivationUnlocked, treasuresUnlocked,

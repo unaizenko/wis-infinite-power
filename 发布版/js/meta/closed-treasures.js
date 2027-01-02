@@ -1016,6 +1016,9 @@
    // A write, reanchor, or prefix replay replaces the private record or tail.
    // The yielding funding cursor keeps its original work-local arithmetic.
    const reuseWords=!privateFunding && A.enabled();
+   const frozenTower=reuseWords&&baseRule.immortal&&!recovering&&!W.Core.CertifiedRankMath.isWorkActive()&&
+    W.Core.Runtime.isProjection()&&
+    W.Core.Runtime.getMathPolicy()===W.Core.Runtime.MathPolicy.OFFLINE_APPROX;
    const addWords=reuseWords?addFundingView:L.add;
    let composedRecord=null,composedTail=null,composedWords=null;
    // Inherited-tail checks and post-credit archive boundaries are distinct.
@@ -1045,6 +1048,7 @@
       if(W.Core.AmountProducts.extended(fundingTail)===true)
        words=W.Core.AmountProducts.sumView(header,fundingTail,false,known||null,true);
      }
+     if(!words&&frozenTower)words=W.Core.AmountProducts.mergeTowerRows(fundingTail,creditHeader(r));
      if(!words)words=fundingWords(r,fundingTail,addWords);
      composedWords=words;composedRecord=r;composedTail=fundingTail;
     }
@@ -1059,7 +1063,10 @@
    let settledFunds=null,idle=false;
    function* settle(allowCompaction=true,opening=null){
     if(A.enabled()&&fundingTail.length>=32)W.Core.AmountProducts.prepareFundingView(fundingTail);
-    const funds=yield ()=>effective(r,fundingTail,fundingTail.length?currentFundingWords():null,key);
+    const words=frozenTower&&fundingTail.length?currentFundingWords():null;
+    const towers=words&&W.Core.AmountProducts.offlineFunding(words);
+    const funds=towers?C.create({...r,funding:towers.funding,acc:towers.acc}):
+     yield ()=>effective(r,fundingTail,fundingTail.length?currentFundingWords():null,key);
     let interval=null;
     if(canCertify){
      settledFunds=funds;
@@ -1082,9 +1089,14 @@
     const fullFunds=A.enabled()&&(fundingTail.length||r.acc.sign&&r.funding.layer>0||
       (curve.quoteBounds||curve.quoteWords)&&r.funding.gt(0))?
      yield currentFundingWords:null;
-    // Constructing the curve invalidates the previous local settlement.
-    // A later fixed-purse proposal revalidates this receipt with
-    // recordPayment, including the exact inventory checked by idleReceipt.
+    // At the original anchor there is no prior debit. Check the
+    // first price against all decoded factors before and after a credit.
+    if(towers&&!interval&&r.version===1&&r.context.type==='exponential'&&n.eq(r.n0)&&
+       !curve.quoteWords&&!curve.withFunding&&curve.logStep?.gt(0)){
+     const first=curve.cost(B.ONE);
+     if(curve.cost(B.ZERO).eq(0)&&!curve.quoteBounds?.(B.ONE,64)&&towers.below(first))
+      interval={batches:coordinates(B.ZERO),spent:coordinates(B.ZERO),nextCost:coordinates(first)};
+    }
     if(interval)lastSettlement={count:n,gained:B.ZERO,batches:restoreCoordinates(interval.batches),
      spent:restoreCoordinates(interval.spent),nextCost:restoreCoordinates(interval.nextCost)};
     const options={previous:n,fullFunds,retainedDebt:!fundingTail.length&&n.eq(start),
@@ -1118,7 +1130,10 @@
     if(allowCompaction&&A.enabled()&&n.gt(0)&&(fundingTail.length>4||fundingTail.some(w=>w.length>384))&&!previousPrefix&&!recovering&&!repriced&&!pending.length&&
        (idleKeys.has(key)||coreImprints.has(key)||baseRule.immortal||key==='originImprint')){
       const paid=yield ()=>curve.quoteBounds?.(lastSettlement.batches,64)?.hi??C.quoteWords(curve,lastSettlement.batches,lastSettlement.spent);
-      const small=yield* fixedPurse(r,fundingTail,paid,(words,head)=>{
+      // With no debit, a purse of at most two rounded atoms cannot
+      // preserve three independent positive factors. Keep the exact tail.
+      const separate=towers&&words.length>=3&&paid.length===1&&paid[0]==='0';
+      const small=!separate&&(yield* fixedPurse(r,fundingTail,paid,(words,head)=>{
         const priced=baseCurve.withFunding?baseCurve.withFunding(head,()=>words):baseCurve;
         const {batches:m,spent}=lastSettlement;
         // Compaction changed the purse. For consecutive integer stock and
@@ -1134,7 +1149,7 @@
         if(!C.coversLedger(words,priced,m,spent))return false;
         const check=C.solve(C.recordPayment(head,lastSettlement),priced,{previous:n,fullFunds:words});
         return check.count.eq(n)&&check.spent.eq(lastSettlement.spent);
-      });
+      }));
 
       if(small){
        // The opening header and residual form one rollback point, even
@@ -1284,7 +1299,14 @@
       let funded,split=null;
       if(delayed)fundingTail=delayed;
       else{
-       funded=yield ()=>addWords(currentFundingWords(),reuseWords?A.wordView(income):A.words(income));
+       funded=yield ()=>{
+        const opening=currentFundingWords(),credit=reuseWords?A.wordView(income):A.words(income);
+        return frozenTower&&W.Core.AmountProducts.mergeTowerRows(opening,credit)||addWords(opening,credit);
+       };
+       if(frozenTower){
+        const residual=W.Core.AmountProducts.mergeTowerRows(funded,header,true);
+        if(residual&&W.Core.AmountProducts.extended(residual))split=W.Core.AmountProducts.copyPrepared(residual);
+       }
        if(reuseWords&&livePricing&&shortPrice)
         split=yield ()=>W.Core.AmountProducts.splitFundingHeader(funded,header);
        fundingTail=split||(yield ()=>L.subtract(funded,header));

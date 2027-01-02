@@ -80,7 +80,12 @@
       }
     }
     if(Object.keys(history).length)n.history={unlockedAbilities:history};
-    for (const f of ["longxiangProgress","automationTime","heartPotential","heartInvestment"]) {if(WIS.Core.Amount?.enabled())Object.assign(n,WIS.Core.Amount.fieldParts(WIS.Core.Amount.field(raw,f),f));else n[f] = nonnegative(raw[f]);}
+    for (const f of ["longxiangProgress","automationTime","heartPotential","heartInvestment"]) {
+      const A=WIS.Core.Amount;
+      if(!A?.enabled())n[f]=nonnegative(raw[f]);
+      else if(f==="heartInvestment")Object.assign(n,A.archivedFieldParts(raw,f));
+      else Object.assign(n,A.fieldParts(A.field(raw,f),f));
+    }
     n.heartLedgerExponent = nonnegative(raw.heartLedgerExponent,1);
     if(raw.halfSecondAutomation!==undefined){
       if(raw.halfSecondAutomation!==true)throw Error('旧武道自动化标记无效');
@@ -698,7 +703,13 @@
     // An income candidate starts normalized. Each grant, including wind and
     // cloud, writes canonical bounded fields before this private branch installs.
     const validated = validatedIncome ? n : normalize(n);
-    const rewardMeta = grandHarmonyMeta(s,validated,meta);
+    let rewardMeta = grandHarmonyMeta(s,validated,meta);
+    const paths=WIS.Cultivation.PathStatistics;
+    if(conversionKey==='heart'&&s.meta?.statistics&&paths){
+      const pathProgress=paths.increment(s.meta.statistics.pathProgress||paths.initial(s),'heart');
+      const base=rewardMeta||s.meta;
+      rewardMeta={...base,statistics:{...base.statistics,pathProgress}};
+    }
     s.cultivation = {...s.cultivation,systems:{...s.cultivation?.systems,martial:validated}};
     if(rewardMeta)s.meta=rewardMeta;
     if (core) {
@@ -1179,6 +1190,12 @@
     const power = String(order).replace(/[0-9]/g, digit => '⁰¹²³⁴⁵⁶⁷⁸⁹'[digit]);
     return { met, note:'首次需高阶多元达到 N' + power + (met ? '（已满足）' : '（行动·无限升阶）') };
   }
+  // Finite decimals for the bounded training and unlock curves. Keep the
+  // full requirement (not a fee) until it is compared to the signed wallet.
+  const xingYiHearts = Array.from({length:byKey.get("xingYi").maxLevel+1},
+    (_,level) => String(15n * 125n ** BigInt(level)) + "e-" + 2*level);
+  const longXiangNeeds = Array.from({length:byKey.get("longXiang").maxLevel},
+    (_,i) => String(60n * 14n ** BigInt(i)) + "e-" + i);
   function abilityView(s,key) {
     const a = byKey.get(key), level = a ? abilityLevel(s,key) : 0;
     if (!a) return {key,level:0,maxLevel:0,cost:B.ZERO,requirements:{qi:B.ZERO,body:B.ZERO,heart:B.ZERO},allowed:false,reason:"未知能力",effectText:""};
@@ -1186,8 +1203,8 @@
     if (key !== "geneEnergy" || level === 0) for (const [k,v] of Object.entries(a.requirements)) requirements[k] = B.BN(v);
     if (key === 'mindPlanet') requirements.heart=B.BN([500,1000,2500][Math.min(level,2)]);
     if(key==='dragonTransform')requirements.body=B.BN(2e6*2**level);
-    if (key === "xingYi") requirements.heart = B.mul(15,B.pow(1.25,level));
-    if (["qianKun","liuMai"].includes(key)) requirements.qi = B.mul(20,B.pow(2,level));
+    if (key === "xingYi") requirements.heart = xingYiHearts[level];
+    if (["qianKun","liuMai"].includes(key)) requirements.qi = B.BN(20 * 2 ** level);
     let cost = Array.isArray(a.price) ? B.BN(a.price[Math.min(level,a.price.length-1)]) : B.BN(a.price);
     if(key==='acupoints')cost=B.BN(acupointPrice(level));
     if(key==='dragonTransform')cost=B.BN(2e5*2**level);
@@ -1197,7 +1214,7 @@
     if (key === "duoMing") cost = B.BN(2+Math.floor(level/2));
     if (a.group && !level) {
       const count = C.abilities.filter(x => x.group === a.group && (get(s).abilities[x.key] || 0)>0).length;
-      const factor = B.pow(a.group === "guoshu" ? 1.5 : 2,count);
+      const factor = (a.group === "guoshu" ? 1.5 : 2) ** count;
       requirements.heart = B.mul(requirements.heart,factor);
       if (a.group === "jueji") cost = B.mul(cost,factor);
     }
@@ -1241,11 +1258,13 @@
     const n = normalize(get(s)); debit(n,view.costResource,view.cost); n.abilities[key] = view.level+1;
     if(!n.history)n.history={unlockedAbilities:{}};
     n.history.unlockedAbilities[key]=true;
+    const archived=key==='changSheng'&&s.meta?.statistics&&WIS.Cultivation.PathStatistics?.archive(s);
     if (key === "changSheng") {
       for (const a of C.abilities) if (a.branch === "inner") delete n.abilities[a.key];
       n.longxiangProgress = B.ZERO;if(WIS.Core.Amount?.enabled())n.longxiangProgressResidual=[];
     }
     commit(s,n);
+    if(archived)s.meta.statistics.pathProgress=archived;
     recordAutomatic(flow,'spent',view.costResource,view.cost);
     if (key === 'wind' || key === 'cloud' || key === 'fiveRealms' || key==='daoAncestor' || key==='beyondDao') recordEraAchievements(s);
     if (view.branch === "inner" && view.level === 0) recordInnerMastery(s);
@@ -1463,14 +1482,14 @@
     if(A?.enabled()){let clock=A.add(A.field(n,'automationTime'),dt);if(A.compare(clock,interval)>0)clock=A.from(interval);Object.assign(n,A.fieldParts(clock,'automationTime'));
       let trained=level;
       if(trained&&trained<13){const factor=B.add(1,WIS.Core.AmountFormulas.logOnePlusRatio(A.field(n.resources.body))),gain=A.multiply(dt,factor);let progress=A.add(A.field(n,'longxiangProgress'),gain);
-        while(trained<13){const need=B.mul(60,B.pow(1.4,trained-1));if(A.compare(progress,need)<0)break;progress=A.subtract(progress,need);n.abilities.longXiang=++trained;}Object.assign(n,A.fieldParts(progress,'longxiangProgress'));}
+        while(trained<13){const need=longXiangNeeds[trained-1];if(A.compare(progress,need)<0)break;progress=A.subtract(progress,need);n.abilities.longXiang=++trained;}Object.assign(n,A.fieldParts(progress,'longxiangProgress'));}
       commitTiming(s,n,previousLevel);return true;
     }
     n.automationTime = B.min(interval,B.add(n.automationTime,dt));
     let l = level;
     if (l && l < 13) {
       n.longxiangProgress = B.add(n.longxiangProgress,B.mul(dt,B.add(1,B.log10(B.add(n.resources.body.amount,1)))));
-      while (l < 13) { const need = B.mul(60,B.pow(1.4,l-1)); if (B.lt(n.longxiangProgress,need)) break; n.longxiangProgress = B.sub(n.longxiangProgress,need); n.abilities.longXiang = ++l; }
+      while (l < 13) { const need = B.BN(longXiangNeeds[l-1]); if (B.lt(n.longxiangProgress,need)) break; n.longxiangProgress = B.sub(n.longxiangProgress,need); n.abilities.longXiang = ++l; }
     }
     commitTiming(s,n,previousLevel); return true;
   }

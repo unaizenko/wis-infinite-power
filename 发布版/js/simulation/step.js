@@ -708,6 +708,7 @@
           if(typeof base==='boolean'&&typeof value!=='boolean'||(typeof base==='number'||B.isDecimal(base))&&!B.parseFinite(value))throw transferError('invalid candidate state field: '+key);
         }
         for(const key of ['totalElapsedSeconds','reincarnationElapsedSeconds','currentScaleElapsedSeconds','lastUpdateAt'])if(typeof candidate[key]!=='number'||!Number.isFinite(candidate[key])||candidate[key]<0)throw transferError('candidate clock field: '+key);
+        if(!clock.validElapsedCarry(candidate.core.runtime))throw transferError('candidate elapsed carry');
         const random=candidate.core.runtime.randomState;if(!Number.isInteger(random)||random<0||random>4294967295)throw transferError('candidate RNG');
         const r=packet.result;
         if(!r||typeof r!=='object'||!Number.isFinite(r.processedSeconds)||r.processedSeconds<=0||r.processedSeconds>seconds+epsilon||!Number.isFinite(r.remainingSeconds)||r.remainingSeconds<0||Math.abs(r.remainingSeconds-Math.max(0,seconds-r.processedSeconds))>epsilon||r.clockCommitted!==true||!Number.isSafeInteger(r.operations)||r.operations<0||!Number.isSafeInteger(r.compatibilitySubsteps)||r.compatibilitySubsteps<0||!Number.isFinite(r.logicalTickRemaining)||r.logicalTickRemaining<0||r.logicalTickRemaining>simulationStepSeconds+epsilon)throw transferError('candidate processed range');
@@ -810,6 +811,23 @@
           rateHistories.set(owner,history);
         }
         return history?.begin(policy);
+      }
+      // Each offline simulation owns its bounded literal and formula caches.
+      // Never hold a projection open across a yield or a slot change.
+      let offlineProofs=new WeakMap();
+      function offlineWork(state,seconds,options){
+        const work=WIS.Simulation.FixedSegment.createWork(state,seconds,options);
+        if(options.historicalOnline||!WIS.Core.Amount?.enabled())return work;
+        let scope=offlineProofs.get(state);
+        if(!scope){
+          scope={formulas:WIS.Core.AmountFormulas.createOfflineProofScope(),
+            projections:WIS.Core.Amount.createProjectionScope({offline:true})};
+          offlineProofs=new WeakMap();
+          offlineProofs.set(state,scope);
+        }
+        return {...work,advance(deadline){
+          return scope.projections.run(()=>scope.formulas.run(()=>work.advance(deadline)));
+        }};
       }
       function onlineProofScope(state){
         if(!WIS.Core.Amount?.enabled())return null;
@@ -1012,10 +1030,10 @@
             candidate.core.runtime.lastSettlement={seconds:dt,gains:value.resourceGains,
               mainChanged:Object.fromEntries(fixedKeys().map(k=>[k,!eq(amounts[k],WIS.Simulation.ResourceGroups.read(candidate,k))])),at:candidate.totalElapsedSeconds};
             const elapsedClock=queueSpeed?clock.divide(dt,queueSpeed):clock.multiply(dt,timeSegment.clockRatio||0);
-            candidate.totalElapsedSeconds=live?clock.add(candidate.totalElapsedSeconds,elapsedClock):sample&&(!queueSpeed||timeSegment.strictQueueEnd)
-              ? original.totalElapsedSeconds+(queueSpeed?clock.divide(clock.add(result.processedSeconds,dt),queueSpeed):
-                clock.multiply(clock.add(result.processedSeconds,dt),timeSegment.clockRatio||0))
-              : candidate.totalElapsedSeconds+elapsedClock;
+            if(!live&&sample&&(!queueSpeed||timeSegment.strictQueueEnd)){
+              const elapsed=clock.add(result.processedSeconds,dt);
+              clock.addElapsed(candidate,queueSpeed?clock.divide(elapsed,queueSpeed):clock.multiply(elapsed,timeSegment.clockRatio||0),original);
+            }else clock.addElapsed(candidate,elapsedClock,candidate,live);
             if(queueSpeed)queueClockRemaining=Math.max(0,clock.subtract(queueClockRemaining,elapsedClock));
             if(!unit.mysticFrozen&&!candidate.unlockedAchievements?.trainingUp&&candidate.totalElapsedSeconds>=600)recordCurrentAchievements();
             if(draft)candidate=draft.finish();R.setState(candidate);E.invalidate();
@@ -1239,7 +1257,18 @@
         // effects execute on disposable branches. No persistence before success.
         const S = WIS.Core.State;
         let draft = options.foreground ? S.createDraft(original) : null;
-        if(draft)Object.assign(original,draft.state);
+        // Nested currency commits can replace a whole root with a plain object
+        // that still shares unchanged branches with the live state. Keep the
+        // draft's root setters installed until all end-of-step writes finish.
+        let descriptors=null;
+        function mountForeground(){
+          if(!descriptors)descriptors=Object.fromEntries(roots.map(key=>[key,Object.getOwnPropertyDescriptor(original,key)]));
+          Object.defineProperties(original,Object.fromEntries(roots.map(key=>[key,Object.getOwnPropertyDescriptor(draft.state,key)])));
+        }
+        function detachForeground(){
+          if(descriptors){Object.defineProperties(original,descriptors);descriptors=null;}
+        }
+        if(draft)mountForeground();
         else if(!options.fixedCandidate)Object.assign(original,S.toSerializable(original));
         if (draft) options = { ...options, foregroundSource: () => draft.finish(), beginForegroundCommit(unit) {
           // Finish the planning draft before any income is committed. Automation
@@ -1249,7 +1278,7 @@
             unit[key] = draft.finishValue(unit[key]);
           unit.snapshot = snapshot;
           draft = S.createDraft(snapshot);
-          Object.assign(original, draft.state);
+          mountForeground();
         } };
         transactionDepth++;
         try {
@@ -1260,6 +1289,7 @@
                 getState(), clock.multiply(result.processedSeconds,options.compensationClockRatio));
             }
             if (!(result.processedSeconds > 0) && !result.eventCommitted) {
+              detachForeground();
               Object.assign(original, previous);
             } else if (!options.projection && !WIS.Core.Runtime.isProjection()) {
               getState().core.runtime.lastSettlement = {
@@ -1276,7 +1306,13 @@
               WIS.Core.Amount?.checkDomain(finished);
               WIS.Cultivation?.ScienceTier?.checkCandidate(finished,previous);
               if(wins)for(const {key,repeat} of wins)WIS.Meta.Challenges.noteWin(finished.meta.challenges,key,repeat);
+              detachForeground();
               Object.assign(original,finished);
+              // Materialization copies enumerable fields. Reattach the old
+              // Xiuzhen accessors only to a newly committed resources map.
+              const rows=original.cultivation?.systems?.immortal?.xiuzhen?.resources;
+              if(rows&&rows!==previous.cultivation?.systems?.immortal?.xiuzhen?.resources)
+                WIS.Meta.UniverseCoefficients.bindLegacyView(original);
             }
             return result;
           });
@@ -1289,6 +1325,7 @@
           }
           return result;
         } catch (error) {
+          detachForeground();
           WIS.Simulation.FixedSegment.restoreConfirmed(fixedConfirmed);
           Object.assign(original, previous);
           if (getState() !== original) WIS.Core.Runtime.setState(original);
@@ -1300,6 +1337,7 @@
           deferredSaveRequested = savedDeferred;
           throw error;
         } finally {
+          detachForeground();
           transactionDepth--;
           const committedRates = { ...WIS.tmp.rates };
           WIS.Core.Effects.invalidate();
@@ -1382,7 +1420,7 @@
         const processedClockSeconds = safeElapsed > 0
           ? safeClockSeconds * Math.min(1, processedSeconds / safeElapsed)
           : 0;
-        state.totalElapsedSeconds += processedClockSeconds;
+        clock.addElapsed(state,processedClockSeconds);
         if (!offline && state.highestScaleIndex > previousScaleIndex) {
           showScaleNotice(SCALE_THRESHOLDS
             .slice(previousScaleIndex + 1, state.highestScaleIndex + 1)
@@ -1403,7 +1441,7 @@
         restoreOnlineMetrics(point){if(point)for(const k of ['segments','gameSeconds','compatibilitySubsteps','continuousSegments'])onlineMetrics[k]=point[k];},
         planOfflineMacro(){return WIS.Simulation.LegacySettlementCheckpoints.retired();},
         prepareFixedWork(seconds, options={}) {
-          if(options.frozenOffline===true)return WIS.Simulation.FixedSegment.createWork(getState(),seconds,{
+          if(options.frozenOffline===true)return offlineWork(getState(),seconds,{
             rateBatch:beginRateBatch(getState(),WIS.Core.Runtime.MathPolicy.OFFLINE_APPROX),
             offline:true,frozenOffline:true,...(options.historicalOnline===true?{historicalOnline:true}:{}),clockRatio:options.clockRatio,
             beforeEndEvents(candidate,dt,unit) {

@@ -31,7 +31,7 @@
     const {items}=x,rho=n=>items[n]/(50+items[n]);
     const amp=(1+y.g)*(has(s,13)?1.10:1);
     const w=arr(),same=arr(false),weights=late?advanced:base;
-    const bonus=.02*Math.min(5,items[14])+(x.wins.includes(2)?.10:0);
+    const bonus=.02*Math.min(C.treasures[14].limit,items[14])+(x.wins.includes(2)?.10:0);
     if(idx(i)){
       if(d[i])w[i]=1;
       for(const [id] of C.books[i].tags)same[id]=id!==i;
@@ -48,7 +48,7 @@
     const weak=x.weak&&w[two]&&y.n>=1e6?two:-1;
     const truth=late&&j>=3&&w[x.truth]&&(x.truth===i||x.subs.includes(x.truth))?x.truth:-1;
     const F=x.folds.length,V=count(x.folds),I=F-V,last=F?x.folds[F-1]:-1;
-    const Babel=1+.03*Math.min(5,items[15]);
+    const Babel=1+.03*Math.min(C.treasures[15].limit,items[15]);
     const near=own.filter(id=>id!==i&&r[id]>=Math.max(1,R-2)),ordained=i===7&&near.length>=2?x.edict:0;
     const supply=i===2?near.filter(id=>x.tribute.includes(id)):[];
     const proof=M.proofFactor(s,x,y);
@@ -80,6 +80,9 @@
     if(truth===7&&near.length>=3)bonus+=Math.min(.026*w[7],.24*(bonus-1));
     return {H,H0,H1,bonus,seal};
   }
+  function starBonus({own,i,R,r}){
+    return Math.min(.055,sum(own.map(n=>n===i?0:R-r[n]>=2?.026:.009)));
+  }
   function ability(o){
     const {x,i,R,r,d,w,y,rho,amp,truth,near,weak,reads,supply,arts,one,late,F,I}=o;
     const S=Math.min(18,y.M),lx=Math.log10(1+x.light),root=a=>Math.sqrt(a*S/40000);
@@ -98,16 +101,24 @@
     if(weak===1)benefit*=1+.006*reads;
     if(weak===4&&r[4]===R)benefit*=1.08;
     if(arts[4]&&!extra&&w[one]&&R<34)benefit*=1.045;
-    if(arts[6])benefit*=1+Math.min(.055,sum(o.own.map(n=>n===i?0:R-r[n]>=2?.026:.009)));
+    if(arts[6])benefit*=1+starBonus(o);
     if(arts[7]&&R%2)benefit*=1.05;
     if(i===2)benefit*=1+.085*supply.length;
     if(i===4&&r[x.mirror]===R&&r[i]===R)benefit*=1.17;
     return {benefit,authority,extra,lamp,cup,mirror,candidates,order};
   }
-  function efficiencies(o,frozenExponent){
+  function treasureBonus(id,count){
+    const {rate,limit}=C.treasures[id];
+    return rate*Math.max(0,count-limit);
+  }
+  function efficiencies(o,frozenExponent,inputs=null,previous=null){
     const {s,x,i,j,items,reads,R,r,books,live,phase,late,own,supply,y,main,F,I,Babel}=o;
     const rebuild=main&&x.replay&&R<37?3:1,unity=j===13?1+.5*Math.log10(y.M):Math.max(rebuild,y.M);
-    let all=unity*(1+.02*(F+I)*Babel)*(1+.015*items[10])*(x.bless===1?1.18:1);
+    // Add surplus pieces to the clock bonus before applying the common
+    // cultivation exponent. The original four capped effects stay separate.
+    let shared=treasureBonus(10,items[10]);
+    for(let id=14;id<=17;id++)shared+=treasureBonus(id,items[id]);
+    let all=unity*(1+.02*(F+I)*Babel)*(1+shared)*(x.bless===1?1.18:1);
     if(i===1)all*=1+(x.deep?.024:.02)*reads;
     if(i===5)all*=phase.crest?1.6:late?.972:.92;
     if(i===6&&x.gate&&own.length>C.entry.filter(q=>q<=R).length)all*=1.48;
@@ -119,14 +130,18 @@
     for(const n of own){
       if(equal&&r[n]===R)continue;
       const initial=books.owns.has(n+8)?hot&&x.best[n]<4?2.4:2:hot?1.5:1;
-      let v=initial*(1+R-r[n])**2*all*(1+.0005*items[n]);
+      let v=initial*(1+R-r[n])**2*all*(1+treasureBonus(n,items[n]));
       if(i===n)v*=benefit;
       else if(supply.includes(n))v*=.65;
       if(live[0]&&n===x.pin)v*=1.12;
       if(live[2]&&r[n]<R)v*=1.6;
       if(live[5]&&D.cmp(x.stock[n],D.mul(standard(r[n],o.proof),.5))>=0)v*=1.30;
       if(catchUp&&R-r[n]>=2)v*=1.5;
-      rates[n]=exp===1?v:B.toNumber(P.applyCultivationGain(B.BN(v),exp));
+      // Re-evaluate every condition, including the wheel and stock cutoffs.
+      // Only the final scalar power is identical for equal operands.
+      if(inputs)inputs[n]=v;
+      rates[n]=exp===1?v:previous?.exponent===exp&&previous.inputs?.[n]===v
+        ?previous.rates[n]:B.toNumber(P.applyCultivationGain(B.BN(v),exp));
     }
     return rates;
   }
@@ -139,8 +154,8 @@
     const batch=E.rateBatch(o.s);
     const calculate=()=>B.mul(B.mul(B.pow(2,R-1),B.pow10(log)),multiplier);
     const base=batch?batch.derive('mysticBase',[R,log,multiplier],calculate):calculate();
-    const jRate=10*(1+.12*items[8])*(live[4]?5:1);
-    const pRate=(1+.15*items[9])*(1+.03*Math.min(20,x.burials))*(ordained===2?5:1)*
+    const jRate=10*(1+treasureBonus(8,items[8]))*(live[4]?5:1);
+    const pRate=(1+treasureBonus(9,items[9]))*(1+.03*Math.min(20,x.burials))*(ordained===2?5:1)*
       (live[3]?3*1.2**books.grand.length:1)*(live[4]?1.5:1);
     return {joules:B.mul(base,jRate),power:B.mul(base,pRate)};
   }
@@ -195,7 +210,7 @@
       if(weak===6)factor.push(.85);
     }
     if(kind==='fold'){
-      factor.push(1-.03*Math.min(5,x.items[15]));
+      factor.push(1-.03*Math.min(C.treasures[15].limit,x.items[15]));
       if(weak===5&&x.elapsed%phase.period>=2*phase.period/3)factor.push(.90);
     }
     if(i===5&&phase.crest&&kind!=='enter')factor.push(.72);
@@ -203,5 +218,5 @@
     if(arts[7]&&R%2===0&&['book','enter','ritual'].includes(kind))factor.push(.88);
     return scaled(product(U(q),c,...factor),proof);
   }
-  Object.assign(M,{tier,pulse,phase,readyArt,context,view,preview,crown,ability,efficiencies,baseSources,rise,cost});
+  Object.assign(M,{tier,pulse,phase,readyArt,context,view,preview,crown,starBonus,ability,treasureBonus,efficiencies,baseSources,prime,rise,cost});
 }(window.WIS));

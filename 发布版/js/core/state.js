@@ -1416,6 +1416,8 @@
       Math.floor(Number(knownFlat.immortalSelectionCount) || 0)
     );
     const domain = mergeKnown(source, normalizedKnown);
+    if(domain.core.runtime.elapsedCarrySeconds!==undefined&&!WIS.Simulation?.SettlementClock?.validElapsedCarry(domain.core.runtime))
+      throw Error("累计时长余量无效");
     delete domain.core.preferences.onlineOverloadDiscardEnabled;
     yield ()=>preserveResourceWords(source.core?.resources,domain.core.resources,["joules","power"]);
     yield ()=>preserveResourceWords(source.cultivation?.systems?.immortal?.resources,domain.cultivation.systems.immortal.resources,["mana","immortalPower"]);
@@ -1524,6 +1526,19 @@
     delete domain.cultivation.additional;
     delete domain.cultivation.paused;
     yield* reconcileLoadedDomain(domain,source,source.meta?.statistics?.martialConversionAchievementsVersion || 0);
+    if(domain.meta.infinity.outerRecords!==undefined){
+      const key=domain.meta.infinity.daluoPath?'daluoCultivation':'infinityRing';
+      yield ()=>WIS.Core.Reset.readOuterRecords(domain,key);
+    }
+    if(source.meta?.statistics?.pathProgress!==undefined){
+      // mergeKnown retains the sorted source key. Append after historical
+      // resource rows on both first migration and subsequent reloads.
+      delete domain.meta.statistics.pathProgress;
+      domain.meta.statistics.pathProgress=WIS.Cultivation.PathStatistics.validate(clone(source.meta.statistics.pathProgress));
+    }else if(WIS.Cultivation.PathStatistics){
+      const initial=WIS.Cultivation.PathStatistics.initial(domain);
+      if(initial.total.partial)domain.meta.statistics.pathProgress=initial;
+    }
     if(science)WIS.Cultivation.ScienceReplay.validateMembership(domain);
     if(mystic)WIS.Cultivation.Mystic.validateMembership(domain);
     if(adventurer?.heartRun)WIS.Cultivation.Adventurer.restoreHeartMembership(domain);

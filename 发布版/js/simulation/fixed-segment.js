@@ -229,7 +229,7 @@
     }));
       return cultivation;
     });
-    const mystic=snapshot.cultivation.systems.mystic?yield ()=>snapshotRead(()=>WIS.Cultivation.Mystic.snapshot(snapshot)):null;
+    const mystic=snapshot.cultivation.systems.mystic?yield ()=>snapshotRead(()=>WIS.Cultivation.Mystic.snapshot(snapshot,factor)):null;
     const science=snapshot.cultivation.systems.science?yield ()=>snapshotRead(()=>quote(()=>WIS.Cultivation.Science.snapshot(snapshot))):null;
     const bigNumbersUnlocked=yield ()=>options.frozenOffline?read(()=>WIS.Meta.BigNumbers.get(snapshot).unlocked):snapshotRead(()=>WIS.Meta.BigNumbers?.syncUnlock(snapshot));
     // BigNumbers' private transaction both assigns a replacement and writes to
@@ -801,7 +801,11 @@
     if(options?.frozenOffline!==true||options.evolutionPlan||options.mapPlan||options.compiledResources)return WIS.Simulation.LegacySettlementCheckpoints.retired();
     function failed(error){return error;}
     try {
-    const candidate=S.cloneForSimulation(state), roots=[state.core,state.powerSystem,state.cultivation,state.meta];
+    // Only the four domain roots are installed. Keep legacy accessors on
+    // the private frame and build effect indices on their first read.
+    const detached=options.offline===true&&!options.historicalOnline&&WIS.Core.Amount?.enabled();
+    const candidate=detached?S.cloneSettlementInput(state):S.cloneForSimulation(state);
+    const roots=[state.core,state.powerSystem,state.cultivation,state.meta];
     const mathPolicy=options.offline===true ? R.MathPolicy.OFFLINE_APPROX : R.MathPolicy.ONLINE_EXACT;
     if(!options.frozenOffline)R.withMathPolicy(mathPolicy,()=>R.withState(candidate,()=>R.withOfflineExecution(()=>E.withIsolatedState(candidate,()=>WIS.Cultivation.ExplorationProgress.settleRetained(candidate)))));
     let unit, preparation, parts, closed=false, workMs=0,revision=0,phase='prepare';
@@ -823,11 +827,17 @@
               try {if(!unit) {
                 if(!preparation)preparation=prepareWork(candidate,seconds,{...options,borrowSources:true});
                 if(!preparation.advance(deadline).done)return {done:false};
-                unit=preparation.result();parts=commitParts(candidate,unit,{projection:true});return {done:false};
+                unit=preparation.result();
+                // The detached segment owns rollback. Only enter the private
+                // resource scope for a synchronous credit, never across a yield.
+                const privateResources=WIS.Core.Amount?.enabled()
+                  ? callback=>WIS.Core.Resources.withPrivateCandidate(candidate,callback) : null;
+                parts=commitParts(candidate,unit,{projection:true,privateResources});
+                return {done:false};
               }
               return parts.next();
               } finally {WIS.Simulation.Profiler.withScope('offline',()=>WIS.Simulation.Profiler.record("settlementWallMs",clock()-settlementStarted));}
-            })))));}
+            },detached)))));}
           finally {
             for(const key of Object.keys(WIS.tmp.rates))if(!Object.prototype.hasOwnProperty.call(rates,key))delete WIS.tmp.rates[key];
             Object.assign(WIS.tmp.rates,rates);

@@ -122,6 +122,12 @@
   if(side===0)return c.fraction(decade);
   return side>0?{...log,lo:edge,openLo:true}:{...log,hi:edge,openHi:true};
  }
+ function* relativePowerLog(words,c){
+  if(L.hasProduct(words)||L.hasRatio(words))
+   return yield ()=>W.Core.AmountProducts.relativeLogarithm(words,c);
+  const value=yield ()=>A.fromParts(0,words);
+  return yield* powerBaseLog(value,c);
+ }
  function* fromLog(log,c,sign=1){
   if(log.lo>=-17n*c.scale&&log.hi<=17n*c.scale){const v=yield ()=>c.pow10(log),number=c.roundScalarComponent(v);if(number>0&&number>=1/9e15&&number<9e15)return B.Decimal.fromComponents_noNormalize(sign,0,number);}
   const magnitude=c.roundLayerOneExponent(log);if(Number.isFinite(magnitude)&&Math.abs(magnitude)<9e15)return B.Decimal.fromComponents(sign,1,magnitude);
@@ -201,9 +207,11 @@
  // rates, stock objects and authority to post a reward stay with their owner.
  let activeProofs=null,nextScope=0n;
  const projectedFallbacks=new WeakSet();
- function createOnlineProofScope(){
+ function createOnlineProofScope(){return createProofScope(false);}
+ function createOfflineProofScope(){return createProofScope(true);}
+ function createProofScope(offline){
   const identities=new Map(),gates=new Map();
-  const prefix='online|'+(++nextScope)+'|';
+  const prefix=(offline?'offline|':'online|')+(++nextScope)+'|';
   let hits=0,misses=0,evicted=0,paused=0;
   const results=W.Core.AmountProducts.createLiteralCache(512,()=>{evicted++;},1048576,4096);
   function select(operation){
@@ -231,7 +239,7 @@
   function store(key,value){
    results.set(key,value,key.length);
   }
-  const scope={prefix,identities,select,lookup,store};
+  const scope={offline,prefix,identities,select,lookup,store};
   return Object.freeze({
    run(fn){
     const previous=activeProofs;
@@ -592,7 +600,8 @@
   const runtime=W.Core.Runtime;
   const gate=activeProofs&&!input.boundedRounding&&!input.capacityExponent&&
    A.enabled()&&!B.coordinateArithmetic.active()&&runtime.isProjection()&&
-   runtime.getMathPolicy()===runtime.MathPolicy.ONLINE_EXACT&&W.Core.RankBudget?.Budget.activeSession()
+   (activeProofs.offline?runtime.getMathPolicy()===runtime.MathPolicy.OFFLINE_APPROX:
+    runtime.getMathPolicy()===runtime.MathPolicy.ONLINE_EXACT&&W.Core.RankBudget?.Budget.activeSession())
     ?activeProofs.select(input.operation):null;
   const shared=gate?activeProofs:null;
   const identities=shared?shared.identities:W.Core.RankExact.memo('amount-formula-input-identities');
@@ -1075,6 +1084,16 @@
    const result=prepared.direct?null:yield* scalarProof(input,prepared);
    if(result)return result;
   }
+  // Cancel the same positive factor before subtracting two large
+  // logarithms. A capacity refusal leaves the original proof in charge.
+  let reduced=null;
+  if(input.operation==='powerRatio'&&A.enabled()&&!B.coordinateArithmetic.active()){
+   try{
+    reduced=yield ()=>W.Core.AmountProducts.prepareTowerRatio(A.wordView(input.value),A.wordView(input.divisor));
+   }catch(error){
+    if(!['amount-unresolved','amount-formula-unresolved','rank-cost-unresolved','ledger-capacity'].includes(error?.code))throw error;
+   }
+  }
   const {numerators,denominators,sum}=prepared;let lastFailure=null;
   for(const places of (W.Core.Amount?.enabled()?[32,80,160,320,512]:[80,160,320,512])){const c=C.context(places);try{let log;
     if(prepared.direct){
@@ -1179,7 +1198,25 @@
       if(log.lo<=1n&&log.hi>=-1n)return yield ()=>closeRatio(input);
       return yield* fromInterval(log,c);
     }
-    if(input.operation==='power'||input.operation==='powerRatio'){log=yield* powerBaseLog(input.value,c);if(yield ()=>A.compare(input.divisor,1)!==0){const divisorLog=yield ()=>logarithm(input.divisor,c);log=subtractLog(log,divisorLog,c);}log=scaleLog(log,input.q.n,input.q.d,c);return yield* fromLog(log,c);}
+    if(input.operation==='power'||input.operation==='powerRatio'){
+     let base;
+     if(reduced){
+      try{
+       const numerator=yield* relativePowerLog(reduced.value,c);
+       base=reduced.divisor?subtractLog(numerator,yield* relativePowerLog(reduced.divisor,c),c):numerator;
+      }catch(error){
+       if(!['amount-unresolved','amount-formula-unresolved','rank-cost-unresolved'].includes(error?.code))throw error;
+      }
+     }
+     if(!base){
+      base=yield* powerBaseLog(input.value,c);
+      if(yield ()=>A.compare(input.divisor,1)!==0){
+       const divisorLog=yield ()=>logarithm(input.divisor,c);
+       base=subtractLog(base,divisorLog,c);
+      }
+     }
+     return yield* fromLog(scaleLog(base,input.q.n,input.q.d,c),c);
+    }
     if(input.operation==='logOnePlusRatio'||input.operation==='powerOnePlusRatio'){try{const ratio=yield* ratioLog(input,c);
       if(ratio.hi < -BigInt(Math.floor(places/2))*c.scale)return yield* tinyOnePlus(input,ratio,c);
       const candidate=yield* largeOnePlusLog(input,c,ratio);if(candidate)return input.operation==='powerOnePlusRatio'?yield* fromLog(scaleLog(candidate,input.q.n,input.q.d,c),c):yield* fromInterval(candidate,c);}catch(error){if(!['rank-cost-unresolved','amount-formula-unresolved','amount-unresolved'].includes(error.code))throw error;}log=yield ()=>logarithm(sum||A.add(input.value,input.divisor),c);const d=yield ()=>logarithm(input.divisor,c),result=subtractLog(log,d,c);return input.operation==='powerOnePlusRatio'?yield* fromLog(scaleLog(result,input.q.n,input.q.d,c),c):yield* fromInterval(result,c);}
@@ -1365,5 +1402,5 @@
    const log=c.log10(m);anchor={m,log};return candidates(order,log);
   };
  }
- W.Core.AmountFormulas=Object.freeze({curveTowerLog,stockLogBounds,createOnlineProofScope,incrementEndpoint,powerOnePlusMinusOneFraction:(v,n,d)=>evaluate(capture('powerOnePlusMinusOneFraction',[v,n,d])),createPowerOnePlusMinusOneCandidates,createPowerOnePlusMinusOneLogCandidates,capacityVersion:()=>capacityCounts.calls,capacityDiagnostics:()=>({calls:capacityCounts.calls,operations:{...capacityCounts.operations}}),powerOnePlusRatio:(v,d,e)=>evaluate(capture('powerOnePlusRatio',[v,e,d])),productPower:(factors,e)=>evaluate(capture('productPower',[factors,e])),logarithmBucket,powerWithExponent:(v,e)=>evaluate(capture('powerWithExponent',[v,e])),powerIncrement:(s,d,p)=>evaluate(capture('powerIncrement',[s,d,p])),floorPowerRatio,logRatio:(v,d=1)=>evaluate(capture("logRatio",[v,d])),powerOnePlusMinusOne:(v,e)=>evaluate(capture("powerOnePlusMinusOne",[v,e])),logOnePlusRatio:(v,d=1)=>evaluate(capture("logOnePlusRatio",[v,d])),powerRatio:(v,d,e)=>evaluate(capture('powerRatio',[v,e,d])),boundedPowerRatio:(v,d,e)=>evaluate({...capture('powerRatio',[v,e,d]),boundedRounding:true}),power:(v,e)=>evaluate(capture('power',[v,e])),log10:v=>evaluate(capture('log10',[v])),productQuotient,boundedProductQuotient:(n,d=[])=>evaluate({...capture('productQuotient',[n,d]),boundedRounding:true}),prepareWork:(operation,args,options)=>{const input=capture(operation,args);return C.createWork(()=>evaluate(input),options);}});
+ W.Core.AmountFormulas=Object.freeze({curveTowerLog,stockLogBounds,createOnlineProofScope,createOfflineProofScope,incrementEndpoint,powerOnePlusMinusOneFraction:(v,n,d)=>evaluate(capture('powerOnePlusMinusOneFraction',[v,n,d])),createPowerOnePlusMinusOneCandidates,createPowerOnePlusMinusOneLogCandidates,capacityVersion:()=>capacityCounts.calls,capacityDiagnostics:()=>({calls:capacityCounts.calls,operations:{...capacityCounts.operations}}),powerOnePlusRatio:(v,d,e)=>evaluate(capture('powerOnePlusRatio',[v,e,d])),productPower:(factors,e)=>evaluate(capture('productPower',[factors,e])),logarithmBucket,powerWithExponent:(v,e)=>evaluate(capture('powerWithExponent',[v,e])),powerIncrement:(s,d,p)=>evaluate(capture('powerIncrement',[s,d,p])),floorPowerRatio,logRatio:(v,d=1)=>evaluate(capture("logRatio",[v,d])),powerOnePlusMinusOne:(v,e)=>evaluate(capture("powerOnePlusMinusOne",[v,e])),logOnePlusRatio:(v,d=1)=>evaluate(capture("logOnePlusRatio",[v,d])),powerRatio:(v,d,e)=>evaluate(capture('powerRatio',[v,e,d])),boundedPowerRatio:(v,d,e)=>evaluate({...capture('powerRatio',[v,e,d]),boundedRounding:true}),power:(v,e)=>evaluate(capture('power',[v,e])),log10:v=>evaluate(capture('log10',[v])),productQuotient,boundedProductQuotient:(n,d=[])=>evaluate({...capture('productQuotient',[n,d]),boundedRounding:true}),prepareWork:(operation,args,options)=>{const input=capture(operation,args);return C.createWork(()=>evaluate(input),options);}});
 }(window.WIS));

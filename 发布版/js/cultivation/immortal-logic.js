@@ -3262,30 +3262,36 @@
     return MYSTIC_HEAVENLY_TREASURE_COSTS[state.mysticHeavenlyTreasureLevel] ?? ZERO;
   }
 
+  // Each quote starts from the unrounded curve. Only the final per-level
+  // fee is rounded, so crossing a segment never compounds a previous ceiling.
+  const apertureFees = [];
+  const apertureGrowth = [
+    IMMORTAL_APERTURE_GROWTH, IMMORTAL_APERTURE_CONFIG.lateGrowth, IMMORTAL_APERTURE_CONFIG.ultimateGrowth
+  ].map(value => {
+    const [whole, fraction = ""] = String(value).split(".");
+    return { coefficient: BigInt(whole + fraction), places: fraction.length };
+  });
   function immortalApertureCost(level = state.immortalApertureLevel) {
-    const safeLevel = Math.max(0, Math.min(IMMORTAL_APERTURE_CAP, Math.floor(Number(level) || 0)));
-    return safeLevel >= IMMORTAL_APERTURE_CAP
-      ? ZERO
-      : safeLevel <= IMMORTAL_APERTURE_CONFIG.lateRuleStartLevel
-        ? mul(IMMORTAL_APERTURE_BASE_COST, pow(IMMORTAL_APERTURE_GROWTH, safeLevel))
-        : safeLevel <= IMMORTAL_APERTURE_CONFIG.ultimateRuleStartLevel
-          ? productBN([
-            IMMORTAL_APERTURE_BASE_COST,
-            pow(IMMORTAL_APERTURE_GROWTH, IMMORTAL_APERTURE_CONFIG.lateRuleStartLevel),
-            pow(IMMORTAL_APERTURE_CONFIG.lateGrowth, safeLevel - IMMORTAL_APERTURE_CONFIG.lateRuleStartLevel)
-          ])
-          : productBN([
-            IMMORTAL_APERTURE_BASE_COST,
-            pow(IMMORTAL_APERTURE_GROWTH, IMMORTAL_APERTURE_CONFIG.lateRuleStartLevel),
-            pow(
-              IMMORTAL_APERTURE_CONFIG.lateGrowth,
-              IMMORTAL_APERTURE_CONFIG.ultimateRuleStartLevel - IMMORTAL_APERTURE_CONFIG.lateRuleStartLevel
-            ),
-            pow(
-              IMMORTAL_APERTURE_CONFIG.ultimateGrowth,
-              safeLevel - IMMORTAL_APERTURE_CONFIG.ultimateRuleStartLevel
-            )
-          ]);
+    const n = Math.max(0, Math.min(IMMORTAL_APERTURE_CAP, Math.floor(Number(level) || 0)));
+    if (n >= IMMORTAL_APERTURE_CAP) return ZERO;
+    if (apertureFees[n] !== undefined) return apertureFees[n];
+    const late = Math.min(n, IMMORTAL_APERTURE_CONFIG.lateRuleStartLevel);
+    const ultimate = Math.min(n, IMMORTAL_APERTURE_CONFIG.ultimateRuleStartLevel);
+    let coefficient = BigInt(String(IMMORTAL_APERTURE_BASE_COST)), exponent = 0;
+    [late, ultimate - late, n - ultimate].forEach((count, i) => {
+      const factor = apertureGrowth[i];
+      coefficient *= factor.coefficient ** BigInt(count);
+      exponent -= factor.places * count;
+    });
+    const digits = WIS.Core.AmountProducts.economyPolicy.priceDigits;
+    const text = String(coefficient);
+    if (text.length > digits) {
+      coefficient = BigInt(text.slice(0, digits)) + (/[1-9]/.test(text.slice(digits)) ? 1n : 0n);
+      exponent += text.length - digits;
+    }
+    // Keep the decimal word through quoteExact, including the last two digits
+    // that a projection to the display number could discard.
+    return apertureFees[n] = String(coefficient) + "e" + exponent;
   }
 
   function buyMaxImmortalAperture(unitCostCeiling = null) {
@@ -3296,7 +3302,9 @@
     let target = start, total = exact ? amount.from(0) : ZERO;
     while (target < cap) {
       const unit = immortalApertureCost(target);
-      if (unitCostCeiling && gt(unit, unitCostCeiling)) break;
+      if (unitCostCeiling && (exact
+        ? amount.compare(unit, resources.quoteExact(id, unitCostCeiling)) > 0
+        : gt(unit, unitCostCeiling))) break;
       const next = exact ? amount.add(total, resources.quoteExact(id, unit)) : add(total, unit);
       if (exact ? amount.compare(next, balance) > 0 : gt(next, balance)) break;
       total = next;
@@ -3540,6 +3548,8 @@
       cultivation.paused = cultivation.paused.filter(other => other !== id);
       if (!cultivation.paused.length) delete cultivation.paused;
     }
+    if(!resuming&&(id==='immortal'||id==='martial'))
+      WIS.Cultivation.PathStatistics.count(current,id+'Choices');
     current.cultivation = cultivation;
     if(id==='science')WIS.Cultivation.Science.select(current);
     if(id==='adventurer')WIS.Cultivation.Adventurer.select(current);

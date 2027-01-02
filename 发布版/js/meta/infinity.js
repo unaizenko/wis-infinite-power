@@ -43,6 +43,10 @@
       const victories=raw.daluoVictories??[];
       if(!Array.isArray(victories)||victories.some(id=>!paths.includes(id))||new Set(victories).size!==victories.length)throw Error('大罗兼修通关记录无效');
       n.daluoVictories=Array.from(victories);
+      if(raw.outerRecords!==undefined){
+        if(typeof raw.outerRecords!=='string'||!(n.daluoPath||n.ringChallengeActive))throw Error('外层挑战封存状态不符');
+        n.outerRecords=raw.outerRecords;
+      }
       n.points=money(raw.points);n.totalPointsEarned=money(raw.totalPointsEarned);
       if(amountModel())for(const key of ['points','totalPointsEarned'])Object.assign(n,amount().fieldParts(countQuantity(amount().field(raw,key)),key));
       n.silverSeaProgress=normalizeSilverSeaProgress(raw.silverSeaProgress);
@@ -144,7 +148,11 @@
     // Retained treasures confer permanent qualifications; match load immediately.
     const cultivation=S.normalizeDomain(S.toSerializable(copy)).cultivation;
     const carriedMeta=(current==='martial'||target==='martial' ? WIS.Cultivation.Martial.prepareHeartLoss(s) : null) || s.meta;
-    const meta=target==='immortal'?{...carriedMeta,statistics:{...carriedMeta.statistics,immortalSelectionCount:s.immortalSelectionCount+1}}:carriedMeta;
+    const P=WIS.Cultivation.PathStatistics;
+    let paths=P.archive(s);
+    if(target==='immortal'||target==='martial')paths=P.increment(paths||P.initial(s),target+'Choices');
+    const meta=paths?{...carriedMeta,statistics:{...carriedMeta.statistics,pathProgress:paths}}:carriedMeta;
+    if(target==='immortal')meta.statistics.immortalSelectionCount=s.immortalSelectionCount+1;
     return {cultivation,preferences:copy.core.preferences,meta,rockLevelAtReset:copy.rockLevelAtReset};
   }
   function changeCultivation(s,target=null,disableAuto,resetSystem=null){
@@ -156,8 +164,8 @@
     WIS.Meta.UniverseCoefficients.bindLegacyView(s);
     WIS.Core.Effects.invalidate();return true;
   }
-  const ledgerTotal=n=>(n?.purchaseLedger||[]).reduce((v,e)=>B.add(v,paidRecord(e).pricePaid),B.BN(0));
-  const invested=s=>amountModel()?amount().project(investedQuantity(s)):ledgerTotal(get(s));
+  const ledgerTotal=rows=>rows.reduce((v,e)=>B.add(v,paidRecord(e).pricePaid),B.BN(0));
+  const invested=s=>amountModel()?amount().project(investedQuantity(s)):ledgerTotal(get(s)?.purchaseLedger||[]);
   const completed=(s,id)=>(s.challengeCompletions?.[id]||0)>0;
   const rewardUnlocked=(s,id)=>C.challenges[id]?.rewardKey?get(s).challengeRewards?.[C.challenges[id].rewardKey]===true:WIS.Meta.Achievements.has(s,C.challenges[id]?.achievementKey);
   function tempoValue(s,table,prefix){const t=get(s)?.runElapsed||0;
@@ -203,7 +211,7 @@
     let m=B.mul(tempo,adventurer);
     if(WIS.Cultivation.Mystic?.enabled(s)){
       const M=WIS.Cultivation.Mystic,x=M.get(s);
-      const mystic=(1+.03*M.knowledge(x).grand.length)*(1+.02*x.items[11]);
+      const mystic=(1+.03*M.knowledge(x).grand.length)*(1+M.treasureBonus(11,x.items[11]));
       m=B.mul(m,mystic);if(parts)parts.mystic=mystic;
     }
     if(parts)Object.assign(parts,{tempo,adventurer});
@@ -382,6 +390,8 @@
     const stock=WIS.Meta.Treasures.count(s,'cosmicWill');
     return B.add(1,B.log10(B.add(C.fastLogOffset,B.log10(B.add(stock,C.fastStockOffset)))));
   }
+  // Refund only the purchases being removed, at their recorded cost.
+  const tempoPurchase=row=>C.nodes[row.nodeId]?.branch==='tempo';
   function previewRebirth(s,{respec=false,challengeKey=null,terminal=false}={},n=get(s)) {
     const rank=WIS.Meta.BigNumbers.get(s).tree.rank;
     const reached=ranks().rankCompare(rank,C.minimumTree)>=0;
@@ -389,7 +399,10 @@
     // the main run must not settle it or allow a nested challenge.
     const science=s.cultivation?.systems?.science;
     const blocked=WIS.Cultivation.Mystic?.frozen(s)||science?.trial||(science?.replay&&challengeKey!=null);
-    const allowed=!blocked&&(challengeKey!=null?(!respec&&challengeEntryAllowed(s,challengeKey)):
+    if(respec!==false&&respec!==true&&respec!=='tempo')throw Error('未知的无限重置范围');
+    const ledger=n.purchaseLedger||[];
+    const refundRows=respec==='tempo'?ledger.filter(tempoPurchase):ledger;
+    const allowed=!blocked&&(respec!=='tempo'||refundRows.length>0)&&(challengeKey!=null?(!respec&&challengeEntryAllowed(s,challengeKey)):
       n.unlocked&&(respec?n.upgradesUnlocked:reached));
     // Expiry can force the reset, never the eligibility for a payout.
     const noPoints=!reached||C.challenges[challengeKey]?.ringReset||(terminal&&!allowed);
@@ -399,7 +412,7 @@
     if(amountModel()){
       const A=amount(),Q=WIS.Core.RankBudget.Q,L=WIS.Core.AmountLedger,value=Q.fromRank(rank),base=WIS.Meta.Achievements.has(s,'seventhTree')?Q.add(Q.decimal(3),Q.divide(Q.multiply(Q.subtract(value,Q.decimal(3)),Q.subtract(value,Q.decimal(2))),Q.decimal(2))):value;
       const fullBase=A.fromParts(0,L.fromQ(base)),points=noPoints?A.from(0):A.integerPart(A.multiply(A.add(fullBase,WIS.Meta.Achievements.has(s,'infinityPower')?3:0),multiplier));
-      const earned=A.add(countQuantity(A.field(n,'totalPointsEarned')),points),candidateCap=has(s,'B1-1')?A.scale(earned,C.treasureCap):A.from(C.treasureCap),cap=A.compare(candidateCap,C.treasureCap)>=0?candidateCap:A.from(C.treasureCap),refund=respec?(n.purchaseLedger||[]).reduce((v,row)=>A.add(v,paidQuantity(row)),A.from(0)):A.from(0);
+      const earned=A.add(countQuantity(A.field(n,'totalPointsEarned')),points),candidateCap=has(s,'B1-1')?A.scale(earned,C.treasureCap):A.from(C.treasureCap),cap=A.compare(candidateCap,C.treasureCap)>=0?candidateCap:A.from(C.treasureCap),refund=respec?refundRows.reduce((v,row)=>A.add(v,paidQuantity(row)),A.from(0)):A.from(0);
       return {allowed,points:A.project(points),cap:A.project(cap),refund:A.project(refund),quantities:{points,cap,refund},rebirthCount:n.rebirthCount};
     }
     let base;
@@ -409,7 +422,7 @@
     }else base=WIS.Meta.Achievements.has(s,'seventhTree')?B.add(3,B.div(B.mul(B.sub(rank,3),B.sub(rank,2)),2)):B.BN(rank);
     const points=noPoints?B.BN(0):B.mul(B.add(base,WIS.Meta.Achievements.has(s,'infinityPower')?3:0),multiplier).floor();
     const earned=B.add(n.totalPointsEarned,points),cap=has(s,'B1-1')?B.max(C.treasureCap,B.mul(C.treasureCap,earned)):B.BN(C.treasureCap);
-    return {allowed,points,cap,refund:respec?ledgerTotal(n):B.BN(0),rebirthCount:n.rebirthCount};
+    return {allowed,points,cap,refund:respec?ledgerTotal(refundRows):B.BN(0),rebirthCount:n.rebirthCount};
   }
   // A replay pauses passive main-run income even when manual rebirth is available.
   function silverSeaActive(s){
@@ -484,12 +497,16 @@
       next.totalElapsedSeconds=s.totalElapsedSeconds;
       next.meta.highMultiverse=WIS.Meta.HighMultiverse.rebirthState(s);
       WIS.Core.Reset.preservePlayerRecords(next,s);
+      const paths=WIS.Cultivation.PathStatistics.archive(s,true);
+      if(paths)next.meta.statistics.pathProgress=paths;
       next.core.runtime.randomState=s.core.runtime.randomState;
       // Keep the infinity economy together so retained upgrades remain valid and refundable.
       next.meta.infinity={...next.meta.infinity,unlocked:old.unlocked,upgradesUnlocked:old.upgradesUnlocked,
         points:old.points,totalPointsEarned:old.totalPointsEarned,...(amountModel()?{pointsResidual:old.pointsResidual.slice(),totalPointsEarnedResidual:old.totalPointsEarnedResidual.slice()}:{}),silverSeaProgress:old.silverSeaProgress,upgrades:old.upgrades,
         purchaseLedger:old.purchaseLedger,challengeRewards:old.challengeRewards.infinityFast?{infinityFast:true}:{},ringChallengeActive:options.challengeKey==='infinityRing',
         daluoPath:options.challengeKey==='daluoCultivation'?'pending':null,daluoVictories:old.daluoVictories};
+      const records=WIS.Core.Reset.captureOuterRecords(s,options.challengeKey);
+      if(records!==undefined)next.meta.infinity.outerRecords=records;
       return WIS.Core.Reset.finalizeRebirth(next);
     }
     const challengeEntry=options.challengeKey!=null;
@@ -513,6 +530,7 @@
           stamp:signed.elapsed,tier:signed.contractTier??0,counted:v.allowed,points:String(v.points),clockSeconds:0
         };
       }
+      WIS.Core.Reset.restoreOuterRecords(next,old.daluoPath?'daluoCultivation':'infinityRing');
       next.meta.infinity.daluoPath=null;next.meta.infinity.ringChallengeActive=false;
       next.activeChallenge=null;delete next.meta.challenges.returnPoint;
     }
@@ -526,7 +544,13 @@
     if(science?.spaceStock&&!retained)science.spaceStock=science.spaceStock.map(n=>B.gt(n,v.cap)?Number(v.cap):n);
     if(science&&!retained)science.stock=science.stock.map(n=>B.gt(n,v.cap)?Number(v.cap):n);
     if(challengeEntry){next.activeChallenge=options.challengeKey;next.activeChallengeElapsedSeconds=0;next.meta.challenges.discardedElapsedSeconds=0;}
-    if(options.respec){if(amountModel())Object.assign(next.meta.infinity,amount().fieldParts(amount().add(amount().field(next.meta.infinity,'points'),v.quantities.refund),'points'));else next.meta.infinity.points=B.add(next.meta.infinity.points,v.refund);next.meta.infinity.upgrades={};next.meta.infinity.purchaseLedger=[];}
+    if(options.respec){
+      const n=next.meta.infinity;
+      if(amountModel())Object.assign(n,amount().fieldParts(amount().add(amount().field(n,'points'),v.quantities.refund),'points'));
+      else n.points=B.add(n.points,v.refund);
+      n.purchaseLedger=options.respec==='tempo'?old.purchaseLedger.filter(row=>!tempoPurchase(row)):[];
+      n.upgrades=Object.fromEntries(n.purchaseLedger.map(row=>[row.nodeId,true]));
+    }
     if(has(next,'C2') && next.cultivationAutomationTarget)
       WIS.Cultivation.ImmortalLogic.applyCultivationSelection(next,next.cultivationAutomationTarget==='immortal'?'仙道':next.cultivationAutomationTarget==='mystic'?'神秘学':next.cultivationAutomationTarget==='adventurer'?'职业者':next.cultivationAutomationTarget==='science'?'科幻':'武道');
     // Old time and pending work belong to the old run. Runtime cancels their generations on install.

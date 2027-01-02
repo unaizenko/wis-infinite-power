@@ -63,6 +63,18 @@
     check(a.stage===4||(!a.layers.some(Boolean)&&!a.allocation.some(Boolean)&&!a.private.some(x=>x!=='0')&&a.naturalN==='0'&&a.naturalZ==='0'),'续写');
     check(a.bought.every(v=>order(v)&&BigInt(v)>=3n&&BigInt(v)<=BigInt(a.order))&&new Set(a.bought).size===a.bought.length,'购阶');
   }
+  function validateStats(x){
+    check(record(x.stats),'统计');
+    const {total,current}=x.stats;
+    check(sameKeys(x.stats,{total,current}),'统计');
+    for(const row of [total,current]){
+      check(sameKeys(row,M.emptyStats())&&flag(row.partial),'统计范围');
+      for(const key of ['peak','gained','privatePeak','privateGained'])
+        check(vector(row[key],amount),'统计金额');
+    }
+    for(const key of ['peak','gained','privatePeak','privateGained'])
+      check(current[key].every((v,id)=>D.cmp(total[key][id],v)>=0),'统计累计');
+  }
   function validate(x){
     const defaults=M.fresh();
     check(x?.version===1,'版本');
@@ -80,7 +92,13 @@
       check(optional(x.secondary),'旧仪式记录');
       defaults.secondary=-1;
     }
+    const legacyStats=x.stats===undefined;
+    if(legacyStats)x.stats=defaults.stats;
+    // Older readers require the boolean. Normalize it only on the private
+    // load copy, after checking its type. Challenge status gates the bonus.
+    if(!Object.prototype.hasOwnProperty.call(x,'boost'))x.boost=true;
     shape(x,defaults,'主线',true);shape(x.h,defaults.h,'图鉴');shape(x.world,defaults.world,'世界',true);
+    x.boost=true;
     const h=x.h;
     for(const k of ['elapsed','lastBurial','burials','proclaimed','moves','light','unity','readMs','reading','carry','ticket','lastAction'])
       check(uint(x[k]),k);
@@ -134,6 +152,13 @@
         entry(p.count,1,5)&&idx(p.limit,14)&&flag(p.expired)&&flag(p.advanced)&&(p.count>1||p.expired),'世界旁证');
     }
     validWorld(x.world);
+    if(legacyStats){
+      // Old light peaks are tiers. The only reliable lower bound is the
+      // held balance. Never count an opening balance as new production.
+      for(const row of [x.stats.total,x.stats.current]){
+        row.peak=x.stock.slice();row.privatePeak=x.world.private.slice();row.partial=true;
+      }
+    }else validateStats(x);
     check(x.tests.length===4&&(x.trial<0||x.tests[x.trial]),'世界试验');
     x.tests.forEach((t,j)=>{
       if(t===null)return;

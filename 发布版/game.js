@@ -57,6 +57,9 @@
 
   let savedOfflineRecovery = null, savedTrainingCombo = false, savedTrainingPrefix, saveReadError = null;
   let session=null, hasActiveSlot=false, confirmedPreview=null, firstReader=null;
+  // A fresh world can accumulate a short blocking interval during first paint.
+  // Its origin, not the input lock or the size of that interval, owns the label.
+  let newWorldOpening=false;
   session=WIS.Simulation.SessionClient.create({
     onPresentationError:reportRenderFailure,
     // Leave the journal and diagnostics stable while a player inspects a
@@ -254,6 +257,7 @@
         assertBootHealthy();
       }
       const saved=work.result();
+      newWorldOpening=!saved;
       if(staged&&saved)firstReader=work;
       savedOfflineRecovery=saved?.offlineRecovery ?? null;
       savedTrainingCombo=saved?.pendingTrainingCombo === true;
@@ -711,6 +715,7 @@
   }
   assertBootHealthy();
   const UI = WIS.UI.App.create({session,
+    isNewWorldOpening:()=>newWorldOpening,
     canPerformSavedAction, canPersistConfirmedState, acquireProtectedImportOwner,
     saveState, simulateOfflineProgress, cancelCatchUp, skipOnlineHead, abandonCatchUp, convertOfflineToCompensation, retryCatchUp, startCatchUp, pauseCatchUpByPlayer, acknowledgeCatchUp,
     captureImportState: captureImportStateSnapshot,
@@ -964,7 +969,7 @@
   // Stock-only view avoids source/preview evaluation before a paint opportunity.
   document.getElementById("joules").textContent=hasActiveSlot?"读取中":format(state.joules);
   document.getElementById("power").textContent=hasActiveSlot?"读取中":format(state.power);
-  document.getElementById("joules-rate").textContent="等待恢复";
+  document.getElementById("joules-rate").textContent=newWorldOpening?"正在统计产量":"等待恢复";
   await paintOpportunity(); // first-view
   assertBootHealthy();
   BOOT.enter("register-recovery");
@@ -1007,6 +1012,8 @@
   } catch(error) {
     WIS.Core.Save.noteFailure(error);
     showNotice("离线恢复已暂停，剩余时间仍保留："+(error.message||error),6000);
+  } finally {
+    newWorldOpening=false;
   }
   if(!initialLoadComplete)return;
   markCostGroupsDirty();

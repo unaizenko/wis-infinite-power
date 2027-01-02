@@ -43,14 +43,14 @@
    // Clock-only clones already share this private run identity. Reading it
    // must not allocate a presentation serial or change a checkpoint.
    onlineProofOwner:state=>rateOwners.get(state)||state,
-   checkpoint(){host.changed();return true;},
+   checkpoint(){host.changed(true);return true;},
    onlineWatchdogNow:host.onlineWatchdogNow,
    getRateIdentity:()=>loop.rateIdentity(),
    onCommittedRecovery:(result,identity,source)=>{
     collectWins();
     return loop.publishCommittedRates(result,identity,source);
    },
-   yield(privateCandidate){if(!privateCandidate)publish();return host.yield();}
+   yield(privateCandidate,offlineTail){if(!privateCandidate)publish();return host.yield(offlineTail);}
   });
   // A restored slot can return before its first page paint. Verify the
   // migrated producer and shared rows before any proposal, replay or export.
@@ -253,7 +253,7 @@
    saveTiming={sequence:(saveTiming?.sequence||0)+1,buildMs:built-start,readbackMs:clock()-built,periodic:preserveSourceModels};
    return saveText;
   }
-  function finish(id,status,value){if(activeAction===id)activeAction=null;flushTrainingCombo();host.completed(id,status,value);publish();}
+  function finish(id,status,value,code){if(activeAction===id)activeAction=null;flushTrainingCombo();host.completed(id,status,value,code);publish();}
   function captureActionTime(m){
    // Older journal entries have no observation timestamp. Their last clock is authoritative.
    const when=m.at===undefined?host.now():m.at;
@@ -373,7 +373,8 @@
      }
     },cancel(reason){raw.cancel(reason);W.tmp.tick=committed.tick;W.tmp.rates=copy(committed.rates);}};
    },{order:batch?m:null,waitForHistory:training&&h.offline.getCatchUpStatus().historicalOnlinePending});
-   promise.then(value=>finish(id,value===false?'cancelled':'done',value),error=>finish(id,'failed',String(error.message||error)));
+   promise.then(value=>finish(id,value===false?'cancelled':'done',value),
+    error=>finish(id,'failed',String(error.message||error),training?error?.code:undefined));
    host.changed();return {status:'pending'};
   }
   function changePreference(m){
@@ -493,6 +494,8 @@
     return h.step.createBalancePreview(request,current);
    },
    hasOnlineReservation:()=>reservation!==null,
+   canGroupAction:()=>activeAction!==null&&!frozen&&!importHold&&!pendingTrainingCombo&&
+    loop.hasActionPrefix()&&!h.offline.getCatchUpStatus().locked,
    canGroupOnlineCheckpoint:()=>!frozen&&!importHold&&activeAction===null&&!pendingTrainingCombo&&
     !loop.isDeferredActionPending()&&loop.getUnprocessedOnlineClockSeconds()>1e-10&&
     !loop.settlementStatus().stopped&&!h.offline.getCatchUpStatus().locked&&

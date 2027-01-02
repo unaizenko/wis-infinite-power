@@ -35,56 +35,7 @@
     try{return callback();}finally{leftBoundary=previous;}
   }
 
-  // At this scale the integer part of log10(stock) can itself contain
-  // thousands of digits. Retain the fraction needed to locate the next decade.
-  // Directed binary bounds for 10^fraction. The normal log context has
-  // at most 512 decimal places; a tower may need thousands just for the
-  // integral part. Cache only the pure ln(10) interval at a given precision.
-  const logTenBounds=new Map();
-  function* logTen(bits){
-    if(logTenBounds.has(bits))return logTenBounds.get(bits);
-    // ln(10) = 6 atanh(1/3) + 2 atanh(1/9). Each integer division
-    // loses < 1 unit per term; after the first zero power the tail is < 2.
-    const unit=1n<<bits;
-    let lo=0n,hi=0n;
-    for(const [d,w] of [[3n,6n],[9n,2n]]){
-      let v=unit/d,k=1n,sum=0n;
-      while(v){
-        sum+=v/k;v/=d*d;k+=2n;
-        if(k%256n===1n)yield;
-      }
-      lo+=w*sum;hi+=w*(sum+k/2n+2n);
-    }
-    const bounds={lo,hi};
-    if(logTenBounds.size>=4)logTenBounds.delete(logTenBounds.keys().next().value);
-    logTenBounds.set(bits,bounds);
-    return bounds;
-  }
-  function* fractionalPower(unit,decimals){
-    if(!decimals)return {lo:unit,hi:unit};
-    // Reduce the argument by 2^h. x < 2^(2-h); terms after the
-    // truncation contribute < 2 fixed-point units including the tail.
-    const length=unit.toString(2).length,h=Math.ceil(Math.sqrt(length))+3;
-    const bits=BigInt(Math.ceil((length+2*h+64)/256)*256);
-    const one=1n<<bits,scale=10n**BigInt(decimals.length)<<BigInt(h);
-    const log=yield* logTen(bits),num=BigInt(decimals);
-    const xLo=log.lo*num/scale,xHi=(log.hi*num+scale-1n)/scale;
-    let lo=one,hi=one,a=one,b=one;
-    const end=Math.ceil(Number(bits)/(h-2));
-    for(let i=1;i<=end;i++){
-      const den=BigInt(i)<<bits;
-      a=a*xLo/den;b=(b*xHi+den-1n)/den;
-      lo+=a;hi+=b;
-      if(i%16===0)yield;
-    }
-    hi+=2n;
-    for(let i=0;i<h;i++){
-      lo=lo*lo>>bits;
-      hi=(hi*hi+one-1n)>>bits;
-      if(i%16===15)yield;
-    }
-    return {lo:unit*lo>>bits,hi:(unit*hi+one-1n)>>bits};
-  }
+  const fractionalPower=(unit,decimals)=>WIS.Core.CertifiedRankMath.fractionalPower(unit,decimals);
 
   // A layer-two production rate is defined by its canonical decimal
   // coordinate m. Bound 10^m, then 10^fraction, without materializing
@@ -155,14 +106,16 @@
     return result;
   }
 
-  function* largeDecade(stock, projected, origin) {
+  function* largeDecade(stock, projected, origin, through=null) {
     const A = WIS.Core.Amount, C = WIS.Core.CertifiedRankMath;
     const anchor = A.from(projected), relative = yield ()=>A.divide(stock,anchor);
     // An integral tower is an exact power of 10^10, even when its exponent
     // cannot be expanded into an Amount literal. Compare the whole remainder
     // against decimal factors of that anchor to retain both sides of a boundary.
-    const symbolic = projected.layer > 2 || projected.mag >= 4096;
+    const symbolic = !through && (projected.layer > 2 || projected.mag >= 8192-32-8 ||
+      projected.mag>=4096&&Number.isInteger(projected.mag));
     if (symbolic && !Number.isInteger(projected.mag)) return null;
+    const endpoint=through ? yield ()=>A.divide(through,anchor) : null;
     const relativeLog = yield ()=>log10(A.project(relative)).toNumber();
     if (!Number.isSafeInteger(Math.floor(relativeLog))) return null;
     for (const places of [32,80,160,320,512]) {
@@ -180,6 +133,16 @@
         if(lowSide<0 && (yield ()=>A.compare(upper,threshold))<0){offset-=10n;continue;}
         if((yield ()=>A.compare(lower,next))>=0){offset+=10n;continue;}
         if(lowSide<0 || (yield ()=>A.compare(upper,next))>=0)break;
+        if(endpoint){
+          // Both values use exactly the same anchor. The stock is proven in
+          // [threshold,next). A complete upper endpoint no higher than next
+          // cannot cross it, so this segment can use its usual refinement.
+          const highEnd=yield ()=>A.multiply(endpoint,factor.hi+'e-'+places);
+          if((yield ()=>A.compare(highEnd,next))<=0)return true;
+          const lowEnd=yield ()=>A.multiply(endpoint,factor.lo+'e-'+places);
+          if((yield ()=>A.compare(lowEnd,next))>0)return false;
+          break;
+        }
         const lowerExact=lowSide===0 && (yield ()=>A.compare(upper,threshold))===0;
         const exponent=coordinate.base+offset;
         if(symbolic)return {steps:div(log10(projected),10),atBoundary:lowerExact,
@@ -196,6 +159,18 @@
     const A=WIS.Core.Amount,C=WIS.Core.CertifiedRankMath;
     // Reserve one normal proof interval (32 decimal places) beyond the
     // integer log coordinate before comparing adjacent decade boundaries.
+    // A previously computed boundary can carry an exact +1 or -1 tail.
+    // Use the split term only as an anchor until both sides are certified.
+    const split=projected.layer===2&&projected.mag>=4096&&WIS.Core.AmountProducts.widePowerAnchor(A.wordView(stock));
+    if(split){
+      const base=BigInt(origin);
+      let count=(split.exponent-base)/10n,exponent=base+10n*count;
+      if(split.exact)return {count:String(count),steps:stepValue(count),atBoundary:exponent===split.exponent,nextExponent:exponent+10n};
+      const compare=e=>A.compare(stock,WIS.Core.AmountProducts.widePowerOfTen(e));
+      let side=compare(exponent);
+      if(side<0){exponent-=10n;count--;side=compare(exponent);}
+      if(side>=0&&compare(exponent+10n)<0)return {count:String(count),steps:stepValue(count),atBoundary:side===0,nextExponent:exponent+10n};
+    }
     const wide = projected.layer>2 && projected.mag>0 ||
       projected.layer===2 && Math.ceil(projected.mag)+32>=512;
     // Literal decimal exponents already encode their full integer part. Keep
@@ -274,13 +249,25 @@
     return Object.freeze({ resource: key, baseQ, excess, penaltySteps, ...(penaltyCount===null?{}:{penaltyCount}), strength, highScaleStrength, multiplier, active });
   }
 
-  function nextGoogolPenaltyBoundary(resource,currentAmount,currentState) {
+  function nextGoogolPenaltyBoundary(resource,currentAmount,currentState,through=null) {
     if(!CONFIG.resources[resourceKey(resource)] || !WIS.Meta.Infinity?.has(currentState,'B6'))return null;
     const A=WIS.Core.Amount;
     if(A?.isAmount(currentAmount)){
       const amount=A.from(currentAmount);
-      const decade=googolDecade(amount,A.project(amount),thresholdLog10.toNumber());
-      return decade.next || A.from('1e'+decade.nextExponent);
+      const projected=A.project(amount);
+      // The next exponent can exceed the 4096-digit wallet format while
+      // a bounded interval proof still fits the 8192-digit numeric kernel.
+      // Never infer an interval from the two display values alone.
+      if(through&&projected.layer===2&&projected.mag>=4096&&!Number.isInteger(projected.mag)&&
+         projected.mag<8192&&!WIS.Core.AmountProducts.widePowerAnchor(A.wordView(amount))&&
+         A.compare(through,amount)>=0){
+        const C=WIS.Core.CertifiedRankMath;
+        const contained=C.withWork(()=>C.task('googol-contained|'+JSON.stringify([A.wordView(amount),A.wordView(through)]),
+          ()=>largeDecade(amount,projected,thresholdLog10.toNumber(),through)));
+        if(contained===true)return null;
+      }
+      const decade=googolDecade(amount,projected,thresholdLog10.toNumber());
+      return decade.next || A.from(WIS.Core.AmountProducts.widePowerOfTen(decade.nextExponent));
     }
     const exponent=log10(max(CONFIG.threshold,currentAmount));
     const steps=div(max(ZERO,sub(exponent,thresholdLog10)),10).floor();

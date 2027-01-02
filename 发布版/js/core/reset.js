@@ -138,6 +138,111 @@
     }
     return systems;
   }
+  // Only effective challenge records are suspended. Never store a live attempt,
+  // resource wallet, historical maximum or the inner challenge's return point.
+  function captureOuterRecords(s,key) {
+    const counts={},ch=s.meta.challenges,{science,adventurer,mystic}=s.cultivation.systems;
+    for(const [id,n] of Object.entries(ch.challengeCompletions)){
+      if(n>0&&!WIS.Meta.InfinityConfig.challenges[id])counts[id]=n;
+    }
+    const saved={key,counts};
+    if(ch.bestQiLayer)saved.qi=ch.bestQiLayer;
+    if(ch.threeCorpseChallengesUnlocked)saved.corpse=true;
+    if(ch.dragonlessBestHeart)saved.heart=ch.dragonlessBestHeart;
+    if(science&&(science.wins?.some(Boolean)||science.archive||science.rebuild?.best&&science.rebuild.best!=='0'))
+      saved.science={wins:science.wins,best:science.rebuild.best,archive:science.archive};
+    if(adventurer&&(adventurer.heart||adventurer.wins.length))
+      saved.adventurer={wins:adventurer.wins,heart:adventurer.heart};
+    if(mystic&&(mystic.unity||mystic.readRemainder||mystic.wins.length||mystic.tests.some(Boolean)))
+      saved.mystic={wins:mystic.wins,tests:mystic.tests,unity:mystic.unity,readRemainder:mystic.readRemainder};
+    if(Object.keys(counts).length||Object.keys(saved).length>2)return JSON.stringify(saved);
+  }
+
+  // Validate suspended scores on empty runs with their own permanent unlocks.
+  // A string keeps the inactive record immutable across ordinary rebirths.
+  function readOuterRecords(s,key) {
+    const text=s.meta.infinity.outerRecords;
+    const fail=()=>{throw Error('外层挑战封存记录无效');};
+    if(typeof text!=='string'||!key)fail();
+    const r=JSON.parse(text),systems=s.cultivation.systems,A=WIS.Core.Amount;
+    const shape=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).every(k=>keys.includes(k));
+    if(!shape(r,['key','counts','qi','corpse','heart','science','adventurer','mystic'])||r.key!==key||
+       !shape(r.counts,Object.keys(WIS.Core.Config.challenges)))fail();
+    for(const [id,n] of Object.entries(r.counts)){
+      if(WIS.Meta.InfinityConfig.challenges[id]||!Number.isInteger(n)||n<1||n>WIS.Core.Config.challenges[id].maxCompletions)fail();
+    }
+    if(r.qi!==undefined&&(!Number.isSafeInteger(r.qi)||r.qi<=0))fail();
+    if(r.corpse!==undefined&&r.corpse!==true)fail();
+    if(r.heart!==undefined){
+      const best=A.field(r.heart);
+      if(A.compare(best,0)<=0)fail();
+      r.heart=A.fieldParts(best);
+    }
+    if(r.science!==undefined){
+      const v=r.science,C=WIS.Cultivation.Science;
+      if(!systems.science||!shape(v,['wins','best','archive']))fail();
+      const probe=C.reset(systems.science,'outer');
+      probe.rebuild.best=v.best;
+      if(v.wins!==undefined)probe.wins=v.wins;
+      if(v.archive!==undefined)probe.archive=v.archive;
+      C.validate(probe,s);
+    }
+    if(r.adventurer!==undefined){
+      const v=r.adventurer,C=WIS.Cultivation.Adventurer;
+      if(!systems.adventurer||!shape(v,['wins','heart']))fail();
+      C.validate({...C.reset(systems.adventurer,'outer'),wins:v.wins,heart:v.heart},s);
+    }
+    if(r.mystic!==undefined){
+      const v=r.mystic,C=WIS.Cultivation.Mystic;
+      if(!systems.mystic||!shape(v,['wins','tests','unity','readRemainder']))fail();
+      C.validate({...C.freshRun(systems.mystic,'outer'),wins:v.wins,tests:v.tests,unity:v.unity,readRemainder:v.readRemainder});
+    }
+    return r;
+  }
+
+  function restoreOuterRecords(s,key) {
+    if(s.meta.infinity.outerRecords===undefined)return;
+    const r=readOuterRecords(s,key),{systems,keep}=challengePlan(s,'infinity');
+    const ch=s.meta.challenges,A=WIS.Core.Amount;
+    for(const [id,n] of Object.entries(r.counts)){
+      if(keep.has(id))ch.challengeCompletions[id]=Math.max(ch.challengeCompletions[id]||0,n);
+    }
+    if(systems){
+      ch.bestQiLayer=Math.max(ch.bestQiLayer,r.qi||0);
+      if(r.corpse)ch.threeCorpseChallengesUnlocked=true;
+      if(r.heart&&A.compare(A.field(r.heart),WIS.Cultivation.Martial.dragonlessBestHeart(s))>0)
+        ch.dragonlessBestHeart=r.heart;
+      const {science,adventurer,mystic}=s.cultivation.systems;
+      if(r.science){
+        const v=r.science,D=WIS.Cultivation.ScienceEconomy,R=WIS.Cultivation.ScienceReplay;
+        if(v.wins)science.wins=v.wins.map((won,i)=>won||!!science.wins?.[i]);
+        if(D.cmp(v.best,science.rebuild.best)>0)science.rebuild.best=v.best;
+        const a=v.archive,b=science.archive;
+        if(a&&(!b||D.cmp(a.limit,b.limit)>0||a.limit===b.limit&&D.cmp(R.credit(a)??0,R.credit(b)??0)>0))
+          science.archive=a;
+      }
+      if(r.adventurer){
+        adventurer.wins=[...new Set([...adventurer.wins,...r.adventurer.wins])];
+        adventurer.heart=Math.max(adventurer.heart,r.adventurer.heart);
+      }
+      if(r.mystic){
+        const v=r.mystic;
+        mystic.wins=[...new Set([...mystic.wins,...v.wins])];
+        mystic.tests=mystic.tests.map((t,i)=>mystic.wins.includes(i)?null:t||v.tests[i]);
+        if(v.unity>mystic.unity||v.unity===mystic.unity&&v.readRemainder>mystic.readRemainder){
+          mystic.unity=v.unity;mystic.readRemainder=v.readRemainder;mystic.carry=0;
+        }
+      }
+    }
+    delete s.meta.infinity.outerRecords;
+  }
+
+  function outerRule(s){
+    const n=s.meta.infinity;
+    if((n.ringChallengeActive||n.daluoPath)&&n.outerRecords===undefined)
+      return '本次没有封存的入场记录，结束时仅保留挑战中取得的进度。';
+    return '入场时无限转生次数归零，通关或退出时不恢复入场前的次数。挑战期间入场前的记录不生效。通关或退出时，持有「一证永证」则恢复体系挑战及有效纪录，普通挑战按当时持有的无限强化恢复。新旧成绩取较高值，不恢复入场前的资源和修行进度。';
+  }
   function challengeSummary(s,kind){
     if(legacyRewardReplay())return "";
     const plan=challengePlan(s,kind);
@@ -147,8 +252,8 @@
     if(s.activeChallenge&&WIS.Core.Config.challenges[s.activeChallenge]?.manualCompletion)text.push('本次尚未退出结算的纪录不会计入');
     if(s.cultivation.systems.science?.remaining)text.push('本次操作将结束轮回之终末契约，不触发到期清算');
     if(s.cultivation.systems.mystic)text.push(WIS.Cultivation.Mystic.retention(s,kind));
-    if(kind==='outer')text.push('已获快速奖励、大罗胜利和永久解锁资格保留，一证永证不豁免此次入场');
-    return text.join('。')+'。';
+    if(kind==='outer')text.push('已获快速奖励、大罗胜利和永久解锁资格保留',outerRule(s));
+    return text.join('。').replace(/。+$/,'')+'。';
   }
 
   function preservesContent(id,state) {
@@ -158,6 +263,9 @@
   // Use the incoming state: scatter rebuilds martial in its current-domain copy.
   function preservePlayerRecords(next, previous) {
     next.core.preferences = clone(previous.core.preferences);
+    const carry=previous.core.runtime.elapsedCarrySeconds;
+    if(carry!==undefined&&next.totalElapsedSeconds===previous.totalElapsedSeconds)
+      next.core.runtime.elapsedCarrySeconds=carry;
     const before = previous.cultivation.systems, after = next.cultivation.systems;
     next.powerSystem.systems.scale.history = clone(previous.powerSystem.systems.scale.history);
     after.immortal.history = clone(before.immortal.history);
@@ -232,6 +340,8 @@
     next.meta=meta;
     WIS.Cultivation.Xiuzhen.retainRecords(WIS.Cultivation.Xiuzhen.get(next),current);
     next.permanentRootLevel=current.permanentRootLevel;
+    const paths=WIS.Cultivation.PathStatistics.archive(live);
+    if(paths)meta.statistics.pathProgress=paths;
     WIS.Cultivation.Adventurer.restore(next,live);
     if(live.cultivation.systems.mystic)WIS.Cultivation.Mystic.restore(next,live);
     const science=live.cultivation.systems.science;
@@ -248,7 +358,7 @@
         if(science.archive)restored.archive=clone(science.archive);
       }
       if(science.wins)restored.wins=science.wins.slice();
-      if(science.stats)restored.stats=clone(science.stats);
+      if(science.stats)restored.stats=WIS.Cultivation.Science.archiveStatistics(science,live);
       restored.learned=[...new Set([...(restored.learned||[]),...(science.learned||[])])];
       const stock=science.reality?.stock||science.spaceStock;
       if(stock){
@@ -278,6 +388,14 @@
       const settled=WIS.Cultivation.Martial.prepareHeartLoss(currentDomain);
       if(settled)currentDomain.meta=settled;
     }
+    // Capture before scatter clears the current-domain copy. An adventurer
+    // rebirth shares this profile but does not supply a reincarnation level.
+    const P=WIS.Cultivation.PathStatistics;
+    let paths=P.archive(currentDomain,id==='infinity');
+    if(id==='scatter'&&overrides.scatterRebuildLevel>currentDomain.scatterRebuildLevel)
+      paths=P.increment(paths||P.initial(currentDomain),'scatter');
+    if(id==='reincarnation'&&overrides.reincarnationLevel>currentDomain.reincarnationLevel)
+      paths=P.increment(paths||P.initial(currentDomain),'rebirth');
     const freshDomain = WIS.Core.State.normalizeDomain(WIS.Core.State.toSerializable(createFreshState()));
     const current = WIS.Core.State.toFlat(currentDomain);
     const fresh = WIS.Core.State.toFlat(freshDomain);
@@ -374,6 +492,7 @@
       if(science.wins)next.wins=science.wins.slice();
     }
     preservePlayerRecords(result, currentState);
+    if(paths)result.meta.statistics.pathProgress=paths;
     const normalized = profile.rebirthLevel ? finalizeRebirth(result) : S.normalizeDomain(S.toSerializable(result));
     // A challenge can still force a different system after this reset.
     if(profile.rebirthLevel===REBIRTH_LEVEL.SYSTEM)
@@ -449,5 +568,5 @@
     preservePaths: ["meta.infinity", "meta.martialQualifications"]
   });
 
-  WIS.Core.Reset = Object.freeze({ REBIRTH_LEVEL, register, describe, apply, legacyRewardReplay, legacyMahayanaReplay, mahayanaNotice, keepsChallengeTeam, threeDeficienciesPower, initialPowerNotice, grantThreeDeficienciesPower, finalizeRebirth, challengePlan, applyChallengePlan, challengeSummary, preservePlayerRecords, preserveChallengeRecords, restoreChallenge, preservesContent });
+  WIS.Core.Reset = Object.freeze({ REBIRTH_LEVEL, register, describe, apply, legacyRewardReplay, legacyMahayanaReplay, mahayanaNotice, keepsChallengeTeam, threeDeficienciesPower, initialPowerNotice, grantThreeDeficienciesPower, finalizeRebirth, challengePlan, applyChallengePlan, captureOuterRecords, readOuterRecords, restoreOuterRecords, outerRule, challengeSummary, preservePlayerRecords, preserveChallengeRecords, restoreChallenge, preservesContent });
 }(window.WIS));

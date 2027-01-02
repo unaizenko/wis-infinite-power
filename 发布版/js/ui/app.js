@@ -35,9 +35,16 @@
     if(status?.phase === "paused")return "（结算暂停）";
     if(value==null && !status?.rateStopped){
       if(status?.awaitingStart)return "（等待开始恢复进度）";
+      if(status?.newWorldOpening&&!status.historicalOnlinePending&&!status.awaySuspended)
+        return "（正在统计产量）";
       if(status?.pendingGameSeconds>0){
         if(status.waitingForFrame)return "（等待下个结算节拍）";
-        if(status.phase==="idle")return "（等待恢复进度）";
+        if(status.phase==="idle"){
+          // Hosts without an origin signal retain the legacy initial hint.
+          const initial=status.newWorldOpening===undefined&&status.locked===false&&!status.historicalOnlinePending&&!status.awaySuspended&&
+            status.originalClockSeconds>=0&&status.originalClockSeconds<1;
+          return initial?"（正在统计产量）":"（等待恢复进度）";
+        }
         const source=status.currentSource?.source ?? status.sessionSource;
         if(source==="online")return "（正在恢复在线进度）";
         if(source==="offline")return "（离线结算中）";
@@ -1131,6 +1138,29 @@
     setTextIfChanged(rawById('catch-up-notice-text'),summary+foregroundClockDescription(offlineCatchUpStatus));
   }
 
+  // Consent to free practice is local to the current owner. While the
+  // recovery runner takes over, leave just its prompt reachable. Keep every
+  // other branch inert and never release an inert attribute owned elsewhere.
+  const practiceShields = [];
+  function lockForSettlement(shell, locked) {
+    for (const element of practiceShields) element.removeAttribute("inert");
+    practiceShields.length = 0;
+    const prompt = locked && offlineCatchUpStatus.recoveryHandoff && state.buttonConfirmationEnabled &&
+      !trainingCombo?.isArmed() && rawById("training-combo-practice");
+    if (!prompt || prompt.hidden || !shell.contains(prompt)) {
+      shell.toggleAttribute("inert", locked);
+      return;
+    }
+    for (let child = prompt; child !== shell; child = child.parentElement) {
+      for (const other of child.parentElement.children) {
+        if (other === child || other.hasAttribute("inert")) continue;
+        other.setAttribute("inert", "");
+        practiceShields.push(other);
+      }
+    }
+    shell.removeAttribute("inert");
+  }
+
   function handleOfflineCatchUpStatus(status, force=true) {
     const wasLocked = offlineCatchUpStatus.locked === true;
     offlineCatchUpStatus = status || Object.freeze({ phase: "idle", locked: false });
@@ -1152,7 +1182,7 @@
     document.documentElement.classList.toggle("offline-settlement-locked", settlementLocked);
     const appShell = document.querySelector(".app");
     if (appShell) {
-      appShell.toggleAttribute("inert", settlementLocked);
+      lockForSettlement(appShell, settlementLocked);
       if (settlementLocked) appShell.setAttribute("aria-busy", "true");
       else appShell.removeAttribute("aria-busy");
     }
@@ -2250,7 +2280,7 @@
     ["仙道","immortal"],["武道","martial"],["科幻","science"],["职业者","adventurer"],["神秘学","mystic"]
   ].map(([name,id]) => {
     const card = document.querySelector(`[data-cultivation-card="${name}"]`);
-    return {name,id,card,button:card.querySelector("button")};
+    return {name,id,card,button:card.querySelector("button"),intro:card.querySelector("p").textContent};
   });
 
   function updateNavigation() {
@@ -2757,6 +2787,7 @@
   }
   function exitConsequence(key) {
     if (!key) return "";
+    if (CHALLENGE_DEFINITIONS[key]?.ringReset) return state.meta.infinity.outerRecords?"退出时按条件恢复挑战记录":"没有封存的入场记录";
     if (CHALLENGE_DEFINITIONS[key]?.resetLevel === "infinity") return "退出不恢复";
     const label = WIS.Meta.Challenges.exitLabel(state,key);
     return label === "放弃并恢复" ? "放弃恢复入场时重置的进度" :
@@ -2767,10 +2798,10 @@
       rows:[["通关","保留挑战中取得的进度"],["放弃并恢复","只恢复入场时重置的项目"],
         "六项基础科幻挑战也适用。旧存档若没有恢复点，退出后保留本轮进度。",
         ["退出并结算","无龙心法、炼气十万年"],["现实挑战","退出回到主线"],
-        ["文明重演","可手动结算，无限转生前自动结算"],["无限挑战","退出不恢复"]],
+        ["文明重演","可手动结算，无限转生前自动结算"],["快速","退出不恢复"],["圆环之理、大罗兼修","仅按条件恢复挑战记录"]],
       detailTitle:"纪录保留",
       detail:["历史最高与有效纪录分开保存。奖励按有效纪录计算。",
-        "普通无限转生、洗点和快速入场需要「一证永证」才保留体系挑战。圆环和大罗入场会重置有效纪录。"]};
+        "普通无限转生、洗点和快速入场需要「一证永证」才保留体系挑战。圆环和大罗期间暂时清空旧记录，通关或退出时按当时的「一证永证」和无限强化恢复。新旧成绩取较高值。"]};
   }
   function challengeTarget(key,card) {
     // Read only the target line. Adjacent hidden unlock notes are not part of the goal.
@@ -3104,7 +3135,8 @@
 
   const relativeGrowthHint = createRelativeGrowthHintCache(format);
   function publicationStatus(published){
-    return {...getCatchUpStatus(),published,rateSource:published?.source,rateStale:published?.stale,rateStopped:published?.stopped};
+    return {...getCatchUpStatus(),newWorldOpening:context.isNewWorldOpening?.(),published,
+      rateSource:published?.source,rateStale:published?.stale,rateStopped:published?.stopped};
   }
   function renderConstructionRate(status){
     setTextIfChanged(rawById('context-rate'),committedRateText('context',null,status.published?.rates?.constructionPerSecond,status,'construction'));
@@ -3397,6 +3429,7 @@
     const percent = !gtBN(current,0) ? "0%" : ratio < .0001 ? "<0.01%"
       : ratio >= .9999 ? "接近 100%" : format(Math.floor(ratio*10000)/100,2)+"%";
     const rows = [["当前战力",amount(current)],["所需战力",amount(need)]];
+    if(index===1)rows.push("爆砖看当前持有的战力，达到门槛不扣战力。购买会降低余额，已获成就仍保留。真爆砖看单次锻炼获得的战力。");
     if (gtBN(remaining,0)) {
       rows.push(["进度",percent]);
       rows.push(["还需战力",WIS.UI.Reading.formula([need," − ",current," = ",remaining])]);
@@ -3788,9 +3821,12 @@
     }
     button.dataset.reason=reason;
   }
+  let rejectedTraining=null;
   function clearPreviewFailure(element) {
     const card=element.closest?.(".action-card");
-    if(card)setActionFailure(card,"");
+    const rejected=element.id==="conversion-preview"&&rejectedTraining&&
+      rejectedTraining.owner===currentPreviewOwner()?rejectedTraining.details:"";
+    if(card)setActionFailure(card,rejected);
     else {
       const details=element.parentElement?.querySelector?.(".calculation-details");
       if(details)details.hidden=true;
@@ -4063,9 +4099,11 @@
       setTextIfChanged(byId("next-power-j"), cachedTraining?.error ? "暂时无法计算下一档需求。" :
         nextPowerJ === undefined ? "正在计算下一档需求…" : `下一点基础战力所需：${format(nextPowerJ, 0)} J`);
       const busy = context.isDeferredActionPending?.() === true;
-      const previewGain = cachedTraining?.records?.[0]?.final;
+      const windowOnly=!trainingBaseReady&&enoughByWindow("joules",10);
+      if(windowOnly)setSourcePreviewStatus(byId("conversion-preview"),"正在计算收益…",true);
+      const previewGain = windowOnly?undefined:cachedTraining?.records?.[0]?.final;
       const view = WIS.UI.ActionView.training({
-        enough: trainingBaseReady || enoughByWindow("joules",10), busy,
+        enough: trainingBaseReady || windowOnly, busy,
         waitingForHistory: busy && offlineCatchUpStatus.historicalOnlinePending, previewGain,
         geneAvailable: WIS.Cultivation?.Science?.geneAvailable?.(state),
         guardedPower: previewGain != null && state.power?.layer > 0 && WIS.Power.ScaleLogic.trainingCanRetainJ(state) ? state.power : null
@@ -4073,7 +4111,8 @@
       renderTrainingControl(view);
   }
   // The latest installed balance can change before the next page render.
-  // Leave the preview boundary to the full renderer so its cache is invalidated once.
+  // Consume eligibility changes immediately; a full render will see the
+  // same threshold and reuse the pending quote.
   // A balance window is only a visual hint between two real settlements.
   // Once six consecutive paints leave all four readouts unchanged, compare
   // each new confirmation to the last visible strings. A visible unmet
@@ -4134,9 +4173,20 @@
     if (activePage !== "actions" || actionTab !== "ordinary-actions" || document.hidden ||
         importTransaction || importSave.pending || session?.recoverySuspended?.() || offlineCatchUpStatus.locked || !runtime.canPresentState() ||
         context.isDeferredActionPending?.()) return;
+    martialPage.refreshConversion();
     const button = rawById("train-button");
     if (!button || trainingBaseAffordable === null) return;
-    const enough = canTrainFromConfirmedBalance() || enoughByWindow("joules",10);
+    const prior=trainingBaseAffordable,preview=rawById("conversion-preview");
+    const confirmed=syncTrainingPreviewBoundary(preview);
+    const enough=confirmed||enoughByWindow("joules",10);
+    if (prior!==confirmed) {
+      clearPreviewFailure(preview);
+      writeSourcePreview("conversion-preview","training");
+    } else if (enough&&!confirmed) {
+      // A balance-window hint may enable the control before the confirmed
+      // root changes. Never publish the previous root's zero as its quote.
+      setSourcePreviewStatus(preview,"正在计算收益…",true);
+    }
     if (!rawById("training-goal").hidden) {
       // The first-use meter refreshes on each confirmation, even between full renders.
       setTextIfChanged(rawById("joules"),formatStock(balanceValue("joules")));
@@ -4170,7 +4220,7 @@
     // The first-use meter already states the minimum. Keep its accessible description.
     const low = view.enabled && !!view.reason;
     const status = view.reasonCode === "tiny-power" ? "增幅极小，可能保留 J" :
-      low ? "消耗全部 J · 上次不足 1 战力" : needJ && !first ? "消耗全部 J · 需 10 J" : view.reason;
+      low ? "上次预估不足 1 战力" : needJ && !first ? "消耗全部 J · 需 10 J" : view.reason;
     const hint = low ? view.reason : "";
     if (reason.title !== hint) reason.title = hint;
     setTextIfChanged(reason,status);
@@ -4269,6 +4319,8 @@
       const levelView = actionLevels = actionLevelPresentationSnapshot();
       const { fitnessCap, nextRunningCost } = levelView;
       setHiddenIfChanged(byId("running-action"), ltBN(state.totalPower, 1));
+      setHiddenIfChanged(byId("running-first-help"), state.runningLevel !== 0 || state.highestScaleIndex !== 0 ||
+        !!state.activeChallenge || !!state.cultivation.active || !!state.meta?.infinity?.unlocked || !!state.unlockedAchievements?.brick);
       setTextIfChanged(byId("running-level"), levelView.fitnessText);
       writeSourcePreview("running-rate", "fitness", false);
       setTextIfChanged(byId("running-cost"), state.runningLevel >= fitnessCap ? "" : levelView.runningCostText);
@@ -4522,15 +4574,20 @@
   }
 
   let firstRealmOwner;
+  // These six actions always present their own destructive-change prompt.
+  const cultivationManagement=new Map([
+    ['cultivation-reset',null],['cultivation-switch-immortal','immortal'],['cultivation-switch-martial','martial'],
+    ['cultivation-switch-science','science'],['cultivation-switch-adventurer','adventurer'],['cultivation-switch-mystic','mystic']
+  ]);
   function renderCultivationChoices(cultivationSelected) {
-    for (const {name,id,card,button} of systemChoices) {
+    for (const {name,id,card,button,intro} of systemChoices) {
       const status=WIS.Cultivation.ImmortalLogic.cultivationSelectionStatus(state,id);
       if(id==='mystic'){
         const proposal=cultivationSelected&&status==='ready'&&!state.cultivation.systems.mystic?.proof?WIS.Cultivation.Mystic.proofOffer(state):null;
         const target=proposal?.limit?WIS.Cultivation.MysticConfig.rituals[proposal.limit-1]:null;
         setTextIfChanged(card.querySelector("p"),target?
           "世界旁证 · 完成「"+target.name+"」前，升阶等消耗降至 1/"+((proposal.advanced?6:4)*(proposal.count>2?2:1)):
-          "研读原典，举行仪式");
+          intro);
       }
       const canStop=WIS.Cultivation.ImmortalLogic.canStopCultivation(state,id);
       toggleClassIfChanged(card,"selected",status==="selected" && !canStop);
@@ -4544,13 +4601,24 @@
     setHiddenIfChanged(byId('cultivation-management'),!unlocked||!cultivationSelected);
     if(unlocked&&cultivationSelected)renderResetAuto(locked);
     renderCultivationResetLabel();
-    for(const [id,target,upgrade] of [['cultivation-reset',null,'C7-1'],['cultivation-switch-immortal','immortal','C7-2'],['cultivation-switch-martial','martial','C7-2'],['cultivation-switch-science','science','C7-2'],['cultivation-switch-adventurer','adventurer','C7-2'],['cultivation-switch-mystic','mystic','C7-2']]){
+    for(const [id,target] of cultivationManagement){
+      const upgrade=target===null?'C7-1':'C7-2';
       const resetSystem=target===null?cultivationResetTarget():null;
       setHiddenIfChanged(byId(id),!I.has(state,upgrade)||Boolean(target && state.cultivation.additional?.length));
       setDisabledIfChanged(byId(id),locked||savingResetAuto||I.cultivationActionStatus(state,target,resetSystem)!=='ready');
     }
   }
 
+  function jointExponents(count) {
+    const P=WIS.Core.Penalties, now=P.cultivationGainExponent(state);
+    const base=P.cultivationGainBase+0.05*(state.meta.infinity.daluoVictories?.length||0);
+    return {now,next:count<systemChoices.length?P.cultivationCountExponent(count+1,base):null};
+  }
+  function jointExample() {
+    const {now,next}=jointExponents(WIS.Core.Registries.activeCultivationIds(state).length);
+    const example=e=>format(WIS.Core.Penalties.applyCultivationGain(99,e),3);
+    return "以修正前收益 99 为例，当前约为 "+example(now)+(next===null?"":"，再兼修一门约为 "+example(next))+"。此处只计算兼修影响，之后还会应用其他修正。";
+  }
   function renderCultivationSelection() {
     const cultivationSelected = Boolean(state.cultivation.active);
     const cultivationBlocked = state.activeChallenge === "fiveMisfortunes";
@@ -4566,13 +4634,9 @@
       }
       setHiddenIfChanged(tools, cultivationSelected && !canAddSystem && rawById("cultivation-management").hidden);
       const effect=rawById("joint-effect");
-      const more=canAddSystem&&selectedIds.length<systemChoices.length;
       setHiddenIfChanged(effect,!canAddSystem);
       if(canAddSystem){
-        const P=WIS.Core.Penalties, count=selectedIds.length;
-        const now=P.cultivationGainExponent(state);
-        const base=P.cultivationGainBase+0.05*(state.meta.infinity.daluoVictories?.length||0);
-        const next=P.cultivationCountExponent(count+1,base);
+        const {now,next}=jointExponents(selectedIds.length),more=next!==null;
         setTextIfChanged(effect,(more?"再兼修一门，":"当前")+"收益指数 "+format(now,5)+
           (more?" → "+format(next,5):"")+" · 无限点数不受影响");
       }
@@ -5111,7 +5175,10 @@
     const current = !byId("statistics-current-panel").hidden;
     const immortalActive = WIS.Core.Registries.isCultivationActive(state,"immortal");
     const hasPrivateResources = renderXiuzhenStatistics(current);
-    const currentImmortal = hasPrivateResources || immortalActive || state.currentRebirthHighestCultivationRealmLevel > 0 ||
+    advPage.renderStatistics(state,current);
+    mysticPage.renderStatistics(state,current);
+    const paths=WIS.UI.PathStatistics.render(state,current,format);
+    const currentImmortal = paths.immortal || hasPrivateResources || immortalActive || state.currentRebirthHighestCultivationRealmLevel > 0 ||
       gtBN(state.currentRebirthTotalMana, ZERO) || gtBN(state.currentRebirthTotalImmortalPower, ZERO) ||
       !!WIS.Cultivation.Xiuzhen.statisticsRealmName(state);
     const historicImmortal = !current && (currentImmortal || state.immortalSelectionCount > 0 || state.lifetimeHighestCultivationRealmLevel > 0 ||
@@ -5138,7 +5205,7 @@
     if (!current) {
       const martialAchievements = Object.keys(state.unlockedAchievements).filter(key => key.startsWith("martial") && state.unlockedAchievements[key]).length;
       const hasHistoricRecord = hasRun || !!history;
-      setHiddenIfChanged(byId("statistics-total-martial"), !hasHistoricRecord && !martialAchievements);
+      setHiddenIfChanged(byId("statistics-total-martial"), !paths.martial && !hasHistoricRecord && !martialAchievements);
       setHiddenIfChanged(byId("statistics-total-martial-table"), !hasHistoricRecord);
       setHiddenIfChanged(byId("statistics-martial-achievements"), !martialAchievements);
       setTextIfChanged(byId("statistics-martial-achievement-count"), martialAchievements);
@@ -5147,22 +5214,19 @@
       setTextIfChanged(byId("statistics-highest-scale"), WIS.Cultivation.Xiuzhen.statisticsScaleName(state) || SCALE_THRESHOLDS[state.lifetimeHighestScaleIndex].name);
       setTextIfChanged(byId("statistics-total-j"), format(state.lifetimeTotalJ));
       setTextIfChanged(byId("statistics-total-power"), format(state.lifetimeTotalPower));
-      setTextIfChanged(byId("statistics-highest-realm"), WIS.Cultivation.Xiuzhen.statisticsRealmName(state, true) || cultivationRealmName(state.lifetimeHighestCultivationRealmLevel));
       setTextIfChanged(byId("statistics-highest-mana"), format(state.lifetimeHighestMana));
       setTextIfChanged(byId("statistics-total-mana"), format(state.lifetimeTotalMana));
       setTextIfChanged(byId("statistics-highest-immortal-power"), format(state.lifetimeHighestImmortalPower));
       setTextIfChanged(byId("statistics-total-immortal-power"), format(state.lifetimeTotalImmortalPower));
-      setTextIfChanged(byId("statistics-immortal-selections"), format(state.immortalSelectionCount, 0));
       setTextIfChanged(byId("statistics-real-time"), formatElapsedTime(state.totalElapsedSeconds));
       setTextIfChanged(byId("statistics-game-time"), compactCalendar(state.totalElapsedSeconds));
     } else {
-      setHiddenIfChanged(byId("statistics-current-martial"), !hasRun);
+      setHiddenIfChanged(byId("statistics-current-martial"), !paths.martial && !hasRun);
       setTextIfChanged(byId("statistics-current-highest-j"), format(state.currentRebirthHighestJ));
       setTextIfChanged(byId("statistics-current-total-j"), format(state.currentRebirthTotalJ));
       setTextIfChanged(byId("statistics-current-highest-power"), format(state.currentRebirthHighestPower));
       setTextIfChanged(byId("statistics-current-total-power"), format(state.currentRebirthTotalPower));
       setTextIfChanged(byId("statistics-current-highest-scale"), WIS.Cultivation.Xiuzhen.statisticsScaleName(state, false) || SCALE_THRESHOLDS[state.currentRebirthHighestScaleIndex].name);
-      setTextIfChanged(byId("statistics-current-highest-realm"), WIS.Cultivation.Xiuzhen.statisticsRealmName(state) || cultivationRealmName(state.currentRebirthHighestCultivationRealmLevel));
       setTextIfChanged(byId("statistics-current-highest-mana"), format(state.currentRebirthHighestMana));
       setTextIfChanged(byId("statistics-current-total-mana"), format(state.currentRebirthTotalMana));
       setTextIfChanged(byId("statistics-current-highest-immortal-power"), format(state.currentRebirthHighestImmortalPower));
@@ -5546,6 +5610,14 @@
     }, "cosmic-fiber-final-chance"),
     treasureCard("cosmicWill", "cosmic-will", () => !hasAchievement("scale14") && !gtBN(cosmicWillCount(), ZERO), () => {
       setTextIfChanged(rawById("cosmic-will-count"), `×${format(cosmicWillCount(), 0)}`);
+      const {Achievements,Infinity:rebirth}=WIS.Meta;
+      const ordinary=Achievements.has(state,"universe")
+        ? "普通宝物进度需求 ÷"+formatFactor(Achievements.ordinaryTreasureRequirementDivisor(state))
+        : "获得「宇宙」后降低普通宝物进度需求";
+      const points=rebirth.rewardUnlocked(state,"infinityFast")
+        ? "无限点数获取 ×"+formatFactor(rebirth.rapidPointMultiplier(state))
+        : "通关「快速」后提高无限点数收益";
+      setTextIfChanged(rawById("cosmic-will-rewards-effect"),ordinary+" · "+points);
       setTextIfChanged(rawById("cosmic-will-decayed-chance"), "");
     }, "cosmic-will-final-chance"),
     treasureCard("xuTianDing", "xu-tian-ding", () => state.heavenlyTreasureLevel < 1 && !gtBN(xuTianDingCount(), ZERO), () => {
@@ -5735,7 +5807,7 @@
         const original=rawById('statistics-'+scope+'-immortal'),table=original.querySelector('table');
         section=document.createElement('details');
         section.className='statistics-section';section.id='statistics-'+scope+'-science';
-        section.innerHTML='<summary>科幻资源</summary>';
+        section.innerHTML='<summary><h2>科幻</h2></summary>';
         const copy=table.cloneNode(false);copy.removeAttribute('id');copy.setAttribute('aria-label','科幻资源');
         copy.append(table.tHead.cloneNode(true));
         const body=copy.createTBody();
@@ -5749,6 +5821,7 @@
       }
       section.hidden=!x;
       if(!x)continue;
+      if(!section.parentNode.hidden)sciencePage.renderStatistics(state,scope==='current',section);
       const stats=x.stats?.[scope];
       const values=[stats?.peakToken,stats?.token,stats?.peakHm,stats?.hm];
       section.querySelectorAll('b').forEach((el,i)=>setTextIfChanged(el,format(WIS.Cultivation.ScienceEconomy.projectBalance(values[i]||0))));
@@ -6330,13 +6403,12 @@
       rawById('upgrades-page').addEventListener(type,prepareUpgradeGesture,true);
       reading.link(rawById("cultivation-rules"),{
         title:"选择修行体系",lead:"首次选择一门，达成「体系大成」后可兼修。",
-        rows:[["仙道","花 10k 战力解锁炼气，再去行动页吐纳。"],["职业者","自动讨伐，16 级起可转生领取成长值。"],
-          ["科幻","在行动页升满 Token 累加器，再扩容。"],["武道","用 J 凝气，用战力锻体。"],["神秘学","选定初本，集齐 3 本书，升至Ⅱ阶后点烛。"],
+        rows:[...systemChoices.map(({name,intro})=>[name,intro]),
           "体系大成需要达到无限盒子。兼修会改变收益指数，加入前请查看影响。"]
       });
       reading.link(rawById("joint-effect"),()=>({
         title:"兼修对收益的影响",lead:rawById("joint-effect").textContent,
-        rows:["收益指数作用于各项产量计算。指数为 0.5 时，不能按产量减半估算。","兼修的体系越多，指数越低。不同的大罗胜利可以减轻影响。",
+        rows:[jointExample(),"兼修的体系越多，指数越低。不同的大罗胜利可以减轻影响。",
           "停止兼修会保留该体系的进度。重置体系会清空对应的资源、境界、能力与自动化进度。"],
         detailTitle:"指数怎么算",detail:["每多一门，收益指数乘以 0.4 加每种大罗胜利提供的 0.05。","受影响的收益按 (1 + 原值) 的对应次方再减 1 计算，其他修正仍按各自顺序生效。"]
       }));
@@ -6428,7 +6500,12 @@
     const blockInteractionDuringCatchUp = (event, awaitingConfirmation = false) => {
       if (event.target?.closest?.("#import-progress-dialog, #recovery-center, [data-open-recovery]")) return;
       // Free practice never settles resources and remains available during a busy action.
-      if (event.target?.closest?.("#training-combo-practice") && comboAvailable()) return;
+      if (event.target?.closest?.("#training-combo-practice")) {
+        if (comboAvailable()) return;
+        // The dialog may only arm practice. Gesture counting still requires
+        // comboAvailable() both on press and release, including on WebView 92.
+        if (awaitingConfirmation && offlineCatchUpStatus.recoveryHandoff && practiceOwnerAvailable()) return;
+      }
       // Recovery actions bypass ordinary gameplay admission, but must never
       // mutate the session captured by an active import transaction.
       const recoveryControl = event.target?.closest?.("#retry-render, #retry-online-settlement, #skip-online-head, #pause-offline-progress, #retry-offline-progress, #abandon-offline-progress, #convert-offline-progress, #convert-quiet-catch-up, #retry-failed-save, #offline-retry-save");
@@ -6498,7 +6575,7 @@
         // The offline offer itself is the player's choice, including mixed queues.
         if (button.matches("#convert-offline-progress, #convert-quiet-catch-up")) return false;
         // These operations already explain their consequences and ask for consent.
-        if (button.matches("#science-contract, #scatter-rebuild, #reincarnate, #infinity-rebirth, #infinity-respec, #reset-game, #cultivation-reset, #cultivation-switch-immortal, #cultivation-switch-martial, #abandon-offline-progress")) return false;
+        if (cultivationManagement.has(button.id) || button.matches("#science-contract, #scatter-rebuild, #reincarnate, #infinity-rebirth, #infinity-respec, #infinity-respec-tempo, #reset-game, #abandon-offline-progress")) return false;
         if (button.closest(".page")) return true;
         if (button.closest("#settings-dialog, #automation-dialog"))
           return !button.matches("#toggle-button-confirmation, #toggle-challenge-confirmation, #toggle-offline-reward-choice, #close-settings, #open-automation-manager, #close-automation-manager");
@@ -6520,7 +6597,22 @@
         else switchPage(button.dataset.page);
       });
     });
-    const trainingAction=manual=>{if(session)return Scale.train(manual);if(!WIS.Core.Amount?.enabled())return train(manual);cancelExplorationPreviewWorks();const factory=snapshot=>WIS.Power.ScaleLogic.createTrainingActionWork(snapshot,manual,{worker:true});return context.requestDeferredAction?context.requestDeferredAction(factory):runtime.call('requestDeferredAction',factory);};
+    const trainingAction=manual=>{
+      const preview=rawById('conversion-preview');
+      if(rejectedTraining){rejectedTraining=null;clearPreviewFailure(preview);}
+      if(session)return Scale.train(manual).catch(error=>{
+        const failure=error.commandRejected&&WIS.UI.ActionView.trainingFailure(error);
+        if(!failure)throw error;
+        rejectedTraining={owner:currentPreviewOwner(),details:failure.details};
+        setActionFailure(preview.closest('.action-card'),failure.details);
+        showNotice(failure.message,6000);
+        return false;
+      });
+      if(!WIS.Core.Amount?.enabled())return train(manual);
+      cancelExplorationPreviewWorks();
+      const factory=snapshot=>WIS.Power.ScaleLogic.createTrainingActionWork(snapshot,manual,{worker:true});
+      return context.requestDeferredAction?context.requestDeferredAction(factory):runtime.call('requestDeferredAction',factory);
+    };
     bindHoldButton("train-button", () => trainingAction(true), {
       repeatAction: () => trainingAction(false),cooperative:WIS.Core.Amount?.enabled()===true,
       onPending: () => renderTrainingControl(WIS.UI.ActionView.training({ busy: true, waitingForHistory: offlineCatchUpStatus.historicalOnlinePending })),
@@ -6702,7 +6794,7 @@
     rawById("system-tools").addEventListener("toggle", () => {
       if (activePage === "cultivation" && rawById("system-tools").open) runtime.call("renderImmediately","cultivation");
     });
-    for(const [id,target] of [['cultivation-reset',null],['cultivation-switch-immortal','immortal'],['cultivation-switch-martial','martial'],['cultivation-switch-science','science'],['cultivation-switch-adventurer','adventurer'],['cultivation-switch-mystic','mystic']])rawById(id).addEventListener('click',()=>{
+    for(const [id,target] of cultivationManagement)rawById(id).addEventListener('click',()=>{
       const resetSystem=target===null ? cultivationResetTarget() : null;
       const I=actionFacade('infinity',WIS.Meta.Infinity);if(savingResetAuto||getCatchUpStatus().locked||I.cultivationActionStatus(state,target,resetSystem)!=='ready')return;
       const name=resetSystemName(target),resetTarget=resetSystemName(resetSystem);

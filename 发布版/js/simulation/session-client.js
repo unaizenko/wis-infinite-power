@@ -343,6 +343,16 @@
     '进度尚未确认保存，请保留页面并重试。');
    notice?.(recovering?message:e.message||String(e));
   }
+  // An idle return checkpoint may already own blocking offline time.
+  // The Worker locks it as soon as the recovery command runs, before its
+  // next acknowledgement reaches the page. Close that input window on
+  // the confirmed view only. Leave the saved runner state untouched.
+  function blockingHandoff(engine){
+   const s=engine?.status;
+   return s?.phase==='idle'&&s.clockSuspended===true&&s.presentation==='blocking'&&
+    s.pendingGameSeconds>1e-10&&(s.sessionSource==='offline'||s.sessionSource==='mixed')&&
+    !s.awaitingStart&&!s.awaySuspended&&!engine.frozen&&!engine.importHeld;
+  }
   function changed(frame,packed){
    // Synchronous level-control presentation has explicit value dependencies.
    // Its lifecycle is the durable slot/epoch, not every rate/preview revision.
@@ -357,7 +367,9 @@
    if(changedOwner){lastNudge=null;stopMirror();metrics={};fullAt=null;displayKey=nextDisplayKey;displayOwner={};}
    samplePressure(engine,changedOwner,frame.timing?.online);
    recordTiming(frame.timing,changedOwner);
-   decodeConfirmed=decoder;view=engine;
+   const status=blockingHandoff(engine)&&!engine.status.locked
+    ? Object.freeze({...engine.status,locked:true,recoveryHandoff:true}) : engine.status;
+   decodeConfirmed=decoder;view=status===engine.status?engine:{...engine,status};
    // Snapshot allocation is not a new preview lifecycle. Owner epochs and discrete
    // commits are; old checkpoints without a version conservatively retire work.
    const s=engine.snapshot.domain,key=typeof engine.presentationVersion==='string'?JSON.stringify([frame.slot,frame.epoch,engine.presentationVersion,s.powerSystem.active,s.cultivation.active,s.cultivation.additional,s.activeChallenge]):null;
@@ -368,7 +380,7 @@
    // Seed loaded history before rendering or replaying this owner’s pending commands.
    if(changedOwner)onDisplayOwnerChange?.();
    if(!mirrorError&&!restarting&&!controller?.error?.())W.Core.Save.confirmExternal();
-   for(const listener of subscribers)try{listener(engine.status);}catch(e){W.Core.Save.diagnose('session-status',e);}
+   for(const listener of subscribers)try{listener(status);}catch(e){W.Core.Save.diagnose('session-status',e);}
    render();active=true;if(!starting&&!closed)schedulePulse();scheduleBoundary();scheduleBalanceWindow(packed?.engine?.snapshot?.domain);
    if(changedOwner){lastAlert=-1;noticeAt=-Infinity;}
    showIncomeAlert(engine.incomeAlert);
@@ -454,7 +466,7 @@
   }
   async function perform(body){
    if(!active||held||restarting||controller.error())throw Error('当前会话暂不能执行操作，请先重试保存');
-   if(busy||closed||isAway())return false;
+   if(busy||closed||isAway()||blockingHandoff(view))return false;
    cancelBoundary();busy++;const metadata=manual;
    const expectedChallenge=body.group==='challenges'&&body.method==='exitChallenge'?view?.snapshot.domain.meta.challenges.activeChallenge:undefined;
    const returnId=body.group==='challenges'&&body.method==='exitChallenge'
@@ -464,11 +476,26 @@
     if(gate&&!await gate)return false;
     const request={...body,...(expectedChallenge!==undefined?{expectedChallenge}:{}),...(metadata?{manual:metadata}:{}),...(returnId?{returnId}:{})};
     for(let tries=0;tries<3;tries++){
-     try{const receipt=await controller.command({...request,at:Date.now()});return receipt.status==='done'?receipt.value===undefined?true:receipt.value:false;}
+     try{
+      const receipt=await controller.command({...request,at:Date.now()});
+      if(receipt.status==='done'&&body.group==='scale'&&body.method==='train'&&
+         (receipt.value==='training-below-minimum'||receipt.value==='training-no-increase')){
+       const reason=receipt.value==='training-below-minimum'?'不足 1 战力':'不足以增加战力';
+       try{notice?.('本次锻炼'+reason+'，已保留 J');}catch(e){onPresentationError?.(e);}
+       // The controller hands out a private copy. Keep the public boolean
+       // command result without mutating the stored receipt.
+       receipt.value=true;
+      }
+      return receipt.status==='done'?receipt.value===undefined?true:receipt.value:false;
+     }
      catch(e){if(!e.message.startsWith('SESSION_CONFIRM:'))throw e;const text=e.message.slice(16);if(!window.confirm(text))return false;request.confirmation=text;}
     }
     throw Error('操作条件已变化，请重新操作');
-   }catch(e){error(e);throw e;}finally{busy--;render();scheduleBoundary();}
+   }catch(e){
+    // A persisted rejection is distinct from a failed save or lost worker.
+    if(e.commandRejected&&body.group==='scale'&&body.method==='train'&&!e.savePhase)throw e;
+    error(e);throw e;
+   }finally{busy--;render();scheduleBoundary();}
   }
   function dispatch(body){const result=perform(body);result.catch(()=>{});return result;}
   function readonly(state){
@@ -882,6 +909,9 @@
    start,active:()=>active,readonly,dispatch,
    trainingCombo(times,owner){
     if(owner!==displayOwner||!active||closed||held||controller.error())return Promise.resolve(false);
+    // A paused queue can carry a durable proof behind its time prefix. The
+    // UI keeps ignoring locked gestures. Do not reject that saved path.
+    if(blockingHandoff(view)||(view?.status?.phase==='running'&&view.status.locked))return Promise.resolve(false);
     // command() captures the controller's slot now, before the first await.
     return foregroundCommand({type:'trainingCombo',times}).then(receipt=>receipt.status==='done');
    },

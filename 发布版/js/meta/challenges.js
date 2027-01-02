@@ -258,7 +258,8 @@
     const conquered = challenge?.rewardKey ? WIS.Meta.Infinity.rewardUnlocked(state,challengeKey) : challenge?.achievementKey
       ? WIS.Meta.Achievements.has(state, challenge.achievementKey)
       : isCompletionLimitReached(challenge, completionCount(state, challengeKey));
-    return challengeUnlocked(challengeKey) && (!state.hideCompletedChallenges || !conquered);
+    return challengeUnlocked(challengeKey) && (!state.hideCompletedChallenges || !conquered ||
+      challenge.system==='adventurer'&&WIS.Cultivation.Adventurer.readerRepeat(state)===challengeKey);
   }
   function challengeStartable(challengeKey) {
     return !WIS.Cultivation.Mystic?.frozen(state) && !WIS.Cultivation.Adventurer?.get(state)?.heartRun && !WIS.Cultivation.ScienceReplay?.isolated(state) && challengeUnlocked(challengeKey) && !state.activeChallenge &&
@@ -329,7 +330,7 @@
       const next = yield () => WIS.Core.Save.prepare(base).state;
       const old = next.meta.infinity, live = current.meta.infinity;
       if (next.activeChallenge || old.rebirthCount !== live.rebirthCount ||
-          old.ringChallengeActive !== live.ringChallengeActive ||
+          old.ringChallengeActive !== live.ringChallengeActive || old.outerRecords !== live.outerRecords ||
           (old.daluoPath === "pending" ? !live.daluoPath : old.daluoPath !== live.daluoPath))
         throw Error("无限周目或外层挑战已变化，无法恢复");
       return next;
@@ -354,7 +355,7 @@
     if (!canRestoreChallenge(key) || point?.key !== key || typeof point.text !== "string" ||
         point.id !== returnId(key, point.text)) throw Error("挑战恢复记录与当前挑战不符");
     const base = WIS.Simulation.WorkerProtocol.decode(point.text);
-    if (![76,77,80,81,82,83,84,85,86,87,88].includes(base?.schemaVersion) || base.version !== base.schemaVersion ||
+    if (![76,77,80,81,82,83,84,85,86,87,88,89].includes(base?.schemaVersion) || base.version !== base.schemaVersion ||
         !WIS.Core.SaveCompatibility.sparseEncoding(base.encoding) || base.offlineRecovery !== undefined ||
         base.data?.meta?.challenges?.returnPoint !== undefined || base.data?.meta?.challenges?.activeChallenge)
       throw Error("挑战恢复记录格式无效");
@@ -369,7 +370,8 @@
       // Only the receipt layer changes. Keep the sealed input and any
       // history, science or adventurer wrappers intact for the normal reader.
       if(before!==paid){
-        const outer=base.schemaVersion>=87?'scienceTierBaseVersion':'schemaVersion';
+        const file=base.schemaVersion===89?'outerBaseVersion':'schemaVersion';
+        const outer=base[file]>=87?'scienceTierBaseVersion':file;
         const layer=base[outer]===86?'incomePoolBaseVersion':outer;
         const wrapper=base[layer]===85?'mysticBaseVersion':base[layer]===84?'adventurerBaseVersion':
           base[layer]===83?'scienceBaseVersion':layer;
@@ -488,7 +490,7 @@
       const retainedClock='入场时如有剩余双倍时间，将予以保留。';
       // TREE and point multipliers can advance during confirmation. Quote the
       // rule here and pay the current amount in the rebirth transaction.
-      if(challenge.ringReset?!confirmEntry(challengeKey,`开启无限挑战「${challenge.name}」将保留累计游玩时间、成就、无限点数、无限强化、自动化开关和手动升级记录，清空其他游戏进度（包括宝物和挑战记录）；不获得本次转生点数。${WIS.Core.Reset.challengeSummary(state,"outer")}可在挑战期间进行其他挑战及转生。退出不恢复原进度。${retainedClock}`):!confirmEntry(challengeKey,`开启无限挑战「${challenge.name}」将进行一次无限转生。入场时达到 TREE(${WIS.Meta.InfinityConfig.minimumTree}) 即按当时进度结算无限点数，未达到则为 0 点。重置行动、强化与体系进度，并按无限转生规则保留宝物和强化。${WIS.Core.Reset.challengeSummary(state,"infinity")}挑战计时从0开始。退出不恢复原进度。${retainedClock}`))return false;
+      if(challenge.ringReset?!confirmEntry(challengeKey,`开启无限挑战「${challenge.name}」将保留累计游玩时间、成就、无限点数、无限强化、自动化开关和手动升级记录，清空其他游戏进度（包括宝物和挑战记录）；不获得本次转生点数。${WIS.Core.Reset.challengeSummary(state,"outer")}可在挑战期间进行其他挑战及转生。${retainedClock}`):!confirmEntry(challengeKey,`开启无限挑战「${challenge.name}」将进行一次无限转生。入场时达到 TREE(${WIS.Meta.InfinityConfig.minimumTree}) 即按当时进度结算无限点数，未达到则为 0 点。重置行动、强化与体系进度，并按无限转生规则保留宝物和强化。${WIS.Core.Reset.challengeSummary(state,"infinity")}挑战计时从0开始。退出不恢复原进度。${retainedClock}`))return false;
       try {runtime.call('infinityRebirth',{challengeKey,expectedRebirthCount:v.rebirthCount});switchPage('challenges');render();showNotice(`已开启无限挑战：${challenge.name}`);return true;}
       catch(error){console.error(`WIS infinite challenge start failed: ${challengeKey}`,error);showNotice('无限挑战启动失败，进度已保留');return false;}
     }
@@ -502,7 +504,7 @@
       ? (challenge.resetBigNumbers?"大数进度也将重置。":"")+"放弃时仅恢复入场重置的内容，完成后保留当前进度。"
       : challenge.system==='mystic'?"手动退出保留本轮建设，不发通关奖励。":"退出时直接结算纪录，不恢复原进度。";
     const outerRule = recoverable && (state.meta.infinity.ringChallengeActive || state.meta.infinity.daluoPath)
-      ? "外层无限挑战结束后将无法恢复。" : "";
+      ? "外层无限挑战结束后将无法恢复本次内层挑战的入场进度。" : "";
     if (!confirmEntry(challengeKey,`开启「${challenge.name}」${runLabel}将重置行动、强化与体系进度。${rule}${outerRule}`)) return false;
     const snapshot = {
       state: WIS.Core.State.cloneForSimulation(state),
@@ -601,29 +603,39 @@
   // Capture only on a winning/expiry edge. A nested win has ONE checkpoint.
   // These hooks are synchronous. The session worker separately owns durable ACKs.
   function commitTransition(run) {
-    let before,contract;
+    let before,priorCultivation,candidate;
     const wins=[];
     let failure;
     function begin(){
       if(before)return;
-      const meta=runtime.getState().meta;
-      const science=state.cultivation.systems.science;
-      if(science?.remaining)contract={remaining:science.remaining,contractTier:science.contractTier,contractRounding:science.contractRounding};
+      const owner=runtime.getState(),meta=owner.meta;
+      // Ordinary victories can write system history as well as the public
+      // completion count. Stage all cultivation writes (including a contract
+      // expiry or outer restore) lazily on the actual transition, never per tick.
+      candidate=WIS.Core.State.createDraft(owner);
+      priorCultivation=owner.cultivation;
       before={challenges:{...meta.challenges,challengeCompletions:{...meta.challenges.challengeCompletions}},
         infinity:{...meta.infinity,daluoVictories:[...(meta.infinity.daluoVictories||[])]},
         achievements:{...meta.achievements},martialQualifications:{...meta.martialQualifications}};
+      owner.cultivation=candidate.state.cultivation;
     }
     let changed;
     try {
       changed=run(begin,(key,repeat=false)=>wins.push({key,repeat}),text=>{failure=text;});
       if(before){
+        // Resolve simultaneous inner wins first. The old count must not
+        // increase the reward of an attempt played under the empty record.
+        if(before.infinity.outerRecords!==undefined&&!state.meta.infinity.daluoPath&&!state.meta.infinity.ringChallengeActive)
+          WIS.Core.Reset.restoreOuterRecords(runtime.getState(),before.infinity.daluoPath?'daluoCultivation':'infinityRing');
+        const owner=runtime.getState();
+        owner.cultivation=candidate.finishValue(owner.cultivation);
         WIS.Core.Effects.invalidate();
         if(saveState()===false)throw Error("挑战结算保存失败");
       }
     }catch(error){
       if(before){
         Object.assign(runtime.getState().meta,before);
-        if(contract)WIS.Cultivation.Science.copyContract(state.cultivation.systems.science,contract);
+        runtime.getState().cultivation=priorCultivation;
         WIS.Core.Effects.invalidate();
       }
       throw error;

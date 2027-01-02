@@ -14,6 +14,31 @@
   }
   function add(a,b) { return seconds(ticks(a)+ticks(b),a+b); }
   function subtract(a,b) { return seconds(ticks(a)-ticks(b),a-b); }
+
+  // This remainder belongs only to the lifetime display statistic. Never
+  // feed it to a timer, an income window, a payment or a recovery segment.
+  const largeTotal=Number.MAX_SAFE_INTEGER/scale;
+  function validElapsedCarry(runtime) {
+    const carry=runtime.elapsedCarrySeconds, total=runtime.totalElapsedSeconds;
+    return carry===undefined || (Number.isFinite(total)&&total>=largeTotal&&
+      Number.isFinite(carry)&&Math.abs(carry)<=Number.EPSILON*total);
+  }
+  function addElapsed(target,delta,source=target,live=false) {
+    const total=source.totalElapsedSeconds;
+    if(total<largeTotal) {
+      target.totalElapsedSeconds=live?add(total,delta):total+delta;
+      return;
+    }
+    const rt=target.core.runtime;
+    const increment=delta+(source.core.runtime.elapsedCarrySeconds||0);
+    const sum=total+increment;
+    // Fast two-sum, with the larger magnitude first. Only the error from
+    // the last rounding survives. A cold load resumes the exact same sum.
+    const error=Math.abs(increment)>total?(increment-sum)+total:(total-sum)+increment;
+    target.totalElapsedSeconds=sum;
+    if(error)rt.elapsedCarrySeconds=error;
+    else delete rt.elapsedCarrySeconds;
+  }
   function multiply(time,rate) {
     return seconds(ticks(time)*rate,time*rate);
   }
@@ -100,7 +125,7 @@
     const integral=Number.isSafeInteger(ticks(end))?Math.floor(ticks(end)/ticks(interval)):Math.floor(end/interval);
     return Math.max(0,Math.min(elapsed,subtract(multiply(interval,integral),start)));
   }
-  WIS.Simulation.SettlementClock=Object.freeze({exactMicros:t=>Number.isSafeInteger(ticks(t)),phasePeriod,inheritPricing,liveIncome,incomeRemaining,supportedRule,carryPricing,restorePart,balanceWindow,add,subtract,multiply,divide,remaining,restorePhase,
+  WIS.Simulation.SettlementClock=Object.freeze({exactMicros:t=>Number.isSafeInteger(ticks(t)),phasePeriod,inheritPricing,liveIncome,incomeRemaining,supportedRule,carryPricing,restorePart,balanceWindow,add,addElapsed,validElapsedCarry,subtract,multiply,divide,remaining,restorePhase,
     nextWindow(available,cadence,barrier=false){
      if(!Number.isFinite(available)||available<0||!(cadence>0)||!Number.isFinite(cadence))throw Error('经济时间非法');
      return available>=cadence?cadence:barrier||cadence-available<=1e-10?available:0;

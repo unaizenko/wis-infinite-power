@@ -30,7 +30,7 @@
     const pieces=opening?.pieces??B.toNumber(T.getTreasureAwardMultiplier(s));
     return {common,pieces,progress:product(common,has(s,14)?1.5:1)};
   }
-  function earn(s,id,value,factors=treasureFactors(s),thirds=false){
+  function treasureCredit(s,id,value,factors=treasureFactors(s),thirds=false){
     const x=get(s);
     const unit=id<8?3:1;
     let p=D.add(x.progress[id],product(value,thirds?1:unit,factors.progress,id===x.track&&has(s,15)?2:1));
@@ -38,7 +38,11 @@
     while(D.cmp(p,price)>=0){
       p=D.sub(p,price);n+=factors.pieces;price=product(need(id,n),unit);
     }
-    x.progress[id]=p;
+    return {progress:p,count:n,need:price};
+  }
+  function earn(s,id,value,factors,thirds=false){
+    const x=get(s),{progress,count:n}=treasureCredit(s,id,value,factors,thirds);
+    x.progress[id]=progress;
     if(n===x.items[id])return;
     x.items[id]=n;
     if(!has(s,14)&&x.items.filter(Boolean).length>=8)award(s,14);
@@ -124,13 +128,21 @@
     if(get(s))for(let i=0;i<6;i++)if(won(s,i))n++;
     return n;
   };
-  function localPlan(s,o,opening=null){
+  // Keep both multipliers on the segment, including across private 100 ms
+  // repricing. Only previews may infer eligibility from the remaining balance.
+  function combined(s,factor){
+    return product(factor,W.Cultivation.Science.contractMultiplier(s.cultivation.systems.science));
+  }
+  const previewMultiplier=s=>combined(s,W.Simulation.Compensation.previewFactor(s));
+  function localPlan(s,o,opening=null,factor=opening?.factor??W.Simulation.Compensation.incomeFactor(s),previous=null){
+    const multiplier=opening?.multiplier??combined(s,factor);
     const exponent=opening?.exponent??W.Core.Penalties.cultivationGainExponent(s);
-    return {exponent,rates:M.efficiencies(o,exponent),factors:treasureFactors(s,opening?.factors),
+    const inputs=exponent===1?null:[];
+    return {exponent,factor,multiplier,inputs,rates:M.efficiencies(o,exponent,inputs,previous),factors:treasureFactors(s,opening?.factors),
       supply:o.x.world.stage===4?M.lift(o)[4]:1};
   }
-  function productionPlan(s){
-    const o=M.view(s),plan=localPlan(s,o);
+  function productionPlan(s,factor){
+    const o=M.view(s),plan=localPlan(s,o,null,factor);
     if(o.x.world.stage){
       plan.shares=M.shares(s);plan.stocks=M.rawKeys.map((_,j)=>M.stock(s,j));
     }
@@ -164,7 +176,9 @@
       const limit=product(t,w[5],(late&&i!==5?.22:.15)+.10*rho(5),lambda);
       const extra=M.moneyMin(limit,D.add(window.amount,window.echo));
       if(expected)expect(expected.stock,i,extra);
-      x.stock[i]=W.Core.IncomePool.decimal(x,'stock'+i,x.stock[i],extra,M.creditStock);
+      const before=x.stock[i];
+      x.stock[i]=W.Core.IncomePool.decimal(x,'stock'+i,before,extra,M.creditStock);
+      M.recordIncome(x,i,x.stock[i],D.sub(x.stock[i],before));
       if(truth===5)next=M.moneyMin(D.mul(window.amount,.46),D.mul(t,.065));
     }
     window.ms=0;window.amount='0';window.echo=next;
@@ -174,11 +188,13 @@
     for(const id of own){
       const rate=plan.rates[id];
       if(!rate)continue;
-      const total=product(U(r[id]),rate,ms/1000),a=x.world;
+      // Multiply the exact decimal stream before allocation, precision and
+      // inherited receipts. Do not inflate the clock or a carried balance.
+      const total=product(U(r[id]),rate,ms/1000,plan.multiplier),a=x.world;
       const fraction=a.stage===4?a.allocation[id]:0;
       const saving=fraction?scaled(product(total,fraction/100,plan.supply)):'0';
       const amount=scaled(fraction?D.mul(total,(100-fraction)/100):total);
-      rows.push({id,amount,saving,full:Math.min(2,rate*((100-fraction)/100))*(ms/1000)});
+      rows.push({id,amount,saving,full:Math.min(2,rate*Number(plan.multiplier)*((100-fraction)/100))*(ms/1000)});
     }
     return rows;
   }
@@ -215,6 +231,15 @@
       }
       return total/step*step;
     };
+    function append(increase){
+      if(last!==increase){
+        let label=labels.get(increase);
+        if(label===undefined){label=format(increase);labels.set(increase,label);}
+        parts.push([0,label]);
+      }
+      parts[parts.length-1][0]++;
+      last=increase;
+    }
     for(let i=0;i<ticks;i++){
       const total=balance+delta+pending;
       const next=floor(total);
@@ -229,14 +254,29 @@
         }
       }
       balance+=increase;
-      if(record){
-        if(last!==increase){
-          let label=labels.get(increase);
-          if(label===undefined){label=format(increase);labels.set(increase,label);}
-          parts.push([0,label]);
+      if(record)append(increase);
+      // After landing on this grid, each remaining credit pays either
+      // floor(delta/step) units or one more. Only use this recurrence
+      // when no rounding boundary or reserve truncation can intervene.
+      const left=ticks-i-1;
+      if(i===0&&owner&&left>=2&&balance===next&&step<=pool.decimalLimit){
+        const end=balance+pending+delta*BigInt(left);
+        if(end<ceiling){
+          const low=delta/step*step,carry=delta-low;
+          if(record){
+            const high=low+step;
+            for(let j=0;j<left;j++){
+              pending+=carry;
+              if(pending>=step){pending-=step;released=true;append(high);}
+              else append(low);
+            }
+          }else{
+            pending+=carry*BigInt(left);
+            if(pending>=step){released=true;pending%=step;}
+          }
+          balance=end-pending;
+          break;
         }
-        parts[parts.length-1][0]++;
-        last=increase;
       }
     }
     if(owner&&(pending||saved!=='0'))pool.saveDecimal(owner,key,format(pending),released);
@@ -293,17 +333,25 @@
       // a receipt later in the same constant-rate run.
       if(books.owns.has(id+8))stop(id,D.add(amount,reserve));
     }
-    if(live.includes(true))stop(10,'0.1');
-    if(books.grand.length)stop(11,'0.1');
+    // Independent time-based treasure progress uses heart and compensation
+    // only, like other progress sources. Never multiply point receipts again.
+    const progress=product(.1,plan.factor);
+    if(live.includes(true))stop(10,progress);
+    if(books.grand.length)stop(11,progress);
     if(ticks<2)return 0;
     let added='0';
     const contributions=[];
     for(const {id,amount,saving,full} of rows){
       if(expected){expect(expected.stock,id,amount,ticks);expect(expected.private,id,saving,ticks);}
-      if(saving!=='0')x.world.private[id]=creditSeries(x.world.private[id],saving,ticks,false,x.world,'stock'+id).after;
+      if(saving!=='0'){
+        const prior=x.world.private[id];
+        x.world.private[id]=creditSeries(prior,saving,ticks,false,x.world,'stock'+id).after;
+        M.recordIncome(x,id,x.world.private[id],D.sub(x.world.private[id],prior),true);
+      }
       const before=x.stock[id],{after,parts}=creditSeries(before,amount,ticks,true,x,'stock'+id);
       const value=D.sub(after,before);
       x.stock[id]=after;
+      M.recordIncome(x,id,after,value);
       x.natural[id]=D.add(x.natural[id],value);
       x.peaks[id]=peak(x.peaks[id],after);
       if(books.owns.has(id+8))earn(s,id,value,plan.factors,true);
@@ -326,8 +374,8 @@
     // Preserve the exact order of all floating point cup contributions.
     for(let k=0;k<ticks;k++)for(const values of contributions)x.pending+=values[k];
     const dt=ticks*100;
-    if(live.includes(true))earn(s,10,String(dt/1000),plan.factors);
-    if(books.grand.length)earn(s,11,String(dt/1000),plan.factors);
+    if(live.includes(true))earn(s,10,product(dt/1000,plan.factor),plan.factors);
+    if(books.grand.length)earn(s,11,product(dt/1000,plan.factor),plan.factors);
     tickWindow(o,added,dt,plan.rates[i]>0,expected);
     if(x.firstGoogol===-1&&M.firstPower(s))x.firstGoogol=x.elapsed+100;
     x.elapsed+=dt;
@@ -345,19 +393,24 @@
     let added='0';
     for(const {id,amount,saving,full} of streams(o,plan,ms)){
       if(expected){expect(expected.stock,id,amount);expect(expected.private,id,saving);}
-      if(saving!=='0')x.world.private[id]=W.Core.IncomePool.decimal(x.world,'stock'+id,x.world.private[id],saving,M.creditStock);
+      if(saving!=='0'){
+        const prior=x.world.private[id];
+        x.world.private[id]=W.Core.IncomePool.decimal(x.world,'stock'+id,prior,saving,M.creditStock);
+        M.recordIncome(x,id,x.world.private[id],D.sub(x.world.private[id],prior),true);
+      }
       const before=x.stock[id],raw=D.add(before,amount);
       const installed=W.Core.IncomePool.decimal(x,'stock'+id,before,amount,M.creditStock,raw);
       const value=installed===raw?amount:D.sub(installed,before);
       x.stock[id]=installed;
+      M.recordIncome(x,id,installed,value);
       x.natural[id]=D.add(x.natural[id],value);
       x.peaks[id]=peak(x.peaks[id],x.stock[id]);
       x.pending+=installed===raw?full:Math.min(2*dt,M.ratio(value,scaled(U(r[id]))));
       if(id===i)added=value;
       if(books.owns.has(id+8))earn(s,id,value,factors,true);
     }
-    if(live.includes(true))earn(s,10,String(dt),factors);
-    if(books.grand.length)earn(s,11,String(dt),factors);
+    if(live.includes(true))earn(s,10,product(dt,plan.factor),factors);
+    if(books.grand.length)earn(s,11,product(dt,plan.factor),factors);
     tickWindow(o,added,ms,rates[i]>0,expected);
     x.elapsed+=ms;
     if(x.elapsed%10000===0){x.light=M.sum(x.peaks);x.offer+=x.pending;x.pending=0;}
@@ -368,7 +421,7 @@
     const a=get(live);
     if(!a)return;
     const b=get(next)||M.fresh();
-    for(const k of ['h','wins','tests','items','progress','plans','track','ticket'])b[k]=M.copy(a[k]);
+    for(const k of ['h','stats','wins','tests','items','progress','plans','track','ticket'])b[k]=M.copy(a[k]);
     next.cultivation.systems.mystic=b;
   }
   function retention(s,kind,cap=null){
@@ -386,6 +439,6 @@
   function sumKept(x,cap){
     return x.items.reduce((t,n)=>t+(cap==null?n:Math.min(n,B.toNumber(cap))),0);
   }
-  Object.assign(M,{retention,eternal,award,need,earn,lightThreshold,peak,challengeAllowed,goal,complete,check,countWins,
-    localPlan,productionPlan,produce,restore,creditSeries,boundary,batch});
+  Object.assign(M,{retention,eternal,award,need,treasureCredit,earn,lightThreshold,peak,challengeAllowed,goal,complete,check,countWins,
+    previewMultiplier,localPlan,productionPlan,produce,restore,creditSeries,boundary,batch});
 }(window.WIS));

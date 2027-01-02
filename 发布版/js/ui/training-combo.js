@@ -26,6 +26,7 @@
       }
       const label = practiceArmed ? "点击练习（2 秒内 5 次）" : "练习闪电五连鞭（不消耗 J）";
       if (practice.textContent !== label) practice.textContent = label;
+      if (practice.dataset && practice.dataset.armed !== String(practiceArmed)) practice.dataset.armed = String(practiceArmed);
     }
     function reset() {
       epoch = {}; times = []; pending = false; practiceArmed = false;

@@ -742,10 +742,10 @@
       return googolResource && lt(amount, googol) ? (normal ? minBN(normal, googol) : googol) : normal;
     };
     const varying = amount => hasStartedUnremovedResourceSoftcap(amount) || (googolResource && gte(amount, googol));
-    const integrationBoundary = amount => {
+    const integrationBoundary = (amount,through=null) => {
       const normal = nextResourceSoftcapIntegrationBoundary(amount), stage = nextStage(amount);
       let boundary = normal && stage ? minBN(normal, stage) : normal || stage;
-      const penaltyBoundary=googolResource ? WIS.Core.Penalties.nextGoogolPenaltyBoundary(googolResource,amount,state) : null;
+      const penaltyBoundary=googolResource ? WIS.Core.Penalties.nextGoogolPenaltyBoundary(googolResource,amount,state,through) : null;
       if(penaltyBoundary)boundary=boundary?minBN(boundary,penaltyBoundary):penaltyBoundary;
       // Keep sampling the penalty even when all resource softcaps were removed.
       if (googolResource && gte(amount, googol)) {
@@ -1113,6 +1113,24 @@
     if(JSON.stringify(A.words(amount))!==JSON.stringify(a)||JSON.stringify(A.words(gain))!==JSON.stringify(b))return null;
     return {count,amount,gain,remaining};
   }
+  // A training boundary is payable only if its bounded virtual stock
+  // advances (the same test as nextStock below). Beyond the literal B6
+  // exponent format the virtual balance stays on its tower coefficient
+  // grid. Test the complete upper endpoint, including signed remainders.
+  // Never use display equality or an unproved bound to admit a payment.
+  function subunitTowerTraining(stock,end,gain,maximumSegments){
+    const {Amount:A,ResourcePrecision:precision}=WIS.Core;
+    const projected=A.project(stock);
+    if(projected.layer!==2||projected.mag<4096||Number.isInteger(projected.mag)||
+       !WIS.Meta.Infinity.has(state,'B6')||A.compare(gain,1)>=0)return false;
+    const next=precision.limit(end,stock);
+    if(!next||A.compare(next,stock)!==0)return false;
+    // Beyond the last stage, raw remainder only decreases and the B6
+    // multiplier cannot increase. Even charging the entire opening gain
+    // once per possible segment must leave the final award below one.
+    const bound=A.scale(gain,maximumSegments+1);
+    return A.compare(martialFinalRate(bound,true),1)<0;
+  }
   let quantityCurveSequence=0n;
   function applyQuantitySoftcapProgressive(rawGain,currentAmount,{googolResource=null,training=false}={}) {
     // Only a training curve owns these virtual balances. Keep the initial J
@@ -1174,13 +1192,19 @@
         if(yield ()=>!gt(remainingRawGain,ZERO))break;
         const projectedGain=yield ()=>settle(remainingRawGain,settledAmount),projectedEnd=yield ()=>add(settledAmount,maxBN(ZERO,projectedGain)),nextStageBoundary=yield ()=>nextStage(settledAmount);
         const canCrossStage=nextStageBoundary&&(yield ()=>gt(projectedEnd,nextStageBoundary));
+        if(bounded&&segment===0&&!nextStageBoundary&&
+           (yield ()=>subunitTowerTraining(settledAmount,projectedEnd,projectedGain,maximumSegments))){
+          // Keep the real twice-refined positive quote, never a synthetic zero.
+          const rest=yield ()=>refine(remainingRawGain,settledAmount);
+          if(yield ()=>lte(rest,projectedGain)&&lt(martialFinalRate(rest,true),ONE))return rest;
+        }
         if(continuousSegments>=RESOURCE_SOFTCAP_PROGRESSIVE_MAX_SEGMENTS&&!(canCrossStage&&exactStageSegments<stageCount)){
           const rest=yield ()=>refine(remainingRawGain,settledAmount);settledGain=yield ()=>add(settledGain,rest);remainingRawGain=ZERO;break;
         }
         const remainingBudget=Math.max(1,RESOURCE_SOFTCAP_PROGRESSIVE_MAX_SEGMENTS-continuousSegments),projectedLogSpan=yield ()=>logarithmicAmountSpan(settledAmount,projectedEnd),highPrecision=projectedLogSpan<=remainingBudget*RESOURCE_SOFTCAP_INTEGRATION_LOG_STEP;
         let nextBoundary,evaluationAmount=settledAmount;
         if(canCrossStage&&(!highPrecision||remainingBudget<=1)){nextBoundary=nextStageBoundary;evaluationAmount=yield ()=>logarithmicAmountInterpolation(settledAmount,nextBoundary,.5);}
-        else if(highPrecision||(yield ()=>!gt(settledAmount,ZERO)||!varying(settledAmount)))nextBoundary=yield ()=>integrationBoundary(settledAmount);
+        else if(highPrecision||(yield ()=>!gt(settledAmount,ZERO)||!varying(settledAmount)))nextBoundary=yield ()=>integrationBoundary(settledAmount,bounded?projectedEnd:null);
         else{
           const adaptiveLogStep=Math.max(RESOURCE_SOFTCAP_INTEGRATION_LOG_STEP,projectedLogSpan/remainingBudget),adaptiveBoundary=yield ()=>mul(settledAmount,pow10(adaptiveLogStep));
           nextBoundary=yield ()=>nextStageBoundary?minBN(nextStageBoundary,adaptiveBoundary):adaptiveBoundary;evaluationAmount=yield ()=>logarithmicAmountInterpolation(settledAmount,nextBoundary,.5);
@@ -3216,15 +3240,26 @@
   function performTrain(manualClick = false,preparedGain=null) {
     if(WIS.Cultivation.ScienceReplay?.isolated(state))return;
     const whole=WIS.Core.Amount?.enabled(),gained=preparedGain??(whole?conversionGainQuantity():conversionGain());
-    if(whole?WIS.Core.Amount.compare(gained,1)<0:lt(gained,ONE))return;
+    if(whole?WIS.Core.Amount.compare(gained,1)<0:lt(gained,ONE)){
+      if(!manualClick)return;
+      showNotice('本次锻炼不足 1 战力，已保留 J');
+      // Headless sessions do not publish UI effects. Only return the reason
+      // from cooperative work after the formal comparison, never from a quote.
+      return preparedGain?'training-below-minimum':undefined;
+    }
     const precision=WIS.Core.ResourcePrecision;
     // Science training and imprints have independent rewards. A pure
     // conversion, however, must increase stored power before consuming J.
     if(trainingCanRetainJ(state)){
       const current=WIS.Core.Resources.readExact('core.power',state);
       if(WIS.Core.Amount.compare(precision.increase(current,gained),0)===0){
+        // A single-training milestone does not post income or spend J.
+        if(WIS.Meta.Achievements.recordProtectedTraining(gained)){
+          saveState();
+          render();
+        }
         if(manualClick)showNotice('本次锻炼不足以增加战力，已保留 J');
-        return;
+        return manualClick&&preparedGain?'training-no-increase':undefined;
       }
     }
 

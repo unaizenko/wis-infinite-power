@@ -90,7 +90,7 @@
     const money=n=>fmt(M.project(n)),book=(x,n)=>x.h.books.includes(n)||x.birth===1&&x.focus===n?title(n):'未发现';
     const held=(o,id)=>o.books.owns.has(id);
     let busy=false,page=0,tabBook=0,tabSchool=-1,filter='all',sourceBook=-1,legend='',marked=-1,spread=-1;
-    let split=false,fallback=true,foldChange=-1,cite=true,batch=false,askSheet=-1,sheetIds=[];
+    let split=false,fallback=true,foldChange=-1,cite=true;
     let origin=0,deep=false,early=false,fallbackFirst=true,lastBirth=-2,visitor=0;
     let admission=-1,additions=null;
     const locked=()=>busy||ctx.getCatchUpStatus().locked;
@@ -523,12 +523,17 @@
           (before?' · 研究、入秘、仪式和合卷消耗降低 '+pct(y.b):'')+' · 学派效果 +'+pct(y.g));
       }
     }
+    function nextRankBase(o){
+      const next=o.r[o.i]+1,limit=o.x.proof?.limit;
+      // The next rank may exceed the last rank covered by 世界旁证.
+      return M.standard(next,limit&&next>C.rituals[limit-1].q?1:o.proof);
+    }
     function ranksPanel(p,o,brief=false){
-      const {s,x,i,r,own,R}=o,rates=M.efficiencies(o);
+      const {s,x,i,r,own,R}=o,rates=M.efficiencies(o),multiplier=M.previewMultiplier(s);
       const ids=[x.pin,...own.filter(n=>n!==x.pin)];
       for(const n of ids){
         if(brief&&n!==x.pin)break;
-        const q=M.rise(o,n),rate=M.product(M.U(r[n]),rates[n]),privateFund=x.world.private[n],sum=D.add(x.stock[n],privateFund);
+        const q=M.rise(o,n),rate=M.product(M.U(r[n]),rates[n],multiplier),privateFund=x.world.private[n],sum=D.add(x.stock[n],privateFund);
         const available=privateFund==='0'?money(sum):money(x.stock[n])+' ＋ '+money(privateFund)+' 专用';
         const ready=q.afford,eta=ready?0:rate==='0'?Infinity:M.ratio(D.sub(q.price,sum),M.scaled(rate));
         const posted=W.UI.Reading.confirmed('mystic'+n);
@@ -540,9 +545,7 @@
         meter(item.body,'meter',M.ratio(sum,q.price),sign(n)+'升阶进度');
         const change={expected:r[n]};
         if(n===0&&q.birthLead&&x.paid){
-          // The next rank may exceed the last rank covered by 世界旁证.
-          const nextProof=x.proof?.limit&&r[n]+1>C.rituals[x.proof.limit-1].q?1:o.proof;
-          const refund=D.mul(M.standard(r[n]+1,nextProof),.22);
+          const refund=D.mul(nextRankBase(o),.22);
           btn(item.tools,'return','回火升阶 · 获得 '+money(refund)+' 点炉',()=>act('rise',n,change),!ready,true);
           if(!x.fuse&&o.j<C.rituals.length)btn(item.tools,'fuse','熔铸升阶 · 下场主仪式半价',()=>act('rise',n,{...change,fuse:true}),!ready);
           else if(o.j<13)note(item.body,'fused','下场主仪式已半价，这次仍可回火。');
@@ -559,9 +562,24 @@
     }
     function unityPause(o,layers,what){
       if(!o.main)return '当前挑战中，'+what+'暂停';
-      if(!o.x.boost)return '归一加成已关闭，'+what+'暂停';
       if(o.y.n<layers)return what+'需万象归一达到 '+fmt(layers)+' 层';
       return '';
+    }
+    // Use the same school values in both views. In the arts panel the
+    // effect comes first, followed by the input that determines it.
+    function schoolMeasure(o,n,ability,q){
+      const {x,w,amp}=o;
+      const gain=base=>'本命产量 +'+pct(base*w[n]*amp);
+      switch(n){
+        case 0:return ['回炼减免 '+pct(q.fire),'余温 '+fmt(x.heat)];
+        case 1:return [gain(ability.lamp),'峰值 '+x.light+' 格'];
+        case 2:return [gain(ability.cup),'供养 '+fmt(x.offer)];
+        case 3:return ['升阶费用指数 '+fmt(q.p,5),'归葬 '+fmt(x.bones)];
+        case 4:return [gain(ability.mirror),'映照'+['灯','杯','合卷','仪式加持'][ability.order[0]]];
+        case 5:return ['待复现 '+money(o.window.amount),fmt((o.phase.window-o.window.ms)/1000)+' 秒后结算'];
+        case 6:return ['升阶减免 '+pct(q.gate),'减费起点 '+fmt(24-12*o.rho(6))];
+        case 7:return ['本命产量 ×'+fmt(ability.authority.bonus),'权柄 ×'+fmt(ability.authority.H)];
+      }
     }
     function subPanel(p,o){
       const {x,i,beta,j,d,w,same,one,two}=o;
@@ -599,15 +617,11 @@
         note(a,'truth',sign(x.truth)+' · '+C.truth[x.truth][0]+' · '+(unityPause(o,1e4,'原典真解')||'普通重修时生效'));
       }
       if(x.weak&&two>=0)note(a,'weak',C.weak[two]+' · '+(o.weak===two?'生效':unityPause(o,1e6,'借用天赋')||'第二副读生效后启用'));
-      const ability=M.ability(o),q=M.rise(o,i),measures=['余温 '+fmt(x.heat)+' · 回炼减免 '+pct(q.fire),
-        '峰值 '+x.light+' 格 · 增产 '+pct(ability.lamp*w[1]*o.amp),'供养 '+fmt(x.offer)+' · 增产 '+pct(ability.cup*w[2]*o.amp),
-        '归葬 '+fmt(x.bones)+' · 升阶费用指数 '+fmt(q.p,5),'映照'+['灯','杯','合卷','仪式加持'][ability.order[0]]+' · 增产 '+pct(ability.mirror*w[4]*o.amp),
-        '待复现 '+money(o.window.amount)+' · '+fmt((o.phase.window-o.window.ms)/1000)+' 秒后结算',
-        '升阶减免 '+pct(q.gate)+' · 减费起点 '+fmt(24-12*o.rho(6)),'权柄 ×'+fmt(ability.authority.H)+' · 本命产量 ×'+fmt(ability.authority.bonus)];
+      const ability=M.ability(o),q=M.rise(o,i);
       if(ability.extra)note(a,'pre','预习 · 本命产量 +'+pct(ability.extra));
       for(const n of all.filter(n=>n===i||x.subs.includes(n)||w[n])){
         const b=row(a,'power'+n,sign(n)+' · '+C.verbs[n]+'　专篇 '+d[n]+'/5'+(w[n]?' · 生效比例 '+pct(w[n]):''),
-          w[n]?measures[n]:n===two&&!beta?unityPause(o,1e4,'第二副读'):!o.r[n]?'尚未掌握这种原理':
+          w[n]?schoolMeasure(o,n,ability,q).join(' · '):n===two&&!beta?unityPause(o,1e4,'第二副读'):!o.r[n]?'尚未掌握这种原理':
             !d[n]?'先研究首册专篇'+(x.h.books.includes(C.chains[n][0])?title(C.chains[n][0]):''):'需完成「立坛」',L.schools[n]);
         if(n===7&&ability.authority.seal)note(b.body,'seal','所罗门之印 · 权柄基础值 +'+fmt(ability.authority.seal,2));
         if(d[n]<5)btn(b.tools,'book'+n,'查看专篇',()=>openLibrary(1,{school:n}));
@@ -670,7 +684,7 @@
           btn(tools,'bothOrders','全部选中',local(()=>{additions=[...C.sheets[n],...C.sheets[n+8]];}));
           if(d.open){
             for(const k of [n,n+8]){
-              head(d,'type'+k,sheetName(k));
+              head(d,'type'+k,sign(n)+(k===n?' · 初本书单':' · 专篇'));
               chooseOrders(d,o,C.sheets[k],ids,v=>{additions=v;});
             }
           }
@@ -691,38 +705,6 @@
       }
       if(localTasks(o))relatedSettings(p,o);
       talents(p,o);subPanel(p,o);
-    }
-    const sheetName=n=>n<8?sign(n)+' · 初本书单':n<16?sign(n-8)+' · 专篇':['炉的旁支','八条另解','八部大成卷','入门篇','第二册','第三册','第四册'][n-16];
-    function requestPanel(p,o){
-      const {s,x}=o;
-      if(!o.main||!M.canList(s,x))return;
-      const allSheets=Array.from({length:23},(_,i)=>i).filter(n=>M.sheetAvailable(o,n));
-      const sheet=allSheets.includes(askSheet)?askSheet:allSheets.find(n=>n===x.birth)??allSheets[0];
-      if(sheet==null)return;
-      const available=n=>(n>=19?M.chapter(n-19):C.sheets[n]).filter(id=>!held(o,C.recipes[id].to)&&!x.queue.includes(id));
-      const open=allSheets.filter(id=>available(id).length);
-      if(!open.length)return;
-      const next=open.includes(askSheet)?askSheet:open[0];
-      const d=details(p,'sheets','批量加入书单 · '+sheetName(next)+' · 还有 '+available(next).length+' 条');
-      if(!d.open){
-        d.ontoggle=()=>{if(d.open)render();};return;
-      }
-      const ids=available(next);
-      if(askSheet!==next){askSheet=next;sheetIds=[];}
-      const top=controls(d);
-      select(top,'sheet','范围',open.map(n=>[n,sheetName(n)]),next,id=>{askSheet=id;sheetIds=[];render();});
-      btn(top,'wholeSheet','全选',local(()=>{sheetIds=ids.slice();}),ids.every(id=>sheetIds.includes(id)));
-      btn(top,'clearSheet','全部取消',local(()=>{sheetIds=[];}),!sheetIds.length);
-      for(const id of ids){
-        const r=C.recipes[id];
-        const line=controls(d,'choose'+id);
-        toggleButton(line,'requested'+id,(sheetIds.includes(id)?'✓ ':'')+studyName(o,r,book(x,r.from))+' → '+book(x,r.to),
-          sheetIds.includes(id),local(()=>{sheetIds=toggle(sheetIds,id);}));
-        el(line,'small','price','mys-note',(r.q>1?'最高阶需达'+rankName(r.q)+' · ':'')+'最多花费 '+money(M.maxCost(id)));
-      }
-      const pending=ids.filter(n=>sheetIds.includes(n));
-      note(d,'charge','只添加勾选的研究。已加入的项目本轮不会重复扣费。');
-      btn(controls(d,'confirm'),'queue-sheet','加入书单 · '+pending.length+' 条',()=>act('queue',0,{...payment(o),sheet:next,ids:pending}),!pending.length,true);
     }
     function knowledgePanel(top,o){
       const {books,s,items,live,r}=o;
@@ -783,7 +765,7 @@
       const fee=(reason?'预计消耗 ':'消耗 ')+amount;
       let hint=reason?studyBlock(o,r,reason):q.error||'';
       if(!reason&&q.short){
-        const wait=q.terms?.length===1?M.eta(o,cost,v.payer).time:Infinity;
+        const wait=q.terms?.length===1?M.eta(o,cost,v.payer).time/Number(M.previewMultiplier(o.s)):Infinity;
         hint='点数不足'+(Number.isFinite(wait)?'，约需 '+fmt(wait,1)+' 秒':'');
       }
       // Keep only presentation values here. The click handler submits the
@@ -841,7 +823,6 @@
         note(top,'payment','从点数足够的原理中，自动选产量最高的一种支付。产量相同时优先用置顶原理。');
       }
       mirrorPayment(top,o);
-      requestPanel(top,o);
       const filters=controls(top,'filters');
       ['研究新书','学派','书单','已掌握','另解'].forEach((title,i)=>{
         if(i===2&&!canRead)return;
@@ -874,7 +855,7 @@
           if(path?.ids.length>1){
             note(focus,'route',path.ids.map(id=>o.i===1?title(C.recipes[id].to):book(x,C.recipes[id].to)).join(' → ')+
               (o.R<path.q?' · 最高阶需达'+rankName(path.q):''));
-            const timing=path.reason?'':path.time===0?'点数已够':'按当前产量还需约 '+fmt(path.time,1)+' 秒';
+            const timing=path.reason?'':path.time===0?'点数已够':'按当前产量还需约 '+fmt(path.time/Number(M.previewMultiplier(o.s)),1)+' 秒';
             note(focus,'price',path.reason||'按当前费用共需 '+money(path.price)+' 点原理 · '+timing);
           }else if(first){
             const pending=x.orders[first.id];
@@ -1100,13 +1081,112 @@
     }
     function artBooks(branches,[,main,extra],depths){
       return branches.slice(0,extra?3:2).map((k,b)=>
-        sign(k)+' '+(depths?depths[k]+'/':'')+(b===2?extra:main)+' 册').join('、');
+        sign(k)+' '+(depths?Math.min(depths[k],b===2?extra:main)+'/':'')+(b===2?extra:main)+' 册').join('、');
+    }
+    function missingArtBooks(branches,depths){
+      const missing=branches.map((k,b)=>[k,(b===2?1:2)-depths[k]]).filter(([,n])=>n>0);
+      return missing.length?'还需读完专篇　'+missing.map(([k,n])=>sign(k)+' '+n+' 册').join('、'):'';
+    }
+    function artEffect(o,id){
+      const {x,i,r,R,d,w,j,y,one,two,last}=o,n=x.h.pages[id];
+      const lead=r[i]===R,next=R+1;
+      if(!o.arts[id]){
+        if(!o.main)return [id===x.selected[1]?unityPause(o,1e3,'第二门秘术'):'当前挑战中暂停','回到普通重修后可启用'];
+        if(id===x.selected[1]&&y.n<1e3)return ['未启用',unityPause(o,1e3,'第二门秘术')];
+        if(n<5)return ['已读 '+n+'/5 页','读完本门剩余 '+(5-n)+' 页后才能启用'];
+        if(j<3)return ['未启用','本轮需先完成「立坛」'];
+        return ['专篇不足',missingArtBooks(C.arts[id].branches,d)];
+      }
+      switch(id){
+        case 0:{
+          const g=x.guest;
+          if(g<0)return ['未选召唤对象','选择已掌握且读过专篇的原理，可借用其学派效果。'];
+          if(g===i||x.subs.includes(g)||!r[g]||!d[g])return ['需重新选择对象','不能召唤本命、副读或尚未读过专篇的原理。'];
+          if(!w[g])return ['暂停召唤'+sign(g),'当前最高阶为 '+R+' 阶，达到 '+next+' 阶后恢复。'];
+          const [effect,source]=schoolMeasure(o,g,M.ability(o),M.rise(o,i));
+          return [sign(g)+' · '+effect,'借用 '+pct(w[g])+' 的「'+C.schools[g]+'」效果 · '+source];
+        }
+        case 1:{
+          if(!lead)return ['本命尚未追平最高阶','本命需先追至 '+R+' 阶，再率先升阶才会保留点数。'];
+          const {retained,cap,rate}=M.necromancy(x.natural[i],nextRankBase(o),o.late);
+          return ['升至 '+next+' 阶预计保留 '+money(retained)+' 点'+sign(i),
+            '按本阶自然产出的 20% 计算，上限 '+money(cap)+' 点（下次升阶基础消耗的 '+pct(rate)+'）。'];
+        }
+        case 2:
+          if(!lead)return ['本命尚未追平最高阶','本命率先升至质数阶时，升阶消耗降低 9.8%。'];
+          return M.prime(next)?['升阶消耗降低 9.8%','本命率先升至 '+next+' 阶时享受折扣。']:
+            ['下次升阶无折扣',next+' 阶不是质数阶。'];
+        case 3:
+          if(last<0)return ['尚未合卷','选择研习或见证后生效。'];
+          return last===0?['最近合卷选了研习','研究、主仪式和合卷消耗降低 15%。']:
+            ['最近合卷选了见证','本命率先升阶的消耗降低 7.5%。'];
+        case 4:{
+          const preview=M.preview(o);
+          if(preview)return ['预习中','预习合计使本命产量 +'+pct(preview)];
+          const boosts=[];
+          if(w[one]&&R<34)boosts.push('本命产量 +4.5%');
+          if(w[one]&&w[two])boosts.push('研究消耗降低 10%');
+          return ['未预习',boosts.join(' · ')||'当前无加成，两种副读均生效时可降低研究消耗。'];
+        }
+        case 5:{
+          const ritual=C.rituals[j];
+          if(!ritual)return ['主仪式已全部完成','当前无升阶折扣。'];
+          const gap=ritual.q-R,ready=M.powerAt(o.s,ritual.power);
+          return ['下场主仪式需 '+ritual.q+' 阶',!ready?'战力尚未达标。':gap<1||gap>2?
+            '最高阶还差 1 至 2 阶时生效。':'本命率先升阶的消耗降低 5%。'];
+        }
+        case 6:return ['本命产量 +'+pct(M.starBonus(o)),'其他原理共 '+(o.own.length-1)+' 种，落后至少 2 阶的有 '+o.own.filter(k=>k!==i&&R-r[k]>=2).length+' 种。'];
+        case 7:return [R%2?'本命产量 +5%':'研究、入秘和主仪式消耗降低 12%','最高阶 '+R+' 阶 · '+(R%2?'奇数':'偶数')];
+      }
+    }
+    function selectedArts(p,o){
+      const effects=new Map();
+      const ids=o.x.selected.filter(id=>id>=0);
+      if(!ids.length)return effects;
+      const list=box(p,'effects','mys-art-effects');
+      for(const id of ids){
+        const [effect,detail]=artEffect(o,id),item=box(list,id,'mys-result');
+        effects.set(id,effect);
+        el(item,'strong','effect','',C.arts[id].name+' · '+effect);
+        note(item,'detail',detail);
+      }
+      return effects;
+    }
+    // Only show actual awards for active arts. Others describe the
+    // current trigger so the player can compare choices before locking.
+    function artContext(o,id,effect){
+      const {R,i,r,last}=o,next=R+1;
+      switch(id){
+        case 0:{
+          const pause=R+3-R%4;
+          const timing=pause===R?'最高阶已达 '+R+' 阶，'+next+' 阶恢复召唤':
+            pause+' 阶暂停，'+(pause+1)+' 阶恢复';
+          return effect&&pause!==R?effect+' · '+timing:timing;
+        }
+        case 1:{
+          if(r[i]<R)return '本命需先追平最高阶（'+R+' 阶）';
+          const cap=money(M.necromancy('0',nextRankBase(o),o.late).cap);
+          return effect?effect+'（上限 '+cap+'）':'升至 '+next+' 阶最多可返还 '+cap+' 点'+sign(i);
+        }
+        case 2:{
+          if(M.prime(next))return next+' 阶是质数阶，本命需第一个升到该阶';
+          let target=next+1;
+          while(!M.prime(target))target++;
+          return '升到 '+next+' 阶不减费，下一个质数阶是 '+target+' 阶';
+        }
+        case 3:return last<0?'按最近一次合卷决定折扣，本轮尚未合卷':'最近一次合卷选了「'+(last?'见证':'研习')+'」';
+        case 4:case 5:case 6:return effect||'';
+        case 7:return '当前最高阶为 '+R+' 阶（'+(R%2?'奇数':'偶数')+'）';
+      }
     }
     function arts(p,o){
       const {x,y,d}=o;
       if(localTasks(o))taskButtons(p,o,['arts']);
-      head(p,'title','交叉秘术 · '+M.sum(x.h.pages)+' / 40 页');
-      note(p,'limit','每门秘术共 5 页，消耗本命点数研读，已读页数永久保留。全部读完后，完成「立坛」并满足本轮专篇要求即可启用。生效后本轮不可更换。');
+      const pages=M.sum(x.h.pages);
+      head(p,'title','交叉秘术 · '+pages+' / 40 页');
+      const study=pages<40?'每门秘术共 5 页，用本命点数研读，进度永久保留。读完该门秘术后，':'';
+      note(p,'limit',study+'本轮完成「立坛」并满足专篇要求后生效。秘术生效后本轮不可更换。'+
+        (x.selected.includes(0)?'召唤对象可以更换。':''));
       const bar=controls(p);
       for(let j=0;j<(y.n>=1e3||x.selected[1]>=0?2:1);j++){
         const choices=all.filter(n=>n!==x.selected[1-j]).map(n=>[n,C.arts[n].name]);
@@ -1117,41 +1197,113 @@
       if(x.selected.includes(0)){
         select(bar,'guest','召唤对象',[[-1,'空置'],...options(o.own.filter(n=>o.i!==n&&!x.subs.includes(n)&&d[n]))],x.guest,n=>act('guest',n));
       }
+      const effects=selectedArts(p,o),locked=x.locked[0]&&(y.n<1e3||x.locked[1]);
       for(const a of C.arts){
-        const id=a.id,n=x.h.pages[id],leaf=C.leaves[n],q=M.quote(o,'art',id,{page:n});
-        const required=leaf||[0,2,1];
-        const active=o.arts[id],selected=x.selected.includes(id);
-        const state=active?'生效':leaf?'研读中':!selected?'可选用':
-          id===x.selected[1]&&y.n<1e3?unityPause(o,1e3,'第二门秘术'):
-          !o.main?'仅普通重修可用':o.j<3?'需完成「立坛」':'专篇不足';
-        const r=row(p,'art'+id,a.name+' · '+n+'/5 页'+(!n?'':' · '+state),a.effect,
-          (leaf?'下一页所需专篇　':'本轮生效所需专篇　')+artBooks(a.branches,required,d));
-        const side=details(r.body,'path','各页研读条件与消耗');
+        const id=a.id,n=x.h.pages[id],leaf=C.leaves[n],active=o.arts[id];
+        const missing=leaf?'':missingArtBooks(a.branches,d);
+        const state=active?'已启用':leaf?n+'/5 页':!o.main?'挑战中暂停':
+          id===x.selected[1]&&y.n<1e3?'第二门暂停':locked&&!effects.has(id)?'本轮不可选':
+          o.j<3?'需完成「立坛」':missing?'专篇不足':'可选用';
+        const r=row(p,'art'+id,a.name+' · '+state);
+        const current=!leaf&&o.main&&!missing&&o.j>=3?artContext(o,id,effects.get(id)):'';
+        if(current)note(r.body,'current',current,'mys-art-now');
+        const rules=box(r.body,'rules','mys-art-rules');
+        a.rules.forEach(([when,result],k)=>{
+          const line=box(rules,k,'mys-art-rule');
+          el(line,'span','when','',when);
+          el(line,'strong','result','',result);
+        });
+        if(leaf)note(r.body,'need','下一页所需专篇　'+artBooks(a.branches,leaf,d));
+        else if(missing)note(r.body,'need',missing);
+        const side=details(r.body,'path','各页研读条件与消耗'+(leaf?'':' · 已读完 5 页'));
+        attr(side,'data-art-complete',leaf?'no':'yes');
+        if(side.open&&!leaf)note(side,'required',(missing?'本轮生效所需专篇':'本轮专篇已满足')+'　'+artBooks(a.branches,[0,2,1]));
         side.ontoggle=()=>{if(side.open)render();};
         if(side.open)a.pages.forEach((name,j)=>{
           const [level,,,cost]=C.leaves[j];
           note(side,j,(n>j?'✓ ':'')+name+'　最高阶需达到'+rankName(level)+' · '+artBooks(a.branches,C.leaves[j])+' · '+fmt(M.product(M.U(level),cost))+' 点'+sign(o.i));
         });
         if(leaf){
+          const q=M.quote(o,'art',id,{page:n});
           note(r.body,'next','下一页「'+a.pages[n]+'」 · 最高阶需达到'+rankName(leaf[0])+' · 消耗 '+fmt(M.product(M.U(leaf[0]),leaf[3]))+' 点'+sign(o.i)+
             (!o.main?' · 仅普通重修可研读':q.short?' · 点数不足':''));
           btn(r.tools,'page'+id,'研读下一页',()=>act('art',id,{page:n}),!!q.error,true);
         }
       }
     }
+    const worldNames=['单体','多元','高阶','无限盒子'];
+    const worldRate=(s,j,rate)=>W.Simulation.Compensation.previewProduction(s,M.rawKeys[j],rate);
+    // Keep both sides readable when the normal compact suffix would hide
+    // a change. Do not derive the direction from the rounded strings.
+    function writeColumn(before,after){
+      const show=v=>W.UI.Format.readout(v,n=>ctx.format(n,4));
+      let left=show(before),values=after.map(show);
+      if(values.some((v,k)=>v===left&&!B.eq(before,after[k]))){
+        const fine=v=>{
+          const n=B.toNumber(v);
+          return n?Number(n.toPrecision(7)).toString():show(v);
+        };
+        left=fine(before);values=after.map(fine);
+      }
+      return values.map((right,k)=>{
+        const trend=B.gt(after[k],before)?'up':B.lt(after[k],before)?'down':'same';
+        if(left===right&&trend!=='same')right+=trend==='up'?'（微升）':'（微降）';
+        return {left,right,trend};
+      });
+    }
+    function writeRows(o,{before,after}){
+      const columns=[0,2,3].map(j=>{
+        const rates=new Map();
+        return writeColumn(worldRate(o.s,j,before.rates[j]),after.map(state=>{
+          if(!rates.has(state.rates))rates.set(state.rates,worldRate(o.s,j,state.rates[j]));
+          return rates.get(state.rates);
+        }));
+      });
+      before.increment.forEach((v,j)=>columns.push(writeColumn(v,after.map(state=>state.increment[j]))));
+      const book=before.bookmark,next=after[0].bookmark;
+      const bookmark=b=>fmt(b.progress)+' / '+fmt(b.need);
+      const progress={left:bookmark(book),right:bookmark(next),trend:'up'};
+      if(progress.left===progress.right&&next.count===book.count)
+        progress.right+='（+'+fmt(D.sub(next.progress,book.progress))+'）';
+      const limit=C.treasures[17].limit,discount=n=>pct(.02*Math.min(limit,n));
+      const bonus=book.count===next.count?'':'无尽书签 '+book.count+' → '+next.count+' 件'+
+        (book.count<limit?' · 后续续写费用减免 '+discount(book.count)+' → '+discount(next.count):'')+
+        (next.count>limit?' · 书签提供的全原理增产 '+pct(M.treasureBonus(17,book.count))+' → '+pct(M.treasureBonus(17,next.count)):'');
+      return after.map((state,id)=>({
+        total:before.total+' → '+state.total,lo:before.lo+' → '+state.lo,raised:state.lo>before.lo,
+        values:[...columns.map(column=>column[id]),progress],bonus
+      }));
+    }
+    const writeLabels=['单体 / 秒','高阶 / 秒','无限盒子 / 秒','J 产量指数加成','战力产量指数加成','无尽书签进度'];
+    function writePanel(p,level,preview){
+      const group=box(p,'writePreview','mys-write-preview'),title=box(group,'title','mys-write-title');
+      el(title,'strong','layer','','续写 '+level+' → '+(level+1)+' 层');
+      el(title,'span','total','','总层数 '+preview.total);
+      el(title,'span','low',preview.raised?'mys-write-up':'','最低层 '+preview.lo);
+      const grid=box(group,'grid','mys-write-grid');
+      preview.values.forEach(({left,right,trend},k)=>{
+        const cell=box(grid,k,'mys-write-cell');
+        el(cell,'span','key','',writeLabels[k]);
+        const delta=box(cell,'values','mys-write-values');
+        el(delta,'span','left','',left);
+        el(delta,'span','arrow','','→');
+        el(delta,'strong','right','mys-write-'+trend,right);
+      });
+      if(preview.bonus)note(group,'bonus',preview.bonus,'mys-copy');
+    }
     function world(p,o){
-      const {s,x,i,books,y}=o,a=x.world,t=a.stage,H=W.Meta.HighMultiverse;
+      const {s,x,i,y}=o,a=x.world,t=a.stage,H=W.Meta.HighMultiverse;
       if(localTasks(o))taskButtons(p,o,worldTasks);
       const card=box(p,'next','mys-block');
-      head(card,'title',['创世仪式','单体 · 创造界','多元 · 回读','高阶 · N^'+a.order,'无尽之书 · 第 '+M.sum(a.layers)+' 层'][t]);
+      head(card,'title',['创世仪式','单体 · 创造界','多元 · 回读','高阶 · N^'+a.order,'无尽之书 · 八卷共续写 '+M.sum(a.layers)+' 层'][t]);
       if(t<4){
         const kind=['create','multi','high','box'][t],label=['创世','进入多元','开启高阶','造出无限盒子'][t];
         const v={payer:-1},q=M.quote(o,kind,0,v);
         const req=[
-          '需购买 C1，战力达到 1e100，完成无边之环及 8 次合卷。八种原理均达 20 阶，读完至少 4 部大成卷（含本命）。',
-          '需 C5、单体系数达到 1,000，读完 4 部世界卷。',
-          '需 C6、多元系数达到 10，读完《余烬生天》。'+(H.unlocked(s)?'沿用已购高阶和库存。':'首次开启 N³ 需消耗无限点。'),
-          '需 C8、高阶达到 N⁹⁹，系数达到 10，读齐 8 部世界卷并全部回读。'
+          '购买 C1，战力达到 1e100，完成「无边之环」和 8 次合卷。八种原理都要达到 20 阶，其中至少一种达到 37 阶。读完本命大成卷和另外 3 部大成卷。',
+          '购买 C5，单体系数达到 1,000，并读完至少 4 部世界卷。',
+          '购买 C6，多元系数达到 10，并回读《余烬生天》。'+(H.unlocked(s)?'沿用已购高阶和库存。':'首次开启 N³ 需消耗无限点。'),
+          '购买 C8，高阶达到 N⁹⁹，高阶系数达到 10。读完并回读全部 8 部世界卷。'
         ][t];
         note(card,'require',req,'mys-copy');
         const cost=price(q)||(t?'八种原理各付 '+fmt(M.product(M.U(37),[0,40,60,240][t])):
@@ -1160,15 +1312,19 @@
         note(card,'state',(q.error||'已满足条件')+'　'+bill);
         btn(controls(card,'advance'),kind,label,()=>confirm(bill+'。确认'+label+'？',kind,0,v),!!q.error,true);
       }
+      const echo=M.endlessEcho(x);
+      if(echo)note(card,'corridor','无尽回响 · 本轮已激活 '+a.redone.length+' 卷回读效果，不限本命。'+C.corridor.bonus);
       if(!t)return;
-      const rates=M.worldRates(s),lift=M.lift(o),second=M.second(o),gift=M.gift(y);
+      const preview=t===4?M.writePreviews(o):null;
+      const rates=preview?.before.rates??M.worldRates(s),lift=preview?.boost??M.lift(o);
+      const second=preview?.second??M.second(o),gift=M.gift(y);
       const table=box(card,'rates','mys-metrics');
       for(const j of [0,1,2,3]){
         if(t<=j)continue;
         const cell=box(table,j,'mys-stack');
-        el(cell,'span','label','mys-note',['单体','多元','高阶','无限盒子'][j]);
+        el(cell,'span','label','mys-note',worldNames[j]);
         el(cell,'b','value','',fmt(A.project(M.stock(s,j))));
-        el(cell,'small','rate','mys-note','神秘学 +'+fmt(rates[j])+'/秒');
+        el(cell,'small','rate','mys-note','神秘学 +'+fmt(worldRate(s,j,rates[j]))+'/秒');
       }
       if(t>=3){
         const h=H.preview(s),control=controls(card,'high');
@@ -1179,9 +1335,9 @@
         }
       }
       const detailsBox=details(card,'modifiers','二次释读与产量加成');
-      note(detailsBox,'q','二次释读提高 J 和战力的产量指数。世界卷、回读、常仪、秘术及续写均可提高加成。当前知识层数 '+second.K+'。');
+      note(detailsBox,'q','二次释读会提高 J 和战力的产量指数。指数每增加 1，对应产量就变为原来的 10 倍。当前知识层数为 '+second.K+'。');
       note(detailsBox,'inc','J 产量的十进制指数 +'+fmt(second.increment[0],4)+' · 战力产量的十进制指数 +'+fmt(second.increment[1],4));
-      if(t===4)note(detailsBox,'receipts','造盒后神秘学累计产出 · 单体 '+fmt(a.naturalN)+' · 无限盒子 '+fmt(a.naturalZ)+'。不计转入和开根。');
+      if(t===4)note(detailsBox,'receipts','造出无限盒子后，神秘学累计产出单体 '+fmt(a.naturalN)+' · 无限盒子 '+fmt(a.naturalZ)+'。转入和开根不计入累计产出。');
       note(detailsBox,'terms','世界书　'+lift.map((v,k)=>['单体','多元','高阶','无限盒子','专用点数产量'][k]+' ×'+fmt(v)).join('　'));
       if(y.n)note(detailsBox,'gift','万象归一 · 宇宙产量 ×'+fmt(gift.world)+'　无限盒子产量 ×'+fmt(gift.box)+(gift.legacy>1?'　其他体系恢复旧阶 ×'+fmt(gift.legacy):''));
       if(a.redone.length){
@@ -1189,10 +1345,10 @@
         const liveVeil=M.veil(a,y);
         head(veil,'h','三重帷幕 · '+(M.veils[liveVeil]||'空置'));
         if(a.veil>=0&&liveVeil!==a.veil)note(veil,'paused',unityPause(o,[1e3,1e4,1e5][a.veil],M.veils[a.veil])||'尚未满足所选帷幕的生效条件。');
-        note(veil,'rules','同时只能启用一重帷幕。'+(x.elapsed<a.veilUntil?'还需 '+fmt((a.veilUntil-x.elapsed)/1000,1)+' 秒可更换。':'更换间隔 60 秒。'));
+        note(veil,'rules','一次只能启用一重帷幕。'+(x.elapsed<a.veilUntil?'再过 '+fmt((a.veilUntil-x.elapsed)/1000,1)+' 秒即可更换。':'更换后需等待 60 秒才能再次切换。'));
         for(const n of [0,1,2]){
           const on=a.veil===n,q=M.quote(o,'veil',on?-1:n);
-          const r=row(veil,'v'+n,M.veils[n],['归一 1,000 层、回读 1 卷 · 单体和多元产量 +25%','归一 1 万层、回读 4 卷 · 高阶库存衰减指数 −0.14','归一 10 万层、回读 8 卷并造盒 · 续写费用 −20%，造盒产量 +10%'][n]);
+          const r=row(veil,'v'+n,M.veils[n],['归一 1,000 层、回读 1 卷 · 单体和多元产量 +25%','归一 1 万层、回读 4 卷 · 高阶库存对产量的影响减弱，衰减指数降低 0.14','归一 10 万层、回读 8 卷并造盒 · 续写费用 −20%，无限盒子产量 +10%'][n]);
           toggleButton(r.tools,'veil'+n,on?'撤下':'启用',on,()=>act('veil',on?-1:n),!!q.error);
         }
       }
@@ -1201,34 +1357,51 @@
         head(inside,'h','封底题记');
         const tools=controls(inside);
         for(const [j,[name,effect]] of C.marks.entries())toggleButton(tools,'mark'+j,name+' · '+effect.replace(/。$/,''),a.mark===j,()=>act('mark',j),a.mark===j);
-        note(inside,'account','指定比例的新产出转为专用点数，产量 ×'+fmt(lift[4])+'。专用点数仅用于对应原理升阶和续写，不可转回，不计宝物进度。');
+        note(inside,'account','可将各原理新产出的一部分转为专用点数，转入部分按 '+fmt(lift[4])+' 倍计算。专用点数只能用于对应原理升阶和续写，不能转回，也不计入宝物进度。');
         const distribution=controls(inside,'allot');
-        for(const n of [0,50,100])btn(distribution,'allot'+n,'各原理转入 '+n+'%',()=>act('allocation',-1,{percent:n}));
+        for(const n of [0,50,100])btn(distribution,'allot'+n,n?'各原理转入 '+n+'%':'全部停止转入',()=>act('allocation',-1,{percent:n}));
       }
       if(x.auto.front||x.auto.veil||x.auto.autoMark)note(p,'manual','手动更换首页、帷幕或题记会关闭对应的自动选择。');
-      head(p,'volumes','世界卷 '+a.books.length+'/8　回读 '+a.redone.length+'/8');
-      note(p,'front','每部世界卷使基础系数 +0.1，每回读一卷再 +0.15。放在首页的世界卷提供全部首页加成，同时只能放一卷。');
+      head(p,'volumes','世界卷 · 已读 '+a.books.length+'/8　已回读 '+a.redone.length+'/8');
+      note(p,'front','每读完一卷，基础系数增加 0.1。每回读一卷，再增加 0.15。首页只能放一卷，提供完整加成。');
+      if(!echo&&t>=2)note(p,'rereadRule','回读每一卷都能提高基础系数。只有本命卷的回读特殊效果会生效，通关「无尽回廊」后所有已回读的卷都能生效。');
       if(M.has(s,18)&&a.redone.length<8)note(p,'rereadDiscount','书外有书 · 世界卷回读消耗降低 20%。');
       if(a.books.includes(i)&&a.front!==i){
-        const keep=(x.wins.includes(0)?.5:1/3)+.03*Math.min(4,x.items[16]);
-        note(p,'echo','本命卷未放在首页时保留部分加成（本命余韵）。单体、多元保留 '+pct(keep)+'，高阶保留 '+pct(.54*keep)+'。');
+        const keep=M.pageRetention(x);
+        note(p,'echo','本命卷离开首页后仍有余韵。单体和多元保留原加成的 '+pct(keep)+'，高阶保留 '+pct(.54*keep)+'。');
+      }
+      const forecasts=preview?writeRows(o,preview):null;
+      if(forecasts){
+        const low=preview.before.lo,lowest=all.filter(k=>a.layers[k]===low);
+        const targets=lowest.length===8?'八卷':lowest.length===1?'《'+C.world[lowest[0]].name+'》':lowest.map(sign).join('、');
+        note(p,'benefits','续写可提高单体、高阶和无限盒子的产量，也会影响 J 和战力的产量指数。续写不改变首页倍率。','mys-copy');
+        note(p,'minimum','最低层 '+low+' → '+(low+1)+'　'+targets+(lowest.length===1?'再续写一层':'各续写一层')+'，即可提高最低层加成。','mys-copy');
+        note(p,'compare','每卷按当前库存和设置单独预览一层。箭头左侧是当前值，右侧是续写后的值。前 10 件无尽书签每件使续写费用降低 2%，之后每件使所有原理产量提高 2%。');
       }
       for(const r of C.world){
-        const j=r.id,have=a.books.includes(j),done=a.redone.includes(j),open=M.quote(o,'world',j),again=M.quote(o,'reread',j);
-        const text=(have?(j===a.front?'首页生效':j===i?'本命余韵生效':'未放在首页'):'未研究')+' · 首页效果　'+r.effect;
+        const j=r.id,have=a.books.includes(j),done=a.redone.includes(j);
+        const open=have?null:M.quote(o,'world',j),again=have&&!done?M.quote(o,'reread',j):null;
+        const status=!have?'未研究 · 首页效果':j===a.front?'当前首页':j===i?'本命余韵 · 完整首页效果':'首页效果';
+        const dormant=j===a.front&&((j===5&&BigInt(a.order)%2n!==0n)||(j===3&&!B.lt(H.amount(s),5)));
+        const text=status+' · '+r.effect+(dormant?'（当前未触发）':'');
         const need='需'+title(108+j)+'、'+sign(j)+' 20 阶'+(r.need?'、单体系数 ≥ '+r.need:'');
         const cost=have?'':price(open)||fmt(M.product(M.U(37),r.c,M.has(s,20)&&a.rebuilt?.75:1))+' 点'+sign(j);
-        const req=have?done?'已回读':again.error||'回读消耗 '+price(again):need+' · 研究消耗 '+cost+(open.short?' · 点数不足':'');
-        const item=row(p,'world'+j,sign(j)+' · '+r.name+(done?'　'+r.again:''),text,'持有 '+money(x.stock[j])+' 点'+sign(j)+' · '+req);
-        if(j===i)note(item.body,'rewrite','回读「'+r.again+'」'+(done?'已生效　':'后　')+r.rewrite);
+        const req=have?done?j===i||echo?'':'已回读《'+r.again+'》':again.error||'回读消耗 '+price(again):
+          need+' · 研究消耗 '+cost+(open.short?' · 点数不足':'');
+        const item=row(p,'world'+j,sign(j)+' · '+r.name,text,'持有 '+money(x.stock[j])+' 点'+sign(j)+(req?' · '+req:''));
+        attr(item.q,'data-world-stage',t);
+        if(j===i||echo)note(item.body,'rewrite','回读「'+r.again+'」'+(done?'已生效　':'后　')+r.rewrite);
         if(!have)btn(item.tools,'world'+j,'研究',()=>act('world',j),!!open.error,true);
         else{
           toggleButton(item.tools,'front'+j,a.front===j?'撤下首页':'放在首页',a.front===j,()=>act('front',a.front===j?-1:j));
-          if(!done)btn(item.tools,'reread'+j,'回读'+title(j),()=>act('reread',j),!!again.error,true);
+          if(!done)btn(item.tools,'reread'+j,'回读《'+r.again+'》',()=>act('reread',j),!!again.error,true);
         }
         if(t===4){
           const layer=a.layers[j]+1,q=M.quote(o,'write',j,{layer});
-          note(item.body,'write','已续写 '+a.layers[j]+' 层 · 专用点数 '+money(a.private[j])+' · '+(q.error||'续写消耗 '+price(q)));
+          const fee=price(q);
+          note(item.body,'write','专用点数 '+money(a.private[j])+(fee?' · 续写需付 '+fee:'')+
+            (q.error?' · '+q.error:''));
+          writePanel(item.body,layer-1,forecasts[j]);
           select(item.tools,'allocation','转为专用点数',[0,25,50,75,100].map(n=>[n,n+'%']),a.allocation[j],percent=>act('allocation',j,{percent}));
           btn(item.tools,'write'+j,'续写第 '+layer+' 层',()=>act('write',j,{layer}),!!q.error,true);
         }
@@ -1293,7 +1466,8 @@
         r.name+(live[aspect]?'已在坛上':x.opened.includes(aspect)?'已开设，当前未生效':'本轮未开设')+'。'+r.effect,
         '《'+v.name+'》'+(aspect>=x.folds.length?'尚未合卷':x.folds[aspect]?'选了见证':'选了研习'),
         '《'+w.name+'》'+(!seen?'本轮未读':a.front===aspect?'在首页':o.i===aspect?'保留本命余韵':'已读，未放在首页'),
-        '《'+w.again+'》'+(!done?'本轮未回读':o.i===aspect?'本命回读生效'+w.rewrite:'已回读，基础系数 +0.15')
+        '《'+w.again+'》'+(!done?'本轮未回读':M.rewriteActive(x,aspect)?
+          (M.endlessEcho(x)?'无尽回响生效 · ':'本命回读生效 · ')+w.rewrite:'已回读，基础系数 +0.15')
       ];
       L.worlds.forEach(([world],j)=>note(d,j,world+'　'+records[j]));
     }
@@ -1589,7 +1763,7 @@
         if(saved&&saved===source){
           const ids=saved.subs.filter((n,k)=>n>=0&&n!==i&&(!k||o.beta));
           note(r.body,'subs',ids.length?'自动沿用副读时，从此方案选取'+ids.map(sign).join('、')+'。':
-            saved.subs[1]>=0?'只保存了第二副读。万象归一达到 1 万层并开启加成后，可自动沿用。':
+            saved.subs[1]>=0?'只保存了第二副读。主线中万象归一达到 1 万层后，可自动沿用。':
             '自动沿用副读优先使用此方案。此方案未保存副读。');
         }
         btn(r.tools,'save'+id,saved?'更新':'保存',()=>saved?confirm('更新这份方案？','planSave',id):act('planSave',id));
@@ -1634,13 +1808,10 @@
       if(v.q.n||x.h.best>=4000)note(section,'carry','历史最高 '+fmt(M.score(x.h.best).layers)+' 层 · '+(M.eternal(s)?'一证永证 · 保留成绩':recorded));
       if(live&&x.unity)note(section,'session','本次已读 '+timer(x.readMs));
       if(conflict)note(section,'conflict','请先退出'+conflict);
-      if(!x.boost)note(section,'off','加成已关闭，研读时间和成绩仍会记录。');
+      if(!live&&v.q.n)note(section,'bonus',M.ordinary(s)?'归一加成已自动生效，挑战期间暂停。':'归一加成在挑战期间暂停，返回主线后按有效成绩自动恢复。');
       const r=controls(section);
       if(live)btn(r,'readEnd','退出并结算',()=>act('readEnd',x.reading),false,true);
-      else{
-        btn(r,'read',x.unity?'接续研读':'开始研读',()=>confirm('研读期间所有体系停产，主线暂停。退出时结算。开始研读？','read',i),!!conflict,true);
-        toggleButton(r,'boost','归一加成',x.boost,()=>act('boost',+!x.boost));
-      }
+      else btn(r,'read',x.unity?'接续研读':'开始研读',()=>confirm('研读期间所有体系停产，主线暂停。退出时结算。开始研读？','read',i),!!conflict,true);
     }
     function trialPanel(p,s,x){
       const t=M.trial(x),[name,,target,reward]=C.trials[t.index],complete=M.trialGoal(t),ticket=x.ticket;
@@ -1729,12 +1900,54 @@
         });
       });
     }
+    function treasureTotal(o,id){
+      const n=o.items[id],bonus=M.treasureBonus(id,n);
+      if(id<8){
+        const strength=o.rho(id),base=sign(id)+'产量 +'+pct(bonus);
+        let extra;
+        switch(id){
+          case 0:extra='回炼减免上限 +'+fmt(10*strength,3)+' 个百分点';break;
+          case 1:extra='照见增产效果 +'+pct(.5*strength);break;
+          case 2:extra='蓄养增产效果 +'+pct(.5*strength);break;
+          case 3:extra='归葬升阶指数下限 '+fmt(1.34-.04*strength,5);break;
+          case 4:extra='映照额外复制第二高加成的 '+pct(.25*strength);break;
+          case 5:extra='复现上限系数 +'+fmt(10*strength,3)+' 个百分点';break;
+          case 6:extra='越界减费起算系数 '+fmt(24-12*strength,3);break;
+          case 7:{
+            if(n<8)return base+' · 再得 '+(8-n)+' 件可提高权柄';
+            extra='权柄基础值 +'+fmt(M.crown(o).seal,2)+' · 每种非本命原理 +'+(n>=40?'0.02':'0.01');
+            break;
+          }
+        }
+        return base+' · '+extra+(n&&!o.w[id]?'（学派未生效）':'');
+      }
+      const {limit}=C.treasures[id],used=Math.min(limit,n);
+      const extra=limit&&n>limit?' · 额外 '+(n-limit)+' 件使所有原理产量 +'+pct(bonus):'';
+      const cap=limit&&n>=limit?'（已达上限）'+extra:'';
+      switch(id){
+        case 8:return '神秘学 J 产量 +'+pct(bonus);
+        case 9:return '神秘学战力产量 +'+pct(bonus);
+        case 10:return '所有原理产量 +'+pct(bonus);
+        case 11:return '各阶分形产量 +'+pct(bonus);
+        case 12:return '神秘学单体和多元宇宙产量 +'+pct(bonus);
+        case 13:return '神秘学高阶和无限盒子产量 +'+pct(bonus);
+        case 14:return '副读基础强度 +'+2*used+' 个百分点'+cap;
+        case 15:{
+          const value=pct(.03*used);
+          return '合卷费用 −'+value+' · 合卷的产量加成 +'+value+cap;
+        }
+        case 16:return '本命卷离开首页时，保留比例 +'+3*used+' 个百分点'+cap;
+        case 17:return '续写费用 −'+pct(.02*used)+cap;
+      }
+    }
     const treasureViews=[];
     function renderTreasures(){
       const s=R.getState(),x=M.get(s),T=W.UI.Treasures;
       if(!x&&!treasureViews.length)return;
       const container=catalogList('treasure-list');
       if(!container)return;
+      let o;
+      const enabled=M.enabled(s);
       for(const item of C.treasures){
         const id=item.id;
         let c=treasureViews[id];
@@ -1743,10 +1956,11 @@
           c=treasureViews[id]=T.createCard(container,'神秘学',item.name);
         }
         if(!T.showCard(c.row,!x))continue;
-        const tracked=x.track===id;
-        T.renderCard(c,{count:x.items[id],effect:item.effect,source:item.from,progress:id<8?M.project(x.progress[id]):D.projectBalance(x.progress[id]),
-          demand:D.projectBalance(M.need(id,x.items[id])),status:!M.enabled(s)?'暂停':tracked?'追踪中 · 进度 ×2':'自然累计',
-          detail:(id<8?'研究时可提供'+tagText(id,1)+'，开启常仪时可补足 1 阶。这两项效果不随件数叠加。':'')+
+        if(!o)o=M.context(s);
+        const tracked=x.track===id,total=treasureTotal(o,id)+(enabled?'':' · 暂未生效');
+        T.renderCard(c,{count:x.items[id],effect:total,source:item.from,progress:id<8?M.project(x.progress[id]):D.projectBalance(x.progress[id]),
+          demand:D.projectBalance(M.need(id,x.items[id])),status:!enabled?'暂停':tracked?'追踪中 · 进度 ×2':'自然累计',
+          detail:item.effect+'\n'+(id<8?'研究时可提供'+tagText(id,1)+'，开启常仪时可补足 1 阶。这两项效果不随件数叠加。':'')+
             '首件需 '+item.price+'，之后每件需求 ×'+item.growth+'。'+(M.has(s,14)?'秘宝收藏家使进度 ×1.5。':'')},ctx.format);
         if(id<8&&M.has(s,15)){
           if(!c.track){
@@ -1762,8 +1976,8 @@
       const s=R.getState(),x=M.get(s);
       if(!x||!M.active(s))return release();
       if(x.birth!==lastBirth){
-        lastBirth=x.birth;page=0;tabBook=0;tabSchool=-1;askSheet=sourceBook=spread=-1;legend='';split=false;
-        additions=null;admission=-1;aspect=x.birth<0?0:x.birth;sheetIds=[];
+        lastBirth=x.birth;page=0;tabBook=0;tabSchool=-1;sourceBook=spread=-1;legend='';split=false;
+        additions=null;admission=-1;aspect=x.birth<0?0:x.birth;
       }
       draw(root,()=>{
         if(x.reading)return reading(root,s,x,true);
@@ -1799,6 +2013,69 @@
         }
       });
     }
+    function renderStatistics(s,current){
+      const scope=current?'current':'total',id='statistics-'+scope+'-mystic',x=M.get(s);
+      let section=$(id);
+      if(!x){if(section)section.hidden=true;return;}
+      if(!section){
+        section=document.createElement('details');
+        section.id=id;section.className='statistics-section';
+        $('statistics-'+scope+'-panel').append(section);
+      }
+      prop(section,'hidden',false);
+      const stats=x.stats[scope],h=x.h,a=x.world,progress=current?a:h;
+      const reading=current?x.unity:h.best,stage=current?a.stage:h.world;
+      function table(key,label,peak,gained){
+        const t=el(section,'table',key,'statistics-table');
+        attr(t,'aria-label',label);
+        const header=el(el(t,'thead','head'),'tr','row');
+        const titles=[label,'最高值','累计获得'];
+        titles.forEach((v,i)=>prop(el(header,'th',i,'',v),'scope','col'));
+        const body=el(t,'tbody','body');
+        for(const i of all){
+          const tr=el(body,'tr',i);
+          prop(el(tr,'th','sign','',sign(i)),'scope','row');
+          for(const col of [1,2]){
+            const td=el(tr,'td',col);
+            attr(el(td,'small','name','',titles[col]),'aria-hidden','true');
+            el(td,'b','value','',money((col===1?peak:gained)[i]));
+          }
+        }
+      }
+      draw(section,()=>{
+        el(el(section,'summary','title'),'h2','name','','神秘学');
+        const facts=el(section,'dl','progress','statistics-facts system-statistics-facts');
+        function fact(label,value){
+          const item=box(facts,label,'');
+          el(item,'dt','name','',label);el(item,'dd','value','',value);
+        }
+        if(current)fact('本命',M.realName(x.birth));
+        fact(current?'藏书':'发现书籍',(current?x.books:h.books).length+' / '+C.books.length);
+        fact(current?'付费研究':'累计研究',(current?x.paths.length:h.reads)+' 次');
+        fact('最高原理阶数',current?Math.max(...x.best):h.rank);
+        fact('主仪式',(current?x.ritual:h.ritual)+' / '+C.rituals.length);
+        fact(current?'万象归一 · 已结算':'万象归一 · 最佳',timer(reading));
+        fact('研读层数',fmt(M.score(reading).layers)+' 层');
+        if(current&&x.reading)fact('研读中 · 待结算',timer(x.readMs));
+        fact(current?'世界阶段':'最高世界阶段',['未创世','单体宇宙','多元宇宙','高阶多元','无限盒子'][stage]);
+        fact('世界卷',(current?a.books:h.worldBooks).length+' / 8');
+        fact('回读',progress.redone.length+' / 8');
+        fact(current?'续写总层数':'单卷最高续写层数',current?M.sum(a.layers):Math.max(...h.layers));
+        if(current){
+          fact('造盒',stage===4?'已完成':'未完成');
+          if(stage===4)fact('造盒用时',timer(a.boxAt));
+        }else fact('已造盒本命',h.boxes.length+' / 8');
+        fact('神秘学挑战',(current?C.challenges.filter((_,i)=>M.won(s,i)).length:h.won.length)+' / '+C.challenges.length);
+        fact('世界试验',(current?x.wins:h.trials).length+' / '+C.trials.length);
+        el(section,'small','scope','',(current?'点数从本次无限转生起统计，藏书和世界进度按当前修行显示。':'')+
+          '累计获得按实际到账统计，不含独立世界试验。'+(stats.partial?'旧档以载入时的余额作为初始峰值，累计获得从更新后开始记录。':''));
+        table('main','原理',stats.peak,stats.gained);
+        if(stage===4||stats.privatePeak.some(v=>v!=='0')||stats.privateGained.some(v=>v!=='0')){
+          el(section,'h3','dedicated','mys-title','造盒专用点数');
+          table('private','专用原理',stats.privatePeak,stats.privateGained);
+        }
+      });
+    }
     function renderSummary(s){
       const x=M.get(s),show=M.active(s)&&x?.birth>=0;
       ctx.setHiddenIfChanged($('mystic-stock-resource'),!show);
@@ -1815,14 +2092,22 @@
       const s=R.getState(),x=M.get(s);
       if(!x||x.birth<0)return;
       if(M.frozen(s))return {title:x.reading?'万象归一':'世界试验',rows:['主线暂停。请在挑战或体系页返回。'],refresh:true};
-      const o=M.context(s),rates=M.efficiencies(o);
+      const o=M.context(s),rates=M.efficiencies(o),multiplier=M.previewMultiplier(s);
       const sections=[],rows=[];
+      if(multiplier!=='1'){
+        const P=W.Simulation.Compensation,heart=P.heartFactor(s);
+        const contract=W.Cultivation.Science.contractMultiplier(s.cultivation.systems.science);
+        if(heart!==1)rows.push(['高贵的心灵','×'+heart]);
+        if(contract!==1)rows.push(['轮回之终末','×'+contract]);
+        if(P.eligibleAtEnqueue(s))rows.push(['在线双倍','×2']);
+        rows.push(['全局收益合计','×'+multiplier]);
+      }
       for(const n of [x.pin,...o.own.filter(id=>id!==x.pin)]){
         const name=sign(n)+' '+rank(x.r[n]),ordinary=W.UI.Reading.confirmed('mystic'+n);
         const reserve=W.UI.Reading.confirmed('mysticPrivate'+n);
         rows.push([name,money(x.stock[n])+(ordinary?'　'+ordinary.text:'')]);
         sections.push([name+' · 普通余额',[...(ordinary?.rows||[]),
-          ['分配前预计产量','+'+fmt(M.product(M.U(x.r[n]),rates[n]))+'/秒']]]);
+          ['分配前预计产量','+'+fmt(M.product(M.U(x.r[n]),rates[n],multiplier))+'/秒']]]);
         if(reserve||x.world.private[n]!=='0')sections.push([name+' · 专用余额',[
           ['持有',money(x.world.private[n])],...(reserve?.rows||[]),'仅用于对应原理的升阶和续写。']]);
       }
@@ -1838,7 +2123,7 @@
       const before=page;page=tab;render();
       return ()=>{page=before;if(root.childElementCount)render();};
     }
-    return {render,release,showGoal,renderActions,renderChallenges,renderTreasures,renderSummary,summaryReading,setAutomation:setTask};
+    return {render,release,showGoal,renderActions,renderChallenges,renderTreasures,renderSummary,renderStatistics,summaryReading,setAutomation:setTask};
   }
   W.UI.Mystic=Object.freeze({create});
 }(window.WIS));

@@ -7,7 +7,7 @@
   const worlds=['create','world','multi','high','front','reread','promote','box','write','veil','mark'];
   const special=['read','readEnd','test','testPause','testFinish','testQueue','testAct'];
   const settings=['pin','bind','tribute','edict','gate','track','dismiss','bless','subs','weak','truth','arts','guest',
-    'boost','goal','queue','cancel','auto','planSave','planLoad','sacrifice','allocation','approve','guide','order','presetAll'];
+    'goal','queue','cancel','auto','planSave','planLoad','sacrifice','allocation','approve','guide','order','presetAll'];
   const actions=['birth',...library,...worlds,...settings,...special];
   const flags=['early','deep','gate','split','fallback','confirm','fuse','replace','cite','requireCite',
     'witness','enabled','pageAuto','restart','weak','rest','swap'];
@@ -121,7 +121,6 @@
         if(!optional||id!==-1&&(!r[id]||!books.d[id]||i===id||x.subs.includes(id))||!x.library)return false;
         if(x.guest===5&&id!==5)M.clearWheel(x);
         x.guest=id;break;
-      case 'boost':if(!idx(id,2)||!x.h.world)return false;x.boost=!!id;break;
       case 'goal':
         if(id!==-1&&(!idx(id,116)||!has(s,0)&&i!==1))return false;
         x.focus=id;break;
@@ -231,9 +230,9 @@
     if(!enabled(s))return false;
     return !quote(M.context(s),kind,id,v).error;
   }
-  function snapshot(s){
+  function snapshot(s,factor){
     if(!enabled(s))return null;
-    return M.productionPlan(s);
+    return M.productionPlan(s,factor);
   }
   function approvedMs(owner,key,seconds){
     const micros=Math.round(seconds*1e6)+owner[key];
@@ -281,7 +280,7 @@
     while(left>0){
       const o=M.context(s),span=M.boundary(o,left);
       if(span<=0)throw Error('神秘学结算边界无效');
-      if(left<ms)plan=M.localPlan(s,o,unit.mystic);
+      if(left<ms)plan=M.localPlan(s,o,unit.mystic,unit.mystic.factor,offline?plan:null);
       const group=offline?M.batch(s,o,plan,span,expected):0;
       const dt=group||Math.min(span,100-x.elapsed%100);
       if(!group)M.produce(s,plan,dt,o,expected);

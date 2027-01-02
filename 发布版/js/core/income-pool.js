@@ -39,7 +39,7 @@
         (old&&A.compare(small,A.fromParts(0,old))<0))return old??null;
       words=A.wordView(small);
     }
-    return Array.from(words);
+    return A.copyDecimalWords(words);
   }
   // The private quote may see the same wallet through a normalized
   // draft. Keep its complete balance, never the projected stock. Only a
@@ -107,7 +107,7 @@
         (!pending||P.negligible(before,pending))){
       const words=pending?W.Core.AmountLedger.add(pending,gain):gain;
       if(!pending||P.negligible(before,words)){
-        ordinary.incomePool=changed(owner,key,Array.from(words));
+        ordinary.incomePool=changed(owner,key,A.copyDecimalWords(words));
         return ordinary;
       }
       eligible=A.fromParts(0,words);

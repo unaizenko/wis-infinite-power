@@ -73,17 +73,20 @@
   // Lifetime scale is a display classification, independent of current-run activity.
   function statisticsScaleName(state, lifetime = true) {
     const n = get(state), level = lifetime ? lifetimeRealmLevel(n) : rank(n.realm);
-    if (level >= tenthRealm || WIS.Meta.UniverseCoefficients.infiniteBoxActive(state) || lifetime && state.meta.achievements?.infiniteBox) return "无限盒子";
+    const mystic = WIS.Cultivation.Mystic?.get(state);
+    const adv = WIS.Cultivation.Adventurer?.get(state);
+    const science = state.cultivation?.systems?.science, scope = lifetime ? 'total' : 'current';
+    const progress = state.meta.statistics?.pathProgress?.[scope];
+    const stage = Math.max(progress?.immortalStage || 0,progress?.martialStage || 0,
+      (lifetime ? mystic?.h.world : mystic?.world.stage) || 0,
+      adv?.god || 0, adv?.stats?.[scope]?.god || 0,
+      science ? WIS.Cultivation.Science.scienceStage(science) : 0, science?.stats?.[scope]?.stage || 0);
+    if (stage >= 4 || level >= tenthRealm || WIS.Meta.UniverseCoefficients.infiniteBoxActive(state) || lifetime && state.meta.achievements?.infiniteBox) return "无限盒子";
     const martialMulti=WIS.Meta.UniverseCoefficients.martialMultiverse(state) || lifetime && state.meta.achievements?.martialOtherShore;
-    if (!lifetime) {
-      if (WIS.Meta.HighMultiverse.active(state)) return '高阶多元';
-      if (level >= 11 || martialMulti) return '多元宇宙';
-      return level >= 7 || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state) ? '单体宇宙' : null;
-    }
-    const high = WIS.Meta.HighMultiverse.get(state);
-    if (high.order !== '0' || (high.highest?.order ?? '0') !== '0') return '高阶多元';
-    if (level >= 11 || martialMulti) return '多元宇宙';
-    return level >= 7 || state.meta.achievements?.universe || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state) ? '单体宇宙' : null;
+    const high = lifetime && WIS.Meta.HighMultiverse.get(state);
+    if (stage >= 3 || (lifetime ? high.order !== '0' || (high.highest?.order ?? '0') !== '0' : WIS.Meta.HighMultiverse.active(state))) return '高阶多元';
+    if (stage >= 2 || level >= 11 || martialMulti) return '多元宇宙';
+    return stage >= 1 || level >= 7 || lifetime && state.meta.achievements?.universe || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state) ? '单体宇宙' : null;
   }
   function statisticsRealmName(state, lifetime = false) {
     const n = get(state), level = lifetime ? lifetimeRealmLevel(n) : rank(n.realm);

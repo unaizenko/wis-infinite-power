@@ -93,7 +93,85 @@
   const strategies=['均衡生产','超频生产'];
   const settings=()=>({auto:{acc:true,joules:true,power:true,expand:true,wait:true,research:true,foil:false},
     deviceMode:0,hideCompleted:false,ratio:25,mode:0,priority:[],stages:[],selected:C.research.filter(r=>!/^[EU]/.test(r[0])).map(r=>r[0])});
-  const emptyStats=()=>({token:'0',hm:'0',peakToken:'0',peakHm:'0'});
+  const resourceKeys=['token','hm','peakToken','peakHm'];
+  const emptyStats=()=>({
+    token:'0',hm:'0',peakToken:'0',peakHm:'0',limit:'0',tech:[],training:0,genes:0,locks:0,skill:0,seeds:0,
+    replays:0,basic:0,realityWins:0,facilities:0,stage:0,order:'0',boxTime:null,partial:false
+  });
+  const maximum=(a,b)=>a===b||D.cmp(a,b)>=0?a:b;
+  const scienceStage=x=>x.universe===3?4:x.reality?.high?3:x.universe;
+  const mask=flags=>flags.reduce((n,flag,i)=>flag?n|(1<<i):n,0);
+  function countEvent(x,key,n=1){
+    if(!Number.isSafeInteger(x.stats.total[key]+n))throw Error('科幻统计次数超出范围');
+    x.stats.total[key]+=n;x.stats.current[key]+=n;
+  }
+  // Merge the main career only. The independent replay and reality trial have
+  // temporary equipment, research, facilities and orders of their own.
+  function statistics(x,current,s){
+    const row=x.stats[current?'current':'total'],r=x.reality;
+    const tech=new Set(row.tech);
+    if(!current)for(const id of x.learned)tech.add(id);
+    for(const id of Object.keys(x.tech))tech.add(id);
+    if(r)for(const id of r.owned)tech.add(id);
+    const out={...row,tech:[...tech],limit:maximum(row.limit,x.limit),
+      stage:Math.max(row.stage,scienceStage(x)),realityWins:row.realityWins|mask(x.wins||[])};
+    if(!current)out.limit=maximum(out.limit,x.rebuild.peak);
+    if(s)out.basic|=mask(C.challenges.map(c=>s.meta.challenges.challengeCompletions[c.id]>0));
+    for(const key of ['locks','skill','seeds'])out[key]=Math.max(row[key],x[key]);
+    if(r){
+      out.facilities=Math.max(row.facilities,r.fac.reduce((a,b)=>a+b,0));
+      if(r.high&&s&&active(s)&&!x.trial&&!x.replay)out.order=maximum(out.order,W.Meta.HighMultiverse.get(s).order);
+    }
+    for(const time of [r?.boxTime,current?null:x.history.boxBest])
+      if(time!=null)out.boxTime=out.boxTime===null?time:Math.min(out.boxTime,time);
+    return out;
+  }
+  function archiveStatistics(x,s){
+    return {...x.stats,total:statistics(x,false,s),current:statistics(x,true,s)};
+  }
+  function migrateStatistics(x,s){
+    // Older saves do not retain exact session counts. Only a positive settled
+    // score proves a completed replay. A checkpoint alone proves no finish.
+    for(const key of ['total','current']){
+      const row=x.stats[key];
+      x.stats[key]={...emptyStats(),...row,partial:true};
+    }
+    if(x.replaying)return;
+    x.stats=archiveStatistics(x,s);
+    const {total,current}=x.stats;
+    total.replays=Number(x.rebuild.record!=='0');current.replays=Number(x.rebuild.best!=='0');
+    total.limit=maximum(total.limit,String(x.milestoneLevel));
+    if(!s)return;
+    if(has(s,10))total.basic=63;
+    else if(has(s,9))total.basic|=31;
+    if(has(s,28))total.facilities=48;
+    else if(has(s,15))total.facilities=Math.max(total.facilities,5);
+    for(const [i,k] of [3,10,20,40,60,80,99].entries())
+      if(has(s,19+i))total.order=maximum(total.order,String(k));
+    if(has(s,26)||total.boxTime!==null)total.order=maximum(total.order,'99');
+    const stage=has(s,26)||total.boxTime!==null?4:total.order!=='0'?3:has(s,18)?2:has(s,14)||x.returning?1:0;
+    total.stage=Math.max(total.stage,stage);
+  }
+  function validateStatistics(x,s,fail){
+    const {total,current}=x.stats;
+    if([total,current].every(row=>Object.keys(row).length===resourceKeys.length&&resourceKeys.every(k=>k in row))){
+      migrateStatistics(x,s);return;
+    }
+    const counts=['training','genes','replays'],bounds={locks:4,skill:5,seeds:20,stage:4,facilities:48,basic:63,realityWins:127};
+    const caps=Object.keys(bounds),valid=id=>typeof id==='string'&&
+      (id[0]!=='U'&&Object.prototype.hasOwnProperty.call(C.byId,id)||Object.prototype.hasOwnProperty.call(W.Cultivation.RealityConfig.byId,id));
+    for(const row of [total,current]){
+      if(typeof row.partial!=='boolean'||!D.grade(row.limit)||H.compact(row.limit)&&H.order(row.limit)<H.gate||
+        typeof row.order!=='string'||!/^(0|[3-9]|[1-9]\d+)$/.test(row.order)||
+        !counts.every(k=>Number.isSafeInteger(row[k])&&row[k]>=0)||
+        !caps.every(k=>Number.isInteger(row[k])&&row[k]>=0&&row[k]<=bounds[k])||
+        !Array.isArray(row.tech)||!row.tech.every(valid)||new Set(row.tech).size!==row.tech.length||
+        row.boxTime!==null&&(!Number.isFinite(row.boxTime)||row.boxTime<0))fail();
+    }
+    if([...counts,...caps].some(k=>current[k]>total[k])||['basic','realityWins'].some(k=>(current[k]&total[k])!==current[k])||
+      D.cmp(total.limit,current.limit)<0||D.cmp(total.order,current.order)<0||current.tech.some(id=>!total.tech.includes(id))||
+      current.boxTime!==null&&(total.boxTime===null||total.boxTime>current.boxTime))fail();
+  }
   function earned(x,key,gain,balance){
     const peak=key==='token'?'peakToken':'peakHm';
     const {total,current}=x.stats,opening=total[key],high=D.ordinary(balance);
@@ -220,11 +298,12 @@
        x.learned.some(id=>typeof id!=='string'||!(valid(id)&&id[0]!=='U'||Object.prototype.hasOwnProperty.call(W.Cultivation.RealityConfig.byId,id))))fail();
     for(const id of [...Object.keys(x.tech),...(x.reality?.owned||[])])remember(x,id);
     if(x.stats===undefined){
-      const previous={...emptyStats(),peakToken:x.token,peakHm:x.reality?.peak||'0'};
+      const previous={token:'0',hm:'0',peakToken:x.token,peakHm:x.reality?.peak||'0'};
       x.stats={total:{...previous},current:{...previous},partial:true};
     }
-    for(const row of [x.stats?.total,x.stats?.current])if(!record(row)||Object.keys(emptyStats()).some(key=>!money(row[key])))fail();
-    if(Object.keys(emptyStats()).some(key=>D.cmp(x.stats.total[key],x.stats.current[key])<0))fail();
+    for(const row of [x.stats?.total,x.stats?.current])if(!record(row)||resourceKeys.some(key=>!money(row[key])))fail();
+    if(resourceKeys.some(key=>D.cmp(x.stats.total[key],x.stats.current[key])<0))fail();
+    validateStatistics(x,s,fail);
     return x;
   }
   function reset(old,kind,off=false){
@@ -239,7 +318,7 @@
     if(!old)return x;
     x.learned=[...new Set([...(old.learned||[]),...Object.keys(old.tech),...(old.reality?.owned||[])])];
     if(old.stats){
-      x.stats=JSON.parse(JSON.stringify(old.stats));
+      x.stats=archiveStatistics(old);
       if(kind==='infinity'||kind==='outer')x.stats.current=emptyStats();
     }
     x.milestoneLevel=Math.max(old.milestoneLevel||0,milestoneLevel(old.limit));
@@ -468,6 +547,10 @@
     if(x.milestoneLevel<lastTier&&x.milestoneLevel<level(x))grantMilestones(s,x);
     if(!x.surfaceReached&&retained(s,x,D.retain)&&atSurface(s,x))x.surfaceReached=true;
     Replay.remember(s,x);
+    if(s.activeChallenge&&C.challengeMap[s.activeChallenge]){
+      const i=C.challenges.findIndex(c=>c.id===s.activeChallenge);
+      if(won(s,i)){x.stats.total.basic|=1<<i;x.stats.current.basic|=1<<i;}
+    }
     const a=level(x),t=x.tech,firstFive=C.challenges.slice(0,5).every((_,i)=>won(s,i));
     const flags=[a>0n,t.P01,a>=100n,a>=100n,t.M06===2,x.stock.slice(6,9).every(Boolean),x.trained,
       t.T2===2,D.kinds(x)>=5,firstFive,firstFive&&won(s,5),x.remaining>0,false,gte(s.power,'1e100')];
@@ -477,6 +560,6 @@
       x.firstGoogol=x.age;if(x.history.first===undefined)x.history.first=x.age;x.history.best=Math.min(x.history.best??x.age,x.age);
     }
   }
-  W.Cultivation.ScienceModel=Object.freeze({unlockedContract,signedContract,contractMultiplier,copyContract,restoreMilestones,retained,available,blocked,expansionRetention,earned,known,remember,penalize,active,get,has,won,normal,victories,fresh,reset,select,validate,
+  W.Cultivation.ScienceModel=Object.freeze({unlockedContract,signedContract,contractMultiplier,copyContract,restoreMilestones,retained,available,blocked,expansionRetention,statistics,archiveStatistics,countEvent,scienceStage,earned,known,remember,penalize,active,get,has,won,normal,victories,fresh,reset,select,validate,
     empireCount,level,devices,modes,strategies,gates,early,removes,record,goal,expressionLimit,extraExpressions,engineeringGenerators,generators,tokenRate,scaleGain,contractGain,finalGain});
 }(window.WIS));

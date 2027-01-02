@@ -83,6 +83,7 @@
     return false;
   }
   function readerFormat(domain, recovery) {
+    if(domain?.meta?.infinity?.outerRecords!==undefined)return 22;
     if(wideFile(domain))return 21;
     if(scienceTierFile(domain))return 20;
     if(WIS.Core.IncomePool?.has(domain))return 18;
@@ -445,7 +446,7 @@
     // A return point is itself a serialized file. Its copy of the original
     // archive has one more JSON quoting level. Match the complete quoted value
     // including both delimiters. There are no references to other files or slots.
-    const quotedTag='ledger-v2';
+    const quotedTag='ledger-v2',pageTag='ledger-v3';
     // Some JSON tools escape the title. The ASCII codec is also a hint;
     // still verify the parsed game, envelope and complete stream below.
     // Checked writers put the game ID first. Skip scans of large ordinary
@@ -454,7 +455,7 @@
     const narrow=ordinary.replace(/[^\x00-\x7f]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
     const mayBePacked=text=>!text.startsWith(ordinary)&&!text.startsWith(narrow)&&
       (text.includes(ledgerTitle)||text.includes(backupTitle)||text.includes(ledgerTag)||
-       text.includes(quotedTag)||text.includes('"z2"'));
+       text.includes(quotedTag)||text.includes(pageTag)||text.includes('"z2"'));
     function archiveCopy(text){
       const point=text.indexOf('"returnPoint":');
       if(point<0)return null;
@@ -472,7 +473,58 @@
       }
       return null;
     }
-    function packLedger(text,binary=false,copy=null){
+    // v3 groups consecutive base-10^72 columns. Only exact canonical runs
+    // qualify. Gaps, fractions, very wide indices and other text stay in LZ.
+    function pageRuns(text){
+      const row=/([,~"])(-?)([1-9]\d{0,71})@(0|[1-9]\d{0,6})(?!\d)/g;
+      let pending=row.exec(text);
+      return function nextRun(){
+        while(pending){
+          const from=pending.index+1,index=+pending[4],rows=[];
+          let end;
+          do{
+            rows.push(pending);
+            end=row.lastIndex;
+            pending=row.exec(text);
+          }while(pending&&rows.length<255&&pending.index===end&&pending[1]===','&&+pending[4]===index-rows.length);
+          if(rows.length>=8)return {from,end,index,rows};
+        }
+        return null;
+      };
+    }
+    // Tag 96 is unused by the v1 writer. In v3 it starts one run. A word
+    // contains up to seven digits, right aligned. Literal high bytes are
+    // 0..152. Codes 153..196 repeat 1..11 groups of zeros, nines, same
+    // digits or nines' complements from the preceding column in this slot.
+    // Each slot packs the position of '@' (at most 24 bits) and digit count.
+    function writeRun(text,run,slots,bytes,at){
+      let index=run.index;
+      bytes[at++]=96;bytes[at++]=run.rows.length;
+      bytes[at++]=index;bytes[at++]=index>>>8;bytes[at++]=index>>>16;
+      for(const m of run.rows){
+        const len=m[3].length,end=m.index+1+m[2].length+len;
+        const slot=index--&65535,prev=slots[slot];
+        bytes[at++]=len|(m[2]?128:0);
+        let last=-1;
+        for(let left=len;left>0;){
+          const n=(left-1)%7+1,canCopy=(prev&127)>=left;
+          let word=0,other=0,base=1;
+          for(let k=0;k<n;k++){
+            word=word*10+text.charCodeAt(end-left+k)-48;
+            if(canCopy)other=other*10+text.charCodeAt((prev>>>7)-left+k)-48;
+            base*=10;
+          }
+          const code=word===0?153:word===base-1?164:canCopy&&word===other?175:canCopy&&word+other===base-1?186:-1;
+          if(code<0){bytes[at++]=word>>>16;bytes[at++]=word>>>8;bytes[at++]=word;}
+          else if(code===last)bytes[at-1]++;
+          else bytes[at++]=code;
+          last=code;left-=n;
+        }
+        slots[slot]=(end<<7)|len;
+      }
+      return at;
+    }
+    function packLedger(text,binary=false,copy=null,pages=null){
       const size=text.length,bytes=new Uint8Array(size);
       const recent=new Uint32Array(binary&&size<65536?16384:65536);
       let cursor=binary?8:0,start=0,i=0,last=0,far=0;
@@ -514,7 +566,10 @@
       }
       // End the first LZ range before the quoted copy. The ordinary path
       // has a single range and needs no per-character archive branches.
-      let stop=copy?copy.at:size;
+      const nextRun=pages?pageRuns(text):null;
+      let run=nextRun?.(),stop=run?run.from:copy?copy.at:size;
+      const slots=run?new Uint32Array(65536):null;
+      if(run)pages.used=true;
       for(;;){
         while(i+5<=stop){
           const key=Math.imul((text.charCodeAt(i)<<24)^(text.charCodeAt(i+1)<<16)^
@@ -555,6 +610,13 @@
         literals(stop);
         if(cursor>=size)return null;
         if(stop===size)break;
+        if(run){
+          cursor=writeRun(text,run,slots,bytes,cursor);
+          if(cursor>=size)return null;
+          i=start=run.end;
+          run=nextRun();stop=run?run.from:size;
+          continue;
+        }
         if(cursor+7>=size)return null;
         // Tag 96 is outside the writer's 5..35 digit codes. Only v2
         // admits this one operation. Offsets fit the 16 Mi-unit limit.
@@ -599,14 +661,59 @@
     const codes=Uint8Array.from(digits,c=>c.charCodeAt(0));
     const alphabet=new Int16Array(128).fill(-1);
     for(let k=0;k<digits.length;k++)alphabet[digits.charCodeAt(k)]=k;
+    // Web Storage charges UTF-16 units. A five-symbol (30 bit) base64url
+    // group fits two non-surrogate units. Exports retain the smaller UTF-8
+    // spelling. Each local copy has its own padding and full payload.
+    function narrowPage(payload,size){
+      const pad=payload.charCodeAt(1)-48,n=(payload.length-2)/2*5-pad;
+      if(payload.length<4||payload.length%2||pad<0||pad>4||n<1||n>size*2)invalid();
+      const out=new Uint8Array(n);
+      let at=0;
+      for(let i=2;i<payload.length;i+=2){
+        const a=payload.charCodeAt(i)-0x3800,b=payload.charCodeAt(i+1)-0x3800;
+        if((a|b)>>>15)invalid();
+        const w=(a<<15)|b;
+        for(let shift=24;shift>=0;shift-=6){
+          const v=(w>>>shift)&63;
+          if(at<n)out[at++]=codes[v];else if(v)invalid();
+        }
+      }
+      if(typeof TextDecoder==='function'){
+        try{return new TextDecoder().decode(out);}catch(_){}
+      }
+      const chunks=[];
+      for(let i=0;i<n;i+=8192)chunks.push(String.fromCharCode(...out.subarray(i,i+8192)));
+      return chunks.join('');
+    }
+    function localPage(text){
+      if(!text.startsWith('{"game":"'+ledgerTitle+'","codec":"'+pageTag+'",'))return text;
+      const file=JSON.parse(text),p=file.payload;
+      if(p[0]==='~')return text;
+      const cells=new Uint16Array(Math.ceil(p.length/5)*2);
+      let at=0;
+      for(let i=0;i<p.length;i+=5){
+        let w=0;
+        for(let j=i;j<i+5;j++)w=(w<<6)|(j<p.length?alphabet[p.charCodeAt(j)]:0);
+        cells[at++]=0x3800+(w>>>15);
+        cells[at++]=0x3800+(w&32767);
+      }
+      file.payload='~'+((5-p.length%5)%5)+decodeUnits(cells);
+      if(narrowPage(file.payload,file.length)!==p)invalid();
+      return JSON.stringify(file);
+    }
     function unpackLedger(file,binary=false){
-      const {length:size,check,payload}=file;
-      const quoted=file.codec===quotedTag;
-      let copied=false;
-      if(file.game!==ledgerTitle||(!quoted&&file.codec!==ledgerTag)||Object.keys(file).length!==5||
+      const {length:size,check}=file;
+      let {payload}=file;
+      const quoted=file.codec===quotedTag,paged=!binary&&file.codec===pageTag;
+      let copied=false,slots=null;
+      if(file.game!==ledgerTitle||(!quoted&&!paged&&file.codec!==ledgerTag)||Object.keys(file).length!==5||
          !Number.isSafeInteger(size)||size<1||size>historyLimit||
          !Number.isSafeInteger(check)||check<0||check>4294967295||
-         (binary?payload.length>=size:typeof payload!=='string'||!payload.length||payload.length>size*2||payload.length%4===1))invalid();
+         (binary?payload.length>=size:typeof payload!=='string'||!payload.length||payload.length>size*2||payload.length%4===1&&(!paged||payload[0]!=='~')))invalid();
+      if(paged&&payload[0]==='~'){
+        payload=narrowPage(payload,size);
+        if(payload.length%4===1)invalid();
+      }
       const data=new Uint16Array(size);
       let offset=binary?8:0,bits=0,acc=0,cursor=0,last=0,far=0;
       function take(){
@@ -618,6 +725,42 @@
           acc=(acc<<6)|alphabet[c];bits+=6;
         }
         bits-=8;return (acc>>>bits)&255;
+      }
+      function readRun(){
+        const count=take();
+        let index=take()|(take()<<8)|(take()<<16);
+        if(count<8||index<count-1||index>9999999)invalid();
+        if(!slots)slots=new Uint32Array(65536);
+        for(let i=0;i<count;i++,index--){
+          const header=take(),len=header&127,label=String(index);
+          const slot=index&65535,prev=slots[slot];
+          if(!len||len>72||cursor+(i?1:0)+(header>>>7)+len+1+label.length>size)invalid();
+          if(i)data[cursor++]=44;
+          if(header&128)data[cursor++]=45;
+          const start=cursor;
+          for(let left=len;left>0;){
+            const tag=take(),width=(left-1)%7+1;
+            if(tag<153){
+              let word=(tag<<16)|(take()<<8)|take();
+              for(let k=width-1;k>=0;k--){data[cursor+k]=48+word%10;word=(word/10)|0;}
+              if(word)invalid();
+              cursor+=width;left-=width;
+            }else{
+              const n=width+7*((tag-153)%11);
+              if(tag>=197||n>left||tag>=175&&(prev&127)<left)invalid();
+              if(tag<175)data.fill(tag<164?48:57,cursor,cursor+n);
+              else{
+                const pos=(prev>>>7)-left;
+                for(let k=0;k<n;k++)data[cursor+k]=tag<186?data[pos+k]:105-data[pos+k];
+              }
+              cursor+=n;left-=n;
+            }
+          }
+          if(data[start]===48)invalid();
+          slots[slot]=(cursor<<7)|len;
+          data[cursor++]=64;
+          for(let k=0;k<label.length;k++)data[cursor++]=label.charCodeAt(k);
+        }
       }
       while(cursor<size){
         const tag=take();
@@ -638,6 +781,8 @@
           last=d;
           const end=cursor+n;
           while(cursor<end){data[cursor]=data[cursor-d];cursor++;}
+        }else if(tag===96&&paged){
+          readRun();
         }else if(tag===96&&quoted){
           if(copied)invalid();
           const from=take()|(take()<<8)|(take()<<16),end=take()|(take()<<8)|(take()<<16);
@@ -675,7 +820,7 @@
           else while(cursor<end)data[cursor++]=take();
         }
       }
-      if(copied!==quoted||offset!==payload.length||(acc&((1<<bits)-1)))invalid();
+      if(copied!==quoted||!!slots!==paged||offset!==payload.length||(acc&((1<<bits)-1)))invalid();
       const text=decodeUnits(data);
       if(textCheck(text)!==check||!/^\s*\{/.test(text))invalid();
       return text;
@@ -702,16 +847,23 @@
     // original contains at least one UTF-8 byte per UTF-16 code unit.
     const extraTitleBytes=utf8Size(ledgerTitle)-ledgerTitle.length;
     function storageText(text){
-      if(!preferCompact(text))return text;
+      if(!preferCompact(text)&&!(typeof text==='string'&&text.length<16384&&text.startsWith('{"game":"'+ledgerTitle+'","codec":"'+pageTag+'",')))return text;
       // Rotation, native saves and manual exports may receive an already
       // checked packet. Never create a second layer around either format.
       if(mayBePacked(text)){
-        const {game}=JSON.parse(text);
-        if(game===ledgerTitle||game===backupTitle)return text;
+        const file=JSON.parse(text);
+        if(file?.game===ledgerTitle&&file.codec===pageTag&&file.payload?.[0]==='~'){
+          if(!Number.isSafeInteger(file.length)||file.length<1||file.length>historyLimit)invalid();
+          file.payload=narrowPage(file.payload,file.length);
+          return JSON.stringify(file);
+        }
+        if(file?.game===ledgerTitle||file?.game===backupTitle)return text;
       }
-      const copy=archiveCopy(text),payload=packLedger(text,false,copy);
+      const copy=archiveCopy(text);
+      const pages=!copy&&text.length>=262144&&text.includes('"scienceLedgerVersion":1')&&text.includes('"pages":[')?{}:null;
+      const payload=packLedger(text,false,copy,pages);
       if(!payload)return text;
-      const file={game:ledgerTitle,codec:copy?quotedTag:ledgerTag,length:text.length,check:textCheck(text),payload};
+      const file={game:ledgerTitle,codec:copy?quotedTag:pages?.used?pageTag:ledgerTag,length:text.length,check:textCheck(text),payload};
       const wire=JSON.stringify(file);
       const wireBytes=wire.length+extraTitleBytes;
       if(wire.length>=text.length||wireBytes>=text.length&&wireBytes>=utf8Size(text))return text;
@@ -745,9 +897,9 @@
     }
     const rowCodec=Object.freeze({encode:encodeRow,decode:decodeRow,
       get program(){return '('+backupCodec.toString()+')('+historyLimit+').rowCodec';}});
-    return {packText,unpackText,textCheck,compactBackup,expandBackup,mayBePacked,ledgerTag,quotedTag,ledgerTitle,preferCompact,storageText,unpackSave,rowCodec};
+    return {packText,unpackText,textCheck,compactBackup,expandBackup,mayBePacked,ledgerTag,quotedTag,pageTag,ledgerTitle,preferCompact,storageText,localPage,unpackSave,rowCodec};
   }
-  const {packText,unpackText,textCheck,compactBackup,expandBackup,mayBePacked,ledgerTag,quotedTag,ledgerTitle,preferCompact,storageText,unpackSave,rowCodec}=backupCodec(historyLimit);
+  const {packText,unpackText,textCheck,compactBackup,expandBackup,mayBePacked,ledgerTag,quotedTag,pageTag,ledgerTitle,preferCompact,storageText,localPage,unpackSave,rowCodec}=backupCodec(historyLimit);
 
   // An opt-in transfer of the current progress only. The input is the
   // ordinary, already checked manual export. Never edit the live domain,
@@ -842,7 +994,8 @@
   }
   const compactPrefix='{"game":"'+ledgerTitle+'","codec":"'+ledgerTag+'",';
   const quotedPrefix='{"game":"'+ledgerTitle+'","codec":"'+quotedTag+'",';
-  const isCompact=text=>text.startsWith(compactPrefix)||text.startsWith(quotedPrefix);
+  const pagePrefix='{"game":"'+ledgerTitle+'","codec":"'+pageTag+'",';
+  const isCompact=text=>text.startsWith(compactPrefix)||text.startsWith(quotedPrefix)||text.startsWith(pagePrefix);
   // Routing hints only. Validation always checks the actual stream and source.
   function sourceLength(text){
     if(!isCompact(text))return text.length;
@@ -1260,6 +1413,13 @@
     if (!isRecord(parsed) || (parsed.game !== undefined && parsed.game !== "WIS-无限战力系统"))
       throw Error("不是WIS存档");
     verifyBindings(parsed);
+    if((parsed.data??parsed).meta?.infinity?.outerRecords!==undefined){
+      const base=parsed.outerBaseVersion;
+      if(parsed.schemaVersion!==89||parsed.version!==89||!Number.isInteger(base)||base<76||base>88)
+        throw Error('外层挑战封存与存档版本不一致');
+      parsed={...parsed,version:base,schemaVersion:base};
+    }else if(parsed.schemaVersion===89||parsed.version===89||parsed.outerBaseVersion!==undefined)
+      throw Error('缺少外层挑战封存记录');
     const wide=WIS.Core.SaveCompatibility.wideFile(parsed.data??parsed);
     if(wide){
       if(parsed.schemaVersion!==88||parsed.version!==88||parsed.scienceLedgerVersion!==1)
@@ -1462,7 +1622,7 @@
         // Large challenge files validate two sets of exact ledgers. Re-entering
         // a suspended proof can consume a short slice before its next operation.
         // Amortize that prefix while respecting the caller's hard operation cap.
-        if ((input.schemaVersion>=79&&input.schemaVersion<=88) && options?.deadline!==undefined && options.minimumOperations===undefined)
+        if ((input.schemaVersion>=79&&input.schemaVersion<=89) && options?.deadline!==undefined && options.minimumOperations===undefined)
           options={...options,minimumOperations:Math.min(32,options.maximumOperations??256)};
         try{const next=inner.advance(options);if(next.done)release();return next;}catch(error){release();throw error;}
       },
@@ -1645,7 +1805,7 @@
     const text = loadError ? localStorage.getItem(storageKey()) : checkedText(envelope(saved, false,
       { ...options, offlineRecoveryOverride: recovery ? { ...recovery, closedAt: capturedAt } : null }));
     assertStorageUnchanged(current);
-    const next=loadError?text:storageText(text);
+    const next=loadError?text:localPage(storageText(text));
     return next===previous?null:Object.freeze({previous,text:next});
   }
   function replaceBackup(previous,text) {
@@ -1691,7 +1851,7 @@
   }
   function writeSnapshot(state, options) {
     if (loadError) throw Error("原存档读取失败，自动保存已停用：" + loadError);
-    const text=storageText(checkedText(envelope(state,false,options)));
+    const text=localPage(storageText(checkedText(envelope(state,false,options))));
     persistText(text,options?.storageTransaction);
     if(!options?.storageTransaction?.transaction)rememberVerified(text);
   }
@@ -1704,6 +1864,7 @@
       if(typeof text!=='string'||!text.length)throw Error('离线检查点存档为空');
       if(fromCheckedWorker)verifyBindings(unpackSave(JSON.parse(text)),true);
       else validateText(text);
+      text=localPage(text);
       persistText(text);
       if(options?.periodic&&fromCheckedWorker&&sourceLength(text)>=compressionMin)queueHistory(text);
       else rememberVerified(text);
@@ -1831,13 +1992,15 @@
     const innerVersion=mystic?85:adv?84:sci?83:historyFile?82:fileVersion;
     const wide=WIS.Core.SaveCompatibility.wideFile(state);
     const tier=wide||WIS.Core.SaveCompatibility.scienceTierFile(state),contentVersion=pooled?86:innerVersion;
+    const outerBaseVersion=wide?88:tier?87:contentVersion;
+    const version=state.meta.infinity.outerRecords!==undefined?89:outerBaseVersion;
     const trainingComboPrefix = options.trainingComboPrefix ?? state.core.runtime.timeLedger.pendingContinuousTime.length;
     if(pending && (!Number.isSafeInteger(trainingComboPrefix)||trainingComboPrefix<0||trainingComboPrefix>state.core.runtime.timeLedger.pendingContinuousTime.length))throw Error('无效的连击结算边界');
     return {
       game: "WIS-无限战力系统",
       encoding: WIS.Core.Config.saveVersion>=76?"sparse-v2":"sparse-v1",
-      schemaVersion: wide?88:tier?87:contentVersion,
-      version: wide?88:tier?87:contentVersion,
+      schemaVersion: version,version,
+      ...(version===89?{outerBaseVersion}:{}),
       ...(wide?{scienceLedgerVersion:1}:{}),
       ...(tier?{scienceTierBaseVersion:contentVersion}:{}),
       ...(pooled?{incomePoolBaseVersion:innerVersion}:{}),

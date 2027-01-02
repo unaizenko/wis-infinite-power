@@ -51,6 +51,8 @@
     const fail=()=>{throw Error('现实操纵存档无效');};
     const int=(n,max=Number.MAX_SAFE_INTEGER)=>Number.isSafeInteger(n)&&n>=0&&n<=max;
     const money=n=>typeof n==='string'&&(n.length<8200||D.ledger(n))&&D.decimal(n)===n;
+    // Hm balances and lifetime debits use the same canonical decimal/ledger grammar as science stats.
+    const balance=n=>typeof n==='string'&&D.money(n);
     const list=(a,n,check)=>Array.isArray(a)&&a.length===n&&a.every(check);
     const unique=(a,check)=>Array.isArray(a)&&new Set(a).size===a.length&&a.every(check);
     const tech=id=>typeof id==='string'&&Object.prototype.hasOwnProperty.call(C.byId,id);
@@ -70,13 +72,13 @@
       if(!r)continue;
       const trial=r===x.trial;
       if(trial?(!int(r.id,6)||!int(r.k,99)||!r.k||!int(r.points,51762934)||![r.n,r.b,r.h,r.best].every(money)||r.high!==(r.k>=3)):r.id!==-1||typeof r.high!=='boolean'||r.high&&x.universe<2||x.universe===3&&!r.high)fail();
-      if(!D.money(r.paid)||![r.hm,r.peak,r.spent,r.reserve].every(money)||D.cmp(r.hm,r.peak)>0||D.cmp(r.reserve,r.hm)>0||
-        !Number.isFinite(r.age)||r.age<0||!list(r.fac,5,(n,i)=>int(n,C.facilities[i][1]))||!list(r.sim,3,n=>int(n,13000))||
+      if(!D.money(r.paid)||![r.hm,r.peak,r.spent,r.reserve].every(balance)||D.cmp(r.hm,r.peak)>0||D.cmp(r.reserve,r.hm)>0||
+        !Number.isFinite(r.age)||r.age<0||!list(r.fac,5,(n,i)=>int(n,C.facilities[i][1]))||!list(r.sim,3,n=>int(n))||
         !unique(r.owned,tech)||!unique(r.laws,id=>law(id)&&r.owned.includes(id))||r.laws.length>7||
         !list(r.stock,8,n=>int(n))||!list(r.bonus,19,n=>int(n,99))||!list(r.progress,8,v=>typeof v==='string'&&B.parseFinite(v)&&B.gte(v,0)))fail();
       if(r.restoredAt!=null&&(trial||!r.high||!Number.isFinite(r.restoredAt)||r.restoredAt<0||r.restoredAt>r.age))fail();
       if(r.manualLaws!=null&&typeof r.manualLaws!=='boolean')fail();
-      if(r.facSpent!=null&&(!money(r.facSpent)||D.cmp(r.facSpent,r.spent)>0))fail();
+      if(r.facSpent!=null&&(!balance(r.facSpent)||D.cmp(r.facSpent,r.spent)>0))fail();
       if(r.mapped!=null&&(trial||!unique(r.mapped,id=>/^[GMP](21|24|27|35)$/.test(id)&&r.owned.includes(id))))fail();
       for(const id of r.owned){
         if(r.mapped?.includes(id))continue;

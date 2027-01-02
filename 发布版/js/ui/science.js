@@ -1192,7 +1192,74 @@
       render();
       return ()=>{universeRoute=previous;page=original;if(headerView&&S.active(R.getState()))render();};
     }
-    return {render,release,showGoal,renderActions(){
+    const statViews=new WeakMap(),space=W.Cultivation.RealityConfig;
+    const basicProjects=C.research.filter(([id])=>id[0]!=='U');
+    const branches=[['G','基因'],['M','机械'],['P','灵能'],['T','Token 算器'],['E','宇宙工程']];
+    const universeNames=['未创世','单体宇宙','多元宇宙','高阶多元','无限盒子'];
+    function renderStatistics(s,current,section){
+      const x=S.get(s),row=S.statistics(x,current,s);
+      let view=statViews.get(section);
+      if(!view){
+        const list=el(section,'dl','statistics-facts system-statistics-facts');
+        section.querySelector('table').before(list);
+        const cells=new Map();
+        const fact=(label,value,full=false)=>{
+          let cell=cells.get(label);
+          if(!cell){
+            const item=el(list,'div');
+            if(full)item.style.gridColumn='1 / -1';
+            el(item,'dt','',label);cell=el(item,'dd');cells.set(label,cell);
+          }
+          hide(cell.parentNode,value==null);
+          if(value!=null)text(cell,String(value));
+        };
+        const note=el(section,'small');
+        list.after(note);
+        view={fact,note};statViews.set(section,view);
+      }
+      const {fact,note}=view,ids=new Set(row.tech);
+      const base=basicProjects.filter(([id])=>ids.has(id)),advanced=space.items.filter(([id])=>ids.has(id));
+      const laws=advanced.filter(([id])=>id[0]==='R').length;
+      const branch=key=>base.some(([id])=>id[0]===key);
+      const phase=laws?'现实改写':advanced.length?'现实操纵':branch('E')?'宇宙工程':
+        branch('P')?'灵能飞升':branch('M')||branch('G')?'基因 / 机械':branch('T')?'Token 算器':'未研发';
+      const count=n=>row.partial&&!n?'未记录':(row.partial?'≥ ':'')+W.UI.Format.count(n)+' 次';
+      const score=current?x.rebuild.best:x.rebuild.record;
+      const passed=C.challenges.filter((_,i)=>row.basic&(1<<i)),won=space.trials.filter((_,i)=>row.realityWins&(1<<i));
+      fact('最高上限器',f(row.limit)+' 级');
+      fact('最高科技阶段',phase);
+      fact('基础科技',base.length+' / '+basicProjects.length);
+      for(const [key,label] of branches){
+        const group=basicProjects.filter(([id])=>id[0]===key);
+        fact(label+'研发',group.filter(([id])=>ids.has(id)).length+' / '+group.length);
+      }
+      fact('常规锻炼',count(row.training));
+      fact('基因训练',count(row.genes));
+      fact('基因种子峰值',row.seeds+' / 20');
+      fact('基因锁',row.locks+' / 4');
+      fact('技能上传峰值',row.skill+' / 5');
+      if(current)fact('当前技巧',(x.age-x.lastTrain<=(S.won(s,3)?120:60)?x.skill:0)+' / 5');
+      fact('基础挑战',passed.length+' / '+C.challenges.length);
+      fact('文明重演结算',count(row.replays));
+      fact(current?'重演有效成绩':'重演历史最佳',score==='0'?'暂无':f(score)+' 级');
+      if(current){
+        fact('重演中 · 未结算',x.replay?f(x.replay.limit)+' 级':null);
+        fact('可接续重演',x.archive?f(x.archive.limit)+' 级':null);
+      }
+      fact('最高宇宙阶段',universeNames[row.stage]);
+      fact('高阶多元最高阶位',row.order==='0'?'尚未达到':H.symbol(row.order));
+      fact('最快造盒',row.boxTime===null?'暂无':ctx.formatElapsedTime(Math.floor(row.boxTime)));
+      fact('现实设施最高总等级',(row.partial&&!current&&row.facilities>0&&row.facilities<48?'≥ ':'')+row.facilities+' / 48');
+      fact('现实科技',(advanced.length-laws)+' / 48');
+      fact('现实改写',laws+' / 12');
+      fact('现实挑战',won.length+' / '+space.trials.length);
+      if(current)fact('现实挑战中',x.trial?space.trials[x.trial.id][0].split('\n')[0]:null);
+      fact('已通过基础挑战',passed.length?passed.map(c=>c.name).join('、'):null,true);
+      fact('已通过现实挑战',won.length?won.map(c=>c[0].split('\n')[0]).join('、'):null,true);
+      text(note,(current?'本轮从本次无限转生起统计。':'')+'科技按项目去重，重演和现实挑战的临时进度单独计算。'+
+        (row.partial?'旧档按已有记录补录，部分历史不完整。':''));
+    }
+    return {render,release,showGoal,renderStatistics,renderActions(){
       const s=R.getState();
       hide(daily,!S.active(s));
       if(daily.hidden)return;

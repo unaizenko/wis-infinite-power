@@ -7,7 +7,7 @@ function installSharedEngine(){
 
   global.WIS_BUILD = Object.freeze({
     mode: "release",
-    id: "release-0.6.0.3-20261230-r2",
+    id: "release-0.6.1.0-20270102-r1",
     appUpdateManifestUrl: "https://wispower-3td729n.maozi.io/latest.json",
     enableSpeedControls: false,
     enableFormulaDetails: false
@@ -3313,6 +3313,57 @@ function installSharedEngine(){
   return value;
  }
  const contexts=new Map();
+ // At this scale the integer part of log10(stock) can itself contain
+ // thousands of digits. Retain the fraction needed to locate the next decade.
+ // Directed binary bounds for 10^fraction. The normal log context has
+ // at most 512 decimal places; a tower may need thousands just for the
+ // integral part. Cache only the pure ln(10) interval at a given precision.
+ const logTenBounds=new Map();
+ function* logTen(bits){
+   if(logTenBounds.has(bits))return logTenBounds.get(bits);
+   // ln(10) = 6 atanh(1/3) + 2 atanh(1/9). Each integer division
+   // loses < 1 unit per term; after the first zero power the tail is < 2.
+   const unit=1n<<bits;
+   let lo=0n,hi=0n;
+   for(const [d,w] of [[3n,6n],[9n,2n]]){
+     let v=unit/d,k=1n,sum=0n;
+     while(v){
+       sum+=v/k;v/=d*d;k+=2n;
+       if(k%256n===1n)yield;
+     }
+     lo+=w*sum;hi+=w*(sum+k/2n+2n);
+   }
+   const bounds={lo,hi};
+   if(logTenBounds.size>=4)logTenBounds.delete(logTenBounds.keys().next().value);
+   logTenBounds.set(bits,bounds);
+   return bounds;
+ }
+ function* fractionalPower(unit,decimals){
+   if(!decimals)return {lo:unit,hi:unit};
+   // Reduce the argument by 2^h. x < 2^(2-h); terms after the
+   // truncation contribute < 2 fixed-point units including the tail.
+   const length=unit.toString(2).length,h=Math.ceil(Math.sqrt(length))+3;
+   const bits=BigInt(Math.ceil((length+2*h+64)/256)*256);
+   const one=1n<<bits,scale=10n**BigInt(decimals.length)<<BigInt(h);
+   const log=yield* logTen(bits),num=BigInt(decimals);
+   const xLo=log.lo*num/scale,xHi=(log.hi*num+scale-1n)/scale;
+   let lo=one,hi=one,a=one,b=one;
+   const end=Math.ceil(Number(bits)/(h-2));
+   for(let i=1;i<=end;i++){
+     const den=BigInt(i)<<bits;
+     a=a*xLo/den;b=(b*xHi+den-1n)/den;
+     lo+=a;hi+=b;
+     if(i%16===0)yield;
+   }
+   hi+=2n;
+   for(let i=0;i<h;i++){
+     lo=lo*lo>>bits;
+     hi=(hi*hi+one-1n)>>bits;
+     if(i%16===15)yield;
+   }
+   return {lo:unit*lo>>bits,hi:(unit*hi+one-1n)>>bits};
+ }
+
  function context(places=80){
   if(!Number.isSafeInteger(places)||places<32||places>512)fail('precision capacity');
   return contexts.get(places)??createContext(places);
@@ -3586,7 +3637,7 @@ function installSharedEngine(){
  function certify(op,x){if(typeof x!=='number'||!Number.isFinite(x)||op==='log10'&&x<=0)fail('transcendental input');if(op==='pow10'&&x>309)return Infinity;if(op==='pow10'&&x< -325)return 0;
   for(const p of [80,160,320,512]){const c=context(p);try{return c.round(c[op](c.number(x)));}catch(e){if(e.code!=='rank-cost-unresolved')throw e;}}fail('binary64 rounding not certified');
  }
- W.Core.CertifiedRankMath=Object.freeze({progressVersion:()=>progressVersion,memo,withWork,task,tryDirect,createNumericScope,createWork,isWorkActive:()=>activeWork!==null,hasMemoScope:()=>!!(activeWork||workMemo),isSuspension:e=>e===suspended,context,binaryFraction,roundFraction,log10Number:x=>certify('log10',x),pow10Number:x=>certify('pow10',x)});
+ W.Core.CertifiedRankMath=Object.freeze({fractionalPower,progressVersion:()=>progressVersion,memo,withWork,task,tryDirect,createNumericScope,createWork,isWorkActive:()=>activeWork!==null,hasMemoScope:()=>!!(activeWork||workMemo),isSuspension:e=>e===suspended,context,binaryFraction,roundFraction,log10Number:x=>certify('log10',x),pow10Number:x=>certify('pow10',x)});
 }(window.WIS));
 
 
@@ -5659,6 +5710,79 @@ function installSharedEngine(){
  // unit in this scope. The signed ledger alone authorizes purchases.
  function fundingHead(values){return shortFundingProjection(values,30,false);}
  function fundingCoordinates(values){return shortFundingProjection(values,24,true);}
+ // Add one or two decoded terms to an ordered fractional tower ledger.
+ // Each factor occurs once. Recollect exactly the touched pairs, including
+ // any exponent change, then reinsert by the ordinary canonical row key.
+ function mergeTowerRows(values,changes,inverse=false){
+  if(!values||values.length<2||values.length>256||changes.length>2||
+     !W.Core.Amount?.enabled()||B.coordinateArithmetic.active()||
+     W.Core.Runtime.getMathPolicy()!==W.Core.Runtime.MathPolicy.OFFLINE_APPROX)return null;
+  const rows=preparedInput(values);
+  if(!rows||rows.length!==values.length||rowKinds.get(rows)!==2)return null;
+  const incoming=prepare(changes);
+  const bounded=r=>r.d===1n&&abs(r.n)<shortTowerCoefficient&&r.e>=-48n&&r.e<=0n;
+  if(!incoming.length||incoming.length>2||!incoming.every(bounded)||
+     inverse&&incoming.some(r=>r.e!==0n||abs(r.n)>2n))return null;
+  const keys=incoming.map(r=>CanonicalFactors.coordinate(r.f,24));
+  if(keys.some(m=>!(m>=24&&m<60))||keys.length===2&&keys[0]===keys[1])return null;
+  const updates=inverse?incoming.map(negateRow):incoming.slice(),out=[],seen=new Set();
+  for(let i=0;i<rows.length;i++){
+   const row=rows[i],m=CanonicalFactors.coordinate(row.f,24);
+   if(!bounded(row)||row.e===0n||!(m>=24&&m<60)||seen.has(m)||i&&compareRowKeys(rows[i-1],row)>=0)return null;
+   seen.add(m);
+   const at=keys.indexOf(m);
+   if(at<0)out.push(row);
+   else{
+    const pair=collectPair(row,updates[at]);
+    if(!pair)return null;
+    updates[at]=pair[0];
+   }
+  }
+  if(inverse&&keys.some(m=>!seen.has(m)))return null;
+  for(const row of updates)if(row){
+   if(!bounded(row)||row.e===0n)return null;
+   let lo=0,hi=out.length;
+   while(lo<hi){
+    const mid=(lo+hi)>>1;
+    if(compareRowKeys(out[mid],row)<0)lo=mid+1;else hi=mid;
+   }
+   out.splice(lo,0,row);
+  }
+  return preparedWords.get(finalizedRows(out));
+ }
+ // A frozen credit can leave many small receipts on different towers.
+ // Between two distinct binary64 coordinates in [24,60) there are
+ // >10^9 decades, so neither a 48-digit coefficient nor 256 such rows
+ // can reach the next factor. The full list still prices every purchase.
+ function offlineFunding(values){
+  if(!values||values.length<2||values.length>256||!W.Core.Amount?.enabled()||
+     B.coordinateArithmetic.active()||W.Core.Runtime.getMathPolicy()!==W.Core.Runtime.MathPolicy.OFFLINE_APPROX)return null;
+  const rows=preparedInput(values);
+  if(!rows||values!==preparedWords.get(rows)||rowSigns.get(rows)!==1||
+     rowKinds.get(rows)!==2||rows.length!==values.length)return null;
+  const seen=new Set();
+  let leader=null,mag=0;
+  for(const r of rows){
+   if(r.d!==1n||r.n>=shortTowerCoefficient||r.e>=0n||r.e< -48n)return null;
+   const m=CanonicalFactors.coordinate(r.f,24);
+   if(!(m>=24&&m<60)||seen.has(m))return null;
+   seen.add(m);
+   if(m>mag){mag=m;leader=r;}
+  }
+  const pair=towerFundingPair(leader,mag,true,24);
+  if(!pair)return null;
+  // The leading coefficient differs from one by at least 10^-48.
+  // Even the sum of all lower factors is too small to fill that gap.
+  const belowUnit=leader.n<towerShifts[Number(-leader.e)];
+  return {...pair,below(price){
+   if(price.sign!==1||price.layer!==2||price.mag<mag||price.mag>=60||
+      String(price)!=='ee'+price.mag)return false;
+   if(price.mag===mag)return belowUnit;
+   const unit=prepare([String(price)]);
+   return unit.length===1&&unit[0].n===1n&&unit[0].d===1n&&unit[0].e===0n&&
+    CanonicalFactors.coordinate(unit[0].f,24)===price.mag;
+  }};
+ }
  function shortFundingProjection(values,minimum,signed){
   if(!values||values.length<1||values.length>8||!W.Core.Amount?.enabled()||B.coordinateArithmetic.active())return null;
   const rows=preparedInput(values);
@@ -5672,6 +5796,9 @@ function installSharedEngine(){
    for(let j=0;j<i;j++)if(CanonicalFactors.coordinate(rows[j].f,minimum)===coordinate)return null;
    if(coordinate>mag){leader=r;mag=coordinate;}
   }
+  return towerFundingPair(leader,mag,signed,minimum);
+ }
+ function towerFundingPair(leader,mag,signed,minimum){
   const diff=leader.n-towerShifts[Number(-leader.e)];
   if(!diff||!signed&&diff<0n)return null;
   const unit=prepare(['ee'+mag]);
@@ -7525,6 +7652,56 @@ function installSharedEngine(){
   for(const x of left)appendArithmeticRow(result,combine(x,denominator,true));
   return collect(result);
  }
+ // Write 10^E with the existing decimal shift and integral tower factors.
+ // E = low + middle*10^4096 + high*10^6144. Each factor count and
+ // the shift remain inside the canonical 2048/4096 digit limits.
+ const wideShift=10n**4096n;
+ function widePowerOfTen(exponent){
+  if(exponent<wideShift)return '1e'+exponent;
+  const middle=exponent/wideShift,high=middle/coefficientLimit;
+  const factors=new Map([['ee4096',middle%coefficientLimit],['ee6144',high]]);
+  return pack({n:1n,d:1n,e:exponent%wideShift,f:factors});
+ }
+ function widePowerAnchor(words){
+  if(!words.some(w=>w.includes('ee4096')||w.includes('ee6144')))return null;
+  const rows=prepare(words);
+  for(const r of rows){
+   if(r.n!==1n||r.d!==1n||!r.f.size||r.f.size>2)continue;
+   const m=r.f.get('ee4096')||0n,h=r.f.get('ee6144')||0n;
+   if(m<0n||h<0n||Number(m>0n)+Number(h>0n)!==r.f.size)continue;
+   const exponent=r.e+wideShift*(m+h*coefficientLimit);
+   if(exponent>=wideShift)return {exponent,exact:rows.length===1};
+  }
+  return null;
+ }
+ // A positive common term defines a relative coordinate system. Divide
+ // EVERY row, including signed corrections, by that same monomial. Keep
+ // the resulting ledgers private until both logs are certified. A remote
+ // signed remainder need not even have a standalone Decimal projection.
+ function prepareTowerRatio(a,b){
+  if(!b.some(word=>word.includes('ee')))return null;
+  const right=prepare(b),left=prepare(a);
+  const candidates=right.filter(r=>r.n>0n&&r.f.size);
+  if(!candidates.length)return null;
+  let anchor;
+  if(candidates.length===1){
+   const target=candidates[0],key=factorKey(target);
+   if(left.some(row=>row.n>0n&&row.f.size&&factorKey(row)===key))anchor=target;
+  }else{
+   const keys=new Set(left.filter(row=>row.n>0n&&row.f.size).map(factorKey));
+   for(const row of candidates){
+    if(!keys.has(factorKey(row)))continue;
+    if(!anchor){anchor=row;continue;}
+    const pair=[row,{...anchor,n:-anchor.n}];
+    // A shared credit with a large reciprocal may sort ahead of the
+    // stock. Select the larger common term only after a directed proof.
+    if((towerSeparatedSign(pair)??sparseSeparatedSign(pair)??sparseSeparatedSign(pair,32))===1)anchor=row;
+   }
+  }
+  if(!anchor)return null;
+  const scale=rows=>preparedWords.get(finalizedRows(quotientRows(rows,anchor)));
+  return {value:scale(left),divisor:right.length===1?null:scale(right)};
+ }
  // A non-terminating monomial cannot equal its projected decimal. Multiple
  // rows also require the full logarithm. Keep terminating and scalar cases
  // on the ordinary Amount path, including all of its rounding decisions.
@@ -7584,6 +7761,13 @@ function installSharedEngine(){
  function coordinatePower10(c,a){return C.task('amount-coordinate-pow10|'+c.places+'|'+a.lo+'/'+a.hi,function*(){
   const k=a.lo>=0n?a.lo/c.scale:-((-a.lo+c.scale-1n)/c.scale);
   if(k< -2048n||k>2048n||a.hi-a.lo>c.scale)fail('Product exponent coordinate capacity','amount-unresolved');
+  // The log of (boundary - stock) / penalty also needs the fraction
+  // after scaling. Use the same directed kernel as B6 when an ordinary
+  // 512-place proof would have fewer than 32 fractional places left.
+  if(k>=479n&&a.lo===a.hi&&W.Core.Amount?.enabled()){
+   const decimals=String(a.lo%c.scale).padStart(c.places,'0').replace(/0+$/,'');
+   return yield* C.fractionalPower(c.scale*10n**k,decimals);
+  }
   const fraction=c.sub(a,c.fraction(k)),residual=yield ()=>c.pow10(fraction),factor=10n**abs(k);
   return k>=0n?c.times(residual,factor):c.div(residual,c.fraction(factor));
  });}
@@ -7648,27 +7832,59 @@ function installSharedEngine(){
  // publish a partial row, or add the tail to a differently rounded seed.
  const productPrefixes=Symbol('product-prefixes');
  function prefixOwner(f){return f.size>=4&&C.hasMemoScope()?C.memo(productPrefixes):null;}
- function rowLog(row,c){
-  const old=W.Core.Amount?.enabled()?rowLogCertificates.get(row):null;
-  if(old?.context===c)return old.value;
-  const value=numericLog(c,'monomial|'+pack(row),function*(){
+ // B6 keeps every integer digit when locating an adjacent decade. To
+ // compare that boundary again we also need the fraction AFTER scaling
+ // by 10^order, rather than multiplying a rounded log by 10^order.
+ // A signed segment cost also needs this proof to recover a difference
+ // which cancels at display precision. Keep separate caches from the
+ // ordinary positive formula path. Check the actual multiplicity and
+ // proof precision before scaling in the 8192-digit kernel.
+ const wideOrderLimit=8192-32-8;
+ function wideOrderAtom(text){
+  if(!/^ee-?[0-9]{3}/.test(text))return null;
+  const v=B.BN(text),m=Math.abs(v.mag);
+  // Apart from the two exact radix factors, integral towers keep their
+  // existing sparse cancellation (e.g. ten ee5000 against ee-5001).
+  const eligible=!Number.isInteger(m)||m===4096||m===6144;
+  return v.layer===2&&v.sign===1&&eligible&&m>2048&&m<wideOrderLimit?v.mag:null;
+ }
+ function orderLog(row,c){
+  if(row.f.size&&W.Core.Amount?.enabled()){
+   for(const text of row.f.keys())if(wideOrderAtom(text)!==null)
+    return numericLog(c,'order-row|'+pack(row),()=>rowLogSteps(row,c,true));
+  }
+  return rowLog(row,c);
+ }
+ function* orderedAtomLog(text,c){
+  const magnitude=wideOrderAtom(text);
+  if(magnitude===null)return yield ()=>atomLog(text,c);
+  const [order,decimals='']=String(Math.abs(magnitude)).split('.');
+  const part=yield* C.fractionalPower(c.scale*10n**BigInt(order),decimals);
+  return magnitude<0?{lo:-part.hi,hi:-part.lo}:part;
+ }
+ function* rowLogSteps(row,c,order){
    let out=c.fraction(row.e);
    const coefficient=yield ()=>c.logFraction(abs(row.n),row.d),ln10=yield ()=>c.logFraction(10n,1n);
    out=c.add(out,c.div(coefficient,ln10));
    // A completed atom certificate is immutable and belongs to this exact
    // precision. Cold children still suspend outside the parent iterator.
-   const prefix=c.places+'|atom|',owner=prefixOwner(row.f);
+   const prefix=c.places+(order?'|order-atom|':'|atom|'),owner=order?null:prefixOwner(row.f);
    const last=owner?.get('fine'),seed=out,steps=owner?[]:null;
    let shared=last?.context===c&&last.seed.lo===seed.lo&&last.seed.hi===seed.hi;
    let hits=0;
    for(const [text,count]of row.f){
+    if(order){
+     const m=wideOrderAtom(text);
+     if(m!==null&&Math.floor(Math.abs(m))+String(abs(count)).length+c.places+8>=8192)
+      throw Object.assign(Error('Product logarithm outside certified coordinate capacity'),{code:'amount-unresolved',capacity:true,factor:text});
+    }
     const step=shared&&last.steps[steps.length];
     if(step&&step.text===text&&step.count===count){
      steps.push(step);out=step.value;
     }else{
      shared=false;
      const cached=logCertificates.get(prefix+text);
-     const part=cached||(yield ()=>atomLog(text,c));
+     const part=cached||(yield ()=>order?numericLog(c,'order-atom|'+text,()=>orderedAtomLog(text,c)):atomLog(text,c));
      out=c.add(out,c.times(part,count));
      if(steps)steps.push({text,count,value:out});
      if(!cached)continue;
@@ -7677,7 +7893,11 @@ function installSharedEngine(){
    }
    if(owner)owner.set('fine',{seed,context:c,steps});
    return out;
-  });
+ }
+ function rowLog(row,c){
+  const old=W.Core.Amount?.enabled()?rowLogCertificates.get(row):null;
+  if(old?.context===c)return old.value;
+  const value=numericLog(c,'monomial|'+pack(row),()=>rowLogSteps(row,c,false));
   if(W.Core.Amount?.enabled()){
    const floor=n=>n>=0n?n/c.scale:-((-n+c.scale-1n)/c.scale),ceil=n=>-floor(-n);
    invalidateProofBlocks(row);
@@ -7958,6 +8178,29 @@ function installSharedEngine(){
   const readers=boundReaders.get(row);
   if(readers){for(const guard of readers)guard.valid=false;boundReaders.delete(row);}
  }
+ // A ratio of remote towers can have two individually unbounded log
+ // terms. Cross-multiply its positive denominator before comparing to
+ // the reference term. Charge the full signed one-unit interval below.
+ function smallerTowerRatio(row,anchor,places){
+  if(anchor.f.size||row.f.size<2)return false;
+  const a={...anchor,n:abs(anchor.n)};
+  const b={...row,n:-abs(row.n),e:row.e+BigInt(places+4)};
+  if(row.f.size===2){
+   let numerator,denominator;
+   for(const [word,count] of row.f){
+    if(count===1n)numerator=word;
+    if(count===-1n)denominator=word;
+   }
+   if(numerator&&denominator&&towerSeparatedSign([
+    {...a,f:new Map([[denominator,1n]])},{...b,f:new Map([[numerator,1n]])}
+   ])===1)return true;
+  }
+  // A B6 increment can include both the source and its reciprocal penalty
+  // in addition to the stock divisor. Retain ALL factors and multiplicities.
+  // Prove |anchor| > 10^(places+4) * |row| via sparse directed log bounds.
+  const pair=[a,b];
+  return (sparseSeparatedSign(pair)??sparseSeparatedSign(pair,places))===1;
+ }
  function proofRowBound(row,c){
   const known=rowLogCertificates.get(row);
   return known?.context===c?known.bounds:roughRowLog(row);
@@ -7987,6 +8230,7 @@ function installSharedEngine(){
   return result;
  }
  function proof(prepared,c,withLog){return C.task('product-proof|'+c.places+'|'+withLog+'|'+proofIdentity(prepared),function*(){let remotePositive=0n,remoteNegative=0n;
+  const readLog=withLog===true&&rowSigns.get(prepared)===1?rowLog:orderLog;
   let anchor=0;
   const entries=[],blocks=prepared.length>=256&&fundingBlocks.get(prepared);
   if(blocks){
@@ -8000,7 +8244,7 @@ function installSharedEngine(){
     }
     offset+=part.bounds.length;
    }
-   const anchorLog=yield ()=>rowLog(prepared[anchor],c);
+   const anchorLog=yield ()=>readLog(prepared[anchor],c);
    const padding=BigInt(c.places+4);
    let i=0;
    for(const part of parts){
@@ -8012,18 +8256,26 @@ function installSharedEngine(){
     for(let j=0;i<end;j++,i++){
      const row=prepared[i],rough=part.bounds[j];
      if(rough&&(rough.hi+padding)*c.scale<anchorLog.lo){if(row.n<0n)remoteNegative++;else remotePositive++;continue;}
-     const log=i===anchor?anchorLog:yield ()=>rowLog(row,c);
+     const log=i===anchor?anchorLog:yield ()=>readLog(row,c);
      entries.push({log,negative:row.n<0n});
     }
    }
   }else{
    const bounds=prepared.map(row=>proofRowBound(row,c));
    for(let i=1;i<bounds.length;i++)if(bounds[i]&&(!bounds[anchor]||bounds[i].lo>bounds[anchor].lo))anchor=i;
-   const anchorLog=prepared.length?yield ()=>rowLog(prepared[anchor],c):null;
+   const anchorLog=prepared.length?yield ()=>readLog(prepared[anchor],c):null;
    for(let i=0;i<prepared.length;i++){
     const row=prepared[i],rough=bounds[i];
-    if(rough&&anchorLog&&(rough.hi+BigInt(c.places+4))*c.scale<anchorLog.lo){if(row.n<0n)remoteNegative++;else remotePositive++;continue;}
-    const log=i===anchor?anchorLog:yield ()=>rowLog(row,c);
+    // A reciprocal of the common tower can exceed the literal log range.
+    // Its one-sided upper bound is enough to charge one directed unit
+    // with the correct sign. Unknown or overlapping bounds require proof.
+    const hi=rough?rough.hi:withLog==='relative'?remoteRowBounds(row)?.hi:null;
+    if(hi!=null&&anchorLog&&(hi+BigInt(c.places+4))*c.scale<anchorLog.lo||
+       hi==null&&withLog==='relative'&&(yield ()=>smallerTowerRatio(row,prepared[anchor],c.places))){
+     if(row.n<0n)remoteNegative++;else remotePositive++;
+     continue;
+    }
+    const log=i===anchor?anchorLog:yield ()=>readLog(row,c);
     entries.push({log,negative:row.n<0n});
    }
   }
@@ -8158,7 +8410,7 @@ function installSharedEngine(){
  // Enclose log10(abs(row)) as sparse decimal words. A layer-two atom with
  // coordinate ±(k+r) contributes ±10^r * 10^k. Keep k in the exponent field
  // so even opposite, individually unbounded factors can cancel or be ordered.
- function sparseRowLog(row){
+ function sparseRowLog(row,places){
   const numerator=abs(row.n),digits=BigInt(String(numerator).length-String(row.d).length);
   let low=row.e,high=row.e;
   if(numerator!==row.d){low+=digits-1n;high+=digits+1n;}
@@ -8168,18 +8420,30 @@ function installSharedEngine(){
    if(!bounds){
     const v=B.BN(word);
     if(v.sign!==1||v.layer!==2)return null;
-    bounds=roughTowerLog(v,true,6n);
-    if(!bounds)return null;
-    exponent=BigInt(Math.floor(Math.abs(v.mag)))-6n;
+    if(places){
+     // Refine only the mantissa when the coarse bounds overlap. Keep the
+     // integer offset as an exponent in the sparse sum. Never expand 10^k.
+     const m=/^(\d+)(?:\.(\d+))?$/.exec(String(Math.abs(v.mag)));
+     if(!m)return null;
+     const fraction=m[2]||'';
+     const part=C.task('ratio-log-mantissa|'+places+'|'+fraction,
+       ()=>C.fractionalPower(10n**BigInt(places),fraction));
+     bounds=v.mag<0?{lo:-part.hi,hi:-part.lo}:part;
+     exponent=BigInt(m[1])-BigInt(places);
+    }else{
+     bounds=roughTowerLog(v,true,6n);
+     if(!bounds)return null;
+     exponent=BigInt(Math.floor(Math.abs(v.mag)))-6n;
+    }
    }
    lo.push(String(count*(count>0n?bounds.lo:bounds.hi))+'e'+exponent);
    hi.push(String(count*(count>0n?bounds.hi:bounds.lo))+'e'+exponent);
   }
   lo.push(String(low));hi.push(String(high));return {lo,hi};
  }
- function sparseSeparatedSign(rows){
+ function sparseSeparatedSign(rows,places=0){
   if(!W.Core.Amount?.enabled()||rows.length>16)return null;
-  const bounds=rows.map(sparseRowLog);
+  const bounds=rows.map(r=>sparseRowLog(r,places));
   if(bounds.some(b=>!b))return null;
   for(let i=0;i<rows.length;i++){
    const rivals=rows.map((row,j)=>(row.n>0n)!==(rows[i].n>0n)?j:-1).filter(j=>j!==-1);
@@ -8256,6 +8520,29 @@ function installSharedEngine(){
   }
   return index;
  }
+ // A paid B6 difference may have the same reciprocal penalty on both
+ // rows, beyond even the wide order kernel. Remove just that positive
+ // factor for a signed proof. The original rows, including the divisor,
+ // still own the exact price. Do not materialize 10^m for a remote m.
+ function reciprocalDifference(rows,error){
+  if(!W.Core.Amount?.enabled()||rows.length!==2||error.layer!==2||!(error.magnitude<=-wideOrderLimit)||
+     !rows.every(row=>row.f.get(error.factor)===-1n))return null;
+  const reduced=rows.map(row=>{const f=new Map(row.f);f.delete(error.factor);return canonical({...row,f});});
+  if(!reduced.some(row=>Array.from(row.f.keys()).some(word=>wideOrderAtom(word)!==null)))return null;
+  for(const places of [32,80,160,320,512]){
+   try{
+    const {sign,log}=proof(reduced,C.context(places),true);
+    if(!sign||!log)return null;
+    const magnitude=-error.magnitude;
+    // If |log10(remainder)| < 10^(floor(m)-1-80), the change in
+    // the projected coordinate is < 1e-80 by the derivative of 10^m.
+    const digits=Math.floor(magnitude)-81+places;
+    const close=String(abs(log.lo)).length<=digits&&String(abs(log.hi)).length<=digits;
+    return {sign,coordinate:close?magnitude:null};
+   }catch(e){if(e.capacity)return null;if(e.code!=='rank-cost-unresolved')throw e;}
+  }
+  return null;
+ }
  function mixedSign(r){
   // The same strict separation used by directed compaction proves
   // the sign before computing approximate log intervals for every row.
@@ -8290,12 +8577,27 @@ function installSharedEngine(){
    if(e.capacity===true){
     const reduced=withoutCommonFactors(r)||r;
     const separated=remoteSeparatedSign(reduced,true);if(separated!==null)return separated;
-    const tower=towerSeparatedSign(reduced)??productDominatesSum(reduced)??sparseSeparatedSign(reduced);if(tower!==null)return tower;
+    const tower=towerSeparatedSign(reduced)??productDominatesSum(reduced)??sparseSeparatedSign(reduced);
+    if(tower!==null)return tower;
+    // Only refine a compound credit against a tower stock. An ordinary
+    // scalar threshold keeps its existing refusal on overlapping intervals.
+    if(reduced.length===2&&reduced.some(row=>row.f.size===1)&&
+       reduced.some(row=>row.f.size>1)){
+     const order=sparseSeparatedSign(reduced,32);
+     if(order!==null)return order;
+    }
+    const pair=reciprocalDifference(r,e);if(pair)return pair.sign;
    }
    if(e.code!=='rank-cost-unresolved')throw e;
   }fail('Product comparison unresolved','amount-unresolved');
  }
- const logarithm=(values,c)=>{const result=proof(prepare(values),c,true);if(result.sign!==1)fail('Product logarithm requires a positive quantity','amount-formula-domain');return result.log;};
+ function positiveLogarithm(values,c,mode){
+  const result=proof(prepare(values),c,mode);
+  if(result.sign!==1)fail('Product logarithm requires a positive quantity','amount-formula-domain');
+  return result.log;
+ }
+ const logarithm=(values,c)=>positiveLogarithm(values,c,true);
+ const relativeLogarithm=(values,c)=>positiveLogarithm(values,c,'relative');
  // A decoded monomial is immutable numeric data. Retain only its vendor
  // display components; every caller receives a fresh Decimal and every sum
  // still executes in the original order. No quantity/source/owner cache.
@@ -8336,6 +8638,15 @@ function installSharedEngine(){
   }
   return dominant&&(huge===1&&bounded||!mixed&&(dominant.layer>2||dominant.mag>=16))?B.Decimal.fromComponents_noNormalize(dominant.sign,dominant.layer,dominant.mag):null;
  }
+ function boundedTowerProjection(sign,layer,mag){
+  const c=C.context(80),coordinate=atom(String(mag));
+  if(coordinate.f.size)return null;
+  const point=coordinate.e<0n?c.fraction(coordinate.n,coordinate.d*10n**-coordinate.e):c.fraction(coordinate.n*10n**coordinate.e,coordinate.d);
+  // A perturbation of at most one 80-place unit encloses both solutions.
+  try{if(c.round({lo:point.lo-1n,hi:point.hi+1n})===mag)return B.Decimal.fromComponents(sign,layer,mag);}
+  catch(error){if(error.code!=='rank-cost-unresolved')throw error;}
+  return null;
+ }
  // Recover the coordinate of T times a signed sum only when both ends of
  // that sum lie inside the very same rounding cell of the common tower T.
  function commonTowerProjection(rows,sign){
@@ -8353,12 +8664,7 @@ function installSharedEngine(){
    if(k<=80)continue;
    const limit=10n**BigInt(k-80);
    if(range.lo<=-limit||range.hi>=limit)continue;
-   const c=C.context(80),coordinate=atom(String(tower.mag));
-   if(coordinate.f.size)continue;
-   const point=coordinate.e<0n?c.fraction(coordinate.n,coordinate.d*10n**-coordinate.e):c.fraction(coordinate.n*10n**coordinate.e,coordinate.d);
-   // A perturbation of at most one 80-place unit encloses both solutions.
-   try{if(c.round({lo:point.lo-1n,hi:point.hi+1n})===tower.mag)return B.Decimal.fromComponents(sign,tower.layer,tower.mag);}
-   catch(error){if(error.code!=='rank-cost-unresolved')throw error;}
+   const out=boundedTowerProjection(sign,tower.layer,tower.mag);if(out)return out;
   }
   return null;
  }
@@ -8565,7 +8871,13 @@ function installSharedEngine(){
    return out;
   }
   for(const p of (W.Core.Amount?.enabled()?[32,80,160,320,512]:[80,160,320,512])){const c=C.context(p);try{const result=proof(r,c,true),log=result.log,magnitude=c.roundLayerOneExponent(log);if(Number.isFinite(magnitude)&&Math.abs(magnitude)<9e15)return B.Decimal.fromComponents(result.sign,1,magnitude);const negative=log.hi<0n,positive=negative?{lo:-log.hi,hi:-log.lo}:log,coordinate=c.shortLog10Round(positive)??c.round(c.log10(positive));return B.Decimal.fromComponents(result.sign,2,negative?-coordinate:coordinate);}catch(e){
-   if(e.capacity){const tower=commonTowerProjection(r,s);if(tower)return tower;}
+   if(e.capacity){
+    const tower=commonTowerProjection(r,s);if(tower)return tower;
+    const pair=reciprocalDifference(r,e);
+    if(pair&&pair.sign===s&&pair.coordinate!==null){
+     const result=boundedTowerProjection(s,2,pair.coordinate);if(result)return result;
+    }
+   }
    if(e.code!=='rank-cost-unresolved')throw e;
   }}
   const residual=W.Core.Amount?.enabled()&&tryResidualProjection(r,s);
@@ -8676,8 +8988,16 @@ function installSharedEngine(){
      const chosen=group[best],basis=canonical({n:1n,d:1n,e:chosen.e+rationalOrder(chosen.n,chosen.d),f:chosen.f}),origin=yield ()=>rowLog(basis,c);
      let lo=0n,hi=0n;
      for(let i=0;i<group.length;i++){
-      const rowLogBound=logs[i];let interval;
-      if(rowLogBound===null)interval={lo:0n,hi:1n};
+      const row=group[i],rowLogBound=logs[i];let interval;
+      // The anchor and its decade have the very same symbolic factor.
+      // Subtracting independently rounded logarithms would put an exact
+      // grid point below itself. Only align bounded relative exponents.
+      const shift=row.e-basis.e;
+      if(row===chosen||abs(shift)<=4096n&&factorKey(row)===factorKey(basis)){
+       const numerator=abs(row.n)*(shift>0n?10n**shift:1n);
+       const denominator=row.d*(shift<0n?10n**(-shift):1n);
+       interval=c.fraction(numerator,denominator);
+      }else if(rowLogBound===null)interval={lo:0n,hi:1n};
       else if(rowLogBound.error){
        // The absolute logarithm can exceed capacity while its weight relative
        // to the chosen basis is provably less than one fixed-point unit.
@@ -8685,14 +9005,7 @@ function installSharedEngine(){
        interval={lo:0n,hi:1n};
       }else{
        const delta=c.sub(rowLogBound,origin);
-       if(delta.hi>c.scale && group[i]===chosen){
-        // The two absolute log bounds share the same tower. Cancel it before
-        // rounding to obtain the anchor's coefficient relative to its decade.
-        const shift=chosen.e-basis.e;
-        const numerator=abs(chosen.n)*(shift>0n?10n**shift:1n);
-        const denominator=chosen.d*(shift<0n?10n**(-shift):1n);
-        interval=c.fraction(numerator,denominator);
-       }else if(delta.hi < -BigInt(places+4)*c.scale)interval={lo:0n,hi:1n};
+       if(delta.hi < -BigInt(places+4)*c.scale)interval={lo:0n,hi:1n};
        else {if(delta.hi>c.scale)throw Object.assign(Error('Tail anchor needs refinement'),{code:'rank-cost-unresolved'});interval=yield ()=>coordinatePower10(c,delta);}
       }
       if(signed&&group[i].n<0n){lo-=interval.hi;hi-=interval.lo;}else{lo+=interval.lo;hi+=interval.hi;}
@@ -8706,7 +9019,17 @@ function installSharedEngine(){
       unit=10n**BigInt(shift);
      }
      if(hi-lo>unit)throw Object.assign(Error('Tail coefficient needs refinement'),{code:'rank-cost-unresolved'});
-     const coefficient=negative?(hi+unit-1n)/unit:lo/unit,denominator=signed?c.scale/unit:10n**BigInt(tailPolicy.coefficientPlaces),error=negative?coefficient*unit-lo:hi-coefficient*unit;
+     const denominator=signed?c.scale/unit:10n**BigInt(tailPolicy.coefficientPlaces);
+     // Opposite tiny corrections can straddle a rounding edge even after
+     // cancellation. Verify the exact net at that edge. Both endpoints
+     // matter: income uses the lower one and a quote uses the upper one.
+     if(signed&&lo/unit!==hi/unit&&hi%unit!==0n){
+      const edge=hi/unit,point=canonical({...basis,n:-edge,d:denominator});
+      const order=yield ()=>sign([...(preparedWords.get(group)||group.map(pack)),pack(point)]);
+      if(order>=0)lo=edge*unit;
+      if(order<=0)hi=edge*unit;
+     }
+     const coefficient=negative?(hi+unit-1n)/unit:lo/unit,error=negative?coefficient*unit-lo:hi-coefficient*unit;
      if(coefficient<=0n)throw Object.assign(Error('Tail positive coefficient needs refinement'),{code:'rank-cost-unresolved'});
      if(error<0n||error>2n*unit)fail('Tail coefficient error certificate invalid');
      return Object.freeze({row:canonical({...basis,n:negative?-coefficient:coefficient,d:denominator}),error:canonical({...basis,n:error,d:c.scale})});
@@ -9028,17 +9351,13 @@ function installSharedEngine(){
      const width=String(a.n).length,extra=width-33;
      const unit=extra>0?towerShifts[extra]:1n,rem=a.n%unit;
      const cell=extra<0?a.n*towerShifts[-extra]:a.n/unit;
-     // At 45..60 the 80-place log interval spans >=8192*10^45
-     // units before subtraction. Away from a decade boundary this
-     // necessarily refines to 160 places. See docs/performance.md for
-     // the bounds. At the resolving precision each other term affects
-     // the endpoints by at most one fixed-point unit. The old lower
-     // endpoint is strictly below the exact mantissa by <10^-34.
-     // At equality it always selects the PREVIOUS cell. Keep the full
-     // proof if the remainder is within 1/100 cell of the lower edge.
+     // For an isolated leader, the remaining terms are far below a cell.
+     // On a grid line only a strictly negative net correction moves the
+     // floor down. Keep the existing guards for the shortcut's domain.
      const guard=refine?towerShifts[29]:1n;
      if(cell>=towerShifts[32]+guard&&cell<towerShifts[33]-guard&&(!rem||100n*rem>=unit)){
-      const row=canonical({n:rem?cell:cell-1n,d:1n,e:a.e+BigInt(extra),f:a.f});
+      const below=!rem&&rowSigns.get(rows)!==1&&sign(rows.filter((_,j)=>j!==i).map(pack))<0;
+      const row=canonical({n:below?cell-1n:cell,d:1n,e:a.e+BigInt(extra),f:a.f});
       return preparedWords.get(finalizedRows([row]));
      }
     }
@@ -9046,14 +9365,9 @@ function installSharedEngine(){
   }
   return finiteEconomic(rows?preparedWords.get(rows):values,48,false).words;
  }
- // A sampled gain alone may discard its intermediate error proof,
- // after checking that the final error must be below the same limit.
- // Restrict to a single digit 2..9 times a power of ten. The common
- // nonintegral tower makes the normalized lower endpoint STRICTLY
- // smaller than that digit. At the resolving precision, interval width
- // <=10^-32 forces the preceding cell. Its subsequent 24-digit floor
- // is one 24-digit unit lower. Total error <=10^-23 + 2*10^-32,
- // far below the sampled credit limit of 10^-20 times the result.
+ // Both terms are positive. The leading digit is exactly representable
+ // and tailLeader proves the second term is below one unit of both grids.
+ // The 33-digit intermediate and 24-digit credit therefore share the leader.
  function sampledTowerWords(values){
   if(!slots||values.length!==2||!W.Core.Amount?.enabled()||B.coordinateArithmetic.active())return null;
   const rows=preparedInput(values);
@@ -9070,8 +9384,7 @@ function installSharedEngine(){
    const secondary=CanonicalFactors.coordinate(rest.f);
    if(secondary===null||secondary===m||Math.abs(secondary)>=60)return null;
   }
-  const row=new CanonicalRow(top.n*towerShifts[23]-1n,1n,top.e-23n,top.f);
-  return preparedWords.get(finalizedRows([row]));
+  return preparedWords.get(finalizedRows([top]));
  }
  // The ordinary 24-digit downward proof in remoteCoefficientCell has
  // a closed form for one isolated positive leader. With <=48 digits and
@@ -9182,10 +9495,9 @@ function installSharedEngine(){
      return r<0n?[q-1n,q]:r>0n?[q,q+1n]:[q,q];
     };lo+=pair[0];hi+=pair[1];}
     if(lo<=0n|| (hi-lo)*1000000000000n>lo)continue;
-    // A lower bound just below 10^k has one more representable decimal
-    // place than the upper endpoint 10^k. Only the ordinary wallet opts in.
-    // Prices and intermediate production retain their original grid.
-    const wallet=ordinary&&!up,digits=String(wallet?lo:hi).length;
+    // Just below 10^k the last credit digit is one decade finer. Final
+    // sampled income and ordinary balances share that 24-digit grid.
+    const wallet=!up&&(ordinary||places===24),digits=String(wallet?lo:hi).length;
     if(wallet&&hi!==lo&&digits<places)continue;
     const shift=Math.max(0,digits-places),unit=10n**BigInt(shift);
     let n=up?(hi+unit-1n)/unit:lo/unit;
@@ -9196,6 +9508,12 @@ function installSharedEngine(){
      if(hi/unit>n+1n)continue;
      const neighbor=canonical({n:n+1n,d:1n,e:quantum+BigInt(shift),f:input[0].f});
      if((yield ()=>sign([...original,pack(negateRow(neighbor))]))>=0)n++;
+    }else if(up&&places===economyPolicy.priceDigits&&lo<=(n-1n)*unit&&rowSigns.get(input)!==1){
+     // The upper bound alone may put a discounted fee over an exact
+     // price. Verify the preceding grid line against every signed term.
+     if(lo<=(n-2n)*unit)continue;
+     const neighbor=canonical({n:n-1n,d:1n,e:quantum+BigInt(shift),f:input[0].f});
+     if((yield ()=>sign([...original,pack(negateRow(neighbor))]))<=0)n--;
     }
     const result=canonical({n,d:1n,e:quantum+BigInt(shift),f:input[0].f});
     const error=canonical({n:up?n*unit-lo:hi-n*unit,d:1n,e:quantum,f:input[0].f});
@@ -9222,7 +9540,7 @@ function installSharedEngine(){
     digits.length>4*width||!/^[0]+$/.test(digits.slice(width,-width));
   });
  };
- W.Core.AmountProducts=Object.freeze({createSettlementSlots,createLiteralCache,hasTowerRemainder,fractionalParts,exactTowerCorrection,remoteTower,towerProduct,exactFractionArchive,boundedTowerFunding,fundingUpperWord,fractionalTowerCredit,positiveFundingBins,loadNormalizationSteps,fundingKinds,creditFundingTail,splitFundingHeader,retainFundingTail,isIndexedTail:words=>indexedTails.has(words),prepareFundingView,prepareTowerPrice,prepareFundingRun,fundingOrder,samePreparedSum,positivePreparedView,fundingHead,fundingCoordinates,roundsComplementToOne,ownFundingWords,isOwnedFundingWords:words=>ownedFundingWords.has(words),economyPolicy,purseWords,sampledTowerWords,ordinaryTowerWords,belowTowerGrid,finiteEconomic,continuousPolicy,needsContinuousCompaction,splitInteger,compact,boundFundingArchive,tailPolicy,needsCompaction,termCount:values=>prepare(values).length,wordKinds,compareRanges,scalarBounds,prepareFormulaQuotient,numericIdentity,extendedView:values=>{const rows=preparedInput(values);return rows&&extendedRows.get(rows)?preparedWords.get(rows):null;},preparedView:values=>{const rows=preparedInput(values);return rows?preparedWords.get(rows):null;},extended:values=>{const rows=preparedInput(values);return rows?extendedRows.get(rows):null;},wordView:values=>preparedWords.get(prepare(values)),copyPrepared,sumView,isPrepared:values=>preparedInput(values)!==null,separatedPositiveProduct,mathWorkMemo,workMemo,inputKey,releaseWorkMemo,numericLog,coordinatePower10,isProduct,hasProduct,validate:raw=>{token(raw);return String(raw);},normalize,prepareNormalization,multiply,multiplyView,divide,divideView,sign,value,logarithm});
+ W.Core.AmountProducts=Object.freeze({createSettlementSlots,createLiteralCache,hasTowerRemainder,fractionalParts,exactTowerCorrection,remoteTower,towerProduct,exactFractionArchive,boundedTowerFunding,fundingUpperWord,fractionalTowerCredit,positiveFundingBins,loadNormalizationSteps,fundingKinds,creditFundingTail,splitFundingHeader,retainFundingTail,isIndexedTail:words=>indexedTails.has(words),prepareFundingView,prepareTowerPrice,prepareFundingRun,fundingOrder,samePreparedSum,positivePreparedView,fundingHead,fundingCoordinates,offlineFunding,mergeTowerRows,roundsComplementToOne,ownFundingWords,isOwnedFundingWords:words=>ownedFundingWords.has(words),economyPolicy,purseWords,sampledTowerWords,ordinaryTowerWords,belowTowerGrid,finiteEconomic,continuousPolicy,needsContinuousCompaction,splitInteger,compact,boundFundingArchive,tailPolicy,needsCompaction,termCount:values=>prepare(values).length,wordKinds,compareRanges,scalarBounds,widePowerOfTen,widePowerAnchor,prepareTowerRatio,relativeLogarithm,prepareFormulaQuotient,numericIdentity,extendedView:values=>{const rows=preparedInput(values);return rows&&extendedRows.get(rows)?preparedWords.get(rows):null;},preparedView:values=>{const rows=preparedInput(values);return rows?preparedWords.get(rows):null;},extended:values=>{const rows=preparedInput(values);return rows?extendedRows.get(rows):null;},wordView:values=>preparedWords.get(prepare(values)),copyPrepared,sumView,isPrepared:values=>preparedInput(values)!==null,separatedPositiveProduct,mathWorkMemo,workMemo,inputKey,releaseWorkMemo,numericLog,coordinatePower10,isProduct,hasProduct,validate:raw=>{token(raw);return String(raw);},normalize,prepareNormalization,multiply,multiplyView,divide,divideView,sign,value,logarithm});
 }(window.WIS));
 
 
@@ -9701,6 +10019,12 @@ function installSharedEngine(){
     }
     return changed||words;
   }
+  // Ordinary wallet remainders and pending credits share a decimal
+  // spelling. Shift only exact coefficient zeros, never round a word.
+  function copyDecimalWords(words) {
+    const result=projectionTail(words);
+    return result===words?Array.from(words):result;
+  }
   // Recompose a large signed tower correction by editing just the head's
   // factor group. First certify cold decoding of every immutable tail block.
   // Hidden aliases, capacity limits and ambiguous carries keep the full check.
@@ -9738,7 +10062,7 @@ function installSharedEngine(){
     }
     return pair;
   }
-  function createProjectionScope(){
+  function createProjectionScope({offline=false}={}){
     const slots=new Map(),order=new Array(512);
     const withSlots=WIS.Core.AmountProducts.createSettlementSlots();
     // Validated scalar text only. The node owns frozen words and its
@@ -9747,6 +10071,7 @@ function installSharedEngine(){
     let atomCursor=0;
     let cursor=0,hits=0,writes=0;
     const table={
+      offline,
       atom(text){
         let result=atoms.get(text);
         if(result)return result;
@@ -9804,7 +10129,8 @@ function installSharedEngine(){
     if(!projections||!key||key.length>1024||!words.length||words.length>8||
        !enabled()||B.coordinateArithmetic.active()||WIS.Core.AmountProducts.isPrepared(words))return null;
     const runtime=WIS.Core.Runtime;
-    return runtime.isProjection()&&runtime.getMathPolicy()===runtime.MathPolicy.ONLINE_EXACT&&
+    const policy=projections.offline?runtime.MathPolicy.OFFLINE_APPROX:runtime.MathPolicy.ONLINE_EXACT;
+    return runtime.isProjection()&&runtime.getMathPolicy()===policy&&
       (tower||words.every(decimalWord))?projections:null;
   }
   function makeInWork(values,knownKey,canonicalTower=false){
@@ -9899,8 +10225,9 @@ function installSharedEngine(){
     if(cache?.has(text))return cache.get(text);
     const R=WIS.Core.Runtime;
     const reuse=projections&&text.length<=64&&enabled()&&!B.coordinateArithmetic.active()&&
-      R.isProjection()&&R.getMathPolicy()===R.MathPolicy.ONLINE_EXACT&&
-      WIS.Core.RankBudget?.Budget.activeSession()&&scalarTokens.has(text);
+      R.isProjection()&&scalarTokens.has(text)&&(projections.offline?
+        R.getMathPolicy()===R.MathPolicy.OFFLINE_APPROX:
+        R.getMathPolicy()===R.MathPolicy.ONLINE_EXACT&&WIS.Core.RankBudget?.Budget.activeSession());
     const created=reuse?projections.atom(text):make([text]);
     if(cache){if(cache.size>=256)cache.delete(cache.keys().next().value);cache.set(text,created);}
     return created;
@@ -10356,6 +10683,38 @@ function installSharedEngine(){
     return {[key]:head,[tailKey]:AmountNode.boundTail(value,head)};
   }
 
+  // Archival fields can contain a distant rational and a large decimal
+  // head. Recombining the signed correction can change the next floating
+  // projection, even when the complete sum is exactly the same. Keep a
+  // valid written split when it is already a projection or a two-cycle.
+  function archivedFieldParts(record,key){
+    const tailKey=fieldTail(key),tail=record[tailKey],head=record[key];
+    const value=field(record,key),pair=FieldTail.get(tail);
+    if(pair&&pair.value===value&&boundHeadMatches(pair.head,head))
+      return {[key]:B.Decimal.fromComponents_noNormalize(head.sign,head.layer,head.mag),[tailKey]:tail};
+    const normal=fieldParts(value,key);
+    if(!tail?.length||!tail.some(w=>typeof w==='string'&&w.includes('@ratio:'))||
+       !tail.every(w=>typeof w==='string'))return normal;
+    const text=String(head),saved=B.parseFinite(text);
+    if(!saved||saved.layer!==1||saved.sign!==1||String(saved)!==text)return normal;
+    if(text!==value.main){
+      try{
+        const roundTrip=fromParts(value.main,value.tail);
+        if(roundTrip.main!==text||compare(value,roundTrip)!==0)return normal;
+      }catch(error){
+        // Failure of the optional second projection cannot invalidate a
+        // successful load. A suspended proof must still resume as usual.
+        if(!['amount-unresolved','ledger-capacity','rank-cost-unresolved'].includes(error?.code))throw error;
+        return normal;
+      }
+    }
+    // field() above has decoded this entire ledger. Bind an immutable
+    // copy to that exact value, never to the displayed approximation.
+    const {sign,layer,mag}=saved;
+    const bound=new FieldTail(Array.from(tail),{main:text,value,head:{sign,layer,mag}});
+    return {[key]:B.Decimal.fromComponents_noNormalize(sign,layer,mag),[tailKey]:bound};
+  }
+
   const shortUnpagedTail=tail=>tail.length<=WIS.Core.AmountProducts.tailPolicy.capacity&&!tail.some(w=>/^-?@(?:sum|ratio|product):/.test(w));
   function compact(value){return WIS.Core.CertifiedRankMath.withWork(()=>compactInWork(value));}
   function compactInWork(value){
@@ -10518,7 +10877,7 @@ function installSharedEngine(){
   let legacyDepth=0;
   const enabled=()=>WIS.Core.Config?.saveVersion>=75&&legacyDepth===0;
   function withLegacy(work){legacyDepth++;try{return work();}finally{legacyDepth--;}}
-  WIS.Core.Amount=Object.freeze({createProjectionScope,checkBinding,checkDomain,visitTails,recordCredit,creditFieldParts,price,sampledCredit,boundContinuousGain,compact,boundedFieldParts,isCanonicalTail:tail=>FieldTail.identity.has(tail)||WIS.Cultivation?.ClosedNatural?.isPageTail?.(tail)||WIS.Core.AmountProducts.isOwnedFundingWords(tail)||WIS.Core.AmountProducts.isIndexedTail(tail),isCanonicalAmount:value=>known.has(value),enabled,withLegacy,field,fieldParts,from:(value=0)=>from(value),fromParts,read,serialize,wordView,wordKey,words,orderedTowerAnchor,remoteTower:value=>AmountNode.remote(from(value)),add,addCredit,addWords,subtract,postedDelta,compare,compareProof,sparsePriceOrder,project,matchesProjection,normalize,splitInteger,integerPart,floor,scale,multiply,divide,isAmount:v=>known.has(v)||!!v&&typeof v==='object'&&v.kind==='wis-amount'});
+  WIS.Core.Amount=Object.freeze({createProjectionScope,checkBinding,checkDomain,visitTails,recordCredit,creditFieldParts,price,sampledCredit,boundContinuousGain,compact,boundedFieldParts,isCanonicalTail:tail=>FieldTail.identity.has(tail)||WIS.Cultivation?.ClosedNatural?.isPageTail?.(tail)||WIS.Core.AmountProducts.isOwnedFundingWords(tail)||WIS.Core.AmountProducts.isIndexedTail(tail),isCanonicalAmount:value=>known.has(value),enabled,withLegacy,field,fieldParts,archivedFieldParts,from:(value=0)=>from(value),fromParts,read,serialize,wordView,wordKey,words,copyDecimalWords,orderedTowerAnchor,remoteTower:value=>AmountNode.remote(from(value)),add,addCredit,addWords,subtract,postedDelta,compare,compareProof,sparsePriceOrder,project,matchesProjection,normalize,splitInteger,integerPart,floor,scale,multiply,divide,isAmount:v=>known.has(v)||!!v&&typeof v==='object'&&v.kind==='wis-amount'});
 }(window.WIS));
 
 
@@ -10848,7 +11207,7 @@ function installSharedEngine(){
         (old&&A.compare(small,A.fromParts(0,old))<0))return old??null;
       words=A.wordView(small);
     }
-    return Array.from(words);
+    return A.copyDecimalWords(words);
   }
   // The private quote may see the same wallet through a normalized
   // draft. Keep its complete balance, never the projected stock. Only a
@@ -10916,7 +11275,7 @@ function installSharedEngine(){
         (!pending||P.negligible(before,pending))){
       const words=pending?W.Core.AmountLedger.add(pending,gain):gain;
       if(!pending||P.negligible(before,words)){
-        ordinary.incomePool=changed(owner,key,Array.from(words));
+        ordinary.incomePool=changed(owner,key,A.copyDecimalWords(words));
         return ordinary;
       }
       eligible=A.fromParts(0,words);
@@ -11236,6 +11595,12 @@ function installSharedEngine(){
   if(side===0)return c.fraction(decade);
   return side>0?{...log,lo:edge,openLo:true}:{...log,hi:edge,openHi:true};
  }
+ function* relativePowerLog(words,c){
+  if(L.hasProduct(words)||L.hasRatio(words))
+   return yield ()=>W.Core.AmountProducts.relativeLogarithm(words,c);
+  const value=yield ()=>A.fromParts(0,words);
+  return yield* powerBaseLog(value,c);
+ }
  function* fromLog(log,c,sign=1){
   if(log.lo>=-17n*c.scale&&log.hi<=17n*c.scale){const v=yield ()=>c.pow10(log),number=c.roundScalarComponent(v);if(number>0&&number>=1/9e15&&number<9e15)return B.Decimal.fromComponents_noNormalize(sign,0,number);}
   const magnitude=c.roundLayerOneExponent(log);if(Number.isFinite(magnitude)&&Math.abs(magnitude)<9e15)return B.Decimal.fromComponents(sign,1,magnitude);
@@ -11315,9 +11680,11 @@ function installSharedEngine(){
  // rates, stock objects and authority to post a reward stay with their owner.
  let activeProofs=null,nextScope=0n;
  const projectedFallbacks=new WeakSet();
- function createOnlineProofScope(){
+ function createOnlineProofScope(){return createProofScope(false);}
+ function createOfflineProofScope(){return createProofScope(true);}
+ function createProofScope(offline){
   const identities=new Map(),gates=new Map();
-  const prefix='online|'+(++nextScope)+'|';
+  const prefix=(offline?'offline|':'online|')+(++nextScope)+'|';
   let hits=0,misses=0,evicted=0,paused=0;
   const results=W.Core.AmountProducts.createLiteralCache(512,()=>{evicted++;},1048576,4096);
   function select(operation){
@@ -11345,7 +11712,7 @@ function installSharedEngine(){
   function store(key,value){
    results.set(key,value,key.length);
   }
-  const scope={prefix,identities,select,lookup,store};
+  const scope={offline,prefix,identities,select,lookup,store};
   return Object.freeze({
    run(fn){
     const previous=activeProofs;
@@ -11706,7 +12073,8 @@ function installSharedEngine(){
   const runtime=W.Core.Runtime;
   const gate=activeProofs&&!input.boundedRounding&&!input.capacityExponent&&
    A.enabled()&&!B.coordinateArithmetic.active()&&runtime.isProjection()&&
-   runtime.getMathPolicy()===runtime.MathPolicy.ONLINE_EXACT&&W.Core.RankBudget?.Budget.activeSession()
+   (activeProofs.offline?runtime.getMathPolicy()===runtime.MathPolicy.OFFLINE_APPROX:
+    runtime.getMathPolicy()===runtime.MathPolicy.ONLINE_EXACT&&W.Core.RankBudget?.Budget.activeSession())
     ?activeProofs.select(input.operation):null;
   const shared=gate?activeProofs:null;
   const identities=shared?shared.identities:W.Core.RankExact.memo('amount-formula-input-identities');
@@ -12189,6 +12557,16 @@ function installSharedEngine(){
    const result=prepared.direct?null:yield* scalarProof(input,prepared);
    if(result)return result;
   }
+  // Cancel the same positive factor before subtracting two large
+  // logarithms. A capacity refusal leaves the original proof in charge.
+  let reduced=null;
+  if(input.operation==='powerRatio'&&A.enabled()&&!B.coordinateArithmetic.active()){
+   try{
+    reduced=yield ()=>W.Core.AmountProducts.prepareTowerRatio(A.wordView(input.value),A.wordView(input.divisor));
+   }catch(error){
+    if(!['amount-unresolved','amount-formula-unresolved','rank-cost-unresolved','ledger-capacity'].includes(error?.code))throw error;
+   }
+  }
   const {numerators,denominators,sum}=prepared;let lastFailure=null;
   for(const places of (W.Core.Amount?.enabled()?[32,80,160,320,512]:[80,160,320,512])){const c=C.context(places);try{let log;
     if(prepared.direct){
@@ -12293,7 +12671,25 @@ function installSharedEngine(){
       if(log.lo<=1n&&log.hi>=-1n)return yield ()=>closeRatio(input);
       return yield* fromInterval(log,c);
     }
-    if(input.operation==='power'||input.operation==='powerRatio'){log=yield* powerBaseLog(input.value,c);if(yield ()=>A.compare(input.divisor,1)!==0){const divisorLog=yield ()=>logarithm(input.divisor,c);log=subtractLog(log,divisorLog,c);}log=scaleLog(log,input.q.n,input.q.d,c);return yield* fromLog(log,c);}
+    if(input.operation==='power'||input.operation==='powerRatio'){
+     let base;
+     if(reduced){
+      try{
+       const numerator=yield* relativePowerLog(reduced.value,c);
+       base=reduced.divisor?subtractLog(numerator,yield* relativePowerLog(reduced.divisor,c),c):numerator;
+      }catch(error){
+       if(!['amount-unresolved','amount-formula-unresolved','rank-cost-unresolved'].includes(error?.code))throw error;
+      }
+     }
+     if(!base){
+      base=yield* powerBaseLog(input.value,c);
+      if(yield ()=>A.compare(input.divisor,1)!==0){
+       const divisorLog=yield ()=>logarithm(input.divisor,c);
+       base=subtractLog(base,divisorLog,c);
+      }
+     }
+     return yield* fromLog(scaleLog(base,input.q.n,input.q.d,c),c);
+    }
     if(input.operation==='logOnePlusRatio'||input.operation==='powerOnePlusRatio'){try{const ratio=yield* ratioLog(input,c);
       if(ratio.hi < -BigInt(Math.floor(places/2))*c.scale)return yield* tinyOnePlus(input,ratio,c);
       const candidate=yield* largeOnePlusLog(input,c,ratio);if(candidate)return input.operation==='powerOnePlusRatio'?yield* fromLog(scaleLog(candidate,input.q.n,input.q.d,c),c):yield* fromInterval(candidate,c);}catch(error){if(!['rank-cost-unresolved','amount-formula-unresolved','amount-unresolved'].includes(error.code))throw error;}log=yield ()=>logarithm(sum||A.add(input.value,input.divisor),c);const d=yield ()=>logarithm(input.divisor,c),result=subtractLog(log,d,c);return input.operation==='powerOnePlusRatio'?yield* fromLog(scaleLog(result,input.q.n,input.q.d,c),c):yield* fromInterval(result,c);}
@@ -12479,7 +12875,7 @@ function installSharedEngine(){
    const log=c.log10(m);anchor={m,log};return candidates(order,log);
   };
  }
- W.Core.AmountFormulas=Object.freeze({curveTowerLog,stockLogBounds,createOnlineProofScope,incrementEndpoint,powerOnePlusMinusOneFraction:(v,n,d)=>evaluate(capture('powerOnePlusMinusOneFraction',[v,n,d])),createPowerOnePlusMinusOneCandidates,createPowerOnePlusMinusOneLogCandidates,capacityVersion:()=>capacityCounts.calls,capacityDiagnostics:()=>({calls:capacityCounts.calls,operations:{...capacityCounts.operations}}),powerOnePlusRatio:(v,d,e)=>evaluate(capture('powerOnePlusRatio',[v,e,d])),productPower:(factors,e)=>evaluate(capture('productPower',[factors,e])),logarithmBucket,powerWithExponent:(v,e)=>evaluate(capture('powerWithExponent',[v,e])),powerIncrement:(s,d,p)=>evaluate(capture('powerIncrement',[s,d,p])),floorPowerRatio,logRatio:(v,d=1)=>evaluate(capture("logRatio",[v,d])),powerOnePlusMinusOne:(v,e)=>evaluate(capture("powerOnePlusMinusOne",[v,e])),logOnePlusRatio:(v,d=1)=>evaluate(capture("logOnePlusRatio",[v,d])),powerRatio:(v,d,e)=>evaluate(capture('powerRatio',[v,e,d])),boundedPowerRatio:(v,d,e)=>evaluate({...capture('powerRatio',[v,e,d]),boundedRounding:true}),power:(v,e)=>evaluate(capture('power',[v,e])),log10:v=>evaluate(capture('log10',[v])),productQuotient,boundedProductQuotient:(n,d=[])=>evaluate({...capture('productQuotient',[n,d]),boundedRounding:true}),prepareWork:(operation,args,options)=>{const input=capture(operation,args);return C.createWork(()=>evaluate(input),options);}});
+ W.Core.AmountFormulas=Object.freeze({curveTowerLog,stockLogBounds,createOnlineProofScope,createOfflineProofScope,incrementEndpoint,powerOnePlusMinusOneFraction:(v,n,d)=>evaluate(capture('powerOnePlusMinusOneFraction',[v,n,d])),createPowerOnePlusMinusOneCandidates,createPowerOnePlusMinusOneLogCandidates,capacityVersion:()=>capacityCounts.calls,capacityDiagnostics:()=>({calls:capacityCounts.calls,operations:{...capacityCounts.operations}}),powerOnePlusRatio:(v,d,e)=>evaluate(capture('powerOnePlusRatio',[v,e,d])),productPower:(factors,e)=>evaluate(capture('productPower',[factors,e])),logarithmBucket,powerWithExponent:(v,e)=>evaluate(capture('powerWithExponent',[v,e])),powerIncrement:(s,d,p)=>evaluate(capture('powerIncrement',[s,d,p])),floorPowerRatio,logRatio:(v,d=1)=>evaluate(capture("logRatio",[v,d])),powerOnePlusMinusOne:(v,e)=>evaluate(capture("powerOnePlusMinusOne",[v,e])),logOnePlusRatio:(v,d=1)=>evaluate(capture("logOnePlusRatio",[v,d])),powerRatio:(v,d,e)=>evaluate(capture('powerRatio',[v,e,d])),boundedPowerRatio:(v,d,e)=>evaluate({...capture('powerRatio',[v,e,d]),boundedRounding:true}),power:(v,e)=>evaluate(capture('power',[v,e])),log10:v=>evaluate(capture('log10',[v])),productQuotient,boundedProductQuotient:(n,d=[])=>evaluate({...capture('productQuotient',[n,d]),boundedRounding:true}),prepareWork:(operation,args,options)=>{const input=capture(operation,args);return C.createWork(()=>evaluate(input),options);}});
 }(window.WIS));
 
 
@@ -12614,7 +13010,7 @@ function installSharedEngine(){
       trueGraham:Object.freeze({name:'真葛立恒',maxCompletions:1,infinityUpgrade:'D3',targetG:64,resetBigNumbers:true,catalogSystem:'大数',description:'根据G阶位，增加提升G阶位需求。',achievementKey:'trueGraham',rewardDescription:'解锁成就·真葛立恒'}),
       trueTree3:Object.freeze({name:'真TREE3',maxCompletions:1,infinityUpgrade:'D3',targetTree:3,resetBigNumbers:true,catalogSystem:'大数',description:'超构造阈值提高至原阈值^1.10。',achievementKey:'trueTree3',rewardDescription:'解锁成就·真TREE3'}),
       daluoCultivation:Object.freeze({name:'大罗兼修',maxCompletions:daluoPaths.length,unlockAchievementKey:'dualCultivation',ringReset:true,catalogSystem:'无限',resetLevel:'infinity',description:'按圆环之理重置。首次选择体系后，本次挑战只能修行该体系，转生后仍然锁定。选择科幻后可进行文明重演，按本轮有效成绩获得加成。',rewardDescription:'每个不同体系首次抵达无限盒子，兼修指数 +0.05。'}),
-      infinityRing:Object.freeze({name:'圆环之理',ringReset:true,maxCompletions:1,infinityUpgrade:'C4',targetXiuzhenRealm:7,catalogSystem:'无限',resetLevel:'infinity',achievementKey:'eternalWitness',description:'保留累计游玩时间、无限、成就、自动化开关及手动升级记录，重置其他进度，重新抵达单体宇宙。期间可进行普通、体系挑战及转生。',rewardDescription:'获得普通成就·一证永证：普通无限转生、重置无限强化和快速入场保留体系挑战及有效纪录，圆环、大罗入场除外'}),
+      infinityRing:Object.freeze({name:'圆环之理',ringReset:true,maxCompletions:1,infinityUpgrade:'C4',targetXiuzhenRealm:7,catalogSystem:'无限',resetLevel:'infinity',achievementKey:'eternalWitness',description:'保留累计游玩时间、无限、成就、自动化开关及手动升级记录，重置其他进度，重新抵达单体宇宙。期间可进行普通、体系挑战及转生。',rewardDescription:'获得普通成就·一证永证：普通无限转生、重置无限强化和快速入场保留体系挑战及有效纪录。圆环之理和大罗兼修通关或退出时恢复，首次通关圆环也生效。'}),
       infinityFast:Object.freeze({name:'快速',maxCompletions:1,infinityUpgrade:'E4',deadlineSeconds:5,requiredScaleIndex:14,catalogSystem:'无限',resetLevel:'infinity',rewardKey:'infinityFast',description:'开启时进行一次无限转生；5秒内抵达宇宙结构，超时失败。',rewardDescription:'永久提升无限点数获取。持有的宇宙意志越多，提升越大，但每多一枚带来的加成逐渐减小'})
     })});
 }(window.WIS));
@@ -12667,6 +13063,10 @@ function installSharedEngine(){
       const victories=raw.daluoVictories??[];
       if(!Array.isArray(victories)||victories.some(id=>!paths.includes(id))||new Set(victories).size!==victories.length)throw Error('大罗兼修通关记录无效');
       n.daluoVictories=Array.from(victories);
+      if(raw.outerRecords!==undefined){
+        if(typeof raw.outerRecords!=='string'||!(n.daluoPath||n.ringChallengeActive))throw Error('外层挑战封存状态不符');
+        n.outerRecords=raw.outerRecords;
+      }
       n.points=money(raw.points);n.totalPointsEarned=money(raw.totalPointsEarned);
       if(amountModel())for(const key of ['points','totalPointsEarned'])Object.assign(n,amount().fieldParts(countQuantity(amount().field(raw,key)),key));
       n.silverSeaProgress=normalizeSilverSeaProgress(raw.silverSeaProgress);
@@ -12768,7 +13168,11 @@ function installSharedEngine(){
     // Retained treasures confer permanent qualifications; match load immediately.
     const cultivation=S.normalizeDomain(S.toSerializable(copy)).cultivation;
     const carriedMeta=(current==='martial'||target==='martial' ? WIS.Cultivation.Martial.prepareHeartLoss(s) : null) || s.meta;
-    const meta=target==='immortal'?{...carriedMeta,statistics:{...carriedMeta.statistics,immortalSelectionCount:s.immortalSelectionCount+1}}:carriedMeta;
+    const P=WIS.Cultivation.PathStatistics;
+    let paths=P.archive(s);
+    if(target==='immortal'||target==='martial')paths=P.increment(paths||P.initial(s),target+'Choices');
+    const meta=paths?{...carriedMeta,statistics:{...carriedMeta.statistics,pathProgress:paths}}:carriedMeta;
+    if(target==='immortal')meta.statistics.immortalSelectionCount=s.immortalSelectionCount+1;
     return {cultivation,preferences:copy.core.preferences,meta,rockLevelAtReset:copy.rockLevelAtReset};
   }
   function changeCultivation(s,target=null,disableAuto,resetSystem=null){
@@ -12780,8 +13184,8 @@ function installSharedEngine(){
     WIS.Meta.UniverseCoefficients.bindLegacyView(s);
     WIS.Core.Effects.invalidate();return true;
   }
-  const ledgerTotal=n=>(n?.purchaseLedger||[]).reduce((v,e)=>B.add(v,paidRecord(e).pricePaid),B.BN(0));
-  const invested=s=>amountModel()?amount().project(investedQuantity(s)):ledgerTotal(get(s));
+  const ledgerTotal=rows=>rows.reduce((v,e)=>B.add(v,paidRecord(e).pricePaid),B.BN(0));
+  const invested=s=>amountModel()?amount().project(investedQuantity(s)):ledgerTotal(get(s)?.purchaseLedger||[]);
   const completed=(s,id)=>(s.challengeCompletions?.[id]||0)>0;
   const rewardUnlocked=(s,id)=>C.challenges[id]?.rewardKey?get(s).challengeRewards?.[C.challenges[id].rewardKey]===true:WIS.Meta.Achievements.has(s,C.challenges[id]?.achievementKey);
   function tempoValue(s,table,prefix){const t=get(s)?.runElapsed||0;
@@ -12827,7 +13231,7 @@ function installSharedEngine(){
     let m=B.mul(tempo,adventurer);
     if(WIS.Cultivation.Mystic?.enabled(s)){
       const M=WIS.Cultivation.Mystic,x=M.get(s);
-      const mystic=(1+.03*M.knowledge(x).grand.length)*(1+.02*x.items[11]);
+      const mystic=(1+.03*M.knowledge(x).grand.length)*(1+M.treasureBonus(11,x.items[11]));
       m=B.mul(m,mystic);if(parts)parts.mystic=mystic;
     }
     if(parts)Object.assign(parts,{tempo,adventurer});
@@ -13006,6 +13410,8 @@ function installSharedEngine(){
     const stock=WIS.Meta.Treasures.count(s,'cosmicWill');
     return B.add(1,B.log10(B.add(C.fastLogOffset,B.log10(B.add(stock,C.fastStockOffset)))));
   }
+  // Refund only the purchases being removed, at their recorded cost.
+  const tempoPurchase=row=>C.nodes[row.nodeId]?.branch==='tempo';
   function previewRebirth(s,{respec=false,challengeKey=null,terminal=false}={},n=get(s)) {
     const rank=WIS.Meta.BigNumbers.get(s).tree.rank;
     const reached=ranks().rankCompare(rank,C.minimumTree)>=0;
@@ -13013,7 +13419,10 @@ function installSharedEngine(){
     // the main run must not settle it or allow a nested challenge.
     const science=s.cultivation?.systems?.science;
     const blocked=WIS.Cultivation.Mystic?.frozen(s)||science?.trial||(science?.replay&&challengeKey!=null);
-    const allowed=!blocked&&(challengeKey!=null?(!respec&&challengeEntryAllowed(s,challengeKey)):
+    if(respec!==false&&respec!==true&&respec!=='tempo')throw Error('未知的无限重置范围');
+    const ledger=n.purchaseLedger||[];
+    const refundRows=respec==='tempo'?ledger.filter(tempoPurchase):ledger;
+    const allowed=!blocked&&(respec!=='tempo'||refundRows.length>0)&&(challengeKey!=null?(!respec&&challengeEntryAllowed(s,challengeKey)):
       n.unlocked&&(respec?n.upgradesUnlocked:reached));
     // Expiry can force the reset, never the eligibility for a payout.
     const noPoints=!reached||C.challenges[challengeKey]?.ringReset||(terminal&&!allowed);
@@ -13023,7 +13432,7 @@ function installSharedEngine(){
     if(amountModel()){
       const A=amount(),Q=WIS.Core.RankBudget.Q,L=WIS.Core.AmountLedger,value=Q.fromRank(rank),base=WIS.Meta.Achievements.has(s,'seventhTree')?Q.add(Q.decimal(3),Q.divide(Q.multiply(Q.subtract(value,Q.decimal(3)),Q.subtract(value,Q.decimal(2))),Q.decimal(2))):value;
       const fullBase=A.fromParts(0,L.fromQ(base)),points=noPoints?A.from(0):A.integerPart(A.multiply(A.add(fullBase,WIS.Meta.Achievements.has(s,'infinityPower')?3:0),multiplier));
-      const earned=A.add(countQuantity(A.field(n,'totalPointsEarned')),points),candidateCap=has(s,'B1-1')?A.scale(earned,C.treasureCap):A.from(C.treasureCap),cap=A.compare(candidateCap,C.treasureCap)>=0?candidateCap:A.from(C.treasureCap),refund=respec?(n.purchaseLedger||[]).reduce((v,row)=>A.add(v,paidQuantity(row)),A.from(0)):A.from(0);
+      const earned=A.add(countQuantity(A.field(n,'totalPointsEarned')),points),candidateCap=has(s,'B1-1')?A.scale(earned,C.treasureCap):A.from(C.treasureCap),cap=A.compare(candidateCap,C.treasureCap)>=0?candidateCap:A.from(C.treasureCap),refund=respec?refundRows.reduce((v,row)=>A.add(v,paidQuantity(row)),A.from(0)):A.from(0);
       return {allowed,points:A.project(points),cap:A.project(cap),refund:A.project(refund),quantities:{points,cap,refund},rebirthCount:n.rebirthCount};
     }
     let base;
@@ -13033,7 +13442,7 @@ function installSharedEngine(){
     }else base=WIS.Meta.Achievements.has(s,'seventhTree')?B.add(3,B.div(B.mul(B.sub(rank,3),B.sub(rank,2)),2)):B.BN(rank);
     const points=noPoints?B.BN(0):B.mul(B.add(base,WIS.Meta.Achievements.has(s,'infinityPower')?3:0),multiplier).floor();
     const earned=B.add(n.totalPointsEarned,points),cap=has(s,'B1-1')?B.max(C.treasureCap,B.mul(C.treasureCap,earned)):B.BN(C.treasureCap);
-    return {allowed,points,cap,refund:respec?ledgerTotal(n):B.BN(0),rebirthCount:n.rebirthCount};
+    return {allowed,points,cap,refund:respec?ledgerTotal(refundRows):B.BN(0),rebirthCount:n.rebirthCount};
   }
   // A replay pauses passive main-run income even when manual rebirth is available.
   function silverSeaActive(s){
@@ -13108,12 +13517,16 @@ function installSharedEngine(){
       next.totalElapsedSeconds=s.totalElapsedSeconds;
       next.meta.highMultiverse=WIS.Meta.HighMultiverse.rebirthState(s);
       WIS.Core.Reset.preservePlayerRecords(next,s);
+      const paths=WIS.Cultivation.PathStatistics.archive(s,true);
+      if(paths)next.meta.statistics.pathProgress=paths;
       next.core.runtime.randomState=s.core.runtime.randomState;
       // Keep the infinity economy together so retained upgrades remain valid and refundable.
       next.meta.infinity={...next.meta.infinity,unlocked:old.unlocked,upgradesUnlocked:old.upgradesUnlocked,
         points:old.points,totalPointsEarned:old.totalPointsEarned,...(amountModel()?{pointsResidual:old.pointsResidual.slice(),totalPointsEarnedResidual:old.totalPointsEarnedResidual.slice()}:{}),silverSeaProgress:old.silverSeaProgress,upgrades:old.upgrades,
         purchaseLedger:old.purchaseLedger,challengeRewards:old.challengeRewards.infinityFast?{infinityFast:true}:{},ringChallengeActive:options.challengeKey==='infinityRing',
         daluoPath:options.challengeKey==='daluoCultivation'?'pending':null,daluoVictories:old.daluoVictories};
+      const records=WIS.Core.Reset.captureOuterRecords(s,options.challengeKey);
+      if(records!==undefined)next.meta.infinity.outerRecords=records;
       return WIS.Core.Reset.finalizeRebirth(next);
     }
     const challengeEntry=options.challengeKey!=null;
@@ -13137,6 +13550,7 @@ function installSharedEngine(){
           stamp:signed.elapsed,tier:signed.contractTier??0,counted:v.allowed,points:String(v.points),clockSeconds:0
         };
       }
+      WIS.Core.Reset.restoreOuterRecords(next,old.daluoPath?'daluoCultivation':'infinityRing');
       next.meta.infinity.daluoPath=null;next.meta.infinity.ringChallengeActive=false;
       next.activeChallenge=null;delete next.meta.challenges.returnPoint;
     }
@@ -13150,7 +13564,13 @@ function installSharedEngine(){
     if(science?.spaceStock&&!retained)science.spaceStock=science.spaceStock.map(n=>B.gt(n,v.cap)?Number(v.cap):n);
     if(science&&!retained)science.stock=science.stock.map(n=>B.gt(n,v.cap)?Number(v.cap):n);
     if(challengeEntry){next.activeChallenge=options.challengeKey;next.activeChallengeElapsedSeconds=0;next.meta.challenges.discardedElapsedSeconds=0;}
-    if(options.respec){if(amountModel())Object.assign(next.meta.infinity,amount().fieldParts(amount().add(amount().field(next.meta.infinity,'points'),v.quantities.refund),'points'));else next.meta.infinity.points=B.add(next.meta.infinity.points,v.refund);next.meta.infinity.upgrades={};next.meta.infinity.purchaseLedger=[];}
+    if(options.respec){
+      const n=next.meta.infinity;
+      if(amountModel())Object.assign(n,amount().fieldParts(amount().add(amount().field(n,'points'),v.quantities.refund),'points'));
+      else n.points=B.add(n.points,v.refund);
+      n.purchaseLedger=options.respec==='tempo'?old.purchaseLedger.filter(row=>!tempoPurchase(row)):[];
+      n.upgrades=Object.fromEntries(n.purchaseLedger.map(row=>[row.nodeId,true]));
+    }
     if(has(next,'C2') && next.cultivationAutomationTarget)
       WIS.Cultivation.ImmortalLogic.applyCultivationSelection(next,next.cultivationAutomationTarget==='immortal'?'仙道':next.cultivationAutomationTarget==='mystic'?'神秘学':next.cultivationAutomationTarget==='adventurer'?'职业者':next.cultivationAutomationTarget==='science'?'科幻':'武道');
     // Old time and pending work belong to the old run. Runtime cancels their generations on install.
@@ -13831,17 +14251,17 @@ function installSharedEngine(){
   const achievements=[["第一份委托","首次获得史莱姆之核","所有职业者宝物进度 ×1.25，重复获取也生效。"],
     ["公会的常客","最高 51 级","所有职业就职所需成长值降低 10%，向上取整。"],
     ["冒险者之证","最高 100 级","成长值获取 +10%。"],
-    ["左右开弓","存在有效兼职时累计推高历史纪录 100 级","兼职参数 p 减 2 个百分点。"],
+    ["左右开弓","有有效兼职时累计刷新最高等级 100 级。登神后保留兼职资格，超过 8000 级的新纪录继续计入。","兼职参数 p 减 2 个百分点。"],
     ["图鉴学者","同时持有 8 种不同的职业者宝物。","每持有一种职业者宝物，所有职业者宝物的获取进度 +2%，最多 +50%。"],
-    ["百面相","同一无限轮次达到四系 A 级","改换种族不消耗等级和经验。每有一种曾达 SSS 的种族，等级提供的 J 产量 +5%，最多 +30%。"],
+    ["百面相","同一无限轮次内，4 种血脉达到 A 阶或以上。全能种族达到 A 阶时，六族同时计入。","改换种族不消耗等级和经验。每有一种曾达 SSS 的种族，等级提供的 J 产量 +5%，最多 +30%。"],
     ["迷宫的常客","最高 501 级","自动选怪时，追踪中的宝物首件进度 ×1.5。"],
     ["黄金苹果","首次种树","种植世界树后自动培育黄金苹果，满级且果实足够时自动突破。世界树重置后需重新种植。"],
     ["冒险者的毕业典礼","首次到达 1000 级","开启公会阶段结算，首次立即清账。"],
     ["灵魂回廊","当前战力达到爆星，且本次冒险最高等级达到 1500 级。","持续获得成长值。无限转生或挑战重置后需重新达标。「空白的履历」禁用此效果。"],
-    ["魔王转生","在★魔王生效期间，主动进行一次冒险者转生，或由自我进化自动结算一次成长值。","每秒有效击败量 ×1.15。"],
-    ["百艺归一","至少两份有效兼职时，累计击败终焉之龙 100 只","兼职参数 p 减 5 个百分点。只累计符合条件时的击败。"],
-    ["终卷读者","实有前 16 种普通宝物，之后通关任一普通职业者挑战。","成长收入 +10%，只计一次。"],
-    ["木牌换银牌","完成首次冒险者转生","解锁自动选怪与固定目标，可通过职业、技能等增加同时讨伐数量。转生起点 1 级，挑战成长继承 0"],
+    ["魔王转生","在★魔王生效期间，主动进行一次冒险者转生，或由自我进化自动结算一次成长值。登神后可手动补职或启用★魔王。","每秒有效击败量 ×1.15。"],
+    ["百艺归一","至少两份有效兼职时，累计击败终焉之龙 100 只。登神后保留兼职资格，缺少时可手动补职。","兼职参数 p 减 5 个百分点。只累计符合条件时的击败。"],
+    ["终卷读者","实有前 16 种普通宝物，之后通关任一普通职业者挑战。重复通关也算。","成长收入 +10%，只计一次。"],
+    ["木牌换银牌","首次完成冒险者转生或由自我进化结算成长值。","解锁自动选怪与固定目标，可通过职业、技能等增加同时讨伐数量。转生起点 1 级，挑战成长继承 0"],
     ["有名字的冒险者","本轮最高等级达到 100 级，持有 5 种职业者宝物。",inheritanceReward(14)],
     ["迷宫归来人","本轮最高等级达到 501 级，通关 2 种职业者挑战。",inheritanceReward(15)],
     ["跨越天穹者","当前战力达到爆星，通关 3 种职业者挑战。",inheritanceReward(16)],
@@ -13851,7 +14271,7 @@ function installSharedEngine(){
     ["神化","职业者首次产生正数单体系数。","永久开放「高贵的心灵」，可重复挑战，结算后提升经验、成长和神力获取。"],
     ["世界创造","本体系首次晋升创世神。","记录本体系造盒。相关能力随当轮神格生效。"],
     ["我更强！","当前创世神，B 严格大于 10，四件指定宝物齐全时，有效击败黑翼之霸王累计 1 次。","创世神同时讨伐上限为 25。开启「女神之力」提高有效击败量，并按当前等级每秒额外获得等级和成长值。关闭仍保留 25 个位置。"],
-    ["全能种族","最高等级达到 8000 级，六种血脉都曾达到 SSS 阶。","六族已达阶位的效果同时生效，满足对应种族前置。最弱魔物挑战仍固定为 D 阶史莱姆。"],
+    ["全能种族","最高等级达到 8000 级，六种血脉都曾达到 SSS 阶。登神后可在血脉页培养缺少的血脉。","六族已达阶位的效果同时生效，满足对应种族前置。最弱魔物挑战仍固定为 D 阶史莱姆。"],
     ["强者再临","职业者最高等级达到 1000 级","可开启自动重修，按原价与折扣重新购买曾就职的职业和学过的技能。消耗等级的特殊能力单独开启。"]];
   const challenges=goals.map(([name,gate,description,rewardDescription],i)=>({
     id:'advQuest'+i,name,description,goal:description,rewardDescription,system:'adventurer',
@@ -14187,15 +14607,16 @@ function installSharedEngine(){
     ["无王之誓",35,328,99,"无人统治时，旧誓为何还有效？"]
   ].map(([name,q,c,book,question],id)=>({id,name,q,c,book,question}));
   const arts=[
-    ["召唤术",[6,7,1],["召唤法阵","请名","七十二灵印","遣返","所罗门小钥匙"],"可额外借用一种已掌握原理的学派效果，按 30% 生效。不能选择本命或副读。最高阶为 3、7、11 等阶时暂停生效。",["划定来客能停留的边界。","用真名指向一项已知原理。","用印记确认来者身份。","写明终止条件，使借力可逆。","来客在本命与副读之外临时参与运算。"]],
-    ["死灵术",[3,6,2],["遗言","招魂","渡亡","魂匣","亡者之书"],"本命升至新的最高阶时，保留上阶自然产出点数的 20%。保留量上限为下次升阶基础消耗的 4.5%，万层重修时改为 3.6%。",["只计本阶自然产量。","记录能被召回的部分。","标记跨阶时点。","本命升至新的最高阶时封存一次。","新阶开始时开启魂匣。"]],
-    ["数秘术",[5,7,0],["单子","三联数","四元十数","完满数","质数之阶"],"本命率先升至质数阶时，升阶消耗降低 9.8%。",["把 1 作为单位，排除在质数外。","辨认 2 和 3。","以 1＋2＋3＋4＝10 读四层点阵，区分合数和质数。","记录约数与整除关系。","升到质数阶时降低费用。"]],
-    ["符印术",[4,7,0],["印泥","行星方阵","缄封","破印","不褪之印"],"最近一次合卷选择研习时，研究、主仪式和合卷消耗降低 15%。选择见证时，本命率先升阶的消耗降低 7.5%。",["选择承载印记的材料。","定位当前卷位。","记录新卷最后的读法。","覆盖上次印记，不叠加。","让印记的效果持续到下次合卷。"]],
-    ["梦境秘术",[1,6,3],["入梦","清明梦","梦中阶梯","醒梦","未读之页"],"预习提供的本命产量加成由 9% 提高至 19.5%，第二副读按比例折算。没有预习时，第一副读生效且最高阶低于 34 阶，本命产量 +4.5%。两种副读均生效时，研究消耗降低 10%。",["找到入秘所需的书。","让预选的副读参与预习。","分别判断两个槽位。","从预习切到已读后的余效。","预习和醒后效果择时接续。"]],
-    ["占卜术",[1,5,2],["卜兆","签诗","神谕","应验","先知之眼"],"战力已达到下场主仪式的要求，且最高阶还差 1 到 2 阶时，本命率先升阶的消耗降低 5%。",["提出下一场仪式的问题。","确定目标阶。","读取当下可用战力。","验证距离与现实条件。","预见下次升阶的消耗。"]],
-    ["星光体",[2,6,4],["灵息","银线","星界","离体","第二具身体"],"每掌握一种本命以外的原理，本命产量 +0.9%。该原理落后最高阶至少 2 阶时，改为 +2.6%。合计最多 +5.5%。",["标记本体。","每位实际同行者留下一根线。","比较各原理的阶数。","将增益汇入本体。","汇集银线，强化本体。"]],
-    ["易学",[5,4,0],["两仪","四象","八卦","变爻","周而复始"],"最高阶为奇数时，本命产量 +5%。最高阶为偶数时，研究、入秘和主仪式消耗降低 12%。",["用当前阶分阴阳。","同时观察本阶与下一阶。","把八原理归入本轮观察。","实际升阶才改变计价状态。","在增产与减费之间交替。"]]
-  ].map(([name,branches,pages,effect,hints],id)=>({id,name,branches,pages,effect,hints}));
+    ["召唤术",[6,7,1],["召唤法阵","请名","七十二灵印","遣返","所罗门小钥匙"],[["选已掌握且读过专篇的原理，排除本命和副读","借用该学派 30% 的效果"],["最高阶从 3 阶起，每隔 4 阶","暂停召唤 1 阶"]],["划定来客能停留的边界。","用真名指向一项已知原理。","用印记确认来者身份。","写明终止条件，使借力可逆。","来客在本命与副读之外临时参与运算。"]],
+    ["死灵术",[3,6,2],["遗言","招魂","渡亡","魂匣","亡者之书"],[["本命率先升阶","返还本阶自然产出点数的 20%"],["返还上限","下次升阶基础消耗的 4.5%，万层重修为 3.6%"]],["只计本阶自然产量。","记录能被召回的部分。","标记跨阶时点。","本命升至新的最高阶时封存一次。","新阶开始时开启魂匣。"]],
+    ["数秘术",[5,7,0],["单子","三联数","四元十数","完满数","质数之阶"],[["本命率先升至质数阶","这次升阶少花 9.8%"]],["把 1 作为单位，排除在质数外。","辨认 2 和 3。","以 1＋2＋3＋4＝10 读四层点阵，区分合数和质数。","记录约数与整除关系。","升到质数阶时降低费用。"]],
+    ["符印术",[4,7,0],["印泥","行星方阵","缄封","破印","不褪之印"],[["合卷选「研习」","研究、主仪式、合卷少花 15%"],["合卷选「见证」","本命率先升阶少花 7.5%"]],["选择承载印记的材料。","定位当前卷位。","记录新卷最后的读法。","覆盖上次印记，不叠加。","让印记的效果持续到下次合卷。"]],
+    ["梦境秘术",[1,6,3],["入梦","清明梦","梦中阶梯","醒梦","未读之页"],[["预习时","本命产量加成从 9% 提高到 19.5%，第二副读按比例折算"],["不预习，第一副读生效且最高阶低于 34 阶","本命产量 +4.5%"],["不预习，两种副读都生效","研究少花 10%"]],["找到入秘所需的书。","让预选的副读参与预习。","分别判断两个槽位。","从预习切到已读后的余效。","预习和醒后效果择时接续。"]],
+    ["占卜术",[1,5,2],["卜兆","签诗","神谕","应验","先知之眼"],[["下场主仪式的战力已达标，最高阶还差 1 或 2 阶","本命率先升阶少花 5%"]],["提出下一场仪式的问题。","确定目标阶。","读取当下可用战力。","验证距离与现实条件。","预见下次升阶的消耗。"]],
+    ["星光体",[2,6,4],["灵息","银线","星界","离体","第二具身体"],[["每多掌握一种非本命原理","本命产量 +0.9%，合计最多 +5.5%"],["该原理落后最高阶至少 2 阶","这一项改为 +2.6%"]],["标记本体。","每位实际同行者留下一根线。","比较各原理的阶数。","将增益汇入本体。","汇集银线，强化本体。"]],
+    ["易学",[5,4,0],["两仪","四象","八卦","变爻","周而复始"],[["最高阶为奇数","本命产量 +5%"],["最高阶为偶数","研究、入秘、主仪式少花 12%"]],["用当前阶分阴阳。","同时观察本阶与下一阶。","把八原理归入本轮观察。","实际升阶才改变计价状态。","在增产与减费之间交替。"]]
+  ].map(([name,branches,pages,rules,hints],id)=>({id,name,branches,pages,rules,hints,
+    effect:rules.map(([when,result])=>when+'，'+result+'。').join('')}));
   const leaves=[
     [8,1,0,4],
     [12,2,0,6],
@@ -14223,26 +14644,33 @@ function installSharedEngine(){
     "入秘费用 −15%。",
     "有 2 种其他原理与最高阶相差不超过 2 阶时，本命增产 3%。"
   ];
+  const treasureRates=[...Array(8).fill(.02),.30,.40,.05,.05,.10,.12];
+  const treasureLimits=[5,5,4,10],surplusRate=.02;
   const treasures=[
-    ["不灭灯芯","读完《灰烬》后积累的炉",200,1.6,"每件使炉产量 +0.05%。提高回炼对升阶消耗的减免上限，最多提高 10 个百分点。"],
-    ["无烟灯","读完《阴影》后积累的灯",200,1.6,"每件使灯产量 +0.05%。照见的增产效果最多提高 50%。"],
-    ["圣餐杯","读完《脉动》后积累的杯",200,1.6,"每件使杯产量 +0.05%。蓄养的增产效果最多提高 50%。"],
-    ["渡河银币","读完《遗骨》后积累的墓",200,1.6,"每件使墓产量 +0.05%。降低归葬使用的升阶指数下限，初始为 1.34，最低为 1.30。"],
-    ["黑曜镜","读完《第二重影》后积累的镜",200,1.6,"每件使镜产量 +0.05%。映照额外复制第二高的产量加成，最多复制 25%。"],
-    ["星盘","读完《星轨》后积累的轮",200,1.6,"每件使轮产量 +0.05%。提高每次复现可获得的点数上限，最多提高 10 个百分点。"],
-    ["双生钥匙","读完《锁孔》后积累的门",200,1.6,"每件使门产量 +0.05%。降低越界的消耗要求，使更多研究和仪式享受减免。起算系数初始为 24，最低为 12。"],
-    ["所罗门之印","读完《呼号》后积累的冠",200,1.6,"每件使冠产量 +0.05%。8 件起，冠学派生效时，每掌握一种非本命原理，权柄基础值 +0.01。40 件起改为每种 +0.02。"],
-    ["羽毛笔","每次研究 +1。获得「余烬」后，首次研究图鉴未收录的书再 +1",6,1.6,"每件使神秘学 J 产量 +12%。"],
-    ["圣殿基石","每完成一场主仪式 +1",2,1.6,"每件使神秘学战力产量 +15%。"],
-    ["子夜钟","有常仪生效时，每秒 +1",600,1.6,"每件使所有原理产量 +1.5%。"],
-    ["赫尔墨斯文集","读完首部大成卷后，每秒 +1",1800,1.6,"每件使各阶分形产量 +2%。"],
-    ["天球仪","创世后神秘学产出的单体宇宙",500,3,"每件使神秘学单体和多元宇宙产量 +3%。"],
-    ["衔尾蛇","首次升至新的高阶时 +1，神秘学每产出 100 高阶系数再 +1",5,1.6,"每件使神秘学高阶和无限盒子产量 +4%。"],
+    ["不灭灯芯","读完《灰烬》后积累的炉",200,1.6,"每件使炉产量 +{rate}%。提高回炼对升阶消耗的减免上限，最多提高 10 个百分点。"],
+    ["无烟灯","读完《阴影》后积累的灯",200,1.6,"每件使灯产量 +{rate}%。照见的增产效果最多提高 50%。"],
+    ["圣餐杯","读完《脉动》后积累的杯",200,1.6,"每件使杯产量 +{rate}%。蓄养的增产效果最多提高 50%。"],
+    ["渡河银币","读完《遗骨》后积累的墓",200,1.6,"每件使墓产量 +{rate}%。降低归葬使用的升阶指数下限，初始为 1.34，最低为 1.30。"],
+    ["黑曜镜","读完《第二重影》后积累的镜",200,1.6,"每件使镜产量 +{rate}%。映照额外复制第二高的产量加成，最多复制 25%。"],
+    ["星盘","读完《星轨》后积累的轮",200,1.6,"每件使轮产量 +{rate}%。提高每次复现可获得的点数上限，最多提高 10 个百分点。"],
+    ["双生钥匙","读完《锁孔》后积累的门",200,1.6,"每件使门产量 +{rate}%。降低越界的消耗要求，使更多研究和仪式享受减免。起算系数初始为 24，最低为 12。"],
+    ["所罗门之印","读完《呼号》后积累的冠",200,1.6,"每件使冠产量 +{rate}%。8 件起，冠学派生效时，每掌握一种非本命原理，权柄基础值 +0.01。40 件起改为每种 +0.02。"],
+    ["羽毛笔","每次研究 +1。获得「余烬」后，首次研究图鉴未收录的书再 +1",6,1.6,"每件使神秘学 J 产量 +{rate}%。"],
+    ["圣殿基石","每完成一场主仪式 +1",2,1.6,"每件使神秘学战力产量 +{rate}%。"],
+    ["子夜钟","有常仪生效时，每秒 +1",600,1.6,"每件使所有原理产量 +{rate}%。"],
+    ["赫尔墨斯文集","读完首部大成卷后，每秒 +1",1800,1.6,"每件使各阶分形产量 +{rate}%。"],
+    ["天球仪","创世后神秘学产出的单体宇宙",500,3,"每件使神秘学单体和多元宇宙产量 +{rate}%。"],
+    ["衔尾蛇","首次升至新的高阶时 +1，神秘学每产出 100 高阶系数再 +1",5,1.6,"每件使神秘学高阶和无限盒子产量 +{rate}%。"],
     ["佚失的手稿","在书库的「另解」中校勘书籍，每本 +1，每轮每本限一次",2,1.8,"每件使副读基础强度提高 2 个百分点，最多 5 件。"],
     ["巴别塔残片","每合卷一次 +1",2,1.6,"每件使合卷费用 −3%，产量加成提高 3%，最多 5 件。"],
     ["阿卡夏记录","每读完一部世界卷或回读一次 +1，每轮最多 16 次",3,1.8,"本命世界卷未放在首页时，每件使保留的加成比例提高 3 个百分点，最多提高 12 个百分点。"],
     ["无尽书签","每续写一层 +1",8,2,"每件使续写费用 −2%，最多 10 件。可与无尽回廊叠加。"]
-  ].map(([name,from,price,growth,effect],id)=>({id,name,from,price,growth,effect}));
+  ].map(([name,from,price,growth,rule],id)=>{
+    const rate=treasureRates[id]??surplusRate,limit=treasureLimits[id-14]??0;
+    const effect=limit?rule+'超过 '+limit+' 件后，每多一件，所有原理产量 +'+rate*100+'%，与子夜钟相加。':
+      rule.replace('{rate}',String(rate*100));
+    return {id,name,from,price,growth,effect,rate,limit};
+  });
   const world=[
     ["原初之火",0,20,"单体产量 +70%","余烬生天",0,40,"单体产量随库存衰减的指数从 0.5 降至 0.38。"],
     ["第一道光",50,30,"多元产量 +80%","无目之见",3,50,"单体越多，高阶产量的基础系数越高，最多 +0.6。"],
@@ -14262,7 +14690,7 @@ function installSharedEngine(){
   const achievements=[
     ["余烬","用初本自带的藏义研究出新书","解锁书目追踪。首次研究图鉴未收录的书，羽毛笔进度额外 +1。"],
     ["再读","首次完成点烛","解锁自动研习。图鉴收录 20 本书后可自动补齐已读前置，首次校勘后可自动校勘。"],
-    ["同席","掌握 2 种原理","点烛后可批量添加书单、入秘随读。手动提升一次落后的非本命原理，或完成创世，解锁自动追赶。结绳后可自动提升本命，首次开启常仪后可自动补空席。"],
+    ["同席","掌握 2 种原理","点烛后，学习第 2、3 种原理时可随读，将选中的初本研究和学派专篇加入书单。手动提升一次落后的非本命原理，或完成创世，解锁自动追赶。结绳后可自动提升本命，首次开启常仪后可自动补空席。"],
     ["立坛者","完成立坛","各项开关移至「自动化」页。解锁自动举行主仪式和主线方案 1。授玺后可自动更换常仪。"],
     ["四方见证","掌握 4 种原理","解锁自动入秘。以门为本命，手动提前入秘一次后可自动提前入秘。"],
     ["学派宗师","读完任一大成卷","自动研习优先本命和副读专篇。授玺后可按当前目标调整常仪。首次合卷后可自动合卷。研读一页秘术后可自动研读秘术。"],
@@ -14296,11 +14724,13 @@ function installSharedEngine(){
     id:'mysticQuest'+i,system:'mystic',catalogSystem:'神秘学',name,gate,description,goal:description,rewardDescription,
     sparseCompletion:true,maxCompletions:1
   }));
+  const corridor={write:.5,high:2,box:3};
+  corridor.bonus=`续写费用 −${(1-corridor.write)*100}%，神秘学高阶产量 ×${corridor.high}、无限盒子产量 ×${corridor.box}。`;
   const trials=[
     ["无光之世","本系首次创世","禁用首页，保留本命余韵。进入多元。","本命世界卷未放在首页时，保留的加成由 1/3 提高至 1/2。计入阿卡夏记录后最高 62%。"],
     ["时间之死","本系曾达多元","每 120 秒的前 20 秒，单体、多元和高阶停产。禁用复现。达到 N⁹。","高阶系数低于 3 时，神秘学高阶产量 +25%。"],
     ["镜外之人","本系曾达 N¹⁰","首页只能放本命卷。达到 N²⁵ 并回读 5 卷。","两个副读的基础强度各提高 10 个百分点，第二副读再按比例折算。"],
-    ["无尽回廊","本系曾达 N⁶⁰","禁用本命回读加成。完成 8 次回读，达到 N⁹⁹，高阶系数达到 10，八种原理各存 240 份。","续写费用 −20%，神秘学无限盒子产量 +15%。"]
+    ["无尽回廊","本系曾达 N⁶⁰","禁用本命回读加成。完成 8 次回读，达到 N⁹⁹，高阶系数达到 10，八种原理各存 240 份。",corridor.bonus+"无尽回响 · 本轮已回读的世界卷同时发挥回读效果，不限本命。可设置自动续写层差。"]
   ];
   const origins=[
     ["研究新书，积累余温。","用累计消耗的原理提高 J 产量。","旧形如何变成新形？","炉、盐、熔金。杀死旧形归墓，死后重新定形归炉。","火要靠吞食才能活着。"],
@@ -14327,7 +14757,7 @@ function installSharedEngine(){
     return o;
   };
   W.Cultivation.MysticConfig=freeze({signs,verbs,schools,routes,origins,books,recipes,paths,sheets,chains,basics,restated,
-    entry,early,caps,rituals,rites,folds,arts,leaves,truth,weak,treasures,world,marks,achievements,challenges,trials,
+    entry,early,caps,rituals,rites,folds,arts,leaves,truth,weak,treasures,world,marks,achievements,challenges,trials,corridor,
     milestones,oldNames,challengeMap:Object.fromEntries(challenges.map(c=>[c.id,c]))});
 }(window.WIS));
 
@@ -14510,7 +14940,7 @@ function installSharedEngine(){
   WIS.Core.Config = Object.freeze({
     // A simulation second advances the calendar by one game minute.
     calendar: Object.freeze({ secondsPerHour: 60, hoursPerDay: 24, secondsPerDay: 1440 }),
-    saveKey: "wis-infinite-power-save-v2", gameVersion: "0.6.0.3", saveVersion: 76,
+    saveKey: "wis-infinite-power-save-v2", gameVersion: "0.6.1.0", saveVersion: 76,
     closedBatchVersion: 2,
     costs, realms, scales, softcaps, challenges, scatterRetainedUpgradeTiers, reincarnationRoots, breathingRealms,
     rockBaseLevelCap: 10, minorTribulationBaseTriggerLoad: 150,
@@ -17225,56 +17655,7 @@ function installSharedEngine(){
     try{return callback();}finally{leftBoundary=previous;}
   }
 
-  // At this scale the integer part of log10(stock) can itself contain
-  // thousands of digits. Retain the fraction needed to locate the next decade.
-  // Directed binary bounds for 10^fraction. The normal log context has
-  // at most 512 decimal places; a tower may need thousands just for the
-  // integral part. Cache only the pure ln(10) interval at a given precision.
-  const logTenBounds=new Map();
-  function* logTen(bits){
-    if(logTenBounds.has(bits))return logTenBounds.get(bits);
-    // ln(10) = 6 atanh(1/3) + 2 atanh(1/9). Each integer division
-    // loses < 1 unit per term; after the first zero power the tail is < 2.
-    const unit=1n<<bits;
-    let lo=0n,hi=0n;
-    for(const [d,w] of [[3n,6n],[9n,2n]]){
-      let v=unit/d,k=1n,sum=0n;
-      while(v){
-        sum+=v/k;v/=d*d;k+=2n;
-        if(k%256n===1n)yield;
-      }
-      lo+=w*sum;hi+=w*(sum+k/2n+2n);
-    }
-    const bounds={lo,hi};
-    if(logTenBounds.size>=4)logTenBounds.delete(logTenBounds.keys().next().value);
-    logTenBounds.set(bits,bounds);
-    return bounds;
-  }
-  function* fractionalPower(unit,decimals){
-    if(!decimals)return {lo:unit,hi:unit};
-    // Reduce the argument by 2^h. x < 2^(2-h); terms after the
-    // truncation contribute < 2 fixed-point units including the tail.
-    const length=unit.toString(2).length,h=Math.ceil(Math.sqrt(length))+3;
-    const bits=BigInt(Math.ceil((length+2*h+64)/256)*256);
-    const one=1n<<bits,scale=10n**BigInt(decimals.length)<<BigInt(h);
-    const log=yield* logTen(bits),num=BigInt(decimals);
-    const xLo=log.lo*num/scale,xHi=(log.hi*num+scale-1n)/scale;
-    let lo=one,hi=one,a=one,b=one;
-    const end=Math.ceil(Number(bits)/(h-2));
-    for(let i=1;i<=end;i++){
-      const den=BigInt(i)<<bits;
-      a=a*xLo/den;b=(b*xHi+den-1n)/den;
-      lo+=a;hi+=b;
-      if(i%16===0)yield;
-    }
-    hi+=2n;
-    for(let i=0;i<h;i++){
-      lo=lo*lo>>bits;
-      hi=(hi*hi+one-1n)>>bits;
-      if(i%16===15)yield;
-    }
-    return {lo:unit*lo>>bits,hi:(unit*hi+one-1n)>>bits};
-  }
+  const fractionalPower=(unit,decimals)=>WIS.Core.CertifiedRankMath.fractionalPower(unit,decimals);
 
   // A layer-two production rate is defined by its canonical decimal
   // coordinate m. Bound 10^m, then 10^fraction, without materializing
@@ -17345,14 +17726,16 @@ function installSharedEngine(){
     return result;
   }
 
-  function* largeDecade(stock, projected, origin) {
+  function* largeDecade(stock, projected, origin, through=null) {
     const A = WIS.Core.Amount, C = WIS.Core.CertifiedRankMath;
     const anchor = A.from(projected), relative = yield ()=>A.divide(stock,anchor);
     // An integral tower is an exact power of 10^10, even when its exponent
     // cannot be expanded into an Amount literal. Compare the whole remainder
     // against decimal factors of that anchor to retain both sides of a boundary.
-    const symbolic = projected.layer > 2 || projected.mag >= 4096;
+    const symbolic = !through && (projected.layer > 2 || projected.mag >= 8192-32-8 ||
+      projected.mag>=4096&&Number.isInteger(projected.mag));
     if (symbolic && !Number.isInteger(projected.mag)) return null;
+    const endpoint=through ? yield ()=>A.divide(through,anchor) : null;
     const relativeLog = yield ()=>log10(A.project(relative)).toNumber();
     if (!Number.isSafeInteger(Math.floor(relativeLog))) return null;
     for (const places of [32,80,160,320,512]) {
@@ -17370,6 +17753,16 @@ function installSharedEngine(){
         if(lowSide<0 && (yield ()=>A.compare(upper,threshold))<0){offset-=10n;continue;}
         if((yield ()=>A.compare(lower,next))>=0){offset+=10n;continue;}
         if(lowSide<0 || (yield ()=>A.compare(upper,next))>=0)break;
+        if(endpoint){
+          // Both values use exactly the same anchor. The stock is proven in
+          // [threshold,next). A complete upper endpoint no higher than next
+          // cannot cross it, so this segment can use its usual refinement.
+          const highEnd=yield ()=>A.multiply(endpoint,factor.hi+'e-'+places);
+          if((yield ()=>A.compare(highEnd,next))<=0)return true;
+          const lowEnd=yield ()=>A.multiply(endpoint,factor.lo+'e-'+places);
+          if((yield ()=>A.compare(lowEnd,next))>0)return false;
+          break;
+        }
         const lowerExact=lowSide===0 && (yield ()=>A.compare(upper,threshold))===0;
         const exponent=coordinate.base+offset;
         if(symbolic)return {steps:div(log10(projected),10),atBoundary:lowerExact,
@@ -17386,6 +17779,18 @@ function installSharedEngine(){
     const A=WIS.Core.Amount,C=WIS.Core.CertifiedRankMath;
     // Reserve one normal proof interval (32 decimal places) beyond the
     // integer log coordinate before comparing adjacent decade boundaries.
+    // A previously computed boundary can carry an exact +1 or -1 tail.
+    // Use the split term only as an anchor until both sides are certified.
+    const split=projected.layer===2&&projected.mag>=4096&&WIS.Core.AmountProducts.widePowerAnchor(A.wordView(stock));
+    if(split){
+      const base=BigInt(origin);
+      let count=(split.exponent-base)/10n,exponent=base+10n*count;
+      if(split.exact)return {count:String(count),steps:stepValue(count),atBoundary:exponent===split.exponent,nextExponent:exponent+10n};
+      const compare=e=>A.compare(stock,WIS.Core.AmountProducts.widePowerOfTen(e));
+      let side=compare(exponent);
+      if(side<0){exponent-=10n;count--;side=compare(exponent);}
+      if(side>=0&&compare(exponent+10n)<0)return {count:String(count),steps:stepValue(count),atBoundary:side===0,nextExponent:exponent+10n};
+    }
     const wide = projected.layer>2 && projected.mag>0 ||
       projected.layer===2 && Math.ceil(projected.mag)+32>=512;
     // Literal decimal exponents already encode their full integer part. Keep
@@ -17464,13 +17869,25 @@ function installSharedEngine(){
     return Object.freeze({ resource: key, baseQ, excess, penaltySteps, ...(penaltyCount===null?{}:{penaltyCount}), strength, highScaleStrength, multiplier, active });
   }
 
-  function nextGoogolPenaltyBoundary(resource,currentAmount,currentState) {
+  function nextGoogolPenaltyBoundary(resource,currentAmount,currentState,through=null) {
     if(!CONFIG.resources[resourceKey(resource)] || !WIS.Meta.Infinity?.has(currentState,'B6'))return null;
     const A=WIS.Core.Amount;
     if(A?.isAmount(currentAmount)){
       const amount=A.from(currentAmount);
-      const decade=googolDecade(amount,A.project(amount),thresholdLog10.toNumber());
-      return decade.next || A.from('1e'+decade.nextExponent);
+      const projected=A.project(amount);
+      // The next exponent can exceed the 4096-digit wallet format while
+      // a bounded interval proof still fits the 8192-digit numeric kernel.
+      // Never infer an interval from the two display values alone.
+      if(through&&projected.layer===2&&projected.mag>=4096&&!Number.isInteger(projected.mag)&&
+         projected.mag<8192&&!WIS.Core.AmountProducts.widePowerAnchor(A.wordView(amount))&&
+         A.compare(through,amount)>=0){
+        const C=WIS.Core.CertifiedRankMath;
+        const contained=C.withWork(()=>C.task('googol-contained|'+JSON.stringify([A.wordView(amount),A.wordView(through)]),
+          ()=>largeDecade(amount,projected,thresholdLog10.toNumber(),through)));
+        if(contained===true)return null;
+      }
+      const decade=googolDecade(amount,projected,thresholdLog10.toNumber());
+      return decade.next || A.from(WIS.Core.AmountProducts.widePowerOfTen(decade.nextExponent));
     }
     const exponent=log10(max(CONFIG.threshold,currentAmount));
     const steps=div(max(ZERO,sub(exponent,thresholdLog10)),10).floor();
@@ -19183,17 +19600,20 @@ function installSharedEngine(){
   // Lifetime scale is a display classification, independent of current-run activity.
   function statisticsScaleName(state, lifetime = true) {
     const n = get(state), level = lifetime ? lifetimeRealmLevel(n) : rank(n.realm);
-    if (level >= tenthRealm || WIS.Meta.UniverseCoefficients.infiniteBoxActive(state) || lifetime && state.meta.achievements?.infiniteBox) return "无限盒子";
+    const mystic = WIS.Cultivation.Mystic?.get(state);
+    const adv = WIS.Cultivation.Adventurer?.get(state);
+    const science = state.cultivation?.systems?.science, scope = lifetime ? 'total' : 'current';
+    const progress = state.meta.statistics?.pathProgress?.[scope];
+    const stage = Math.max(progress?.immortalStage || 0,progress?.martialStage || 0,
+      (lifetime ? mystic?.h.world : mystic?.world.stage) || 0,
+      adv?.god || 0, adv?.stats?.[scope]?.god || 0,
+      science ? WIS.Cultivation.Science.scienceStage(science) : 0, science?.stats?.[scope]?.stage || 0);
+    if (stage >= 4 || level >= tenthRealm || WIS.Meta.UniverseCoefficients.infiniteBoxActive(state) || lifetime && state.meta.achievements?.infiniteBox) return "无限盒子";
     const martialMulti=WIS.Meta.UniverseCoefficients.martialMultiverse(state) || lifetime && state.meta.achievements?.martialOtherShore;
-    if (!lifetime) {
-      if (WIS.Meta.HighMultiverse.active(state)) return '高阶多元';
-      if (level >= 11 || martialMulti) return '多元宇宙';
-      return level >= 7 || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state) ? '单体宇宙' : null;
-    }
-    const high = WIS.Meta.HighMultiverse.get(state);
-    if (high.order !== '0' || (high.highest?.order ?? '0') !== '0') return '高阶多元';
-    if (level >= 11 || martialMulti) return '多元宇宙';
-    return level >= 7 || state.meta.achievements?.universe || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state) ? '单体宇宙' : null;
+    const high = lifetime && WIS.Meta.HighMultiverse.get(state);
+    if (stage >= 3 || (lifetime ? high.order !== '0' || (high.highest?.order ?? '0') !== '0' : WIS.Meta.HighMultiverse.active(state))) return '高阶多元';
+    if (stage >= 2 || level >= 11 || martialMulti) return '多元宇宙';
+    return stage >= 1 || level >= 7 || lifetime && state.meta.achievements?.universe || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state) ? '单体宇宙' : null;
   }
   function statisticsRealmName(state, lifetime = false) {
     const n = get(state), level = lifetime ? lifetimeRealmLevel(n) : rank(n.realm);
@@ -20350,6 +20770,31 @@ function installSharedEngine(){
   }
   function add(a,b) { return seconds(ticks(a)+ticks(b),a+b); }
   function subtract(a,b) { return seconds(ticks(a)-ticks(b),a-b); }
+
+  // This remainder belongs only to the lifetime display statistic. Never
+  // feed it to a timer, an income window, a payment or a recovery segment.
+  const largeTotal=Number.MAX_SAFE_INTEGER/scale;
+  function validElapsedCarry(runtime) {
+    const carry=runtime.elapsedCarrySeconds, total=runtime.totalElapsedSeconds;
+    return carry===undefined || (Number.isFinite(total)&&total>=largeTotal&&
+      Number.isFinite(carry)&&Math.abs(carry)<=Number.EPSILON*total);
+  }
+  function addElapsed(target,delta,source=target,live=false) {
+    const total=source.totalElapsedSeconds;
+    if(total<largeTotal) {
+      target.totalElapsedSeconds=live?add(total,delta):total+delta;
+      return;
+    }
+    const rt=target.core.runtime;
+    const increment=delta+(source.core.runtime.elapsedCarrySeconds||0);
+    const sum=total+increment;
+    // Fast two-sum, with the larger magnitude first. Only the error from
+    // the last rounding survives. A cold load resumes the exact same sum.
+    const error=Math.abs(increment)>total?(increment-sum)+total:(total-sum)+increment;
+    target.totalElapsedSeconds=sum;
+    if(error)rt.elapsedCarrySeconds=error;
+    else delete rt.elapsedCarrySeconds;
+  }
   function multiply(time,rate) {
     return seconds(ticks(time)*rate,time*rate);
   }
@@ -20436,7 +20881,7 @@ function installSharedEngine(){
     const integral=Number.isSafeInteger(ticks(end))?Math.floor(ticks(end)/ticks(interval)):Math.floor(end/interval);
     return Math.max(0,Math.min(elapsed,subtract(multiply(interval,integral),start)));
   }
-  WIS.Simulation.SettlementClock=Object.freeze({exactMicros:t=>Number.isSafeInteger(ticks(t)),phasePeriod,inheritPricing,liveIncome,incomeRemaining,supportedRule,carryPricing,restorePart,balanceWindow,add,subtract,multiply,divide,remaining,restorePhase,
+  WIS.Simulation.SettlementClock=Object.freeze({exactMicros:t=>Number.isSafeInteger(ticks(t)),phasePeriod,inheritPricing,liveIncome,incomeRemaining,supportedRule,carryPricing,restorePart,balanceWindow,add,addElapsed,validElapsedCarry,subtract,multiply,divide,remaining,restorePhase,
     nextWindow(available,cadence,barrier=false){
      if(!Number.isFinite(available)||available<0||!(cadence>0)||!Number.isFinite(cadence))throw Error('经济时间非法');
      return available>=cadence?cadence:barrier||cadence-available<=1e-10?available:0;
@@ -21323,9 +21768,9 @@ function installSharedEngine(){
   if(key==='soul' && M().soulBlocked(s))return emptyPreview(key,'挑战中无法获得神魂');
   const automatic=purpose==='automatic'&&A.enabled();
   return C.withWork(()=>{
-   // A synchronous automatic attempt consumes this quote immediately. Only a
-   // resumable or shared quote needs a key identifying the complete start.
-   if(automatic&&!C.isWorkActive())return finishStages(previewSteps(s,key,true));
+   // A synchronous conversion consumes its own offer immediately. Keep the
+   // full snapshot key for resumable work and shared display previews.
+   if((automatic||purpose==='manual')&&!C.isWorkActive())return finishStages(previewSteps(s,key,automatic));
    if(!stateIds.has(s))stateIds.set(s,++nextStateId);
    const snapshot=W.Core.Effects.memoFrozen('martial.previewSnapshot',()=>JSON.stringify(W.Core.State.toSerializable(s)),s);
    const signature=stateIds.get(s)+'|'+snapshot;
@@ -22087,7 +22532,12 @@ function installSharedEngine(){
       }
     }
     if(Object.keys(history).length)n.history={unlockedAbilities:history};
-    for (const f of ["longxiangProgress","automationTime","heartPotential","heartInvestment"]) {if(WIS.Core.Amount?.enabled())Object.assign(n,WIS.Core.Amount.fieldParts(WIS.Core.Amount.field(raw,f),f));else n[f] = nonnegative(raw[f]);}
+    for (const f of ["longxiangProgress","automationTime","heartPotential","heartInvestment"]) {
+      const A=WIS.Core.Amount;
+      if(!A?.enabled())n[f]=nonnegative(raw[f]);
+      else if(f==="heartInvestment")Object.assign(n,A.archivedFieldParts(raw,f));
+      else Object.assign(n,A.fieldParts(A.field(raw,f),f));
+    }
     n.heartLedgerExponent = nonnegative(raw.heartLedgerExponent,1);
     if(raw.halfSecondAutomation!==undefined){
       if(raw.halfSecondAutomation!==true)throw Error('旧武道自动化标记无效');
@@ -22705,7 +23155,13 @@ function installSharedEngine(){
     // An income candidate starts normalized. Each grant, including wind and
     // cloud, writes canonical bounded fields before this private branch installs.
     const validated = validatedIncome ? n : normalize(n);
-    const rewardMeta = grandHarmonyMeta(s,validated,meta);
+    let rewardMeta = grandHarmonyMeta(s,validated,meta);
+    const paths=WIS.Cultivation.PathStatistics;
+    if(conversionKey==='heart'&&s.meta?.statistics&&paths){
+      const pathProgress=paths.increment(s.meta.statistics.pathProgress||paths.initial(s),'heart');
+      const base=rewardMeta||s.meta;
+      rewardMeta={...base,statistics:{...base.statistics,pathProgress}};
+    }
     s.cultivation = {...s.cultivation,systems:{...s.cultivation?.systems,martial:validated}};
     if(rewardMeta)s.meta=rewardMeta;
     if (core) {
@@ -23186,6 +23642,12 @@ function installSharedEngine(){
     const power = String(order).replace(/[0-9]/g, digit => '⁰¹²³⁴⁵⁶⁷⁸⁹'[digit]);
     return { met, note:'首次需高阶多元达到 N' + power + (met ? '（已满足）' : '（行动·无限升阶）') };
   }
+  // Finite decimals for the bounded training and unlock curves. Keep the
+  // full requirement (not a fee) until it is compared to the signed wallet.
+  const xingYiHearts = Array.from({length:byKey.get("xingYi").maxLevel+1},
+    (_,level) => String(15n * 125n ** BigInt(level)) + "e-" + 2*level);
+  const longXiangNeeds = Array.from({length:byKey.get("longXiang").maxLevel},
+    (_,i) => String(60n * 14n ** BigInt(i)) + "e-" + i);
   function abilityView(s,key) {
     const a = byKey.get(key), level = a ? abilityLevel(s,key) : 0;
     if (!a) return {key,level:0,maxLevel:0,cost:B.ZERO,requirements:{qi:B.ZERO,body:B.ZERO,heart:B.ZERO},allowed:false,reason:"未知能力",effectText:""};
@@ -23193,8 +23655,8 @@ function installSharedEngine(){
     if (key !== "geneEnergy" || level === 0) for (const [k,v] of Object.entries(a.requirements)) requirements[k] = B.BN(v);
     if (key === 'mindPlanet') requirements.heart=B.BN([500,1000,2500][Math.min(level,2)]);
     if(key==='dragonTransform')requirements.body=B.BN(2e6*2**level);
-    if (key === "xingYi") requirements.heart = B.mul(15,B.pow(1.25,level));
-    if (["qianKun","liuMai"].includes(key)) requirements.qi = B.mul(20,B.pow(2,level));
+    if (key === "xingYi") requirements.heart = xingYiHearts[level];
+    if (["qianKun","liuMai"].includes(key)) requirements.qi = B.BN(20 * 2 ** level);
     let cost = Array.isArray(a.price) ? B.BN(a.price[Math.min(level,a.price.length-1)]) : B.BN(a.price);
     if(key==='acupoints')cost=B.BN(acupointPrice(level));
     if(key==='dragonTransform')cost=B.BN(2e5*2**level);
@@ -23204,7 +23666,7 @@ function installSharedEngine(){
     if (key === "duoMing") cost = B.BN(2+Math.floor(level/2));
     if (a.group && !level) {
       const count = C.abilities.filter(x => x.group === a.group && (get(s).abilities[x.key] || 0)>0).length;
-      const factor = B.pow(a.group === "guoshu" ? 1.5 : 2,count);
+      const factor = (a.group === "guoshu" ? 1.5 : 2) ** count;
       requirements.heart = B.mul(requirements.heart,factor);
       if (a.group === "jueji") cost = B.mul(cost,factor);
     }
@@ -23248,11 +23710,13 @@ function installSharedEngine(){
     const n = normalize(get(s)); debit(n,view.costResource,view.cost); n.abilities[key] = view.level+1;
     if(!n.history)n.history={unlockedAbilities:{}};
     n.history.unlockedAbilities[key]=true;
+    const archived=key==='changSheng'&&s.meta?.statistics&&WIS.Cultivation.PathStatistics?.archive(s);
     if (key === "changSheng") {
       for (const a of C.abilities) if (a.branch === "inner") delete n.abilities[a.key];
       n.longxiangProgress = B.ZERO;if(WIS.Core.Amount?.enabled())n.longxiangProgressResidual=[];
     }
     commit(s,n);
+    if(archived)s.meta.statistics.pathProgress=archived;
     recordAutomatic(flow,'spent',view.costResource,view.cost);
     if (key === 'wind' || key === 'cloud' || key === 'fiveRealms' || key==='daoAncestor' || key==='beyondDao') recordEraAchievements(s);
     if (view.branch === "inner" && view.level === 0) recordInnerMastery(s);
@@ -23470,14 +23934,14 @@ function installSharedEngine(){
     if(A?.enabled()){let clock=A.add(A.field(n,'automationTime'),dt);if(A.compare(clock,interval)>0)clock=A.from(interval);Object.assign(n,A.fieldParts(clock,'automationTime'));
       let trained=level;
       if(trained&&trained<13){const factor=B.add(1,WIS.Core.AmountFormulas.logOnePlusRatio(A.field(n.resources.body))),gain=A.multiply(dt,factor);let progress=A.add(A.field(n,'longxiangProgress'),gain);
-        while(trained<13){const need=B.mul(60,B.pow(1.4,trained-1));if(A.compare(progress,need)<0)break;progress=A.subtract(progress,need);n.abilities.longXiang=++trained;}Object.assign(n,A.fieldParts(progress,'longxiangProgress'));}
+        while(trained<13){const need=longXiangNeeds[trained-1];if(A.compare(progress,need)<0)break;progress=A.subtract(progress,need);n.abilities.longXiang=++trained;}Object.assign(n,A.fieldParts(progress,'longxiangProgress'));}
       commitTiming(s,n,previousLevel);return true;
     }
     n.automationTime = B.min(interval,B.add(n.automationTime,dt));
     let l = level;
     if (l && l < 13) {
       n.longxiangProgress = B.add(n.longxiangProgress,B.mul(dt,B.add(1,B.log10(B.add(n.resources.body.amount,1)))));
-      while (l < 13) { const need = B.mul(60,B.pow(1.4,l-1)); if (B.lt(n.longxiangProgress,need)) break; n.longxiangProgress = B.sub(n.longxiangProgress,need); n.abilities.longXiang = ++l; }
+      while (l < 13) { const need = B.BN(longXiangNeeds[l-1]); if (B.lt(n.longxiangProgress,need)) break; n.longxiangProgress = B.sub(n.longxiangProgress,need); n.abilities.longXiang = ++l; }
     }
     commitTiming(s,n,previousLevel); return true;
   }
@@ -25467,6 +25931,8 @@ function installSharedEngine(){
       Math.floor(Number(knownFlat.immortalSelectionCount) || 0)
     );
     const domain = mergeKnown(source, normalizedKnown);
+    if(domain.core.runtime.elapsedCarrySeconds!==undefined&&!WIS.Simulation?.SettlementClock?.validElapsedCarry(domain.core.runtime))
+      throw Error("累计时长余量无效");
     delete domain.core.preferences.onlineOverloadDiscardEnabled;
     yield ()=>preserveResourceWords(source.core?.resources,domain.core.resources,["joules","power"]);
     yield ()=>preserveResourceWords(source.cultivation?.systems?.immortal?.resources,domain.cultivation.systems.immortal.resources,["mana","immortalPower"]);
@@ -25575,6 +26041,19 @@ function installSharedEngine(){
     delete domain.cultivation.additional;
     delete domain.cultivation.paused;
     yield* reconcileLoadedDomain(domain,source,source.meta?.statistics?.martialConversionAchievementsVersion || 0);
+    if(domain.meta.infinity.outerRecords!==undefined){
+      const key=domain.meta.infinity.daluoPath?'daluoCultivation':'infinityRing';
+      yield ()=>WIS.Core.Reset.readOuterRecords(domain,key);
+    }
+    if(source.meta?.statistics?.pathProgress!==undefined){
+      // mergeKnown retains the sorted source key. Append after historical
+      // resource rows on both first migration and subsequent reloads.
+      delete domain.meta.statistics.pathProgress;
+      domain.meta.statistics.pathProgress=WIS.Cultivation.PathStatistics.validate(clone(source.meta.statistics.pathProgress));
+    }else if(WIS.Cultivation.PathStatistics){
+      const initial=WIS.Cultivation.PathStatistics.initial(domain);
+      if(initial.total.partial)domain.meta.statistics.pathProgress=initial;
+    }
     if(science)WIS.Cultivation.ScienceReplay.validateMembership(domain);
     if(mystic)WIS.Cultivation.Mystic.validateMembership(domain);
     if(adventurer?.heartRun)WIS.Cultivation.Adventurer.restoreHeartMembership(domain);
@@ -25994,6 +26473,7 @@ function installSharedEngine(){
     return false;
   }
   function readerFormat(domain, recovery) {
+    if(domain?.meta?.infinity?.outerRecords!==undefined)return 22;
     if(wideFile(domain))return 21;
     if(scienceTierFile(domain))return 20;
     if(WIS.Core.IncomePool?.has(domain))return 18;
@@ -26356,7 +26836,7 @@ function installSharedEngine(){
     // A return point is itself a serialized file. Its copy of the original
     // archive has one more JSON quoting level. Match the complete quoted value
     // including both delimiters. There are no references to other files or slots.
-    const quotedTag='ledger-v2';
+    const quotedTag='ledger-v2',pageTag='ledger-v3';
     // Some JSON tools escape the title. The ASCII codec is also a hint;
     // still verify the parsed game, envelope and complete stream below.
     // Checked writers put the game ID first. Skip scans of large ordinary
@@ -26365,7 +26845,7 @@ function installSharedEngine(){
     const narrow=ordinary.replace(/[^\x00-\x7f]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
     const mayBePacked=text=>!text.startsWith(ordinary)&&!text.startsWith(narrow)&&
       (text.includes(ledgerTitle)||text.includes(backupTitle)||text.includes(ledgerTag)||
-       text.includes(quotedTag)||text.includes('"z2"'));
+       text.includes(quotedTag)||text.includes(pageTag)||text.includes('"z2"'));
     function archiveCopy(text){
       const point=text.indexOf('"returnPoint":');
       if(point<0)return null;
@@ -26383,7 +26863,58 @@ function installSharedEngine(){
       }
       return null;
     }
-    function packLedger(text,binary=false,copy=null){
+    // v3 groups consecutive base-10^72 columns. Only exact canonical runs
+    // qualify. Gaps, fractions, very wide indices and other text stay in LZ.
+    function pageRuns(text){
+      const row=/([,~"])(-?)([1-9]\d{0,71})@(0|[1-9]\d{0,6})(?!\d)/g;
+      let pending=row.exec(text);
+      return function nextRun(){
+        while(pending){
+          const from=pending.index+1,index=+pending[4],rows=[];
+          let end;
+          do{
+            rows.push(pending);
+            end=row.lastIndex;
+            pending=row.exec(text);
+          }while(pending&&rows.length<255&&pending.index===end&&pending[1]===','&&+pending[4]===index-rows.length);
+          if(rows.length>=8)return {from,end,index,rows};
+        }
+        return null;
+      };
+    }
+    // Tag 96 is unused by the v1 writer. In v3 it starts one run. A word
+    // contains up to seven digits, right aligned. Literal high bytes are
+    // 0..152. Codes 153..196 repeat 1..11 groups of zeros, nines, same
+    // digits or nines' complements from the preceding column in this slot.
+    // Each slot packs the position of '@' (at most 24 bits) and digit count.
+    function writeRun(text,run,slots,bytes,at){
+      let index=run.index;
+      bytes[at++]=96;bytes[at++]=run.rows.length;
+      bytes[at++]=index;bytes[at++]=index>>>8;bytes[at++]=index>>>16;
+      for(const m of run.rows){
+        const len=m[3].length,end=m.index+1+m[2].length+len;
+        const slot=index--&65535,prev=slots[slot];
+        bytes[at++]=len|(m[2]?128:0);
+        let last=-1;
+        for(let left=len;left>0;){
+          const n=(left-1)%7+1,canCopy=(prev&127)>=left;
+          let word=0,other=0,base=1;
+          for(let k=0;k<n;k++){
+            word=word*10+text.charCodeAt(end-left+k)-48;
+            if(canCopy)other=other*10+text.charCodeAt((prev>>>7)-left+k)-48;
+            base*=10;
+          }
+          const code=word===0?153:word===base-1?164:canCopy&&word===other?175:canCopy&&word+other===base-1?186:-1;
+          if(code<0){bytes[at++]=word>>>16;bytes[at++]=word>>>8;bytes[at++]=word;}
+          else if(code===last)bytes[at-1]++;
+          else bytes[at++]=code;
+          last=code;left-=n;
+        }
+        slots[slot]=(end<<7)|len;
+      }
+      return at;
+    }
+    function packLedger(text,binary=false,copy=null,pages=null){
       const size=text.length,bytes=new Uint8Array(size);
       const recent=new Uint32Array(binary&&size<65536?16384:65536);
       let cursor=binary?8:0,start=0,i=0,last=0,far=0;
@@ -26425,7 +26956,10 @@ function installSharedEngine(){
       }
       // End the first LZ range before the quoted copy. The ordinary path
       // has a single range and needs no per-character archive branches.
-      let stop=copy?copy.at:size;
+      const nextRun=pages?pageRuns(text):null;
+      let run=nextRun?.(),stop=run?run.from:copy?copy.at:size;
+      const slots=run?new Uint32Array(65536):null;
+      if(run)pages.used=true;
       for(;;){
         while(i+5<=stop){
           const key=Math.imul((text.charCodeAt(i)<<24)^(text.charCodeAt(i+1)<<16)^
@@ -26466,6 +27000,13 @@ function installSharedEngine(){
         literals(stop);
         if(cursor>=size)return null;
         if(stop===size)break;
+        if(run){
+          cursor=writeRun(text,run,slots,bytes,cursor);
+          if(cursor>=size)return null;
+          i=start=run.end;
+          run=nextRun();stop=run?run.from:size;
+          continue;
+        }
         if(cursor+7>=size)return null;
         // Tag 96 is outside the writer's 5..35 digit codes. Only v2
         // admits this one operation. Offsets fit the 16 Mi-unit limit.
@@ -26510,14 +27051,59 @@ function installSharedEngine(){
     const codes=Uint8Array.from(digits,c=>c.charCodeAt(0));
     const alphabet=new Int16Array(128).fill(-1);
     for(let k=0;k<digits.length;k++)alphabet[digits.charCodeAt(k)]=k;
+    // Web Storage charges UTF-16 units. A five-symbol (30 bit) base64url
+    // group fits two non-surrogate units. Exports retain the smaller UTF-8
+    // spelling. Each local copy has its own padding and full payload.
+    function narrowPage(payload,size){
+      const pad=payload.charCodeAt(1)-48,n=(payload.length-2)/2*5-pad;
+      if(payload.length<4||payload.length%2||pad<0||pad>4||n<1||n>size*2)invalid();
+      const out=new Uint8Array(n);
+      let at=0;
+      for(let i=2;i<payload.length;i+=2){
+        const a=payload.charCodeAt(i)-0x3800,b=payload.charCodeAt(i+1)-0x3800;
+        if((a|b)>>>15)invalid();
+        const w=(a<<15)|b;
+        for(let shift=24;shift>=0;shift-=6){
+          const v=(w>>>shift)&63;
+          if(at<n)out[at++]=codes[v];else if(v)invalid();
+        }
+      }
+      if(typeof TextDecoder==='function'){
+        try{return new TextDecoder().decode(out);}catch(_){}
+      }
+      const chunks=[];
+      for(let i=0;i<n;i+=8192)chunks.push(String.fromCharCode(...out.subarray(i,i+8192)));
+      return chunks.join('');
+    }
+    function localPage(text){
+      if(!text.startsWith('{"game":"'+ledgerTitle+'","codec":"'+pageTag+'",'))return text;
+      const file=JSON.parse(text),p=file.payload;
+      if(p[0]==='~')return text;
+      const cells=new Uint16Array(Math.ceil(p.length/5)*2);
+      let at=0;
+      for(let i=0;i<p.length;i+=5){
+        let w=0;
+        for(let j=i;j<i+5;j++)w=(w<<6)|(j<p.length?alphabet[p.charCodeAt(j)]:0);
+        cells[at++]=0x3800+(w>>>15);
+        cells[at++]=0x3800+(w&32767);
+      }
+      file.payload='~'+((5-p.length%5)%5)+decodeUnits(cells);
+      if(narrowPage(file.payload,file.length)!==p)invalid();
+      return JSON.stringify(file);
+    }
     function unpackLedger(file,binary=false){
-      const {length:size,check,payload}=file;
-      const quoted=file.codec===quotedTag;
-      let copied=false;
-      if(file.game!==ledgerTitle||(!quoted&&file.codec!==ledgerTag)||Object.keys(file).length!==5||
+      const {length:size,check}=file;
+      let {payload}=file;
+      const quoted=file.codec===quotedTag,paged=!binary&&file.codec===pageTag;
+      let copied=false,slots=null;
+      if(file.game!==ledgerTitle||(!quoted&&!paged&&file.codec!==ledgerTag)||Object.keys(file).length!==5||
          !Number.isSafeInteger(size)||size<1||size>historyLimit||
          !Number.isSafeInteger(check)||check<0||check>4294967295||
-         (binary?payload.length>=size:typeof payload!=='string'||!payload.length||payload.length>size*2||payload.length%4===1))invalid();
+         (binary?payload.length>=size:typeof payload!=='string'||!payload.length||payload.length>size*2||payload.length%4===1&&(!paged||payload[0]!=='~')))invalid();
+      if(paged&&payload[0]==='~'){
+        payload=narrowPage(payload,size);
+        if(payload.length%4===1)invalid();
+      }
       const data=new Uint16Array(size);
       let offset=binary?8:0,bits=0,acc=0,cursor=0,last=0,far=0;
       function take(){
@@ -26529,6 +27115,42 @@ function installSharedEngine(){
           acc=(acc<<6)|alphabet[c];bits+=6;
         }
         bits-=8;return (acc>>>bits)&255;
+      }
+      function readRun(){
+        const count=take();
+        let index=take()|(take()<<8)|(take()<<16);
+        if(count<8||index<count-1||index>9999999)invalid();
+        if(!slots)slots=new Uint32Array(65536);
+        for(let i=0;i<count;i++,index--){
+          const header=take(),len=header&127,label=String(index);
+          const slot=index&65535,prev=slots[slot];
+          if(!len||len>72||cursor+(i?1:0)+(header>>>7)+len+1+label.length>size)invalid();
+          if(i)data[cursor++]=44;
+          if(header&128)data[cursor++]=45;
+          const start=cursor;
+          for(let left=len;left>0;){
+            const tag=take(),width=(left-1)%7+1;
+            if(tag<153){
+              let word=(tag<<16)|(take()<<8)|take();
+              for(let k=width-1;k>=0;k--){data[cursor+k]=48+word%10;word=(word/10)|0;}
+              if(word)invalid();
+              cursor+=width;left-=width;
+            }else{
+              const n=width+7*((tag-153)%11);
+              if(tag>=197||n>left||tag>=175&&(prev&127)<left)invalid();
+              if(tag<175)data.fill(tag<164?48:57,cursor,cursor+n);
+              else{
+                const pos=(prev>>>7)-left;
+                for(let k=0;k<n;k++)data[cursor+k]=tag<186?data[pos+k]:105-data[pos+k];
+              }
+              cursor+=n;left-=n;
+            }
+          }
+          if(data[start]===48)invalid();
+          slots[slot]=(cursor<<7)|len;
+          data[cursor++]=64;
+          for(let k=0;k<label.length;k++)data[cursor++]=label.charCodeAt(k);
+        }
       }
       while(cursor<size){
         const tag=take();
@@ -26549,6 +27171,8 @@ function installSharedEngine(){
           last=d;
           const end=cursor+n;
           while(cursor<end){data[cursor]=data[cursor-d];cursor++;}
+        }else if(tag===96&&paged){
+          readRun();
         }else if(tag===96&&quoted){
           if(copied)invalid();
           const from=take()|(take()<<8)|(take()<<16),end=take()|(take()<<8)|(take()<<16);
@@ -26586,7 +27210,7 @@ function installSharedEngine(){
           else while(cursor<end)data[cursor++]=take();
         }
       }
-      if(copied!==quoted||offset!==payload.length||(acc&((1<<bits)-1)))invalid();
+      if(copied!==quoted||!!slots!==paged||offset!==payload.length||(acc&((1<<bits)-1)))invalid();
       const text=decodeUnits(data);
       if(textCheck(text)!==check||!/^\s*\{/.test(text))invalid();
       return text;
@@ -26613,16 +27237,23 @@ function installSharedEngine(){
     // original contains at least one UTF-8 byte per UTF-16 code unit.
     const extraTitleBytes=utf8Size(ledgerTitle)-ledgerTitle.length;
     function storageText(text){
-      if(!preferCompact(text))return text;
+      if(!preferCompact(text)&&!(typeof text==='string'&&text.length<16384&&text.startsWith('{"game":"'+ledgerTitle+'","codec":"'+pageTag+'",')))return text;
       // Rotation, native saves and manual exports may receive an already
       // checked packet. Never create a second layer around either format.
       if(mayBePacked(text)){
-        const {game}=JSON.parse(text);
-        if(game===ledgerTitle||game===backupTitle)return text;
+        const file=JSON.parse(text);
+        if(file?.game===ledgerTitle&&file.codec===pageTag&&file.payload?.[0]==='~'){
+          if(!Number.isSafeInteger(file.length)||file.length<1||file.length>historyLimit)invalid();
+          file.payload=narrowPage(file.payload,file.length);
+          return JSON.stringify(file);
+        }
+        if(file?.game===ledgerTitle||file?.game===backupTitle)return text;
       }
-      const copy=archiveCopy(text),payload=packLedger(text,false,copy);
+      const copy=archiveCopy(text);
+      const pages=!copy&&text.length>=262144&&text.includes('"scienceLedgerVersion":1')&&text.includes('"pages":[')?{}:null;
+      const payload=packLedger(text,false,copy,pages);
       if(!payload)return text;
-      const file={game:ledgerTitle,codec:copy?quotedTag:ledgerTag,length:text.length,check:textCheck(text),payload};
+      const file={game:ledgerTitle,codec:copy?quotedTag:pages?.used?pageTag:ledgerTag,length:text.length,check:textCheck(text),payload};
       const wire=JSON.stringify(file);
       const wireBytes=wire.length+extraTitleBytes;
       if(wire.length>=text.length||wireBytes>=text.length&&wireBytes>=utf8Size(text))return text;
@@ -26656,9 +27287,9 @@ function installSharedEngine(){
     }
     const rowCodec=Object.freeze({encode:encodeRow,decode:decodeRow,
       get program(){return '('+backupCodec.toString()+')('+historyLimit+').rowCodec';}});
-    return {packText,unpackText,textCheck,compactBackup,expandBackup,mayBePacked,ledgerTag,quotedTag,ledgerTitle,preferCompact,storageText,unpackSave,rowCodec};
+    return {packText,unpackText,textCheck,compactBackup,expandBackup,mayBePacked,ledgerTag,quotedTag,pageTag,ledgerTitle,preferCompact,storageText,localPage,unpackSave,rowCodec};
   }
-  const {packText,unpackText,textCheck,compactBackup,expandBackup,mayBePacked,ledgerTag,quotedTag,ledgerTitle,preferCompact,storageText,unpackSave,rowCodec}=backupCodec(historyLimit);
+  const {packText,unpackText,textCheck,compactBackup,expandBackup,mayBePacked,ledgerTag,quotedTag,pageTag,ledgerTitle,preferCompact,storageText,localPage,unpackSave,rowCodec}=backupCodec(historyLimit);
 
   // An opt-in transfer of the current progress only. The input is the
   // ordinary, already checked manual export. Never edit the live domain,
@@ -26753,7 +27384,8 @@ function installSharedEngine(){
   }
   const compactPrefix='{"game":"'+ledgerTitle+'","codec":"'+ledgerTag+'",';
   const quotedPrefix='{"game":"'+ledgerTitle+'","codec":"'+quotedTag+'",';
-  const isCompact=text=>text.startsWith(compactPrefix)||text.startsWith(quotedPrefix);
+  const pagePrefix='{"game":"'+ledgerTitle+'","codec":"'+pageTag+'",';
+  const isCompact=text=>text.startsWith(compactPrefix)||text.startsWith(quotedPrefix)||text.startsWith(pagePrefix);
   // Routing hints only. Validation always checks the actual stream and source.
   function sourceLength(text){
     if(!isCompact(text))return text.length;
@@ -27171,6 +27803,13 @@ function installSharedEngine(){
     if (!isRecord(parsed) || (parsed.game !== undefined && parsed.game !== "WIS-无限战力系统"))
       throw Error("不是WIS存档");
     verifyBindings(parsed);
+    if((parsed.data??parsed).meta?.infinity?.outerRecords!==undefined){
+      const base=parsed.outerBaseVersion;
+      if(parsed.schemaVersion!==89||parsed.version!==89||!Number.isInteger(base)||base<76||base>88)
+        throw Error('外层挑战封存与存档版本不一致');
+      parsed={...parsed,version:base,schemaVersion:base};
+    }else if(parsed.schemaVersion===89||parsed.version===89||parsed.outerBaseVersion!==undefined)
+      throw Error('缺少外层挑战封存记录');
     const wide=WIS.Core.SaveCompatibility.wideFile(parsed.data??parsed);
     if(wide){
       if(parsed.schemaVersion!==88||parsed.version!==88||parsed.scienceLedgerVersion!==1)
@@ -27373,7 +28012,7 @@ function installSharedEngine(){
         // Large challenge files validate two sets of exact ledgers. Re-entering
         // a suspended proof can consume a short slice before its next operation.
         // Amortize that prefix while respecting the caller's hard operation cap.
-        if ((input.schemaVersion>=79&&input.schemaVersion<=88) && options?.deadline!==undefined && options.minimumOperations===undefined)
+        if ((input.schemaVersion>=79&&input.schemaVersion<=89) && options?.deadline!==undefined && options.minimumOperations===undefined)
           options={...options,minimumOperations:Math.min(32,options.maximumOperations??256)};
         try{const next=inner.advance(options);if(next.done)release();return next;}catch(error){release();throw error;}
       },
@@ -27556,7 +28195,7 @@ function installSharedEngine(){
     const text = loadError ? localStorage.getItem(storageKey()) : checkedText(envelope(saved, false,
       { ...options, offlineRecoveryOverride: recovery ? { ...recovery, closedAt: capturedAt } : null }));
     assertStorageUnchanged(current);
-    const next=loadError?text:storageText(text);
+    const next=loadError?text:localPage(storageText(text));
     return next===previous?null:Object.freeze({previous,text:next});
   }
   function replaceBackup(previous,text) {
@@ -27602,7 +28241,7 @@ function installSharedEngine(){
   }
   function writeSnapshot(state, options) {
     if (loadError) throw Error("原存档读取失败，自动保存已停用：" + loadError);
-    const text=storageText(checkedText(envelope(state,false,options)));
+    const text=localPage(storageText(checkedText(envelope(state,false,options))));
     persistText(text,options?.storageTransaction);
     if(!options?.storageTransaction?.transaction)rememberVerified(text);
   }
@@ -27615,6 +28254,7 @@ function installSharedEngine(){
       if(typeof text!=='string'||!text.length)throw Error('离线检查点存档为空');
       if(fromCheckedWorker)verifyBindings(unpackSave(JSON.parse(text)),true);
       else validateText(text);
+      text=localPage(text);
       persistText(text);
       if(options?.periodic&&fromCheckedWorker&&sourceLength(text)>=compressionMin)queueHistory(text);
       else rememberVerified(text);
@@ -27742,13 +28382,15 @@ function installSharedEngine(){
     const innerVersion=mystic?85:adv?84:sci?83:historyFile?82:fileVersion;
     const wide=WIS.Core.SaveCompatibility.wideFile(state);
     const tier=wide||WIS.Core.SaveCompatibility.scienceTierFile(state),contentVersion=pooled?86:innerVersion;
+    const outerBaseVersion=wide?88:tier?87:contentVersion;
+    const version=state.meta.infinity.outerRecords!==undefined?89:outerBaseVersion;
     const trainingComboPrefix = options.trainingComboPrefix ?? state.core.runtime.timeLedger.pendingContinuousTime.length;
     if(pending && (!Number.isSafeInteger(trainingComboPrefix)||trainingComboPrefix<0||trainingComboPrefix>state.core.runtime.timeLedger.pendingContinuousTime.length))throw Error('无效的连击结算边界');
     return {
       game: "WIS-无限战力系统",
       encoding: WIS.Core.Config.saveVersion>=76?"sparse-v2":"sparse-v1",
-      schemaVersion: wide?88:tier?87:contentVersion,
-      version: wide?88:tier?87:contentVersion,
+      schemaVersion: version,version,
+      ...(version===89?{outerBaseVersion}:{}),
       ...(wide?{scienceLedgerVersion:1}:{}),
       ...(tier?{scienceTierBaseVersion:contentVersion}:{}),
       ...(pooled?{incomePoolBaseVersion:innerVersion}:{}),
@@ -29647,6 +30289,111 @@ function installSharedEngine(){
     }
     return systems;
   }
+  // Only effective challenge records are suspended. Never store a live attempt,
+  // resource wallet, historical maximum or the inner challenge's return point.
+  function captureOuterRecords(s,key) {
+    const counts={},ch=s.meta.challenges,{science,adventurer,mystic}=s.cultivation.systems;
+    for(const [id,n] of Object.entries(ch.challengeCompletions)){
+      if(n>0&&!WIS.Meta.InfinityConfig.challenges[id])counts[id]=n;
+    }
+    const saved={key,counts};
+    if(ch.bestQiLayer)saved.qi=ch.bestQiLayer;
+    if(ch.threeCorpseChallengesUnlocked)saved.corpse=true;
+    if(ch.dragonlessBestHeart)saved.heart=ch.dragonlessBestHeart;
+    if(science&&(science.wins?.some(Boolean)||science.archive||science.rebuild?.best&&science.rebuild.best!=='0'))
+      saved.science={wins:science.wins,best:science.rebuild.best,archive:science.archive};
+    if(adventurer&&(adventurer.heart||adventurer.wins.length))
+      saved.adventurer={wins:adventurer.wins,heart:adventurer.heart};
+    if(mystic&&(mystic.unity||mystic.readRemainder||mystic.wins.length||mystic.tests.some(Boolean)))
+      saved.mystic={wins:mystic.wins,tests:mystic.tests,unity:mystic.unity,readRemainder:mystic.readRemainder};
+    if(Object.keys(counts).length||Object.keys(saved).length>2)return JSON.stringify(saved);
+  }
+
+  // Validate suspended scores on empty runs with their own permanent unlocks.
+  // A string keeps the inactive record immutable across ordinary rebirths.
+  function readOuterRecords(s,key) {
+    const text=s.meta.infinity.outerRecords;
+    const fail=()=>{throw Error('外层挑战封存记录无效');};
+    if(typeof text!=='string'||!key)fail();
+    const r=JSON.parse(text),systems=s.cultivation.systems,A=WIS.Core.Amount;
+    const shape=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).every(k=>keys.includes(k));
+    if(!shape(r,['key','counts','qi','corpse','heart','science','adventurer','mystic'])||r.key!==key||
+       !shape(r.counts,Object.keys(WIS.Core.Config.challenges)))fail();
+    for(const [id,n] of Object.entries(r.counts)){
+      if(WIS.Meta.InfinityConfig.challenges[id]||!Number.isInteger(n)||n<1||n>WIS.Core.Config.challenges[id].maxCompletions)fail();
+    }
+    if(r.qi!==undefined&&(!Number.isSafeInteger(r.qi)||r.qi<=0))fail();
+    if(r.corpse!==undefined&&r.corpse!==true)fail();
+    if(r.heart!==undefined){
+      const best=A.field(r.heart);
+      if(A.compare(best,0)<=0)fail();
+      r.heart=A.fieldParts(best);
+    }
+    if(r.science!==undefined){
+      const v=r.science,C=WIS.Cultivation.Science;
+      if(!systems.science||!shape(v,['wins','best','archive']))fail();
+      const probe=C.reset(systems.science,'outer');
+      probe.rebuild.best=v.best;
+      if(v.wins!==undefined)probe.wins=v.wins;
+      if(v.archive!==undefined)probe.archive=v.archive;
+      C.validate(probe,s);
+    }
+    if(r.adventurer!==undefined){
+      const v=r.adventurer,C=WIS.Cultivation.Adventurer;
+      if(!systems.adventurer||!shape(v,['wins','heart']))fail();
+      C.validate({...C.reset(systems.adventurer,'outer'),wins:v.wins,heart:v.heart},s);
+    }
+    if(r.mystic!==undefined){
+      const v=r.mystic,C=WIS.Cultivation.Mystic;
+      if(!systems.mystic||!shape(v,['wins','tests','unity','readRemainder']))fail();
+      C.validate({...C.freshRun(systems.mystic,'outer'),wins:v.wins,tests:v.tests,unity:v.unity,readRemainder:v.readRemainder});
+    }
+    return r;
+  }
+
+  function restoreOuterRecords(s,key) {
+    if(s.meta.infinity.outerRecords===undefined)return;
+    const r=readOuterRecords(s,key),{systems,keep}=challengePlan(s,'infinity');
+    const ch=s.meta.challenges,A=WIS.Core.Amount;
+    for(const [id,n] of Object.entries(r.counts)){
+      if(keep.has(id))ch.challengeCompletions[id]=Math.max(ch.challengeCompletions[id]||0,n);
+    }
+    if(systems){
+      ch.bestQiLayer=Math.max(ch.bestQiLayer,r.qi||0);
+      if(r.corpse)ch.threeCorpseChallengesUnlocked=true;
+      if(r.heart&&A.compare(A.field(r.heart),WIS.Cultivation.Martial.dragonlessBestHeart(s))>0)
+        ch.dragonlessBestHeart=r.heart;
+      const {science,adventurer,mystic}=s.cultivation.systems;
+      if(r.science){
+        const v=r.science,D=WIS.Cultivation.ScienceEconomy,R=WIS.Cultivation.ScienceReplay;
+        if(v.wins)science.wins=v.wins.map((won,i)=>won||!!science.wins?.[i]);
+        if(D.cmp(v.best,science.rebuild.best)>0)science.rebuild.best=v.best;
+        const a=v.archive,b=science.archive;
+        if(a&&(!b||D.cmp(a.limit,b.limit)>0||a.limit===b.limit&&D.cmp(R.credit(a)??0,R.credit(b)??0)>0))
+          science.archive=a;
+      }
+      if(r.adventurer){
+        adventurer.wins=[...new Set([...adventurer.wins,...r.adventurer.wins])];
+        adventurer.heart=Math.max(adventurer.heart,r.adventurer.heart);
+      }
+      if(r.mystic){
+        const v=r.mystic;
+        mystic.wins=[...new Set([...mystic.wins,...v.wins])];
+        mystic.tests=mystic.tests.map((t,i)=>mystic.wins.includes(i)?null:t||v.tests[i]);
+        if(v.unity>mystic.unity||v.unity===mystic.unity&&v.readRemainder>mystic.readRemainder){
+          mystic.unity=v.unity;mystic.readRemainder=v.readRemainder;mystic.carry=0;
+        }
+      }
+    }
+    delete s.meta.infinity.outerRecords;
+  }
+
+  function outerRule(s){
+    const n=s.meta.infinity;
+    if((n.ringChallengeActive||n.daluoPath)&&n.outerRecords===undefined)
+      return '本次没有封存的入场记录，结束时仅保留挑战中取得的进度。';
+    return '入场时无限转生次数归零，通关或退出时不恢复入场前的次数。挑战期间入场前的记录不生效。通关或退出时，持有「一证永证」则恢复体系挑战及有效纪录，普通挑战按当时持有的无限强化恢复。新旧成绩取较高值，不恢复入场前的资源和修行进度。';
+  }
   function challengeSummary(s,kind){
     if(legacyRewardReplay())return "";
     const plan=challengePlan(s,kind);
@@ -29656,8 +30403,8 @@ function installSharedEngine(){
     if(s.activeChallenge&&WIS.Core.Config.challenges[s.activeChallenge]?.manualCompletion)text.push('本次尚未退出结算的纪录不会计入');
     if(s.cultivation.systems.science?.remaining)text.push('本次操作将结束轮回之终末契约，不触发到期清算');
     if(s.cultivation.systems.mystic)text.push(WIS.Cultivation.Mystic.retention(s,kind));
-    if(kind==='outer')text.push('已获快速奖励、大罗胜利和永久解锁资格保留，一证永证不豁免此次入场');
-    return text.join('。')+'。';
+    if(kind==='outer')text.push('已获快速奖励、大罗胜利和永久解锁资格保留',outerRule(s));
+    return text.join('。').replace(/。+$/,'')+'。';
   }
 
   function preservesContent(id,state) {
@@ -29667,6 +30414,9 @@ function installSharedEngine(){
   // Use the incoming state: scatter rebuilds martial in its current-domain copy.
   function preservePlayerRecords(next, previous) {
     next.core.preferences = clone(previous.core.preferences);
+    const carry=previous.core.runtime.elapsedCarrySeconds;
+    if(carry!==undefined&&next.totalElapsedSeconds===previous.totalElapsedSeconds)
+      next.core.runtime.elapsedCarrySeconds=carry;
     const before = previous.cultivation.systems, after = next.cultivation.systems;
     next.powerSystem.systems.scale.history = clone(previous.powerSystem.systems.scale.history);
     after.immortal.history = clone(before.immortal.history);
@@ -29741,6 +30491,8 @@ function installSharedEngine(){
     next.meta=meta;
     WIS.Cultivation.Xiuzhen.retainRecords(WIS.Cultivation.Xiuzhen.get(next),current);
     next.permanentRootLevel=current.permanentRootLevel;
+    const paths=WIS.Cultivation.PathStatistics.archive(live);
+    if(paths)meta.statistics.pathProgress=paths;
     WIS.Cultivation.Adventurer.restore(next,live);
     if(live.cultivation.systems.mystic)WIS.Cultivation.Mystic.restore(next,live);
     const science=live.cultivation.systems.science;
@@ -29757,7 +30509,7 @@ function installSharedEngine(){
         if(science.archive)restored.archive=clone(science.archive);
       }
       if(science.wins)restored.wins=science.wins.slice();
-      if(science.stats)restored.stats=clone(science.stats);
+      if(science.stats)restored.stats=WIS.Cultivation.Science.archiveStatistics(science,live);
       restored.learned=[...new Set([...(restored.learned||[]),...(science.learned||[])])];
       const stock=science.reality?.stock||science.spaceStock;
       if(stock){
@@ -29787,6 +30539,14 @@ function installSharedEngine(){
       const settled=WIS.Cultivation.Martial.prepareHeartLoss(currentDomain);
       if(settled)currentDomain.meta=settled;
     }
+    // Capture before scatter clears the current-domain copy. An adventurer
+    // rebirth shares this profile but does not supply a reincarnation level.
+    const P=WIS.Cultivation.PathStatistics;
+    let paths=P.archive(currentDomain,id==='infinity');
+    if(id==='scatter'&&overrides.scatterRebuildLevel>currentDomain.scatterRebuildLevel)
+      paths=P.increment(paths||P.initial(currentDomain),'scatter');
+    if(id==='reincarnation'&&overrides.reincarnationLevel>currentDomain.reincarnationLevel)
+      paths=P.increment(paths||P.initial(currentDomain),'rebirth');
     const freshDomain = WIS.Core.State.normalizeDomain(WIS.Core.State.toSerializable(createFreshState()));
     const current = WIS.Core.State.toFlat(currentDomain);
     const fresh = WIS.Core.State.toFlat(freshDomain);
@@ -29883,6 +30643,7 @@ function installSharedEngine(){
       if(science.wins)next.wins=science.wins.slice();
     }
     preservePlayerRecords(result, currentState);
+    if(paths)result.meta.statistics.pathProgress=paths;
     const normalized = profile.rebirthLevel ? finalizeRebirth(result) : S.normalizeDomain(S.toSerializable(result));
     // A challenge can still force a different system after this reset.
     if(profile.rebirthLevel===REBIRTH_LEVEL.SYSTEM)
@@ -29958,7 +30719,7 @@ function installSharedEngine(){
     preservePaths: ["meta.infinity", "meta.martialQualifications"]
   });
 
-  WIS.Core.Reset = Object.freeze({ REBIRTH_LEVEL, register, describe, apply, legacyRewardReplay, legacyMahayanaReplay, mahayanaNotice, keepsChallengeTeam, threeDeficienciesPower, initialPowerNotice, grantThreeDeficienciesPower, finalizeRebirth, challengePlan, applyChallengePlan, challengeSummary, preservePlayerRecords, preserveChallengeRecords, restoreChallenge, preservesContent });
+  WIS.Core.Reset = Object.freeze({ REBIRTH_LEVEL, register, describe, apply, legacyRewardReplay, legacyMahayanaReplay, mahayanaNotice, keepsChallengeTeam, threeDeficienciesPower, initialPowerNotice, grantThreeDeficienciesPower, finalizeRebirth, challengePlan, applyChallengePlan, captureOuterRecords, readOuterRecords, restoreOuterRecords, outerRule, challengeSummary, preservePlayerRecords, preserveChallengeRecords, restoreChallenge, preservesContent });
 }(window.WIS));
 
 
@@ -30707,10 +31468,10 @@ function installSharedEngine(){
       return googolResource && lt(amount, googol) ? (normal ? minBN(normal, googol) : googol) : normal;
     };
     const varying = amount => hasStartedUnremovedResourceSoftcap(amount) || (googolResource && gte(amount, googol));
-    const integrationBoundary = amount => {
+    const integrationBoundary = (amount,through=null) => {
       const normal = nextResourceSoftcapIntegrationBoundary(amount), stage = nextStage(amount);
       let boundary = normal && stage ? minBN(normal, stage) : normal || stage;
-      const penaltyBoundary=googolResource ? WIS.Core.Penalties.nextGoogolPenaltyBoundary(googolResource,amount,state) : null;
+      const penaltyBoundary=googolResource ? WIS.Core.Penalties.nextGoogolPenaltyBoundary(googolResource,amount,state,through) : null;
       if(penaltyBoundary)boundary=boundary?minBN(boundary,penaltyBoundary):penaltyBoundary;
       // Keep sampling the penalty even when all resource softcaps were removed.
       if (googolResource && gte(amount, googol)) {
@@ -31078,6 +31839,24 @@ function installSharedEngine(){
     if(JSON.stringify(A.words(amount))!==JSON.stringify(a)||JSON.stringify(A.words(gain))!==JSON.stringify(b))return null;
     return {count,amount,gain,remaining};
   }
+  // A training boundary is payable only if its bounded virtual stock
+  // advances (the same test as nextStock below). Beyond the literal B6
+  // exponent format the virtual balance stays on its tower coefficient
+  // grid. Test the complete upper endpoint, including signed remainders.
+  // Never use display equality or an unproved bound to admit a payment.
+  function subunitTowerTraining(stock,end,gain,maximumSegments){
+    const {Amount:A,ResourcePrecision:precision}=WIS.Core;
+    const projected=A.project(stock);
+    if(projected.layer!==2||projected.mag<4096||Number.isInteger(projected.mag)||
+       !WIS.Meta.Infinity.has(state,'B6')||A.compare(gain,1)>=0)return false;
+    const next=precision.limit(end,stock);
+    if(!next||A.compare(next,stock)!==0)return false;
+    // Beyond the last stage, raw remainder only decreases and the B6
+    // multiplier cannot increase. Even charging the entire opening gain
+    // once per possible segment must leave the final award below one.
+    const bound=A.scale(gain,maximumSegments+1);
+    return A.compare(martialFinalRate(bound,true),1)<0;
+  }
   let quantityCurveSequence=0n;
   function applyQuantitySoftcapProgressive(rawGain,currentAmount,{googolResource=null,training=false}={}) {
     // Only a training curve owns these virtual balances. Keep the initial J
@@ -31139,13 +31918,19 @@ function installSharedEngine(){
         if(yield ()=>!gt(remainingRawGain,ZERO))break;
         const projectedGain=yield ()=>settle(remainingRawGain,settledAmount),projectedEnd=yield ()=>add(settledAmount,maxBN(ZERO,projectedGain)),nextStageBoundary=yield ()=>nextStage(settledAmount);
         const canCrossStage=nextStageBoundary&&(yield ()=>gt(projectedEnd,nextStageBoundary));
+        if(bounded&&segment===0&&!nextStageBoundary&&
+           (yield ()=>subunitTowerTraining(settledAmount,projectedEnd,projectedGain,maximumSegments))){
+          // Keep the real twice-refined positive quote, never a synthetic zero.
+          const rest=yield ()=>refine(remainingRawGain,settledAmount);
+          if(yield ()=>lte(rest,projectedGain)&&lt(martialFinalRate(rest,true),ONE))return rest;
+        }
         if(continuousSegments>=RESOURCE_SOFTCAP_PROGRESSIVE_MAX_SEGMENTS&&!(canCrossStage&&exactStageSegments<stageCount)){
           const rest=yield ()=>refine(remainingRawGain,settledAmount);settledGain=yield ()=>add(settledGain,rest);remainingRawGain=ZERO;break;
         }
         const remainingBudget=Math.max(1,RESOURCE_SOFTCAP_PROGRESSIVE_MAX_SEGMENTS-continuousSegments),projectedLogSpan=yield ()=>logarithmicAmountSpan(settledAmount,projectedEnd),highPrecision=projectedLogSpan<=remainingBudget*RESOURCE_SOFTCAP_INTEGRATION_LOG_STEP;
         let nextBoundary,evaluationAmount=settledAmount;
         if(canCrossStage&&(!highPrecision||remainingBudget<=1)){nextBoundary=nextStageBoundary;evaluationAmount=yield ()=>logarithmicAmountInterpolation(settledAmount,nextBoundary,.5);}
-        else if(highPrecision||(yield ()=>!gt(settledAmount,ZERO)||!varying(settledAmount)))nextBoundary=yield ()=>integrationBoundary(settledAmount);
+        else if(highPrecision||(yield ()=>!gt(settledAmount,ZERO)||!varying(settledAmount)))nextBoundary=yield ()=>integrationBoundary(settledAmount,bounded?projectedEnd:null);
         else{
           const adaptiveLogStep=Math.max(RESOURCE_SOFTCAP_INTEGRATION_LOG_STEP,projectedLogSpan/remainingBudget),adaptiveBoundary=yield ()=>mul(settledAmount,pow10(adaptiveLogStep));
           nextBoundary=yield ()=>nextStageBoundary?minBN(nextStageBoundary,adaptiveBoundary):adaptiveBoundary;evaluationAmount=yield ()=>logarithmicAmountInterpolation(settledAmount,nextBoundary,.5);
@@ -33181,15 +33966,26 @@ function installSharedEngine(){
   function performTrain(manualClick = false,preparedGain=null) {
     if(WIS.Cultivation.ScienceReplay?.isolated(state))return;
     const whole=WIS.Core.Amount?.enabled(),gained=preparedGain??(whole?conversionGainQuantity():conversionGain());
-    if(whole?WIS.Core.Amount.compare(gained,1)<0:lt(gained,ONE))return;
+    if(whole?WIS.Core.Amount.compare(gained,1)<0:lt(gained,ONE)){
+      if(!manualClick)return;
+      showNotice('本次锻炼不足 1 战力，已保留 J');
+      // Headless sessions do not publish UI effects. Only return the reason
+      // from cooperative work after the formal comparison, never from a quote.
+      return preparedGain?'training-below-minimum':undefined;
+    }
     const precision=WIS.Core.ResourcePrecision;
     // Science training and imprints have independent rewards. A pure
     // conversion, however, must increase stored power before consuming J.
     if(trainingCanRetainJ(state)){
       const current=WIS.Core.Resources.readExact('core.power',state);
       if(WIS.Core.Amount.compare(precision.increase(current,gained),0)===0){
+        // A single-training milestone does not post income or spend J.
+        if(WIS.Meta.Achievements.recordProtectedTraining(gained)){
+          saveState();
+          render();
+        }
         if(manualClick)showNotice('本次锻炼不足以增加战力，已保留 J');
-        return;
+        return manualClick&&preparedGain?'training-no-increase':undefined;
       }
     }
 
@@ -37149,30 +37945,36 @@ function installSharedEngine(){
     return MYSTIC_HEAVENLY_TREASURE_COSTS[state.mysticHeavenlyTreasureLevel] ?? ZERO;
   }
 
+  // Each quote starts from the unrounded curve. Only the final per-level
+  // fee is rounded, so crossing a segment never compounds a previous ceiling.
+  const apertureFees = [];
+  const apertureGrowth = [
+    IMMORTAL_APERTURE_GROWTH, IMMORTAL_APERTURE_CONFIG.lateGrowth, IMMORTAL_APERTURE_CONFIG.ultimateGrowth
+  ].map(value => {
+    const [whole, fraction = ""] = String(value).split(".");
+    return { coefficient: BigInt(whole + fraction), places: fraction.length };
+  });
   function immortalApertureCost(level = state.immortalApertureLevel) {
-    const safeLevel = Math.max(0, Math.min(IMMORTAL_APERTURE_CAP, Math.floor(Number(level) || 0)));
-    return safeLevel >= IMMORTAL_APERTURE_CAP
-      ? ZERO
-      : safeLevel <= IMMORTAL_APERTURE_CONFIG.lateRuleStartLevel
-        ? mul(IMMORTAL_APERTURE_BASE_COST, pow(IMMORTAL_APERTURE_GROWTH, safeLevel))
-        : safeLevel <= IMMORTAL_APERTURE_CONFIG.ultimateRuleStartLevel
-          ? productBN([
-            IMMORTAL_APERTURE_BASE_COST,
-            pow(IMMORTAL_APERTURE_GROWTH, IMMORTAL_APERTURE_CONFIG.lateRuleStartLevel),
-            pow(IMMORTAL_APERTURE_CONFIG.lateGrowth, safeLevel - IMMORTAL_APERTURE_CONFIG.lateRuleStartLevel)
-          ])
-          : productBN([
-            IMMORTAL_APERTURE_BASE_COST,
-            pow(IMMORTAL_APERTURE_GROWTH, IMMORTAL_APERTURE_CONFIG.lateRuleStartLevel),
-            pow(
-              IMMORTAL_APERTURE_CONFIG.lateGrowth,
-              IMMORTAL_APERTURE_CONFIG.ultimateRuleStartLevel - IMMORTAL_APERTURE_CONFIG.lateRuleStartLevel
-            ),
-            pow(
-              IMMORTAL_APERTURE_CONFIG.ultimateGrowth,
-              safeLevel - IMMORTAL_APERTURE_CONFIG.ultimateRuleStartLevel
-            )
-          ]);
+    const n = Math.max(0, Math.min(IMMORTAL_APERTURE_CAP, Math.floor(Number(level) || 0)));
+    if (n >= IMMORTAL_APERTURE_CAP) return ZERO;
+    if (apertureFees[n] !== undefined) return apertureFees[n];
+    const late = Math.min(n, IMMORTAL_APERTURE_CONFIG.lateRuleStartLevel);
+    const ultimate = Math.min(n, IMMORTAL_APERTURE_CONFIG.ultimateRuleStartLevel);
+    let coefficient = BigInt(String(IMMORTAL_APERTURE_BASE_COST)), exponent = 0;
+    [late, ultimate - late, n - ultimate].forEach((count, i) => {
+      const factor = apertureGrowth[i];
+      coefficient *= factor.coefficient ** BigInt(count);
+      exponent -= factor.places * count;
+    });
+    const digits = WIS.Core.AmountProducts.economyPolicy.priceDigits;
+    const text = String(coefficient);
+    if (text.length > digits) {
+      coefficient = BigInt(text.slice(0, digits)) + (/[1-9]/.test(text.slice(digits)) ? 1n : 0n);
+      exponent += text.length - digits;
+    }
+    // Keep the decimal word through quoteExact, including the last two digits
+    // that a projection to the display number could discard.
+    return apertureFees[n] = String(coefficient) + "e" + exponent;
   }
 
   function buyMaxImmortalAperture(unitCostCeiling = null) {
@@ -37183,7 +37985,9 @@ function installSharedEngine(){
     let target = start, total = exact ? amount.from(0) : ZERO;
     while (target < cap) {
       const unit = immortalApertureCost(target);
-      if (unitCostCeiling && gt(unit, unitCostCeiling)) break;
+      if (unitCostCeiling && (exact
+        ? amount.compare(unit, resources.quoteExact(id, unitCostCeiling)) > 0
+        : gt(unit, unitCostCeiling))) break;
       const next = exact ? amount.add(total, resources.quoteExact(id, unit)) : add(total, unit);
       if (exact ? amount.compare(next, balance) > 0 : gt(next, balance)) break;
       total = next;
@@ -37427,6 +38231,8 @@ function installSharedEngine(){
       cultivation.paused = cultivation.paused.filter(other => other !== id);
       if (!cultivation.paused.length) delete cultivation.paused;
     }
+    if(!resuming&&(id==='immortal'||id==='martial'))
+      WIS.Cultivation.PathStatistics.count(current,id+'Choices');
     current.cultivation = cultivation;
     if(id==='science')WIS.Cultivation.Science.select(current);
     if(id==='adventurer')WIS.Cultivation.Adventurer.select(current);
@@ -38885,17 +39691,16 @@ function installSharedEngine(){
   function put(map,i,c){
     while(c){
       const sum=(map.get(i)||0n)+c;
+      if(sum>= -half&&sum<half){
+        if(sum)map.set(i,sum);else map.delete(i);
+        return;
+      }
       let digit=sum%radix;
       if(digit>=half)digit-=radix;
       if(digit< -half)digit+=radix;
       if(digit)map.set(i,digit);else map.delete(i);
       c=(sum-digit)/radix;i++;
     }
-  }
-  function atom(map,c,e){
-    if(!c)return;
-    const shift=(e%block+block)%block;
-    put(map,(e-shift)/block,c*10n**shift);
   }
   const entry=/^(-?[1-9]\d{0,71})@(0|-?[1-9]\d{0,4095})$/;
   function row(t){
@@ -38904,7 +39709,24 @@ function installSharedEngine(){
     if(c< -half||c>=half)fail();
     return [i,c];
   }
+  // Only complete, immutable text is a key. Never cache a page object,
+  // a suffix, a partial validation, or a result of comparing two balances.
+  function rowMemo(v){
+    if(v.length<2048||v.length>131072)return null;
+    return W.Core.CertifiedRankMath?.memo('science-ledger-rows');
+  }
+  function remember(memo,v,list){
+    if(!memo||list.length>2048||memo.has(v))return;
+    if(memo.size>=12||(memo.chars||0)+v.length>524288||(memo.count||0)+list.length>8192){
+      memo.clear();memo.chars=memo.count=0;
+    }
+    memo.chars=(memo.chars||0)+v.length;memo.count=(memo.count||0)+list.length;
+    for(const pair of list)Object.freeze(pair);
+    memo.set(v,Object.freeze(list));
+  }
   function rows(v,limit=Infinity,suffix=false){
+    const memo=!suffix&&limit===Infinity?rowMemo(v):null,hit=memo?.get(v);
+    if(hit)return hit;
     const out=[];
     for(let at=1;at<=v.length&&out.length<limit;){
       const j=v.indexOf(',',at);
@@ -38914,18 +39736,50 @@ function installSharedEngine(){
       if(j<0)break;
       at=j+1;
     }
+    remember(memo,v,out);
     return out;
+  }
+  // Some WebViews take quadratic time to print a large BigInt. Split
+  // the exact integer at 288 * 2^i decimal places, padding each low
+  // half independently. Cache only eight constant divisors (up to
+  // 36,864 places). Even larger high halves still print in full.
+  const textPowers=[],textThreshold=10n**1024n;
+  function splitPower(i){
+    if(!textPowers[i]){
+      const width=288<<i,bits=BigInt(width),five=5n**bits;
+      textPowers[i]={width,bits,five,base:five<<bits};
+    }
+    return textPowers[i];
+  }
+  function printBlocks(n,i){
+    if(i<0)return String(n);
+    const {width,bits,five,base}=textPowers[i];
+    if(n<base)return printBlocks(n,i-1);
+    // floor(floor(n/2^k)/5^k) = floor(n/10^k) for n >= 0.
+    const q=(n>>bits)/five,r=n-((q*five)<<bits);
+    return printBlocks(q,i-1)+printBlocks(r,i-1).padStart(width,'0');
+  }
+  function integerText(n){
+    if(typeof n!=='bigint'||n<textThreshold)return String(n);
+    let depth=0;
+    while(depth<8&&n>=splitPower(depth).base)depth++;
+    return printBlocks(n,depth-1);
   }
   function feed(map,v,sign=1n){
     if(sparse(v)){
-      for(const [i,c] of rows(expand(v)))put(map,i,c*sign);
+      const list=rows(expand(v));
+      if(!map.size&&sign===1n){for(const [i,c] of list)map.set(i,c);}
+      else for(const [i,c] of list)put(map,i,sign===1n?c:-c);
       return;
     }
-    const m=/^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d{1,4096}))?$/.exec(String(v));
+    const m=/^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d{1,4096}))?$/.exec(integerText(v));
     if(!m)fail();
     const digits=m[1]+(m[2]||'');
-    let e=BigInt(m[3]||0)-BigInt(m[2]?.length||0);
-    for(let n=digits.length;n>0;n-=72,e+=72n)atom(map,sign*BigInt(digits.slice(Math.max(n-72,0),n)),e);
+    const e=BigInt(m[3]||0)-BigInt(m[2]?.length||0);
+    // Each successive group advances exactly one base-10^72 cell.
+    const shift=(e%block+block)%block,factor=sign*10n**shift;
+    let i=(e-shift)/block;
+    for(let n=digits.length;n>0;n-=72,i++)put(map,i,factor*BigInt(digits.slice(Math.max(n-72,0),n)));
   }
   const sorted=map=>[...map].sort(([a],[b])=>a>b?-1:a<b?1:0);
   // Four leading signed limbs cover 72 digits including a borrow. The
@@ -38958,7 +39812,9 @@ function installSharedEngine(){
     checkExponent(list[0][0]*block);checkExponent(list.at(-1)[0]*block);
     const top=leading(list);
     if(top.exact)return format(top);
-    return '~'+pack(list);
+    const value='~'+pack(list);
+    remember(rowMemo(value),value,list);
+    return value;
   }
   function valid(v){
     if(!sparse(v))return false;
@@ -39001,7 +39857,12 @@ function installSharedEngine(){
     if(sparse(a)){
       feed(m,b,sign);
       if(!m.size)return comparison?1:a;
-      const floor=sorted(m).at(-1)[0];
+      const floor=sorted(m).at(-1)[0],known=rowMemo(a)?.get(a);
+      if(known?.length&&known.at(-1)[0]>=floor){
+        for(const [i,c] of known)put(m,i,c);
+        const list=sorted(m);
+        return comparison?!list.length?0:list[0][1]<0n?-1:1:write(list);
+      }
       for(let at=1;at<=a.length;){
         const j=a.indexOf(',',at);
         const [i,c]=row(a.slice(at,j<0?a.length:j));
@@ -39030,7 +39891,22 @@ function installSharedEngine(){
   const swap=(a,b)=>sparse(b)&&(!sparse(a)||weight(a)<weight(b));
   function add(a,b){return swap(a,b)?combine(b,a,1n):combine(a,b,1n);}
   const sub=(a,b)=>combine(a,b,-1n);
-  const cmp=(a,b)=>swap(a,b)?-combine(b,a,-1n,true):combine(a,b,-1n,true);
+  function cmp(a,b){
+    if(a===b)return 0;
+    if(typeof a==='string'&&typeof b==='string'&&a[0]==='~'&&b[0]==='~'){
+      // A balanced digit differs by at most radix - 1. The finite
+      // suffix therefore weighs less than one unit of the first mismatch.
+      const left=rows(a),right=rows(b);
+      for(let n=0;n<left.length||n<right.length;n++){
+        const x=left[n],y=right[n];
+        if(!y||x&&x[0]>y[0])return x[1]>0n?1:-1;
+        if(!x||y[0]>x[0])return y[1]>0n?-1:1;
+        if(x[1]!==y[1])return x[1]>y[1]?1:-1;
+      }
+      return 0;
+    }
+    return swap(a,b)?-combine(b,a,-1n,true):combine(a,b,-1n,true);
+  }
   function times(a,b){
     const m=new Map(),right=parts(b);
     for(const [i,c] of parts(a))for(const [j,d] of right)put(m,i+j,c*d);
@@ -39045,7 +39921,7 @@ function installSharedEngine(){
     }
     return write(sorted(m));
   }
-  W.Cultivation.ScienceLedger=Object.freeze({sparse,page,paged,expand,valid,add,sub,cmp,times,round,words,fromWords});
+  W.Cultivation.ScienceLedger=Object.freeze({integerText,sparse,page,paged,expand,valid,add,sub,cmp,times,round,words,fromWords});
 }(window.WIS));
 
 
@@ -39483,7 +40359,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   function format(n,d=0){
     if(n<0n)throw Error('Token 余额不足');
     if(!n)return '0';
-    const text=String(n);
+    const text=L.integerText(n);
     if(!d){
       if(text.length>=128)remember(decimalMemo(text),text,[n,0]);
       return text;
@@ -39537,7 +40413,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   const credited=(before,total)=>W.Core.ResourcePrecision?.credited(before,total)??total;
   const income=(before,gain)=>credited(before,add(before,gain));
   // Amount words may use a larger exponent than an input literal. Bound
-  // expansion by the Hm file limit or the existing length of a larger purse.
+  // expansion by the Amount word budget or the existing length of a larger purse.
   const wordExponentLimit=8199;
   function addWord(a,b,length=0){
     const limit=Math.max(wordExponentLimit,length);
@@ -39553,9 +40429,33 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     if(b==='0'&&money(a))return a;
     return digitPair(a,b)?digitSum(a,b,-1):align(a,b,(x,y,d)=>format(x-y,d));
   }
+  // Compact values have exactly 72 significant digits. Compare integer
+  // widths without constructing a dense wallet or rounding the bill.
+  function compactOrder(text,other){
+    const order=BigInt(text.slice(74))+71n;
+    if(typeof other==='bigint'&&other>=0n){
+      // 2^(3k) < 10^k. A close call still goes to the exact ledger.
+      if(BigInt(other.toString(2).length)<=3n*order)return 1;
+    }else if(H.compact(other)){
+      const exponent=BigInt(other.slice(74))+71n;
+      if(order!==exponent)return order>exponent?1:-1;
+      return text===other?0:text>other?1:-1;
+    }else if(typeof other==='string'&&grade(other)){
+      const d=BigInt(other.length-1);
+      if(order!==d)return order>d?1:-1;
+    }
+    return null;
+  }
   function cmp(a,b){
     if(hugeView(a)||hugeView(b))return H.compare(a,b);
-    if(ledger(a)||ledger(b))return L.cmp(a,b);
+    if(ledger(a)||ledger(b)){
+      if(H.compact(a))return compactOrder(a,b)??L.cmp(a,b);
+      if(H.compact(b)){
+        const order=compactOrder(b,a);
+        if(order!==null)return -order;
+      }
+      return L.cmp(a,b);
+    }
     if((a?.length>128||b?.length>128)&&money(a)&&money(b)){
       const i=a.indexOf('.'),j=b.indexOf('.');
       const left=i<0?a.length:i,right=j<0?b.length:j;
@@ -39580,7 +40480,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     const [a,i]=parts(rate,4096,true),[b,j]=parts(duration,4096,true),[c,k]=parts(factor,4096,true);
     const value=a*b*c,d=i+j+k;
     if(!value)return '0';
-    return d<0?String(value)+'0'.repeat(-d):format(value,d);
+    return d<0?L.integerText(value)+'0'.repeat(-d):format(value,d);
   }
   function integer(n){
     const [v,d]=parts(n);
@@ -39694,20 +40594,28 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   // before every step. All per-step floor errors therefore live in r.
   // The high part's capacity contribution is the exact geometric sum.
   const blockLimit=16384;
-  function jump(l,b){
-    if(b<=32){
+  function jump(l,b,powers){
+    if(b<=12){
       let delta=0n;
       for(let i=0;i<b;i++){delta+=l/100000n;l+=l/100n;}
       return [l,delta];
     }
-    const n=BigInt(b),v=100n**n,w=101n**n,m=1000n*v,q=l/m,r=l-q*m;
-    const a=b>>1,[mid,g1]=jump(r,a),[end,g2]=jump(mid,b-a);
-    return [q*1000n*w+end,q*(w-v)+g1+g2];
+    // At most two distinct lengths per depth. Share only the exact
+    // coefficients for this block, never a level or a capacity.
+    let factors=powers.get(b);
+    if(!factors){
+      const n=BigInt(b),v=100n**n,w=101n**n;
+      factors={split:1000n*v,level:1000n*w,gain:w-v};
+      powers.set(b,factors);
+    }
+    const q=l/factors.split,r=l-q*factors.split;
+    const a=b>>1,[mid,g1]=jump(r,a,powers),[end,g2]=jump(mid,b-a,powers);
+    return [q*factors.level+end,q*factors.gain+g1+g2];
   }
   function expansionBlock(l,capacity,count){
     if(l<selfGrowth||!Number.isSafeInteger(count)||count<1||count>blockLimit)
       throw RangeError('Invalid final-tier expansion block');
-    const [before,gain]=jump(l,count-1),fixed=tiers[tiers.length-1][1];
+    const [before,gain]=jump(l,count-1,new Map()),fixed=tiers[tiers.length-1][1];
     const previous=capacity+BigInt(count-1)*fixed+gain;
     return {level:before+before/100n,capacity:previous+fixed+before/100000n,previous};
   }
@@ -39824,15 +40732,44 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     const seed=Math.floor(2**50*Math.pow(Number(scaled(p))/2**50,-.05));
     if(!Number.isSafeInteger(seed)||seed<=0)return null;
     let y=BigInt(seed);
-    while(p<bits){
-      const next=p*2n-14n<bits?p*2n-14n:bits;
+    // Work backwards from the required precision. Each Newton step
+    // still at most doubles the preceding precision minus 30 guard bits.
+    const ladder=[];
+    for(let n=(bits+63n)>>1n;n>p;n=(n+31n)>>1n)ladder.push(n);
+    while(ladder.length){
+      const next=ladder.pop();
       y<<=next-p;p=next;
       const error=(1n<<p)-((scaled(p)*power20(y,p,0n))>>p);
       y+=((y*error)>>p)/20n;
       if(y<=0n)return null;
       if(p>=16384n)yield;
     }
-    const scale=u<<k,r=(scale<<p)/y,target=scaled(p),bias=(1n<<p)-1n;
+    // Use the inverse at half precision for the final division. Let
+    // Q=2^bits, z=a^(1/20)*y/2^p. Bound Q*z^20 with integer products.
+    const scale=u<<k,one=1n<<bits,target=scaled(bits),v=y<<(bits-p);
+    if(p>=16384n)yield;
+    if(v<=one){
+      // At most 19 downward truncations with factors in [0,1],
+      // plus the scaled input and the final product.
+      const h=((target*power20(v,bits,0n))>>bits)-one;
+      const err=2n+19n*((target>>bits)+1n),gap=(h<0n?-h:h)+err;
+      if(p>=16384n)yield;
+      if(2n*gap<=one){
+        // On [1/2,3/2] the second derivative of x^(1/20) has
+        // magnitude <1. Thus Q*z differs from Q+h/20 by at most
+        // err + gap^2/Q, allowing one more unit for division by 20.
+        const bound=scale*(err+2n+((gap*gap)>>bits));
+        const num=scale*(one+h/20n),r=(num>>(bits-p))/y;
+        const rem=num-((r*y)<<(bits-p));
+        if(p>=16384n)yield;
+        if(rem>=bound&&rem+bound<v)return r;
+      }
+    }
+    // For a near-integer endpoint, refine and test both neighbours.
+    y=v;p=bits;
+    y+=((y*(one-((target*power20(y,p,0n))>>p)))>>p)/20n;
+    if(y<=0n)return null;
+    const r=(scale<<p)/y,bias=one-1n;
     if(p>=16384n)yield;
     // ceil((r/scale)^20) <= floor(a) and floor(((r+1)/scale)^20)
     // > floor(a), all expressed in units of 2^-p.
@@ -40105,6 +41042,8 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     const fail=()=>{throw Error('现实操纵存档无效');};
     const int=(n,max=Number.MAX_SAFE_INTEGER)=>Number.isSafeInteger(n)&&n>=0&&n<=max;
     const money=n=>typeof n==='string'&&(n.length<8200||D.ledger(n))&&D.decimal(n)===n;
+    // Hm balances and lifetime debits use the same canonical decimal/ledger grammar as science stats.
+    const balance=n=>typeof n==='string'&&D.money(n);
     const list=(a,n,check)=>Array.isArray(a)&&a.length===n&&a.every(check);
     const unique=(a,check)=>Array.isArray(a)&&new Set(a).size===a.length&&a.every(check);
     const tech=id=>typeof id==='string'&&Object.prototype.hasOwnProperty.call(C.byId,id);
@@ -40124,13 +41063,13 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       if(!r)continue;
       const trial=r===x.trial;
       if(trial?(!int(r.id,6)||!int(r.k,99)||!r.k||!int(r.points,51762934)||![r.n,r.b,r.h,r.best].every(money)||r.high!==(r.k>=3)):r.id!==-1||typeof r.high!=='boolean'||r.high&&x.universe<2||x.universe===3&&!r.high)fail();
-      if(!D.money(r.paid)||![r.hm,r.peak,r.spent,r.reserve].every(money)||D.cmp(r.hm,r.peak)>0||D.cmp(r.reserve,r.hm)>0||
-        !Number.isFinite(r.age)||r.age<0||!list(r.fac,5,(n,i)=>int(n,C.facilities[i][1]))||!list(r.sim,3,n=>int(n,13000))||
+      if(!D.money(r.paid)||![r.hm,r.peak,r.spent,r.reserve].every(balance)||D.cmp(r.hm,r.peak)>0||D.cmp(r.reserve,r.hm)>0||
+        !Number.isFinite(r.age)||r.age<0||!list(r.fac,5,(n,i)=>int(n,C.facilities[i][1]))||!list(r.sim,3,n=>int(n))||
         !unique(r.owned,tech)||!unique(r.laws,id=>law(id)&&r.owned.includes(id))||r.laws.length>7||
         !list(r.stock,8,n=>int(n))||!list(r.bonus,19,n=>int(n,99))||!list(r.progress,8,v=>typeof v==='string'&&B.parseFinite(v)&&B.gte(v,0)))fail();
       if(r.restoredAt!=null&&(trial||!r.high||!Number.isFinite(r.restoredAt)||r.restoredAt<0||r.restoredAt>r.age))fail();
       if(r.manualLaws!=null&&typeof r.manualLaws!=='boolean')fail();
-      if(r.facSpent!=null&&(!money(r.facSpent)||D.cmp(r.facSpent,r.spent)>0))fail();
+      if(r.facSpent!=null&&(!balance(r.facSpent)||D.cmp(r.facSpent,r.spent)>0))fail();
       if(r.mapped!=null&&(trial||!unique(r.mapped,id=>/^[GMP](21|24|27|35)$/.test(id)&&r.owned.includes(id))))fail();
       for(const id of r.owned){
         if(r.mapped?.includes(id))continue;
@@ -40317,8 +41256,14 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     if(x.prefs.reality==null)x.prefs.reality=R.options();
     if(x.wins==null)x.wins=Array(7).fill(false);
   }
+  function recordOrder(s,x){
+    if(x.trial||!x.reality?.high)return;
+    const order=H().get(s).order;
+    for(const row of [x.stats.total,x.stats.current])if(order!==row.order&&D.cmp(order,row.order)>0)row.order=order;
+  }
   function mark(s,x){
     if(!x.reality||x.trial)return;
+    recordOrder(s,x);
     const r=x.reality,k=tier(s,x);
     x.psionic=r.owned.includes("P22")?1+.03*R.view(s,x).Uc:1;
     if(x.universe===3&&r.boxTime==null){
@@ -40411,7 +41356,10 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     const i=+id[1],r=run(x);
     if(id[0]==='S'){
       const [,start,ratio]=C.simulations[i];
-      return String(BigInt(start)*BigInt(ratio)**BigInt(r.sim[i]));
+      // Reject an impossible allocation before exponentiation. Even 3^3 exceeds 10,
+      // so this price alone would exceed the 16 Mi-unit save envelope.
+      if(r.sim[i]>=3*16*1024*1024)throw Error('模拟价格超出存档容量');
+      return D.integerText(BigInt(start)*BigInt(ratio)**BigInt(r.sim[i]));
     }
     const [,,start,ratio]=C.facilities[i],v=BigInt(start)*BigInt(ratio)**BigInt(r.fac[i]);
     const discount=(r.owned.includes('R04')?1:0)+(s&&!x.trial&&x.returning&&achieved(s,15)&&count(r)<5?1:0);
@@ -40421,17 +41369,17 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   function debit(s,x,fee){
     const r=run(x);
     r.hm=D.sub(r.hm,fee);r.spent=D.add(r.spent,fee);
-    if(D.cmp(r.reserve,r.hm)>0)r.reserve=r.hm;
+    if(r.reserve!=='0'&&D.cmp(r.reserve,r.hm)>0)r.reserve=r.hm;
     reward(s,x,5,fee);
   }
   function purchaseFee(s,x,id,override=false){
     if(typeof id!=='string'||reason(s,x,id))return null;
     const r=run(x),fee=cost(x,id,s);
-    return D.cmp(override?r.hm:D.sub(r.hm,r.reserve),fee)<0?null:fee;
+    return D.cmp(override||r.reserve==='0'?r.hm:D.sub(r.hm,r.reserve),fee)<0?null:fee;
   }
-  function purchase(s,x,id,override=false){
+  function purchase(s,x,id,override=false,floor=null){
     const r=run(x),fee=purchaseFee(s,x,id,override);
-    if(fee===null)return false;
+    if(fee===null||floor!==null&&floor!=='0'&&D.cmp(r.hm,D.add(floor,fee))<0)return false;
     debit(s,x,fee);
     if(id[0]==='F'){r.facSpent=D.add(r.facSpent||0,fee);r.fac[+id[1]]++;reward(s,x,4,1);}
     else if(id[0]==='S')r.sim[+id[1]]++;
@@ -40497,6 +41445,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   }
   function promoted(s,x){
     if(!run(x)?.high)return;
+    recordOrder(s,x);
     reward(s,x,6,1);rankChanged(s,x);
   }
   // The panel, manual breakthrough and automation must compare the same
@@ -40578,10 +41527,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       if(best.id[0]==='R')recommend(s,x);
     }
     if(!x.trial&&achieved(s,2)&&r.owned.length===60&&count(r)===48){
-      for(const i of p.sim){
-        const id='S'+i;
-        if(D.cmp(r.hm,D.add(p.floor,cost(x,id,s)))>=0)purchase(s,x,id);
-      }
+      for(const i of p.sim)purchase(s,x,'S'+i,false,p.floor);
     }
   }
   function toggle(list,id){
@@ -40959,6 +41905,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       const level=main.replay.limit,a=main.rebuild;
       if(D.cmp(level,a.record)>0)a.record=level;
       if(D.cmp(level,a.best)>0)a.best=level;
+      W.Cultivation.ScienceModel.countEvent(main,'replays');
       checkpoint(main,true);
       delete main.replay;
       if(W.Cultivation.ScienceTier.compact(a.best))capCredit(main,speed(s,main));
@@ -41082,7 +42029,85 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   const strategies=['均衡生产','超频生产'];
   const settings=()=>({auto:{acc:true,joules:true,power:true,expand:true,wait:true,research:true,foil:false},
     deviceMode:0,hideCompleted:false,ratio:25,mode:0,priority:[],stages:[],selected:C.research.filter(r=>!/^[EU]/.test(r[0])).map(r=>r[0])});
-  const emptyStats=()=>({token:'0',hm:'0',peakToken:'0',peakHm:'0'});
+  const resourceKeys=['token','hm','peakToken','peakHm'];
+  const emptyStats=()=>({
+    token:'0',hm:'0',peakToken:'0',peakHm:'0',limit:'0',tech:[],training:0,genes:0,locks:0,skill:0,seeds:0,
+    replays:0,basic:0,realityWins:0,facilities:0,stage:0,order:'0',boxTime:null,partial:false
+  });
+  const maximum=(a,b)=>a===b||D.cmp(a,b)>=0?a:b;
+  const scienceStage=x=>x.universe===3?4:x.reality?.high?3:x.universe;
+  const mask=flags=>flags.reduce((n,flag,i)=>flag?n|(1<<i):n,0);
+  function countEvent(x,key,n=1){
+    if(!Number.isSafeInteger(x.stats.total[key]+n))throw Error('科幻统计次数超出范围');
+    x.stats.total[key]+=n;x.stats.current[key]+=n;
+  }
+  // Merge the main career only. The independent replay and reality trial have
+  // temporary equipment, research, facilities and orders of their own.
+  function statistics(x,current,s){
+    const row=x.stats[current?'current':'total'],r=x.reality;
+    const tech=new Set(row.tech);
+    if(!current)for(const id of x.learned)tech.add(id);
+    for(const id of Object.keys(x.tech))tech.add(id);
+    if(r)for(const id of r.owned)tech.add(id);
+    const out={...row,tech:[...tech],limit:maximum(row.limit,x.limit),
+      stage:Math.max(row.stage,scienceStage(x)),realityWins:row.realityWins|mask(x.wins||[])};
+    if(!current)out.limit=maximum(out.limit,x.rebuild.peak);
+    if(s)out.basic|=mask(C.challenges.map(c=>s.meta.challenges.challengeCompletions[c.id]>0));
+    for(const key of ['locks','skill','seeds'])out[key]=Math.max(row[key],x[key]);
+    if(r){
+      out.facilities=Math.max(row.facilities,r.fac.reduce((a,b)=>a+b,0));
+      if(r.high&&s&&active(s)&&!x.trial&&!x.replay)out.order=maximum(out.order,W.Meta.HighMultiverse.get(s).order);
+    }
+    for(const time of [r?.boxTime,current?null:x.history.boxBest])
+      if(time!=null)out.boxTime=out.boxTime===null?time:Math.min(out.boxTime,time);
+    return out;
+  }
+  function archiveStatistics(x,s){
+    return {...x.stats,total:statistics(x,false,s),current:statistics(x,true,s)};
+  }
+  function migrateStatistics(x,s){
+    // Older saves do not retain exact session counts. Only a positive settled
+    // score proves a completed replay. A checkpoint alone proves no finish.
+    for(const key of ['total','current']){
+      const row=x.stats[key];
+      x.stats[key]={...emptyStats(),...row,partial:true};
+    }
+    if(x.replaying)return;
+    x.stats=archiveStatistics(x,s);
+    const {total,current}=x.stats;
+    total.replays=Number(x.rebuild.record!=='0');current.replays=Number(x.rebuild.best!=='0');
+    total.limit=maximum(total.limit,String(x.milestoneLevel));
+    if(!s)return;
+    if(has(s,10))total.basic=63;
+    else if(has(s,9))total.basic|=31;
+    if(has(s,28))total.facilities=48;
+    else if(has(s,15))total.facilities=Math.max(total.facilities,5);
+    for(const [i,k] of [3,10,20,40,60,80,99].entries())
+      if(has(s,19+i))total.order=maximum(total.order,String(k));
+    if(has(s,26)||total.boxTime!==null)total.order=maximum(total.order,'99');
+    const stage=has(s,26)||total.boxTime!==null?4:total.order!=='0'?3:has(s,18)?2:has(s,14)||x.returning?1:0;
+    total.stage=Math.max(total.stage,stage);
+  }
+  function validateStatistics(x,s,fail){
+    const {total,current}=x.stats;
+    if([total,current].every(row=>Object.keys(row).length===resourceKeys.length&&resourceKeys.every(k=>k in row))){
+      migrateStatistics(x,s);return;
+    }
+    const counts=['training','genes','replays'],bounds={locks:4,skill:5,seeds:20,stage:4,facilities:48,basic:63,realityWins:127};
+    const caps=Object.keys(bounds),valid=id=>typeof id==='string'&&
+      (id[0]!=='U'&&Object.prototype.hasOwnProperty.call(C.byId,id)||Object.prototype.hasOwnProperty.call(W.Cultivation.RealityConfig.byId,id));
+    for(const row of [total,current]){
+      if(typeof row.partial!=='boolean'||!D.grade(row.limit)||H.compact(row.limit)&&H.order(row.limit)<H.gate||
+        typeof row.order!=='string'||!/^(0|[3-9]|[1-9]\d+)$/.test(row.order)||
+        !counts.every(k=>Number.isSafeInteger(row[k])&&row[k]>=0)||
+        !caps.every(k=>Number.isInteger(row[k])&&row[k]>=0&&row[k]<=bounds[k])||
+        !Array.isArray(row.tech)||!row.tech.every(valid)||new Set(row.tech).size!==row.tech.length||
+        row.boxTime!==null&&(!Number.isFinite(row.boxTime)||row.boxTime<0))fail();
+    }
+    if([...counts,...caps].some(k=>current[k]>total[k])||['basic','realityWins'].some(k=>(current[k]&total[k])!==current[k])||
+      D.cmp(total.limit,current.limit)<0||D.cmp(total.order,current.order)<0||current.tech.some(id=>!total.tech.includes(id))||
+      current.boxTime!==null&&(total.boxTime===null||total.boxTime>current.boxTime))fail();
+  }
   function earned(x,key,gain,balance){
     const peak=key==='token'?'peakToken':'peakHm';
     const {total,current}=x.stats,opening=total[key],high=D.ordinary(balance);
@@ -41209,11 +42234,12 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
        x.learned.some(id=>typeof id!=='string'||!(valid(id)&&id[0]!=='U'||Object.prototype.hasOwnProperty.call(W.Cultivation.RealityConfig.byId,id))))fail();
     for(const id of [...Object.keys(x.tech),...(x.reality?.owned||[])])remember(x,id);
     if(x.stats===undefined){
-      const previous={...emptyStats(),peakToken:x.token,peakHm:x.reality?.peak||'0'};
+      const previous={token:'0',hm:'0',peakToken:x.token,peakHm:x.reality?.peak||'0'};
       x.stats={total:{...previous},current:{...previous},partial:true};
     }
-    for(const row of [x.stats?.total,x.stats?.current])if(!record(row)||Object.keys(emptyStats()).some(key=>!money(row[key])))fail();
-    if(Object.keys(emptyStats()).some(key=>D.cmp(x.stats.total[key],x.stats.current[key])<0))fail();
+    for(const row of [x.stats?.total,x.stats?.current])if(!record(row)||resourceKeys.some(key=>!money(row[key])))fail();
+    if(resourceKeys.some(key=>D.cmp(x.stats.total[key],x.stats.current[key])<0))fail();
+    validateStatistics(x,s,fail);
     return x;
   }
   function reset(old,kind,off=false){
@@ -41228,7 +42254,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     if(!old)return x;
     x.learned=[...new Set([...(old.learned||[]),...Object.keys(old.tech),...(old.reality?.owned||[])])];
     if(old.stats){
-      x.stats=JSON.parse(JSON.stringify(old.stats));
+      x.stats=archiveStatistics(old);
       if(kind==='infinity'||kind==='outer')x.stats.current=emptyStats();
     }
     x.milestoneLevel=Math.max(old.milestoneLevel||0,milestoneLevel(old.limit));
@@ -41457,6 +42483,10 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     if(x.milestoneLevel<lastTier&&x.milestoneLevel<level(x))grantMilestones(s,x);
     if(!x.surfaceReached&&retained(s,x,D.retain)&&atSurface(s,x))x.surfaceReached=true;
     Replay.remember(s,x);
+    if(s.activeChallenge&&C.challengeMap[s.activeChallenge]){
+      const i=C.challenges.findIndex(c=>c.id===s.activeChallenge);
+      if(won(s,i)){x.stats.total.basic|=1<<i;x.stats.current.basic|=1<<i;}
+    }
     const a=level(x),t=x.tech,firstFive=C.challenges.slice(0,5).every((_,i)=>won(s,i));
     const flags=[a>0n,t.P01,a>=100n,a>=100n,t.M06===2,x.stock.slice(6,9).every(Boolean),x.trained,
       t.T2===2,D.kinds(x)>=5,firstFive,firstFive&&won(s,5),x.remaining>0,false,gte(s.power,'1e100')];
@@ -41466,7 +42496,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       x.firstGoogol=x.age;if(x.history.first===undefined)x.history.first=x.age;x.history.best=Math.min(x.history.best??x.age,x.age);
     }
   }
-  W.Cultivation.ScienceModel=Object.freeze({unlockedContract,signedContract,contractMultiplier,copyContract,restoreMilestones,retained,available,blocked,expansionRetention,earned,known,remember,penalize,active,get,has,won,normal,victories,fresh,reset,select,validate,
+  W.Cultivation.ScienceModel=Object.freeze({unlockedContract,signedContract,contractMultiplier,copyContract,restoreMilestones,retained,available,blocked,expansionRetention,statistics,archiveStatistics,countEvent,scienceStage,earned,known,remember,penalize,active,get,has,won,normal,victories,fresh,reset,select,validate,
     empireCount,level,devices,modes,strategies,gates,early,removes,record,goal,expressionLimit,extraExpressions,engineeringGenerators,generators,tokenRate,scaleGain,contractGain,finalGain});
 }(window.WIS));
 
@@ -41492,7 +42522,8 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     const projected=[];
     const eligible=Object.keys(inputs).map(Number).filter(i=>{
       if(!prior.tech[C.relics[i][1]])return false;
-      projected[i]=D.project(inputs[i]);
+      projected[i]=i===9&&inputs[9]===inputs[0]&&projected[0]!==undefined?
+        projected[0]:D.project(inputs[i]);
       return B.gt(projected[i],0);
     });
     if(!eligible.length)return;
@@ -41629,12 +42660,14 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       const first=at-(count-1)*C.geneInterval;
       const old=first-x.lastTrain>(won(s,3)?120:60)?0:x.skill;
       x.skill=Math.min(5,old+count);x.lastTrain=at;
+      for(const row of [x.stats.total,x.stats.current])row.skill=Math.max(row.skill,x.skill);
     }
   }
   function train(s,gain){
     if(!active(s)||Replay.isolated(s))return;
     const x=get(s),A=W.Core.Amount;
     drop(s,x,{1:x.locks,2:A?.isAmount(gain)?A.project(gain):gain});
+    M.countEvent(x,'training');
     trainingEffects(s,x,gain,x.age,1);
     M.record(s,x);
   }
@@ -41650,6 +42683,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   function geneTrain(s,x,strength,count,at){
     // Only the first session can change the lock tier for a fixed output.
     const old=x.locks;
+    M.countEvent(x,'genes',count);
     trainingEffects(s,x,strength,at,count);
     if(count>1&&old!==x.locks){
       drop(s,x,{1:old,2:strength},x,1);
@@ -41894,9 +42928,12 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     x.limit=D.integerText(n);
     if(D.stop(x)&&n>=D.retain)Replay.setCredit(x,0);
     Replay.remember(s,x);
-    const oldAcc=previous?D.integerText(previous.acc):null;
+    // Equal endpoints can share the immutable decimal text, including
+    // the two generators left at the starting level by mode 3.
+    const before=previous?new Map():null;
     for(const k of M.devices){
-      x.old[k]=previous?(previous[k]===previous.acc?oldAcc:String(previous[k])):x[k];
+      if(previous&&!before.has(previous[k]))before.set(previous[k],D.integerText(previous[k]));
+      x.old[k]=previous?before.get(previous[k]):x[k];
       if(!(k==='acc'?keep.acc:keep.generators))x[k]='1';
     }
     inputs[3]+=delta;
@@ -42159,12 +43196,12 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     if(q.tier)return installTierQuote(s,x,inputs,q);
     const acc=q.acc-D.integer(x.acc),joules=q.joules-D.integer(x.joules);
     if(!acc&&!joules&&q.power===D.integer(x.power))return false;
-    const fee=x.token.length>=4096?String(q.fee):q.fee;
+    const fee=x.token.length>=4096?D.integerText(q.fee):q.fee;
     if(!pay(x,fee))throw Error('设备批购余额发生变化');
     if(x.reality)x.reality.paid=D.add(x.reality.paid,fee);
     x.acc=D.integerText(q.acc);
-    x.joules=q.joules===q.acc?x.acc:String(q.joules);
-    x.power=q.power===q.acc?x.acc:String(q.power);
+    x.joules=q.joules===q.acc?x.acc:D.integerText(q.joules);
+    x.power=q.power===q.acc?x.acc:q.power===q.joules?x.joules:D.integerText(q.power);
     if(joules)inputs[0]+=joules;
     if(acc&&M.available(s,x,20000n))inputs[9]+=acc;
     if(q.gen&&x.tech.T1===3)inputs[4]+=q.gen;
@@ -42176,7 +43213,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   // research or income updates occur until the automation loop returns.
   function* expansionBatch(s,x,wait){
     const a=x.prefs.auto,mode=deviceMode(s,x);
-    if(!a.acc||Replay.locked(s)||level(x)<D.retain||
+    if(!a.acc||level(x)<D.retain||
        (x.tech.G02&&x.seeds<20)||(wait&&(!a.joules||!a.power)))return;
     const count=Math.min(1024,Math.floor(x.credit??0));
     if(count<2)return;
@@ -42192,7 +43229,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       if(D.stop(x,next.level))break;
       if((i+1)%64===0)yield;
     }
-    const price=D.batchPrices(x,false,s);
+    const price=D.batchPrices(x,s.activeChallenge==='sciHeat',s);
     function quote(n){
       const acc=path[n-1].capacity;
       // With immediate expansion, Token priority buys half, balanced and
@@ -42225,11 +43262,11 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   // the last expansion separately from the final (possibly refilled) row.
   function* highExpansionQuote(s,x,wait){
     const a=x.prefs.auto,l=level(x);
-    if(l<D.selfGrowth||Replay.locked(s)||!a.acc||!a.expand||
+    if(l<D.selfGrowth||!a.acc||!a.expand||
        !M.available(s,x,10n)||!M.available(s,x,6n)||!M.available(s,x,5n)||
        (x.tech.G02&&x.seeds<20)||(wait&&(!a.joules||!a.power)))return;
     const mode=deviceMode(s,x),cap=D.cap(x),from={};
-    const price=D.batchPrices(x,false,s,true);
+    const price=D.batchPrices(x,s.activeChallenge==='sciHeat',s,true);
     for(const k of M.devices){
       from[k]=D.integer(x[k]);
       if(from[k]>cap||price.oldLevel(k)>from[k])return;
@@ -42246,12 +43283,13 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     // selects an algorithm only; every accepted bill is still checked.
     if(spendable==='0'||!D.ledger(spendable)&&spendable.length+8<x.acc.length)return;
     let budget;
+    const width=D.ledger(spendable)?H.digits(spendable):BigInt(spendable.length);
     // A bit length b is strictly below 10^ceil(0.30103*b).
     // Only skip parsing an obviously larger purse. The final pay()
     // still checks and debits the full decimal amount, including reserves.
     function fits(bill){
-      if(budget===undefined&&!D.ledger(spendable)&&spendable.length>4096&&
-         Math.ceil(bill.toString(2).length*30103/100000)<spendable.length)return true;
+      if(budget===undefined&&width>4096n&&
+         BigInt(Math.ceil(bill.toString(2).length*30103/100000))<width)return true;
       return bill<=(budget??(budget=wholeBudget(spendable)));
     }
     const stop=D.nextStop(x,l);
@@ -42267,19 +43305,24 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       if(!minimum)return;
     }
     let end=D.expansionBlock(l,cap,count);
-    if(stop!==null&&end.level>=stop){
+    // Challenges used to switch curves on the first individual jump into
+    // the compact tier. Keep that whole jump, then price its refill there.
+    // 1.01^200 < 10, so most blocks need no large boundary integer.
+    const gate=s.activeChallenge&&x.limit.length+Math.ceil(count/200)>=H.gate?10n**BigInt(H.gate-1):null;
+    const boundary=gate!==null&&(stop===null||gate<stop)?gate:stop;
+    if(boundary!==null&&end.level>=boundary){
       let lo=0,hi=count;
       while(lo+1<hi){
         yield;
         const mid=(lo+hi)>>1,probe=D.expansionBlock(l,cap,mid);
-        if(probe.level<stop)lo=mid;
+        if(probe.level<boundary)lo=mid;
         else {hi=mid;end=probe;}
       }
       if(hi<2)return;
       count=hi;
       // Capacity uses the level before the jump, even if the preset
       // cuts the jump short. Reaching the preset discards unused credit.
-      end.level=stop;
+      if(stop!==null&&end.level>=stop)end.level=stop;
     }
     function* quote(n,target,refill){
       const previous=target.previous;
@@ -42300,7 +43343,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       if(!fits(fee+gen))return;
       return {q:{acc,joules,power,gen,fee:fee+gen},target,count:n,old,refill};
     }
-    if(count===available&&end.level!==stop){
+    if(count===available&&end.level!==stop&&(gate===null||end.level<gate)){
       const filled=yield* quote(count,end,true);
       if(filled)return filled;
     }
@@ -42332,6 +43375,9 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       if(!B.eq(open,closed))x.foil=B.gt(open,closed);
     }
     const wait=a.wait&&deviceMode(s,x)!==3;
+    // A basic challenge can use the replay speed even though entering a replay
+    // is locked. Brain's level-50 stop must still go through canExpand.
+    const batchable=!Replay.locked(s)||(s.activeChallenge!=='sciBrain'&&Replay.bonusAllowed(s,x));
     for(;;){
       activate(s,x);
       if(x.tier===1&&a.expand&&x.credit>=2&&M.available(s,x,10n)&&M.available(s,x,6n)&&M.available(s,x,5n)&&s.activeChallenge!=='sciBrain'){
@@ -42342,14 +43388,14 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
           commitExpansion(s,x,inputs,block.target,block.count,block.old);
           if(block.refill||D.stop(x))break;
         }
-      }else if(x.tier!==1&&a.expand&&x.credit>=2&&level(x)>=D.selfGrowth){
+      }else if(batchable&&x.tier!==1&&a.expand&&x.credit>=2&&level(x)>=D.selfGrowth){
         const block=yield* finishQuote(highExpansionQuote(s,x,wait),options);
         if(block){
           commitQuote(s,x,inputs,block.q);
           commitExpansion(s,x,inputs,block.target,block.count,block.old);
           if(block.refill||D.stop(x))break;
           if(options.rewardDeadline){options.onCommitProgress?.('science');yield;}
-          if(block.count===D.blockLimit)continue;
+          if(block.count===D.blockLimit||(s.activeChallenge&&H.active(x)))continue;
         }
       }
       const q=yield* finishQuote(deviceQuote(s,x),options);
@@ -42357,7 +43403,9 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       if(!a.expand||!M.available(s,x,10n)||!full(x,'acc')||
          wait&&!(full(x,'joules')&&full(x,'power'))||!expand(s,x,inputs)||D.stop(x))break;
       if(options.rewardDeadline){options.onCommitProgress?.('science');yield;}
-      if(x.credit>=2&&!H.active(x)){
+      // After a single purchase clears an old discount or the last seed,
+      // retry the challenge's tier-aware quote before buying another row.
+      if(batchable&&x.credit>=2&&!H.active(x)&&(!s.activeChallenge||level(x)<D.selfGrowth)){
         const batch=yield* finishQuote(expansionBatch(s,x,wait),options);
         if(batch){
           commitQuote(s,x,inputs,batch.q);
@@ -42721,9 +43769,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
         if(v.startsWith('-'))down=D.addWord(down,v.slice(1),length);
         else up=D.addWord(up,v,length);
       }
-      const result=D.sub(up,down);
-      if(hm&&!D.ledger(result)&&result.length>=8200)throw Error('科幻资源余额超出存档范围');
-      return result;
+      return D.sub(up,down);
     }
     function replace(x,v,credit=false){
       if(!credit)W.Core.IncomePool?.clear(hm?x.reality:x,key);
@@ -42743,7 +43789,6 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       if(D.cmp(balance(x),fee)<0)return false;
       if(!hm)return S.pay(x,fee);
       W.Cultivation.Reality.debit(s,x,fee);
-      if(!D.ledger(x.reality.spent)&&x.reality.spent.length>=8200)throw Error('Hm 累计消耗超出存档范围');
       return true;
     }
     const exact=(s,a)=>{
@@ -42778,8 +43823,6 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
         else {
           const payment=W.Core.IncomePool.decimalPayment(hm?x.reality:x,key,old,D.sub(v,old));
           replace(x,payment.balance,true);S.earned(x,key,payment.received,payment.balance);
-          if(hm&&(x.stats.total[key].length>=8200||x.stats.current[key].length>=8200))
-            throw Error('科幻资源累计收入超出存档范围');
         }
         return D.projectBalance(balance(x));
       },
@@ -42951,7 +43994,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   const inHeart=s=>!!get(s)?.heartRun;
   const stage=s=>active(s)&&!inHeart(s)?get(s).god:0;
   const has=(s,i)=>W.Meta.Achievements.has(s,'adv'+i);
-  const trial=(s,i)=>s.activeChallenge==='advQuest'+i;
+  const trial=(s,i)=>(s.activeChallenge??s.meta?.challenges?.activeChallenge)==='advQuest'+i;
   // Both tables are ascending and start at the minimum value. Keep older WebViews supported.
   function threshold(rows,column,value){
     let i=rows.length-1;
@@ -42992,7 +44035,100 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   }
   const currentLevel=x=>x?.heartRun?heartLevel(x.heartRun.seconds):x?.level||0;
   const unlockProgress=x=>x.heartRun?currentLevel(x):hist(x);
+  // Separate actual receipts from the progression counters. Inherited growth,
+  // refunds and balance replacements can raise a peak without new income.
+  const emptyStats=()=>({
+    peakGrowth:0,growth:0,peakMana:'0',mana:'0',level:1,rebirths:0,inherit:0,multi:0,
+    jobs:[],ranks:Array(C.races.length).fill(-1),god:0,roles:[],release:0,world:0,wins:[],heart:0,partial:false
+  });
+  const maxInt=(a,b)=>N.compare(a,b)>0?a:b;
+  const union=(a,b)=>[...new Set([...a,...b])];
+  function recordGrowth(x,delta=0){
+    for(const row of [x.stats.total,x.stats.current]){
+      row.peakGrowth=maxInt(row.peakGrowth,x.balance);
+      if(delta)row.growth=N.add(row.growth,delta);
+    }
+  }
+  function recordMana(x,delta='0'){
+    const D=W.Cultivation.ScienceEconomy;
+    for(const row of [x.stats.total,x.stats.current]){
+      if(D.cmp(x.mana,row.peakMana)>0)row.peakMana=x.mana;
+      if(delta!=='0')row.mana=D.add(row.mana,delta);
+    }
+  }
+  // Merge live progress on a private copy for display, or before the career
+  // is replaced. A heart run has its own temporary level and loadout.
+  function statistics(x,current){
+    const row=x.stats[current?'current':'total'],ranks=row.ranks.slice();
+    ranks[x.race]=Math.max(ranks[x.race],rank(x));
+    if(!current){
+      for(const id of x.races)ranks[id]=Math.max(ranks[id],3);
+      for(const id of x.sssRaces)ranks[id]=6;
+    }
+    const jobs=current?x.jobs:union(x.jobs,x.learned.filter(id=>id<C.jobs.length));
+    const result={...row,ranks,level:maxInt(row.level,hist(x)),jobs:union(row.jobs,jobs),
+      roles:union(row.roles,godRoles(x)),wins:union(row.wins,x.wins)};
+    for(const k of ['god','release','world','heart','rebirths'])result[k]=Math.max(row[k],x[k]);
+    return result;
+  }
+  function archive(x){
+    x.stats={total:statistics(x,false),current:statistics(x,true)};
+  }
+  // Older resets kept some evidence outside the live career. These bounds
+  // are display records only. Never rebuild reward IDs or spendable balances.
+  function recoverLifetime(s,x){
+    const row=x.stats.total;
+    const achieved=i=>s?.meta?.achievements?.['adv'+i]===true;
+    const divine=x.learned.filter(id=>id>=80&&id<90);
+    const stage=achieved(21)||achieved(22)?4:divine.some(id=>id>=86)?3:
+      divine.length?2:achieved(19)||achieved(20)?1:0;
+    row.god=Math.max(row.god,stage);
+    const level=row.god||achieved(23)?8000:achieved(9)?1500:achieved(8)||achieved(24)?1000:
+      achieved(6)||achieved(15)?501:achieved(2)||achieved(14)?100:achieved(1)?51:1;
+    row.level=maxInt(row.level,level);
+    row.multi=Math.max(row.multi,achieved(11)?2:achieved(3)?1:0);
+    row.rebirths=Math.max(row.rebirths,x.history.length,achieved(13)?1:0);
+    for(const entry of x.history){
+      const match=/^[^·]+ · Lv\.(\d{1,4}) · /.exec(entry);
+      if(match&&Number(match[1])<=8000)row.level=maxInt(row.level,Number(match[1]));
+    }
+  }
+  function challengeMinimum(s,row){
+    const known=row.wins.length;
+    if(!row.partial)return known;
+    return Math.max(known,has(s,18)?7:has(s,17)?5:has(s,16)?3:has(s,15)?2:has(s,12)?1:0);
+  }
+  function validateStatistics(x,domain,check){
+    const D=W.Cultivation.ScienceEconomy;
+    if(x.stats===undefined){
+      const opening={...emptyStats(),partial:true,growth:x.growth,peakGrowth:x.balance,mana:x.total,peakMana:x.mana};
+      if(domain&&!x.heartRun)opening.multi=profile(domain,x).m;
+      x.stats={total:opening,current:opening};
+      archive(x);recoverLifetime(domain,x);
+      return;
+    }
+    const shape=(o,sample)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===Object.keys(sample).length&&
+      Object.keys(sample).every(k=>Object.prototype.hasOwnProperty.call(o,k));
+    const uint=n=>Number.isSafeInteger(n)&&n>=0;
+    const money=v=>typeof v==='string'&&/^(0|[1-9]\d*)(?:\.\d*[1-9])?$/.test(v);
+    check(shape(x.stats,{total:0,current:0}));
+    const {total,current}=x.stats,lists={jobs:C.jobs.length,roles:C.godJobs.length,wins:C.challenges.length};
+    const precise=['level','peakGrowth','growth'],counts=['rebirths','inherit','multi','god','world','release','heart'];
+    for(const row of [total,current]){
+      check(shape(row,emptyStats())&&typeof row.partial==='boolean');
+      check(precise.every(k=>uint(row[k])||typeof row[k]==='string'&&/^[1-9]\d*$/.test(row[k])&&N.validWide(row[k])));
+      check(row.level>=1&&counts.every(k=>uint(row[k]))&&row.god<=4&&row.multi<=C.jobs.length&&row.inherit<=8000);
+      check(money(row.mana)&&money(row.peakMana));
+      check(Array.isArray(row.ranks)&&row.ranks.length===C.races.length&&row.ranks.every(n=>n===-1||validIndex(n,C.evolution.length)));
+      for(const [k,n] of Object.entries(lists))
+        check(Array.isArray(row[k])&&new Set(row[k]).size===row[k].length&&row[k].every(id=>validIndex(id,n)));
+    }
+    check(precise.every(k=>N.compare(total[k],current[k])>=0)&&counts.every(k=>total[k]>=current[k]));
+    check(D.cmp(total.mana,current.mana)>=0&&D.cmp(total.peakMana,current.peakMana)>=0);
+    check(current.ranks.every((n,i)=>total.ranks[i]>=n)&&Object.keys(lists).every(k=>current[k].every(id=>total[k].includes(id))));
+  }
   const fresh=()=>({
+    stats:{total:emptyStats(),current:emptyStats()},
     version:2,level:1,exp:0,high:1,best:1,start:1,growth:0,balance:0,pending:0,carry:0,
     race:0,races:[],sssRaces:[],jobs:[],enabled:[],skills:[],refund:0,special:[],features:[],freePair:[],prey:[],mimic:[],marked:0,
     cap:1000,fruit:0,food:0,paid:0,claimed:[],rebirths:0,history:[],lockedRecord:'',multiLevels:0,dragon:0,freeRace:false,
@@ -43059,6 +44195,8 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     check(x.gates.every(id=>Object.prototype.hasOwnProperty.call(C.challengeMap,id))&&new Set(x.gates).size===x.gates.length);
     check(x.level>=1&&(maxLevel(x)===null||x.level<=maxLevel(x))&&N.compare(x.level,x.high)<=0&&N.compare(x.start,x.high)<=0&&x.best>=1&&x.best<=8000);
     check(x.carry<1&&x.ascend<1&&x.soloBest<=25);
+    if(x.multiStart!==undefined)check(x.god>0&&(Number.isSafeInteger(x.multiStart)||x.god===4&&N.validWide(x.multiStart))&&
+      N.compare(x.multiStart,8000)>=0&&N.compare(x.multiStart,hist(x))<=0);
     const D=W.Cultivation.ScienceEconomy;
     for(const v of [x.mana,x.total])check(typeof v==='string'&&v.length<1024&&/^\d+(?:\.\d+)?$/.test(v)&&Number.isFinite(Number(v))&&D.decimal(v)===v);
     check(x.race<6&&x.god<=4&&x.role<3&&x.mode<4&&x.marked<25&&D.cmp(x.mana,x.total)<=0&&N.compare(N.add(x.balance,x.refund),x.growth)<=0);
@@ -43075,7 +44213,9 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     check(x.history.length<=2&&x.history.every(h=>typeof h==='string'&&h.length<300));
     // An imported plan alone never proves a purchase.
     const learned=[...new Set([...x.learned,...purchased(x)])];
-    return {...x,learned};
+    const result={...x,learned};
+    validateStatistics(result,domain,check);
+    return result;
   }
   // Both the settlement and the on-demand breakdown use the same source checks.
   const slotLevels=[1000,3000,6000],godSlotGains=[0,2,2,3,4];
@@ -43133,9 +44273,12 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       is(0,1),is(0,3)&&j(6),is(1,4),j(16)&&j(22),is(5,2)&&j(7),true,r>=3,x.special.includes(4),true];
     const k=i=>x.skills.includes(i)&&prereq[i],d=i=>x.divine.includes(i),win=i=>x.wins.includes(i);
     const base=a=>is(a)||k(24)&&x.mimic.slice(0,is(2,6)?2:1).includes(a);
-    const pair=x.freePair,free=!x.god&&x.special.includes(5)&&pair.length===2&&pair.every(j)&&
+    const pair=x.freePair,careerFree=x.special.includes(5)&&pair.length===2&&pair.every(j)&&
       C.jobs[pair[0]][0]===C.jobs[pair[1]][0]&&!(j(10)&&pair.includes(0)&&pair.includes(1)||j(11)&&pair.includes(2)&&pair.includes(3));
-    const m=x.god?0:Math.max(0,tiers.reduce((a,b)=>a+Math.max(0,b-1),0)-Number(j(10))-Number(j(11))-Number(free));
+    // Sealed jobs still qualify for achievements, without changing XP costs,
+    // hunt multipliers, or the number of active god roles.
+    const careerM=Math.max(0,tiers.reduce((a,b)=>a+Math.max(0,b-1),0)-Number(j(10))-Number(j(11))-Number(careerFree));
+    const m=x.god?0:careerM,free=!x.god&&careerFree;
     const exemptBlade=!x.god&&k(1)&&!j(10)&&free&&pair.includes(0)&&pair.includes(1);
     const b=Number(!x.god&&k(1)&&!j(10)&&!exemptBlade&&m>0);
     const p=Math.max(.05,.2-.02*has(s,3)-.05*k(41)-.05*has(s,11)-.03*win(5));
@@ -43148,7 +44291,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     const perItem=i=>i===0&&win(1)?.05:C.monsters[i][11];
     const relic=(i,f=perItem(i))=>1+(x.items[i]+(prey.includes(i)&&x.items[i]?3:0))*f*(prey.includes(i)&&k(23)?is(2,5)?1.4:1.2:1);
     const jobExp=[tiers[5]&&!j(16)?1.18:1,j(16)&&j(17)?1.08:1,m>=2?1.15:1];
-    const v={j,k,is,d,base,free,omni,r,n,roles,bless,war,magic,harvest,slots:0,gm,prey,relic,perItem,need,m,p,b,exemptBlade,win,feats,featureSlots,tiers,prereq,jobExp};
+    const v={j,k,is,d,base,free,omni,r,n,roles,bless,war,magic,harvest,slots:0,gm,prey,relic,perItem,need,m,careerM,p,b,exemptBlade,win,feats,featureSlots,tiers,prereq,jobExp};
     if(!x.heartRun)v.slots=slotLimit(s,x,v);
     return v;
   }
@@ -43331,7 +44474,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     const skill=profile(s).k(21);
     return tree?factor(skill,1.15)*(1+.1*divineBonus(x))*(1+.02*Math.min(3,Math.floor(kinds(x)/5))):factor(skill,1.25)*challenge;
   };
-  W.Cultivation.AdventurerModel=Object.freeze({active,stage,inHeart,currentLevel,unlockProgress,heartLevel,heartTime,get,fresh,godRoles,heartGrowth,heartMana,fruitRules,purchased,owns,repeatableUnlock,resetOnRaceChange,divineBonus,validate,has,trial,hist,autoGrowth,rebirthStatus,omniRace,growthRate,smartUnlocked,careerUnlocked,rank,kinds,count,F,K,profile,view,slotBreakdown,maxLevel,atLevelCap:N.full,experience:N.experience,validIndex,big});
+  W.Cultivation.AdventurerModel=Object.freeze({active,stage,inHeart,currentLevel,unlockProgress,heartLevel,heartTime,get,fresh,recordGrowth,recordMana,statistics,challengeMinimum,archive,godRoles,heartGrowth,heartMana,fruitRules,purchased,owns,repeatableUnlock,resetOnRaceChange,divineBonus,validate,has,trial,hist,autoGrowth,rebirthStatus,omniRace,growthRate,smartUnlocked,careerUnlocked,rank,kinds,count,F,K,profile,view,slotBreakdown,maxLevel,atLevelCap:N.full,experience:N.experience,validIndex,big});
 }(window.WIS));
 
 
@@ -43377,6 +44520,8 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     const x=fresh();x.freeRace=true;
     if(!old)return x;
     const ordinary=id==='challenge'||id==='cultivation';
+    x.stats.total=M.statistics(old,false);
+    if(ordinary)x.stats.current=M.statistics(old,true);
     if(id!=='outer')x.items=old.items.slice();
     for(const k of ['gates','plans','history','lockedRecord'])x[k]=copy(old[k]);
     x.sssRaces=(old.sssRaces||[]).slice();
@@ -43391,6 +44536,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       if(!disable){x.smart=old.smart;x.queue=old.queue.slice();}
     }
     if(id==='challenge'&&source)x.balance=x.growth=inheritedGrowth(source,old,quest);
+    if(x.balance)M.recordGrowth(x);
     if(quest==='advQuest1')x.race=2;
     if(quest==='advQuest8')x.soloBest=0;
     return x;
@@ -43398,14 +44544,61 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   function restore(next,live){
     const saved=get(live);if(!saved)return;
     const target=get(next)||fresh();
+    target.stats={total:M.statistics(saved,false),current:M.statistics(saved,true)};
     for(const k of ['items','progress','gates','plans','wins','history','lockedRecord','races'])target[k]=copy(saved[k]);
     for(const race of saved.sssRaces||[])add(target.sssRaces,race);
     target.learned=[...new Set([...known(target),...known(saved)])];
     next.cultivation.systems.adventurer=target;
   }
+  // All bloodlines share the current tier once the omni trait is active.
+  // During file import the flat activeChallenge alias is not attached yet.
+  function registerOmniRanks(s,x,tier){
+    if(tier<3||!omniRace(s)||s.meta.challenges.activeChallenge==='advQuest1')return false;
+    const {total,current}=x.stats;
+    for(let i=0;i<C.races.length;i++){
+      if(x.races.length<C.races.length)add(x.races,i);
+      if(current.ranks[i]<tier)current.ranks[i]=tier;
+      if(total.ranks[i]<tier)total.ranks[i]=tier;
+    }
+    return true;
+  }
+  // The ordinary career cap is 8000. Derive the god levels once from the
+  // high-water mark, even across offline batches, auto levels and reloads.
+  function multiProgress(x,careerM){
+    const earned=Math.min(100,x.multiLevels);
+    if(!x.god||!careerM||earned===100)return earned;
+    const start=x.multiStart??8000,high=hist(x);
+    if(N.compare(high,start)<=0)return earned;
+    if(N.compare(high,N.add(start,100-earned))>=0)return 100;
+    return earned+Number(BigInt(high)-BigInt(start));
+  }
+  function trainable(s,x,id){
+    return !!x.god&&!x.heartRun&&!trial(s,1)&&!has(s,23)&&rank(x)===6&&
+      validIndex(id,C.races.length)&&id!==x.race&&!x.sssRaces.includes(id);
+  }
+  const fullCollection=x=>x.items.slice(0,16).every(Boolean);
+  function readerRepeat(s){
+    const x=get(s);
+    if(!x||has(s,12)||!fullCollection(x))return null;
+    return C.challenges.find(c=>x.gates.includes(c.id)&&s.challengeCompletions[c.id]>0)?.id;
+  }
+  function unlockOmni(s,x,tier,loading=false){
+    if(x.heartRun||trial(s,1)||hist(x)<8000||x.sssRaces.length!==C.races.length||has(s,23))return;
+    // Preserve the fraction of the current fruit when gaining elf SSS.
+    if(x.race!==5&&tier===6&&!trial(s,7))x.food=x.food*70000/100000;
+    if(loading)s.meta.achievements.adv23=true;else record(s,23);
+  }
   function restoreMilestones(s){
     const x=get(s),flags=s.meta.achievements;
     if(!x)return;
+    if(x.rebirths||x.history.length||x.wins.includes(4)||x.best>=C.selfEvolution.level&&!trial(s,4))flags.adv13=true;
+    if(x.dragon>=100)flags.adv11=true;
+    if(x.multiLevels>=100||x.god&&!x.heartRun&&multiProgress(x,profile(s,x).careerM)>=100)flags.adv3=true;
+    // Wins and inventory alone cannot prove their ordering. Repeat a quest
+    // for the reader achievement; a job list is likewise no growth receipt.
+    if(x.god&&!trial(s,1)&&!x.heartRun&&rank(x)===6)add(x.sssRaces,x.race);
+    unlockOmni(s,x,rank(x),true);
+    if(registerOmniRanks(s,x,rank(x))&&x.races.length>=4)flags.adv5=true;
     // adv8 records the same 1000-level milestone across resets, including older saves.
     if(has(s,8)||hist(x)>=1000)flags.adv24=true;
     else if(flags.adv24){
@@ -43413,17 +44606,19 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       x.autoLearn=x.autoSpecial=false;
     }
   }
-  function check(s,x){
+  function recordMulti(x,multi){
+    x.stats.current.multi=Math.max(x.stats.current.multi,multi);
+    x.stats.total.multi=Math.max(x.stats.total.multi,multi);
+  }
+  function check(s,x,multi){
+    const careerM=multi===undefined?profile(s,x).careerM:multi;
+    recordMulti(x,careerM);
     const h=hist(x),n=kinds(x),c=wins(x);
     const tier=rank(x);
-    if(tier>=3&&!trial(s,1))add(x.races,x.race);
     if(tier===6&&!trial(s,1))add(x.sssRaces,x.race);
-    if(h>=8000&&x.sssRaces.length===C.races.length&&!has(s,23)){
-      // Acquiring the elf's SSS talent preserves the fraction of the current fruit.
-      if(x.race!==5&&tier===6&&!trial(s,1)&&!trial(s,7))x.food=x.food*70000/100000;
-      record(s,23);
-    }
-    const tests=[x.items[0],h>=51,h>=100,x.multiLevels>=100,n>=8,x.races.length>=4,h>=501,
+    unlockOmni(s,x,tier);
+    if(tier>=3&&!trial(s,1)&&!x.heartRun&&!registerOmniRanks(s,x,tier))add(x.races,x.race);
+    const tests=[x.items[0],h>=51,h>=100,multiProgress(x,careerM)>=100,n>=8,x.races.length>=4,h>=501,
       x.special.includes(4),h>=1000,x.passive,false,x.dragon>=100,false,x.rebirths,
       h>=100&&n>=5,h>=501&&c>=2,reached(s,'core.power',2.24e31)&&c>=3,reached(s,'core.power',2.28e40)&&c>=5,
       reached(s,'core.power',3e68)&&c>=7,x.god>0,x.god>0&&B.gt(W.Meta.UniverseCoefficients.amount(s,'universeCoefficient'),0),
@@ -43440,7 +44635,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   }
   function complete(s,id){
     const x=get(s);add(x.wins,Number(id.slice(8)));
-    if(x.items.slice(0,16).every(Boolean))record(s,12);
+    if(fullCollection(x))record(s,12);
     check(s,x);
   }
   function credit(x,n,flow){
@@ -43455,29 +44650,28 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       x.growth=N.pack(BigInt(x.growth)+balance-BigInt(x.balance));
       x.balance=N.pack(balance);
     }else{ x.growth=earned;x.balance=N.add(x.balance,n); }
+    if(x.balance!==before)M.recordGrowth(x,N.wide(earned)?N.pack(BigInt(x.balance)-BigInt(before)):n);
     if(flow)W.Simulation.RateReceipts.decimalCredit(flow,'growth',String(n),String(before),String(x.balance));
   }
   function accrue(x,amount,flow){
-    if(N.wide(amount)){
-      const split=N.splitWide(amount,x.carry);
-      if(split.whole)credit(x,split.whole,flow);
-      x.carry=split.carry;
-      return;
-    }
-    x.carry+=amount;
-    const whole=Math.floor(x.carry);
-    x.carry-=whole;
-    if(whole)credit(x,whole,flow);
+    if(!amount||amount==='0')return;
+    // Split in decimal even for ordinary levels. A float addition can round
+    // a sum just below one up to a spendable point before auto-learning.
+    const split=N.splitWide(amount,x.carry);
+    if(split.whole)credit(x,split.whole,flow);
+    x.carry=split.carry;
   }
   function claim(x,automatic=false,flow){
     const whole=Math.floor(x.pending);
     credit(x,whole,flow);
-    if(automatic)accrue(x,x.pending-whole,flow);
+    if(automatic)accrue(x,D.sub(x.pending,whole),flow);
     x.pending=0;x.start=x.high;x.best=Math.max(x.best,x.high);
   }
   function clearCareer(x){
+    M.archive(x);
     x.learned=known(x);
     x.balance+=x.refund;x.refund=0;
+    M.recordGrowth(x);
     x.jobs=[];x.enabled=[];x.skills=[];x.freePair=[];x.queue=[];
     x.prey=[];x.mimic=[];x.marked=0;
   }
@@ -43497,6 +44691,9 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     }
     if(!status.settledFirst)claim(x);
     clearCareer(x);
+    for(const row of [x.stats.total,x.stats.current]){
+      row.rebirths++;row.inherit=Math.max(row.inherit,startLevel);
+    }
     x.high=x.level=x.start=startLevel;x.exp=0;x.rebirths++;changeRace(x,race);
     // Reset power and career resources without restarting the shared run clock.
     const next=W.Core.Reset.apply('reincarnation',s,()=>R.call('freshState'),{overrides:{
@@ -43510,6 +44707,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     R.setState(next);R.call('resetTransientAccumulators');return true;
   }
   function changeRace(x,race){
+    if(x.race!==race)M.archive(x);
     // A legacy save can change race before its first settlement.
     if(x.race!==race&&rank(x)===6)add(x.sssRaces,x.race);
     const size=r=>r===5&&rank(x)>=6?70000:100000;
@@ -43517,10 +44715,26 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     x.race=race;
   }
   const jobPrice=(s,id)=>Math.ceil(C.jobs[id][3]*(has(s,1)?.9:1));
+  // Only manual additions for missing achievements may reopen a sealed
+  // career. Never disable an existing job or revoke a qualification.
+  function canSupplement(s,x,id,o=profile(s,x)){
+    if(!x.god||x.heartRun||trial(s,0)||!validIndex(id,C.jobs.length)||x.enabled.includes(id))return false;
+    const [tier,l]=C.jobs[id];
+    if(hist(x)<l||tier>1&&!o.tiers[tier-1])return false;
+    if(id===22&&!has(s,10))return true;
+    if(o.careerM>=2||has(s,11)&&(o.careerM>=1||has(s,3)))return false;
+    // A new same-tier job must actually add a part-time qualification.
+    if(!o.tiers[tier]||id===10||id===11||id===34&&x.items.slice(0,16).filter(Boolean).length<14)return false;
+    const after=profile(s,{...x,enabled:[...x.enabled,id]});
+    return after.careerM>o.careerM;
+  }
+  function noteFirstMulti(x,o){
+    if(x.god&&!o.careerM&&N.compare(hist(x),8000)>0)x.multiStart=hist(x);
+  }
   function cost(s,x,id,o=profile(s,x)){
     if(id<35){
       const [tier,l]=C.jobs[id];
-      if(x.god||trial(s,0)||x.jobs.includes(id)||hist(x)<l||tier>1&&!o.tiers[tier-1]||
+      if((x.god&&!canSupplement(s,x,id,o))||trial(s,0)||x.jobs.includes(id)||hist(x)<l||tier>1&&!o.tiers[tier-1]||
         id===10&&(trial(s,5)||!o.j(0)||!o.j(1))||id===11&&(trial(s,5)||!o.j(2)||!o.j(3))||
         id===34&&x.items.slice(0,16).filter(Boolean).length<14)return null;
       return jobPrice(s,id);
@@ -43550,7 +44764,8 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       x.mana=D.sub(x.mana,fee);x.divine.push(id-77);
     }else{
       const paid=o.is(0,4)&&(id===10||id===11)?fee*.9:fee;
-      x.balance-=paid;x.refund+=paid;
+      if(x.god)noteFirstMulti(x,o);
+      x.balance=x.god?N.add(x.balance,-paid):x.balance-paid;x.refund+=paid;
       if(id<35){x.jobs.push(id);x.enabled.push(id);}
       else{
         x.skills.push(id-35);
@@ -43558,11 +44773,15 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       }
     }
     add(x.learned,id);
-    if(!x.god)x.exp*=profile(s,x).need/o.need;
+    if(!x.god){
+      const after=profile(s,x);
+      x.exp*=after.need/o.need;
+      recordMulti(x,after.m);
+    }
     return true;
   }
   function autoBuy(s,x){
-    if(M.careerUnlocked(x))for(const id of x.queue)if(!M.owns(x,id))buy(s,x,id);
+    if(M.careerUnlocked(x))for(const id of x.queue)if((!x.god||id>=77)&&!M.owns(x,id))buy(s,x,id);
     if(!(x.autoLearn||x.autoSpecial)||!has(s,24))return;
     // Relearn one eligible, affordable purchase per settlement. First-time choices stay manual.
     let choice=null,lowest=Infinity,o;
@@ -43613,7 +44832,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       x.special.push(i);
       if(M.repeatableUnlock(i))add(x.learned,90+i);
       if(i===0&&!x.features.length)x.features.push(1);
-      if(i===7){x.god=1;x.divine=[0,1,2];x.balance-=1e6;}
+      if(i===7){if(!has(s,13)&&autoGrowth(s,x))record(s,13);x.god=1;x.divine=[0,1,2];x.balance-=1e6;}
     }
     return true;
   }
@@ -43681,7 +44900,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     for(const row of v.selected){
       const {i,q,progress}=row;
       x.kills[i]+=q*dt;
-      if(i===15&&v.m>=2)x.dragon+=q*dt;
+      if(i===15&&v.careerM>=2)x.dragon+=q*dt;
       if(i===24&&black)x.black+=q*dt;
       drop(x,i,progress*dt,row.firstMultiplier);
     }
@@ -43690,20 +44909,24 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     x.food+=v.food*dt;
     levelUp(s,x,v,v.exp*dt,flow);
     if(!x.passive&&x.high>=1500&&reached(s,'core.power',2.24e31))x.passive=true;
-    const automatic=autoGrowth(s,x),income=growthRate(s,x,v,dt);
+    const automatic=autoGrowth(s,x),income=D.mul(growthRate(s,x,v),dt);
     const settling=automatic&&x.pending>0;
     if(settling)claim(x,true,flow);
     accrue(x,income,flow);
-    if(automatic&&(settling||income>0)&&v.j(22)&&!has(s,10))record(s,10);
+    if(automatic&&(settling||income>0)){
+      if(!has(s,13))record(s,13);
+      if(v.j(22)&&!has(s,10))record(s,10);
+    }
     if(post&&x.godAuto&&!N.full(x))N.autoLevel(x,N.scaleRate(v.auto,dt));
     if(post){
-      const gain=v.mana*dt,before=x.mana;
+      const gain=D.mul(v.mana,dt),before=x.mana;
       const payment=W.Core.IncomePool.decimalPayment(x,'mana',x.mana,gain);
       x.total=D.income(x.total,payment.received);x.mana=payment.balance;
       if(D.cmp(x.total,x.mana)<0)x.total=x.mana;
+      if(payment.received!=='0')M.recordMana(x,payment.received);
       if(flow)T.decimalCredit(flow,'divinity',gain,before,x.mana);
     }
-    orchard(s,x,v);check(s,x);
+    orchard(s,x,v);check(s,x,v.careerM);
     if(!deferAutomation){
       const {balance,mana}=x;
       autoBuy(s,x);
@@ -43767,6 +44990,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     if(x.heartRun){
       if(op!=='exitHeart'&&op!=='abandonHeart')return false;
       if(op==='exitHeart'){
+        M.archive(x);
         x.heart=heartLevel(x.heartRun.seconds);x.carryHeart=true;
         W.Meta.Challenges.noteWin(s.meta.challenges,'advNobleHeart');
       }
@@ -43809,8 +45033,14 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
         break;
       case 'special':
         if(!validIndex(i,8)||!special(s,x,i,arg))return false;break;
+      case 'trainRace':
+        if(!trainable(s,x,i))return false;
+        add(x.sssRaces,i);add(x.races,i);
+        for(const row of [x.stats.total,x.stats.current])row.ranks[i]=6;
+        break;
       case 'job':
-        if(x.god||!x.jobs.includes(i)||trial(s,0)||!toggle(x.enabled,i,35))return false;
+        if(!x.jobs.includes(i)||trial(s,0)||x.god&&!canSupplement(s,x,i,o)||!toggle(x.enabled,i,35))return false;
+        if(x.god)noteFirstMulti(x,o);
         break;
       case 'buy':
         if(!validIndex(i,90)||!buy(s,x,i))return false;
@@ -43857,6 +45087,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
         if(!x.god||x.god>=3||!validIndex(i,3)||o.roles.includes(i))return false;
         const leaving=arg===undefined?x.role:arg;
         if(!o.roles.includes(leaving))return false;
+        M.archive(x);
         if(x.god===2)x.secondRole=leaving===x.role?o.roles[1]:i;
         if(leaving===x.role)x.role=i;
         break;
@@ -43878,6 +45109,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   const unlockLevel=stage=>C.monsters.slice(2,15).find(row=>B.eq(stage.threshold,row[3]))?.[1];
   const removes=(s,stage)=>active(s)&&M.unlockProgress(get(s))>=unlockLevel(stage);
   W.Cultivation.Adventurer=Object.freeze({...M,select,reset,restore,goal,complete,perform,settle,inheritance,rebirthLevel,inheritedGrowth,
+    canSupplement,trainable,readerRepeat,multiProgress,
     canPurchaseAt,cost,jobPrice,seal,sealPrerequisites,sealFunds,feeFor,removes,unlockLevel,heartBlock,restoreHeartMembership,check,restoreMilestones,repeatCost});
 }(window.WIS));
 
@@ -43888,9 +45120,12 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   const A=W.Cultivation.Adventurer,B=W.Core.BigNum,U=W.Meta.UniverseCoefficients,H=W.Meta.HighMultiverse;
   const C=W.Cultivation.AdventurerConfig;
   const high=s=>A.stage(s)>=3;
+  // Selection inspects every monster. Only the read-only providers below
+  // share it, and only while evaluating the same frozen balances.
+  const productionView=s=>W.Core.Effects.memoFrozen('adventurer.productionView',()=>A.view(s),s);
   function sources(s){
     if(!A.active(s))return [];
-    const o=A.view(s);
+    const o=productionView(s);
     return ['joules','power'].map(target=>({id:'adventurer'+target,name:'职业者等级',group:'职业者',target,
       sourceKind:'normal',value:B.BN(o[target]),dynamicResources:[],dynamic:false}));
   }
@@ -43920,7 +45155,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   }
   function rates(s){
     if(!A.stage(s))return [B.ZERO,B.ZERO,B.ZERO,B.ZERO];
-    const x=A.get(s),o=A.view(s),{d,stock,relic:t}=o,base=1+.2*Math.log10(1+x.total/1000);
+    const x=A.get(s),o=productionView(s),{d,stock,relic:t}=o,base=1+.2*Math.log10(1+x.total/1000);
     // The public purchase of N³ opens supply. Becoming a greater god alone does not.
     const top=x.god===4?3:o.high?2:Math.min(1,x.god-1);
     const last=o.rows[o.rows.length-1]?.i,storm=d(6)&&o.selected.some(y=>y.i===last)?.6:.4;
@@ -43985,10 +45220,13 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
         const n=BigInt(next),delta=n-BigInt(x.balance),earned=BigInt(x.growth)+(delta>0n?delta:0n);
         if(x.god!==4&&earned>BigInt(Number.MAX_SAFE_INTEGER))throw Error('成长值超出可结算范围');
         x.growth=N.pack(earned);x.balance=N.pack(n);
+        if(delta>0n)A.recordGrowth(x,operation==='add'?N.pack(delta):0);
       }else{
-        const total=D.cmp(next,before)>0?D.add(x.total,D.sub(next,before)):x.total;
+        const delta=D.cmp(next,before)>0?D.sub(next,before):'0';
+        const total=delta!=='0'?D.add(x.total,delta):x.total;
         if(!Number.isFinite(Number(total)))throw Error('神力超出可结算范围');
         x.total=preserve?total:D.credited(x.total,total);x.mana=next;
+        if(delta!=='0')A.recordMana(x,operation==='add'?delta:'0');
       }
       if(operation==='set')W.Core.IncomePool?.clear(x,field);
       return D.projectBalance(next);
@@ -44133,8 +45371,21 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     initialHigh:0,echo:'0',naturalN:'0',naturalZ:'0',
     lastN:'0',lastH:'0',lastZ:'0',boxAt:0
   });
+  // Same denomination as the wallets. A rank change clears natural receipts,
+  // but statistics span all ranks and ordinary rebuilds within a rebirth.
+  const emptyStats=()=>({peak:arr('0'),gained:arr('0'),privatePeak:arr('0'),privateGained:arr('0'),partial:false});
+  function recordIncome(x,id,balance,gain,dedicated=false){
+    const {total,current}=x.stats,peak=dedicated?'privatePeak':'peak',earned=dedicated?'privateGained':'gained';
+    if(D.cmp(balance,total[peak][id])>0)total[peak][id]=balance;
+    if(D.cmp(balance,current[peak][id])>0)current[peak][id]=balance;
+    if(gain==='0')return;
+    const old=total[earned][id],sum=D.add(old,gain);
+    total[earned][id]=sum;
+    current[earned][id]=current[earned][id]===old?sum:D.add(current[earned][id],gain);
+  }
   function fresh(){
     return {
+      stats:{total:emptyStats(),current:emptyStats()},
       version:1,birth:-1,pin:-1,r:arr(),best:arr(),stock:arr('0'),books:[],paths:[],collated:[],
       elapsed:0,clockRemainder:0,ritual:0,bless:0,swap:false,fuse:false,early:false,deep:false,gate:true,mirror:-1,
       tribute:[],lastBurial:0,burials:0,edict:0,proclaimed:0,paid:false,firstGoogol:-1,firstRing:-1,
@@ -44178,7 +45429,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     return {ms,layers,n,log,M:100*(1+l)**.65,b:.3+.05*l/(1+l),g:.25+.05*l/(1+l)};
   }
   const emptyScore=Object.freeze(score(0));
-  const rewards=(s,x=get(s))=>x&&x.boost&&x.unity&&ordinary(s)?score(x.unity):emptyScore;
+  const rewards=(s,x=get(s))=>x&&x.unity&&ordinary(s)?score(x.unity):emptyScore;
   function settleReading(x,keep){
     if(!x.reading)return false;
     const prev=x.unity;
@@ -44229,7 +45480,9 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     const x=fresh();
     if(!prev)return x;
     const outer=mode==='outer',ordinaryReset=mode==='infinity',run=mode==='run';
-    for(const k of ['h','plans','auto','track','boost','ticket'])x[k]=copy(prev[k]);
+    for(const k of ['h','plans','auto','track','ticket'])x[k]=copy(prev[k]);
+    x.stats.total=copy(prev.stats.total);
+    if(run)x.stats.current=copy(prev.stats.current);
     if(run)x.other=prev.other.slice();
     else x.h.other=x.h.other.map((v,j)=>BigInt(prev.other[j])>BigInt(v)?prev.other[j]:v);
     if(!outer)x.items=run?prev.items.slice():prev.items.map(n=>Math.min(n,limit));
@@ -44243,7 +45496,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   }
   Object.assign(M,{get,active,enabled,stage,frozen,ordinary,removes,has,quest,won,idx,arr,copy,grant,sum,count,moneyMin,product,decimal,
     U,duration,scaled,limitStock,creditStock,exact,project,standard,timesFraction,ratio,powerAt,firstPower,list,top,mastered,everMastered,priceClasses,worldFresh,
-    fresh,freshRun,anchors,bands,score,rewards,settleReading,priceR,seats,available,realName,tag,knowledge,proofOffer,proofActive,
+    emptyStats,recordIncome,fresh,freshRun,anchors,bands,score,rewards,settleReading,priceR,seats,available,realName,tag,knowledge,proofOffer,proofActive,
     proofFactor,onSelected});
 }(window.WIS));
 
@@ -44282,7 +45535,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     const {items}=x,rho=n=>items[n]/(50+items[n]);
     const amp=(1+y.g)*(has(s,13)?1.10:1);
     const w=arr(),same=arr(false),weights=late?advanced:base;
-    const bonus=.02*Math.min(5,items[14])+(x.wins.includes(2)?.10:0);
+    const bonus=.02*Math.min(C.treasures[14].limit,items[14])+(x.wins.includes(2)?.10:0);
     if(idx(i)){
       if(d[i])w[i]=1;
       for(const [id] of C.books[i].tags)same[id]=id!==i;
@@ -44299,7 +45552,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     const weak=x.weak&&w[two]&&y.n>=1e6?two:-1;
     const truth=late&&j>=3&&w[x.truth]&&(x.truth===i||x.subs.includes(x.truth))?x.truth:-1;
     const F=x.folds.length,V=count(x.folds),I=F-V,last=F?x.folds[F-1]:-1;
-    const Babel=1+.03*Math.min(5,items[15]);
+    const Babel=1+.03*Math.min(C.treasures[15].limit,items[15]);
     const near=own.filter(id=>id!==i&&r[id]>=Math.max(1,R-2)),ordained=i===7&&near.length>=2?x.edict:0;
     const supply=i===2?near.filter(id=>x.tribute.includes(id)):[];
     const proof=M.proofFactor(s,x,y);
@@ -44331,6 +45584,9 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     if(truth===7&&near.length>=3)bonus+=Math.min(.026*w[7],.24*(bonus-1));
     return {H,H0,H1,bonus,seal};
   }
+  function starBonus({own,i,R,r}){
+    return Math.min(.055,sum(own.map(n=>n===i?0:R-r[n]>=2?.026:.009)));
+  }
   function ability(o){
     const {x,i,R,r,d,w,y,rho,amp,truth,near,weak,reads,supply,arts,one,late,F,I}=o;
     const S=Math.min(18,y.M),lx=Math.log10(1+x.light),root=a=>Math.sqrt(a*S/40000);
@@ -44349,16 +45605,24 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     if(weak===1)benefit*=1+.006*reads;
     if(weak===4&&r[4]===R)benefit*=1.08;
     if(arts[4]&&!extra&&w[one]&&R<34)benefit*=1.045;
-    if(arts[6])benefit*=1+Math.min(.055,sum(o.own.map(n=>n===i?0:R-r[n]>=2?.026:.009)));
+    if(arts[6])benefit*=1+starBonus(o);
     if(arts[7]&&R%2)benefit*=1.05;
     if(i===2)benefit*=1+.085*supply.length;
     if(i===4&&r[x.mirror]===R&&r[i]===R)benefit*=1.17;
     return {benefit,authority,extra,lamp,cup,mirror,candidates,order};
   }
-  function efficiencies(o,frozenExponent){
+  function treasureBonus(id,count){
+    const {rate,limit}=C.treasures[id];
+    return rate*Math.max(0,count-limit);
+  }
+  function efficiencies(o,frozenExponent,inputs=null,previous=null){
     const {s,x,i,j,items,reads,R,r,books,live,phase,late,own,supply,y,main,F,I,Babel}=o;
     const rebuild=main&&x.replay&&R<37?3:1,unity=j===13?1+.5*Math.log10(y.M):Math.max(rebuild,y.M);
-    let all=unity*(1+.02*(F+I)*Babel)*(1+.015*items[10])*(x.bless===1?1.18:1);
+    // Add surplus pieces to the clock bonus before applying the common
+    // cultivation exponent. The original four capped effects stay separate.
+    let shared=treasureBonus(10,items[10]);
+    for(let id=14;id<=17;id++)shared+=treasureBonus(id,items[id]);
+    let all=unity*(1+.02*(F+I)*Babel)*(1+shared)*(x.bless===1?1.18:1);
     if(i===1)all*=1+(x.deep?.024:.02)*reads;
     if(i===5)all*=phase.crest?1.6:late?.972:.92;
     if(i===6&&x.gate&&own.length>C.entry.filter(q=>q<=R).length)all*=1.48;
@@ -44370,14 +45634,18 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     for(const n of own){
       if(equal&&r[n]===R)continue;
       const initial=books.owns.has(n+8)?hot&&x.best[n]<4?2.4:2:hot?1.5:1;
-      let v=initial*(1+R-r[n])**2*all*(1+.0005*items[n]);
+      let v=initial*(1+R-r[n])**2*all*(1+treasureBonus(n,items[n]));
       if(i===n)v*=benefit;
       else if(supply.includes(n))v*=.65;
       if(live[0]&&n===x.pin)v*=1.12;
       if(live[2]&&r[n]<R)v*=1.6;
       if(live[5]&&D.cmp(x.stock[n],D.mul(standard(r[n],o.proof),.5))>=0)v*=1.30;
       if(catchUp&&R-r[n]>=2)v*=1.5;
-      rates[n]=exp===1?v:B.toNumber(P.applyCultivationGain(B.BN(v),exp));
+      // Re-evaluate every condition, including the wheel and stock cutoffs.
+      // Only the final scalar power is identical for equal operands.
+      if(inputs)inputs[n]=v;
+      rates[n]=exp===1?v:previous?.exponent===exp&&previous.inputs?.[n]===v
+        ?previous.rates[n]:B.toNumber(P.applyCultivationGain(B.BN(v),exp));
     }
     return rates;
   }
@@ -44390,8 +45658,8 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     const batch=E.rateBatch(o.s);
     const calculate=()=>B.mul(B.mul(B.pow(2,R-1),B.pow10(log)),multiplier);
     const base=batch?batch.derive('mysticBase',[R,log,multiplier],calculate):calculate();
-    const jRate=10*(1+.12*items[8])*(live[4]?5:1);
-    const pRate=(1+.15*items[9])*(1+.03*Math.min(20,x.burials))*(ordained===2?5:1)*
+    const jRate=10*(1+treasureBonus(8,items[8]))*(live[4]?5:1);
+    const pRate=(1+treasureBonus(9,items[9]))*(1+.03*Math.min(20,x.burials))*(ordained===2?5:1)*
       (live[3]?3*1.2**books.grand.length:1)*(live[4]?1.5:1);
     return {joules:B.mul(base,jRate),power:B.mul(base,pRate)};
   }
@@ -44446,7 +45714,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       if(weak===6)factor.push(.85);
     }
     if(kind==='fold'){
-      factor.push(1-.03*Math.min(5,x.items[15]));
+      factor.push(1-.03*Math.min(C.treasures[15].limit,x.items[15]));
       if(weak===5&&x.elapsed%phase.period>=2*phase.period/3)factor.push(.90);
     }
     if(i===5&&phase.crest&&kind!=='enter')factor.push(.72);
@@ -44454,7 +45722,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     if(arts[7]&&R%2===0&&['book','enter','ritual'].includes(kind))factor.push(.88);
     return scaled(product(U(q),c,...factor),proof);
   }
-  Object.assign(M,{tier,pulse,phase,readyArt,context,view,preview,crown,ability,efficiencies,baseSources,rise,cost});
+  Object.assign(M,{tier,pulse,phase,readyArt,context,view,preview,crown,starBonus,ability,treasureBonus,efficiencies,baseSources,prime,rise,cost});
 }(window.WIS));
 
 
@@ -44694,6 +45962,10 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   function clearWheel(x){
     for(const w of x.windows){w.amount='0';w.echo='0';}
   }
+  function necromancy(natural,base,late){
+    const rate=late?.036:.045,cap=D.mul(base,rate);
+    return {rate,cap,retained:M.moneyMin(cap,D.mul(natural,.20))};
+  }
   function applyRise(o,id,v,p){
     const {x,i,r,late,w,weak,truth,arts,R}=o,old=x.natural[id],pre=x.stock[id];
     const resetStock=j=>{
@@ -44721,11 +45993,12 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       }
       if(i!==0&&late&&w[0]&&x.paid)x.stock[id]=D.add(x.stock[id],product(t,.041,w[0]));
       if(weak===0&&x.paid)x.stock[id]=D.add(x.stock[id],D.mul(t,.07));
-      if(arts[1])x.stock[id]=D.add(x.stock[id],M.moneyMin(D.mul(t,late?.036:.045),D.mul(old,.20)));
+      if(arts[1])x.stock[id]=D.add(x.stock[id],necromancy(old,t,late).retained);
     }
     // The old rank and reserve were cleared above. Only the new rank's
     // return award may leave a fresh remainder in this wallet.
     x.stock[id]=W.Core.IncomePool.decimal(x,'stock'+id,'0',x.stock[id],M.creditStock);
+    M.recordIncome(x,id,x.stock[id],x.stock[id]);
     x.paid=false;
   }
   function applyLibrary(o,kind,id,v,p){
@@ -44763,7 +46036,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     }
   }
   Object.assign(M,{fail,name,side,learn,enter,studyLevel,studyReason,enterReason,entryTarget,payment,delayedEntry,charge,pack,
-    ritualBooks,ritualCost,ritualParts,riteParts,libraryQuote,clearWheel,applyLibrary});
+    ritualBooks,ritualCost,ritualParts,riteParts,libraryQuote,clearWheel,necromancy,applyLibrary});
 }(window.WIS));
 
 
@@ -44800,7 +46073,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     const pieces=opening?.pieces??B.toNumber(T.getTreasureAwardMultiplier(s));
     return {common,pieces,progress:product(common,has(s,14)?1.5:1)};
   }
-  function earn(s,id,value,factors=treasureFactors(s),thirds=false){
+  function treasureCredit(s,id,value,factors=treasureFactors(s),thirds=false){
     const x=get(s);
     const unit=id<8?3:1;
     let p=D.add(x.progress[id],product(value,thirds?1:unit,factors.progress,id===x.track&&has(s,15)?2:1));
@@ -44808,7 +46081,11 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     while(D.cmp(p,price)>=0){
       p=D.sub(p,price);n+=factors.pieces;price=product(need(id,n),unit);
     }
-    x.progress[id]=p;
+    return {progress:p,count:n,need:price};
+  }
+  function earn(s,id,value,factors,thirds=false){
+    const x=get(s),{progress,count:n}=treasureCredit(s,id,value,factors,thirds);
+    x.progress[id]=progress;
     if(n===x.items[id])return;
     x.items[id]=n;
     if(!has(s,14)&&x.items.filter(Boolean).length>=8)award(s,14);
@@ -44894,13 +46171,21 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     if(get(s))for(let i=0;i<6;i++)if(won(s,i))n++;
     return n;
   };
-  function localPlan(s,o,opening=null){
+  // Keep both multipliers on the segment, including across private 100 ms
+  // repricing. Only previews may infer eligibility from the remaining balance.
+  function combined(s,factor){
+    return product(factor,W.Cultivation.Science.contractMultiplier(s.cultivation.systems.science));
+  }
+  const previewMultiplier=s=>combined(s,W.Simulation.Compensation.previewFactor(s));
+  function localPlan(s,o,opening=null,factor=opening?.factor??W.Simulation.Compensation.incomeFactor(s),previous=null){
+    const multiplier=opening?.multiplier??combined(s,factor);
     const exponent=opening?.exponent??W.Core.Penalties.cultivationGainExponent(s);
-    return {exponent,rates:M.efficiencies(o,exponent),factors:treasureFactors(s,opening?.factors),
+    const inputs=exponent===1?null:[];
+    return {exponent,factor,multiplier,inputs,rates:M.efficiencies(o,exponent,inputs,previous),factors:treasureFactors(s,opening?.factors),
       supply:o.x.world.stage===4?M.lift(o)[4]:1};
   }
-  function productionPlan(s){
-    const o=M.view(s),plan=localPlan(s,o);
+  function productionPlan(s,factor){
+    const o=M.view(s),plan=localPlan(s,o,null,factor);
     if(o.x.world.stage){
       plan.shares=M.shares(s);plan.stocks=M.rawKeys.map((_,j)=>M.stock(s,j));
     }
@@ -44934,7 +46219,9 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       const limit=product(t,w[5],(late&&i!==5?.22:.15)+.10*rho(5),lambda);
       const extra=M.moneyMin(limit,D.add(window.amount,window.echo));
       if(expected)expect(expected.stock,i,extra);
-      x.stock[i]=W.Core.IncomePool.decimal(x,'stock'+i,x.stock[i],extra,M.creditStock);
+      const before=x.stock[i];
+      x.stock[i]=W.Core.IncomePool.decimal(x,'stock'+i,before,extra,M.creditStock);
+      M.recordIncome(x,i,x.stock[i],D.sub(x.stock[i],before));
       if(truth===5)next=M.moneyMin(D.mul(window.amount,.46),D.mul(t,.065));
     }
     window.ms=0;window.amount='0';window.echo=next;
@@ -44944,11 +46231,13 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     for(const id of own){
       const rate=plan.rates[id];
       if(!rate)continue;
-      const total=product(U(r[id]),rate,ms/1000),a=x.world;
+      // Multiply the exact decimal stream before allocation, precision and
+      // inherited receipts. Do not inflate the clock or a carried balance.
+      const total=product(U(r[id]),rate,ms/1000,plan.multiplier),a=x.world;
       const fraction=a.stage===4?a.allocation[id]:0;
       const saving=fraction?scaled(product(total,fraction/100,plan.supply)):'0';
       const amount=scaled(fraction?D.mul(total,(100-fraction)/100):total);
-      rows.push({id,amount,saving,full:Math.min(2,rate*((100-fraction)/100))*(ms/1000)});
+      rows.push({id,amount,saving,full:Math.min(2,rate*Number(plan.multiplier)*((100-fraction)/100))*(ms/1000)});
     }
     return rows;
   }
@@ -44985,6 +46274,15 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       }
       return total/step*step;
     };
+    function append(increase){
+      if(last!==increase){
+        let label=labels.get(increase);
+        if(label===undefined){label=format(increase);labels.set(increase,label);}
+        parts.push([0,label]);
+      }
+      parts[parts.length-1][0]++;
+      last=increase;
+    }
     for(let i=0;i<ticks;i++){
       const total=balance+delta+pending;
       const next=floor(total);
@@ -44999,14 +46297,29 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
         }
       }
       balance+=increase;
-      if(record){
-        if(last!==increase){
-          let label=labels.get(increase);
-          if(label===undefined){label=format(increase);labels.set(increase,label);}
-          parts.push([0,label]);
+      if(record)append(increase);
+      // After landing on this grid, each remaining credit pays either
+      // floor(delta/step) units or one more. Only use this recurrence
+      // when no rounding boundary or reserve truncation can intervene.
+      const left=ticks-i-1;
+      if(i===0&&owner&&left>=2&&balance===next&&step<=pool.decimalLimit){
+        const end=balance+pending+delta*BigInt(left);
+        if(end<ceiling){
+          const low=delta/step*step,carry=delta-low;
+          if(record){
+            const high=low+step;
+            for(let j=0;j<left;j++){
+              pending+=carry;
+              if(pending>=step){pending-=step;released=true;append(high);}
+              else append(low);
+            }
+          }else{
+            pending+=carry*BigInt(left);
+            if(pending>=step){released=true;pending%=step;}
+          }
+          balance=end-pending;
+          break;
         }
-        parts[parts.length-1][0]++;
-        last=increase;
       }
     }
     if(owner&&(pending||saved!=='0'))pool.saveDecimal(owner,key,format(pending),released);
@@ -45063,17 +46376,25 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       // a receipt later in the same constant-rate run.
       if(books.owns.has(id+8))stop(id,D.add(amount,reserve));
     }
-    if(live.includes(true))stop(10,'0.1');
-    if(books.grand.length)stop(11,'0.1');
+    // Independent time-based treasure progress uses heart and compensation
+    // only, like other progress sources. Never multiply point receipts again.
+    const progress=product(.1,plan.factor);
+    if(live.includes(true))stop(10,progress);
+    if(books.grand.length)stop(11,progress);
     if(ticks<2)return 0;
     let added='0';
     const contributions=[];
     for(const {id,amount,saving,full} of rows){
       if(expected){expect(expected.stock,id,amount,ticks);expect(expected.private,id,saving,ticks);}
-      if(saving!=='0')x.world.private[id]=creditSeries(x.world.private[id],saving,ticks,false,x.world,'stock'+id).after;
+      if(saving!=='0'){
+        const prior=x.world.private[id];
+        x.world.private[id]=creditSeries(prior,saving,ticks,false,x.world,'stock'+id).after;
+        M.recordIncome(x,id,x.world.private[id],D.sub(x.world.private[id],prior),true);
+      }
       const before=x.stock[id],{after,parts}=creditSeries(before,amount,ticks,true,x,'stock'+id);
       const value=D.sub(after,before);
       x.stock[id]=after;
+      M.recordIncome(x,id,after,value);
       x.natural[id]=D.add(x.natural[id],value);
       x.peaks[id]=peak(x.peaks[id],after);
       if(books.owns.has(id+8))earn(s,id,value,plan.factors,true);
@@ -45096,8 +46417,8 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     // Preserve the exact order of all floating point cup contributions.
     for(let k=0;k<ticks;k++)for(const values of contributions)x.pending+=values[k];
     const dt=ticks*100;
-    if(live.includes(true))earn(s,10,String(dt/1000),plan.factors);
-    if(books.grand.length)earn(s,11,String(dt/1000),plan.factors);
+    if(live.includes(true))earn(s,10,product(dt/1000,plan.factor),plan.factors);
+    if(books.grand.length)earn(s,11,product(dt/1000,plan.factor),plan.factors);
     tickWindow(o,added,dt,plan.rates[i]>0,expected);
     if(x.firstGoogol===-1&&M.firstPower(s))x.firstGoogol=x.elapsed+100;
     x.elapsed+=dt;
@@ -45115,19 +46436,24 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     let added='0';
     for(const {id,amount,saving,full} of streams(o,plan,ms)){
       if(expected){expect(expected.stock,id,amount);expect(expected.private,id,saving);}
-      if(saving!=='0')x.world.private[id]=W.Core.IncomePool.decimal(x.world,'stock'+id,x.world.private[id],saving,M.creditStock);
+      if(saving!=='0'){
+        const prior=x.world.private[id];
+        x.world.private[id]=W.Core.IncomePool.decimal(x.world,'stock'+id,prior,saving,M.creditStock);
+        M.recordIncome(x,id,x.world.private[id],D.sub(x.world.private[id],prior),true);
+      }
       const before=x.stock[id],raw=D.add(before,amount);
       const installed=W.Core.IncomePool.decimal(x,'stock'+id,before,amount,M.creditStock,raw);
       const value=installed===raw?amount:D.sub(installed,before);
       x.stock[id]=installed;
+      M.recordIncome(x,id,installed,value);
       x.natural[id]=D.add(x.natural[id],value);
       x.peaks[id]=peak(x.peaks[id],x.stock[id]);
       x.pending+=installed===raw?full:Math.min(2*dt,M.ratio(value,scaled(U(r[id]))));
       if(id===i)added=value;
       if(books.owns.has(id+8))earn(s,id,value,factors,true);
     }
-    if(live.includes(true))earn(s,10,String(dt),factors);
-    if(books.grand.length)earn(s,11,String(dt),factors);
+    if(live.includes(true))earn(s,10,product(dt,plan.factor),factors);
+    if(books.grand.length)earn(s,11,product(dt,plan.factor),factors);
     tickWindow(o,added,ms,rates[i]>0,expected);
     x.elapsed+=ms;
     if(x.elapsed%10000===0){x.light=M.sum(x.peaks);x.offer+=x.pending;x.pending=0;}
@@ -45138,7 +46464,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     const a=get(live);
     if(!a)return;
     const b=get(next)||M.fresh();
-    for(const k of ['h','wins','tests','items','progress','plans','track','ticket'])b[k]=M.copy(a[k]);
+    for(const k of ['h','stats','wins','tests','items','progress','plans','track','ticket'])b[k]=M.copy(a[k]);
     next.cultivation.systems.mystic=b;
   }
   function retention(s,kind,cap=null){
@@ -45156,8 +46482,8 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   function sumKept(x,cap){
     return x.items.reduce((t,n)=>t+(cap==null?n:Math.min(n,B.toNumber(cap))),0);
   }
-  Object.assign(M,{retention,eternal,award,need,earn,lightThreshold,peak,challengeAllowed,goal,complete,check,countWins,
-    localPlan,productionPlan,produce,restore,creditSeries,boundary,batch});
+  Object.assign(M,{retention,eternal,award,need,treasureCredit,earn,lightThreshold,peak,challengeAllowed,goal,complete,check,countWins,
+    previewMultiplier,localPlan,productionPlan,produce,restore,creditSeries,boundary,batch});
 }(window.WIS));
 
 
@@ -45324,6 +46650,9 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   const cost=(r,k,...factors)=>scaled(product(M.U(r),k,...factors));
   const free=(x,j,lock)=>lock&&D.cmp(x.stock[j],lock[j])<0?'0':lock?D.sub(x.stock[j],lock[j]):x.stock[j];
   const high=o=>o.x.world.stage>=3;
+  const endlessEcho=x=>x.wins.includes(3);
+  const pageRetention=x=>(x.wins.includes(0)?.5:1/3)+.03*Math.min(C.treasures[16].limit,x.items[16]);
+  const rewriteActive=(x,id)=>x.world.redone.includes(id)&&(x.birth===id||endlessEcho(x));
   function worldQuote(o,kind,id,v={},locks){
     const {s,x,books,i,r,R,y}=o,a=x.world,t=a.stage;
     const Cn=key=>W.Meta.Infinity.has(s,key);
@@ -45377,8 +46706,8 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       const layer=a.layers[id]+1;
       if(v.layer!=null&&v.layer!==layer)return fail('层数已改变');
       if(r[id]<37+layer)return fail(C.signs[id]+'需达到 '+(37+layer)+' 阶');
-      const bill=cost(37+layer,100+20*layer,1-.02*Math.min(10,o.bookmarks??x.items[17]),
-        x.wins.includes(3)?.8:1,M.veil(a,y)===2?.8:1);
+      const bill=cost(37+layer,100+20*layer,1-.02*Math.min(C.treasures[17].limit,o.bookmarks??x.items[17]),
+        endlessEcho(x)?C.corridor.write:1,M.veil(a,y)===2?.8:1);
       special=[id,M.moneyMin(a.private[id],bill)];
       bills[id]=D.sub(bill,special[1]);
     }else return fail('未知世界动作');
@@ -45438,7 +46767,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     x.h.world=Math.max(x.h.world,a.stage);
     return true;
   }
-  function openPage(a,i,retain,h,trial=false){
+  function openPage(a,i,retain,h,trial=false,mirror=false){
     const p=[0,0,0],order=BigInt(a.order);
     for(const j of a.books){
       const factor=j===a.front?1:j===i?retain:0;
@@ -45453,6 +46782,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       if(j===6)p[2]+=.60*factor*echo;
       if(j===7)p[2]+=.10*a.redone.length*factor*echo;
     }
+    if(mirror)p[2]+=.18*Math.max(p[0],p[1]);
     return p;
   }
   const compress=y=>B.mul(10,B.BN(B.add(1,B.BN(B.add(1,B.div(y,10))).ln())).ln());
@@ -45470,22 +46800,24 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     };
   }
   function worldBase(a,i,n,b,h,retain,special,veil,trial=false,all=false,pricing=null){
-    const k=a.order,home=openPage(a,i,retain,h,trial),mark=a.stage===4&&a.mark===2?1.30:1;
+    // Trials use one birth index (or -1). The main run may instead
+    // supply its paid rereads, including the birth volume exactly once.
+    const active=id=>special===id||Array.isArray(special)&&special.includes(id);
+    const k=a.order,home=openPage(a,i,retain,h,trial,active(4)),mark=a.stage===4&&a.mark===2?1.30:1;
     const basis=2+.10*a.books.length+.15*a.redone.length+.2*Math.log2(1+sum(a.layers))+
       (all?.35:.25)*Math.log2(1+Math.min(...a.layers));
     const stockN=B.div(n,1000),denN=B.add(1,stockN);
-    const single=B.div(basis*(1+home[0])*(veil===0?1.25:1)*mark,B.pow(denN,special===0?.38:.5));
-    const multi=a.stage<2?B.ZERO:B.div(B.mul(compress(B.pow(stockN,special===2?.63:.5)),
+    const single=B.div(basis*(1+home[0])*(veil===0?1.25:1)*mark,B.pow(denN,active(0)?.38:.5));
+    const multi=a.stage<2?B.ZERO:B.div(B.mul(compress(B.pow(stockN,active(2)?.63:.5)),
       (1+home[1])*(veil===0?1.25:1)*mark),B.sqrt(B.add(1,B.div(b,1000))));
     let high=B.ZERO;
     if(a.stage>=3){
-      const bonus=special===1?Math.min(.6,.16*B.toNumber(B.BN(denN).ln())):0;
-      const decay=(special===6?.32:.5)-(veil===1?.14:0);
-      if(special===4)home[2]+=.18*Math.max(home[0],home[1]);
-      const low=special===3?1+.12*Math.max(0,3-B.toNumber(h)):1;
+      const bonus=active(1)?Math.min(.6,.16*B.toNumber(B.BN(denN).ln())):0;
+      const decay=(active(6)?.32:.5)-(veil===1?.14:0);
+      const low=active(3)?1+.12*Math.max(0,3-B.toNumber(h)):1;
       const input=.68*(basis+bonus);
       const raw=trial&&pricing?pricing(input,k):H.weaken(compress(input),k);
-      high=B.div(B.mul(raw,(special===7?2.42:2.3)*(1+home[2])*low*mark),B.pow(B.add(1,B.div(h,10)),decay));
+      high=B.div(B.mul(raw,(active(7)?2.42:2.3)*(1+home[2])*low*mark),B.pow(B.add(1,B.div(h,10)),decay));
     }
     const box=a.stage<4?B.ZERO:B.mul(B.log10(denN),basis*(a.mark===0?1.5:1)*(veil===2?1.10:1));
     return [single,multi,high,box];
@@ -45493,17 +46825,44 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   function worldRates(s){
     if(!M.stage(s))return [B.ZERO,B.ZERO,B.ZERO,B.ZERO];
     return E.memoFrozen('mystic.worldRates',()=>{
-      const o=M.view(s),{x,i,y,items}=o,a=x.world,boost=M.lift(o);
-      const n=U.amount(s,U.keys[0]),b=U.amount(s,U.keys[1]),h=H.amount(s);
-      const retain=(x.wins.includes(0)?.5:1/3)+.03*Math.min(4,items[16]);
-      const raw=worldBase(a,i,n,b,h,retain,a.redone.includes(i)?i:-1,M.veil(a,y),false,has(s,23));
-      const gift=M.gift(y),multi=(1+.03*items[12])*(has(s,19)?1.10:1);
-      const serpent=1+.04*items[13];
-      const high=(has(s,22)?1.1:1)*(a.initialHigh>0?1.25:1)*(x.wins.includes(1)&&B.lt(h,3)?1.25:1);
-      const extra=[multi,multi,serpent*high,serpent*(x.wins.includes(3)?1.15:1)];
-      const reward=won(s,5)?1.10:1;
-      return raw.map((value,j)=>B.mul(value,reward*boost[j]*extra[j]*(j===3?gift.box:gift.world)));
+      const o=M.view(s);
+      return worldRatesAt(o,o.x.world,M.lift(o));
     },s);
+  }
+  function worldRatesAt(o,a,boost){
+    const {s,x,i,y,items}=o;
+    const n=U.amount(s,U.keys[0]),b=U.amount(s,U.keys[1]),h=H.amount(s);
+    const retain=pageRetention(x);
+    const echo=endlessEcho(x);
+    const raw=worldBase(a,i,n,b,h,retain,echo?a.redone:rewriteActive(x,i)?i:-1,M.veil(a,y),false,has(s,23));
+    const gift=M.gift(y),multi=(1+M.treasureBonus(12,items[12]))*(has(s,19)?1.10:1);
+    const serpent=1+M.treasureBonus(13,items[13]);
+    const high=(has(s,22)?1.1:1)*(a.initialHigh>0?1.25:1)*(x.wins.includes(1)&&B.lt(h,3)?1.25:1);
+    const extra=[multi,multi,serpent*high*(echo?C.corridor.high:1),serpent*(echo?C.corridor.box:1)];
+    const reward=won(s,5)?1.10:1;
+    return raw.map((value,j)=>B.mul(value,reward*boost[j]*extra[j]*(j===3?gift.box:gift.world)));
+  }
+  // Quote one additional layer against the same inventory and active bonuses.
+  // Keep hypothetical worlds out of the live state's frozen rate cache.
+  function writePreviews(o){
+    const {s,x}=o,a=x.world;
+    if(a.stage!==4)return null;
+    const e=M.evidence(o),boost=M.lift(o,e),second=M.second(o,e);
+    const before={total:e.total,lo:e.lo,rates:worldRates(s),increment:second.increment,
+      bookmark:{count:x.items[17],progress:x.progress[17],need:M.need(17,x.items[17])}};
+    const bookmark=M.treasureCredit(s,17,'1'),total=e.total+1;
+    // World production uses only total and minimum. Interpretation also
+    // depends on the distribution, so calculate it with each full vector.
+    const ratesByMinimum=new Map();
+    const after=e.pages.map((level,id)=>{
+      const pages=e.pages.slice();
+      pages[id]=level+1;
+      const lo=Math.min(...pages),world={...a,layers:pages};
+      if(!ratesByMinimum.has(lo))ratesByMinimum.set(lo,worldRatesAt(o,world,boost));
+      const {increment}=M.second(o,{...e,a:world,pages,total,lo});
+      return {total,lo,rates:ratesByMinimum.get(lo),increment,bookmark};
+    });
+    return {before,after,second,boost};
   }
   function contribute(s,result,parts){
     if(!M.stage(s))return;
@@ -45529,10 +46888,10 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   // change of a world multiplier or payment of a high-order echo. The
   // private ledger still prices every 100 ms inside the candidate.
   function offlineSpan(s,limit){
-    const a=get(s).world;
+    const x=get(s),a=x.world;
     if(a.stage<3)return limit;
     if(a.initialHigh>0)limit=Math.min(limit,a.initialHigh/1000);
-    if(get(s).birth===5&&a.redone.includes(5))limit=Math.min(limit,(30000-a.orderClock)/1000);
+    if(rewriteActive(x,5))limit=Math.min(limit,(30000-a.orderClock)/1000);
     return limit;
   }
   // Credit the shared universe only once. These receipts are non-spendable
@@ -45576,7 +46935,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     if(a.stage<3)return;
     a.initialHigh=Math.max(0,a.initialHigh-ms);
     if(a.order!==orderOf(s)){promoted(s);return;}
-    if(x.birth===5&&a.redone.includes(5))a.echo=D.add(a.echo,h);
+    if(rewriteActive(x,5))a.echo=D.add(a.echo,h);
     a.orderClock+=ms;
     if(a.orderClock>=30000){
       const gift=M.moneyMin('0.65',D.mul(a.echo,.18));
@@ -45603,7 +46962,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   }
   function legacy(s,id,order){
     const x=get(s);
-    if(!x||x.unity<540000||!x.boost||!M.ordinary(s)||!W.Core.Registries.isCultivationActive(s,id))return 1;
+    if(!x||x.unity<540000||!M.ordinary(s)||!W.Core.Registries.isCultivationActive(s,id))return 1;
     const j=owners.indexOf(id);
     return j<0||BigInt(x.h.other[j])<BigInt(order)?1:M.gift(M.rewards(s,x)).legacy;
   }
@@ -45615,7 +46974,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     const x=get(s);
     return !!(M.stage(s)>=3&&x.auto.highStop>0&&BigInt(orderOf(s))>=BigInt(x.auto.highStop));
   }
-  Object.assign(M,{offlineSpan,rawKeys,stock,reached,worldQuote,applyWorld,promoted,openPage,worldBase,worldRates,contribute,
+  Object.assign(M,{endlessEcho,rewriteActive,pageRetention,offlineSpan,rawKeys,stock,reached,worldQuote,applyWorld,promoted,openPage,worldBase,worldRates,writePreviews,contribute,
     shares,receipts,recordOther,legacy,rebuild,autoStop,trialPricing});
 }(window.WIS));
 
@@ -46334,7 +47693,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   const worlds=['create','world','multi','high','front','reread','promote','box','write','veil','mark'];
   const special=['read','readEnd','test','testPause','testFinish','testQueue','testAct'];
   const settings=['pin','bind','tribute','edict','gate','track','dismiss','bless','subs','weak','truth','arts','guest',
-    'boost','goal','queue','cancel','auto','planSave','planLoad','sacrifice','allocation','approve','guide','order','presetAll'];
+    'goal','queue','cancel','auto','planSave','planLoad','sacrifice','allocation','approve','guide','order','presetAll'];
   const actions=['birth',...library,...worlds,...settings,...special];
   const flags=['early','deep','gate','split','fallback','confirm','fuse','replace','cite','requireCite',
     'witness','enabled','pageAuto','restart','weak','rest','swap'];
@@ -46448,7 +47807,6 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
         if(!optional||id!==-1&&(!r[id]||!books.d[id]||i===id||x.subs.includes(id))||!x.library)return false;
         if(x.guest===5&&id!==5)M.clearWheel(x);
         x.guest=id;break;
-      case 'boost':if(!idx(id,2)||!x.h.world)return false;x.boost=!!id;break;
       case 'goal':
         if(id!==-1&&(!idx(id,116)||!has(s,0)&&i!==1))return false;
         x.focus=id;break;
@@ -46558,9 +47916,9 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     if(!enabled(s))return false;
     return !quote(M.context(s),kind,id,v).error;
   }
-  function snapshot(s){
+  function snapshot(s,factor){
     if(!enabled(s))return null;
-    return M.productionPlan(s);
+    return M.productionPlan(s,factor);
   }
   function approvedMs(owner,key,seconds){
     const micros=Math.round(seconds*1e6)+owner[key];
@@ -46608,7 +47966,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     while(left>0){
       const o=M.context(s),span=M.boundary(o,left);
       if(span<=0)throw Error('神秘学结算边界无效');
-      if(left<ms)plan=M.localPlan(s,o,unit.mystic);
+      if(left<ms)plan=M.localPlan(s,o,unit.mystic,unit.mystic.factor,offline?plan:null);
       const group=offline?M.batch(s,o,plan,span,expected):0;
       const dt=group||Math.min(span,100-x.elapsed%100);
       if(!group)M.produce(s,plan,dt,o,expected);
@@ -47011,7 +48369,8 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       }
       if(ready(o,'front')&&!frame.changed.has('front')&&a0.books.length){
         const h=W.Meta.HighMultiverse.amount(s),goal=a.frontGoal&&M.canConfigure(o,'frontGoal')?a.frontGoal-1:Math.min(2,t-1);
-        const page=id=>M.openPage({...a0,front:id},i,(x.wins.includes(0)?.5:1/3)+.03*Math.min(4,x.items[16]),h)[goal];
+        const mirror=M.rewriteActive(x,4),retain=M.pageRetention(x);
+        const page=id=>M.openPage({...a0,front:id},i,retain,h,false,mirror)[goal];
         let id=a0.front,rate=page(id);
         for(const candidate of a0.books){
           const next=page(candidate);
@@ -47147,6 +48506,18 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     check(a.stage===4||(!a.layers.some(Boolean)&&!a.allocation.some(Boolean)&&!a.private.some(x=>x!=='0')&&a.naturalN==='0'&&a.naturalZ==='0'),'续写');
     check(a.bought.every(v=>order(v)&&BigInt(v)>=3n&&BigInt(v)<=BigInt(a.order))&&new Set(a.bought).size===a.bought.length,'购阶');
   }
+  function validateStats(x){
+    check(record(x.stats),'统计');
+    const {total,current}=x.stats;
+    check(sameKeys(x.stats,{total,current}),'统计');
+    for(const row of [total,current]){
+      check(sameKeys(row,M.emptyStats())&&flag(row.partial),'统计范围');
+      for(const key of ['peak','gained','privatePeak','privateGained'])
+        check(vector(row[key],amount),'统计金额');
+    }
+    for(const key of ['peak','gained','privatePeak','privateGained'])
+      check(current[key].every((v,id)=>D.cmp(total[key][id],v)>=0),'统计累计');
+  }
   function validate(x){
     const defaults=M.fresh();
     check(x?.version===1,'版本');
@@ -47164,7 +48535,13 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       check(optional(x.secondary),'旧仪式记录');
       defaults.secondary=-1;
     }
+    const legacyStats=x.stats===undefined;
+    if(legacyStats)x.stats=defaults.stats;
+    // Older readers require the boolean. Normalize it only on the private
+    // load copy, after checking its type. Challenge status gates the bonus.
+    if(!Object.prototype.hasOwnProperty.call(x,'boost'))x.boost=true;
     shape(x,defaults,'主线',true);shape(x.h,defaults.h,'图鉴');shape(x.world,defaults.world,'世界',true);
+    x.boost=true;
     const h=x.h;
     for(const k of ['elapsed','lastBurial','burials','proclaimed','moves','light','unity','readMs','reading','carry','ticket','lastAction'])
       check(uint(x[k]),k);
@@ -47218,6 +48595,13 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
         entry(p.count,1,5)&&idx(p.limit,14)&&flag(p.expired)&&flag(p.advanced)&&(p.count>1||p.expired),'世界旁证');
     }
     validWorld(x.world);
+    if(legacyStats){
+      // Old light peaks are tiers. The only reliable lower bound is the
+      // held balance. Never count an opening balance as new production.
+      for(const row of [x.stats.total,x.stats.current]){
+        row.peak=x.stock.slice();row.privatePeak=x.world.private.slice();row.partial=true;
+      }
+    }else validateStats(x);
     check(x.tests.length===4&&(x.trial<0||x.tests[x.trial]),'世界试验');
     x.tests.forEach((t,j)=>{
       if(t===null)return;
@@ -47283,6 +48667,8 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
         ?W.Core.IncomePool.decimal(x,key,before,D.sub(raw,before),M.creditStock)
         :preserve?raw:M.limitStock(before,raw);
       if(operation==='set')W.Core.IncomePool?.clear(x,key);
+      if(D.cmp(x.stock[id],before)>0)
+        M.recordIncome(x,id,x.stock[id],operation==='add'?D.sub(x.stock[id],before):'0');
       return M.project(read(s));
     }
     function add(s,value,words){
@@ -47513,12 +48899,12 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
       { key:"greatHeavenlyVenerable", system:"仙道", name:"大天尊", description:"突破第三步·空劫。", reward:() => `根据本源数量提升法力、仙灵力、仙力、元力、涅力获取；当前 ×${format(greatHeavenlyVenerableMultiplier(state),4)}`, check: () => (WIS.Cultivation.Xiuzhen.get(state).highestRealm || 0)>=10 },
       { key:"universe", name:"宇宙", description:"抵达单体宇宙量级。", reward:() => `根据宇宙意志数量降低普通宝物进度需求；当前 ÷${format(ordinaryTreasureRequirementDivisor(state),4)}`, check: () => mysticUniverse(state)||adventurerUniverse(state)||!!state.cultivation.systems.science?.universe||hasAchievement("sci14")||(WIS.Cultivation.Xiuzhen.get(state).highestRealm || 0)>=7 || WIS.Meta.UniverseCoefficients.martialSingleUniverse(state) },
       { key:"infinityPower", name:"无限之力", description:"拥有至少1000单体宇宙系数N。", reward:"无限点数获取基础值+3（参与获取倍率计算）", check: inputs => inputs.coefficient(1000) },
-      { key:"eternalWitness", name:"一证永证", description:"完成无限挑战·圆环之理。", reward:"普通无限转生（含终末清算）、重置无限强化及快速入场保留体系挑战（含现实挑战）、已购三尸入口、有效纪录和文明重演快照。圆环、大罗入场除外", check: () => challengeCompletionCount("infinityRing")>0 },
+      { key:"eternalWitness", name:"一证永证", description:"完成无限挑战·圆环之理。", reward:"普通无限转生（含终末清算）、重置无限强化及快速入场保留体系挑战（含现实挑战）、已购三尸入口、有效纪录和文明重演快照。圆环之理、大罗兼修期间暂时清空，通关或退出时恢复，首次通关圆环也生效。", check: () => challengeCompletionCount("infinityRing")>0 },
       { key: "infantTransformationImmortal", system: "仙道", name: "婴变为仙", description: "解锁仙道·修真道·婴变。", reward: "解锁仙道挑战·阴虚阳实", check: () => (WIS.Cultivation.Xiuzhen?.get(state).highestRealm || 0) >= 2 },
       { key: "powerOne", name: "战力 1", description: "获得至少 1 战力。", reward: "解锁强化界面", check: inputs => inputs.total(1) },
       { key: "five", name: "战五渣", description: "累计获得 5 战力。", reward: "战力获取 ×1.05", check: inputs => inputs.total(5) },
       { key: "brick", name: "爆砖", description: "拥有 200 战力。", reward: "每个已达成成就提供 +0.1 J/秒", check: () => state.brickUnlocked },
-      { key: "trueBrick", name: "真爆砖", description: "一次锻炼获得 200 战力。", reward: "健身等级上限 +20", check: inputs => inputs.single(200) },
+      { key: "trueBrick", name: "真爆砖", description: "一次锻炼获得 200 战力。", reward: "健身等级上限 +20", singleTraining: true, check: inputs => inputs.single(200) },
       { key: "lightningFiveWhip", name: "闪电五连鞭", description: "2 秒内手动点击 5 次锻炼，可在锻炼区免费练习。", reward: "可以通过长按代替点击" },
       { key: "trainingUp", name: "练起来", description: "游戏时间达到10 分钟。", reward: "解锁统计界面", check: () => state.totalElapsedSeconds >= 600 },
       { key: "aspireImmortality", system: "仙道", name: "我欲成仙", description: "解锁炼气。", reward: "每个已解锁仙道境界使法力获取 ×1.2", check: () => state.qiRefiningUnlocked },
@@ -47607,6 +48993,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
                 : scaleIndex === 14
                   ? "获得本成就且当前战力达到 1e100 时，解锁「行动·大数」。"
                   : "奖励：后续加入",
+          singleTraining: true,
           check: inputs => inputs.scale(scale)
         }
       );
@@ -47657,10 +49044,10 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
 
   // Eligibility is sampled anew for every quote or commit. Read each complete
   // balance at most once and never evaluate the condition of an earned reward.
-  function achievementInputs() {
+  function achievementInputs(single) {
     const A = WIS.Core.Amount, full = A?.enabled();
     const reached = (amount, threshold) => full ? A.compare(amount, threshold) >= 0 : gte(amount, threshold);
-    let power, single, coefficient;
+    let power, coefficient;
     return {
       earned: state.meta.achievements,
       total(threshold) {
@@ -47687,7 +49074,7 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   function achievementDefinitions() {
     const inputs = achievementInputs();
     return orderedAchievements().map(rule => {
-      const { check, ...row } = rule;
+      const { check, singleTraining, ...row } = rule;
       row.completed = isCompleted(rule, inputs);
       if (typeof row.description === "function") row.description = row.description();
       if (typeof row.reward === "function") row.reward = row.reward(row.completed);
@@ -47713,11 +49100,25 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   }
 
   function recordCurrentAchievements() {
-    const inputs = achievementInputs(), pending = [];
+    return recordEligible(orderedAchievements());
+  }
+
+  // A confirmed training result may be too small to change stored power.
+  // Test only single-training rules against this attempt, never its preview
+  // or an accumulated balance. Keep a rejected repeat a complete no-op.
+  function recordProtectedTraining(gain) {
+    return recordEligible(orderedAchievements().filter(rule => rule.singleTraining), gain);
+  }
+
+  function recordEligible(rules, trainingGain) {
+    const inputs = achievementInputs(trainingGain), pending = [];
     // A grant can change other qualifications. Finish every check against
     // the same pre-grant state, then record in the original catalog order.
-    for (const rule of orderedAchievements()) {
+    for (const rule of rules) {
       if (rule.check && !recorded(inputs.earned, rule.key) && rule.check(inputs)) pending.push(rule.key);
+    }
+    if (trainingGain !== undefined && pending.length) {
+      WIS.Core.State.maxStatistic(state, "maxSinglePowerGain", trainingGain);
     }
     for (const key of pending) WIS.Meta.Achievements.record(state, key);
     return pending.length > 0;
@@ -47779,8 +49180,9 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
     unlockedKeys(state) {
       return Object.keys(state.meta.achievements || {}).filter((key) => state.meta.achievements[key]);
     },
+    pathCatalog:()=>orderedAchievements().filter(a=>a.system==='仙道'||a.system==='武道').map(({key,name,system})=>({key,name,system})),
     hasCurrent: hasAchievement, definitions: achievementDefinitions, states: achievementStates, completedCountForJ,
-    recordCurrent: recordCurrentAchievements, notifyNew: notifyNewAchievements,
+    recordCurrent: recordCurrentAchievements, recordProtectedTraining, notifyNew: notifyNewAchievements,
     createPresentation, beyondFractalReward,
     isTrainingCombo, trainingClickTarget: RAPID_TRAINING_CLICK_TARGET, trainingWindowMs: RAPID_TRAINING_CLICK_WINDOW_MS,
     achievementsUnlocked, upgradesUnlocked, cultivationUnlocked, treasuresUnlocked,
@@ -47788,6 +49190,130 @@ W.Cultivation.ScienceTier=Object.freeze({checkCandidate,gate,tiny,compact,wide,d
   });
 }(window.WIS));
 
+
+
+// js/cultivation/path-statistics.js
+(function definePathStatistics(W){
+  'use strict';
+  const {MartialConfig:K,Xiuzhen:X,ImmortalLogic:L}=W.Cultivation;
+  const choices=['immortal','martial'];
+  const counts=['immortalChoices','martialChoices','scatter','rebirth','heart'];
+  const fields=W.Core.State.fieldGroups['cultivation.systems.immortal.abilities'];
+  const spells=L.getAbilityIds().map(id=>[id,fields.includes(id+'Level')?id+'Level':id+'Unlocked']);
+  const challenges=Object.entries(W.Core.Config.challenges).filter(([,c])=>choices.includes(c.system));
+  const achievements=W.Meta.Achievements.pathCatalog();
+  const known=s=>achievements.filter(a=>s.meta.achievements[a.key]).map(a=>a.key);
+  const empty=()=>({immortalChoices:0,martialChoices:0,scatter:0,rebirth:0,heart:0,
+    realm:0,xiuzhen:0,root:0,immortalStage:0,martialStage:0,immortal:{},martial:{},arts:[],wins:[],partial:false});
+  const selected=(s,id)=>s.cultivation.active===id||s.cultivation.additional?.includes(id)||s.cultivation.paused?.includes(id);
+  function initial(s){
+    const total=empty(),current=empty(),prior=known(s);
+    const im=s.cultivation.systems.immortal,ma=s.cultivation.systems.martial;
+    current.immortalChoices=Number(!!selected(s,'immortal'));
+    current.martialChoices=Number(!!selected(s,'martial'));
+    total.immortalChoices=Math.max(current.immortalChoices,s.immortalSelectionCount||0);
+    total.martialChoices=current.martialChoices;
+    // The first scatter after a rebirth starts above its granted effect.
+    // A retained scatter can also predate the latest rebirth.
+    const scatter=s.scatterRebuildLevel||0;
+    current.scatter=total.scatter=scatter?Math.max(1,scatter-(s.reincarnationEffectLevel||0)):0;
+    // Mahayana may have granted all three effect levels without a single reset.
+    if(s.reincarnationLevel<3||!s.meta.achievements.mahayana&&s.advancedRealmLevel<5)
+      current.rebirth=total.rebirth=s.reincarnationLevel||0;
+    const evidence=prior.length||total.immortalChoices||total.martialChoices||total.scatter||total.rebirth||
+      s.lifetimeHighestCultivationRealmLevel||s.permanentRootLevel||im.xiuzhen?.lifetimeHighestRealm||
+      Object.keys(im.history.manualAbilities).length||Object.keys(ma.abilities).length||ma.history||
+      s.meta.statistics.martialHistory||challenges.some(([id])=>s.challengeCompletions[id]);
+    total.partial=current.partial=!!evidence;
+    return {total,current,prior};
+  }
+  // Observe on a detached row. Archiving before an action destroys levels
+  // preserves both manual and automatic purchases without granting them back.
+  function observe(s,row,lifetime){
+    const im=s.cultivation.systems.immortal,ma=s.cultivation.systems.martial,n=im.xiuzhen;
+    const immortal={...row.immortal},martial={...row.martial};
+    for(const [id,key] of spells){
+      const value=Math.max(Number(im.abilities[key])||0,lifetime&&im.history.manualAbilities[key]===true?1:0);
+      if(value)immortal[id]=Math.max(value,immortal[id]||0);
+    }
+    for(const {key} of K.abilities){
+      const value=Math.max(ma.abilities[key]||0,lifetime&&ma.history?.unlockedAbilities[key]?1:0);
+      if(value)martial[key]=Math.max(value,martial[key]||0);
+    }
+    const arts=new Set(row.arts),wins=new Set(row.wins);
+    for(const {key} of X.abilities)if(n.abilities[key]||lifetime&&n.history.abilities[key])arts.add(key);
+    for(const [id] of challenges)if(s.challengeCompletions[id]>0)wins.add(id);
+    if(lifetime){
+      if(s.meta.achievements.martialSingleUniverse)martial.fiveRealms=1;
+      if(s.meta.achievements.martialOtherShore)martial.daoAncestor=1;
+    }
+    const realm=Math.max(row.realm,W.Cultivation.Immortal.realmLevel(s),s.currentRebirthHighestCultivationRealmLevel||0,
+      lifetime?s.lifetimeHighestCultivationRealmLevel||0:0,lifetime?im.history.manualRealmLevel||0:0);
+    const xiuzhen=Math.max(row.xiuzhen,lifetime?X.lifetimeRealmLevel(n):n.realm);
+    // A fifth step or Road's End qualifies for promotion. The actual high
+    // order is a shared value, so require this path's own progress too.
+    const high=s.meta.highMultiverse?.order!=='0'&&!!s.meta.highMultiverse?.order;
+    const immortalStage=Math.max(row.immortalStage,xiuzhen>=17?4:
+      xiuzhen>=13||high&&n.realm>=12?3:xiuzhen>=11?2:xiuzhen>=7?1:0);
+    const martialStage=Math.max(row.martialStage,martial.beyondDao?4:
+      martial.selfTransformation||martial.sacrificeDao||high&&ma.abilities.roadEnd?3:
+      martial.daoAncestor||martial.leafHeaven||martial.roadEnd?2:martial.fiveRealms?1:0);
+    return {...row,immortal,martial,arts:[...arts],wins:[...wins],realm,xiuzhen,immortalStage,martialStage,
+      root:Math.max(row.root,s.permanentRootLevel||0)};
+  }
+  function view(s,current){
+    const data=s.meta.statistics.pathProgress||initial(s);
+    const row=observe(s,current?data.current:data.total,!current);
+    row.achievements=known(s).filter(key=>!current||!data.prior.includes(key));
+    return row;
+  }
+  // Sparse saves sort object keys. Rebuild the same order on archive and
+  // load so a save round trip preserves the exact session checkpoint.
+  function ordered(row){
+    const result=empty();
+    for(const key of Object.keys(result))result[key]=row[key];
+    for(const k of choices)result[k]=Object.fromEntries(Object.entries(row[k]).sort(([a],[b])=>a<b?-1:a>b?1:0));
+    return result;
+  }
+  function archive(s,infinity=false){
+    const prior=s.meta.statistics.pathProgress||initial(s);
+    if(!s.meta.statistics.pathProgress&&!prior.total.partial)return;
+    return {total:ordered(observe(s,prior.total,true)),current:infinity?empty():ordered(observe(s,prior.current,false)),
+      prior:infinity?known(s):prior.prior.slice()};
+  }
+  function increment(data,key){
+    if(!counts.includes(key)||!Number.isSafeInteger(data.total[key]+1))throw Error('仙武统计次数无效');
+    return {...data,total:{...data.total,[key]:data.total[key]+1},current:{...data.current,[key]:data.current[key]+1}};
+  }
+  function count(s,key){
+    const stats=s.meta.statistics;
+    const pathProgress=increment(stats.pathProgress||initial(s),key);
+    s.meta={...s.meta,statistics:{...stats,pathProgress}};
+  }
+  function validate(data){
+    const check=ok=>{if(!ok)throw Error('仙武统计记录无效');};
+    const object=v=>v&&typeof v==='object'&&!Array.isArray(v);
+    const ids=(v,list)=>Array.isArray(v)&&v.length<=list.length&&new Set(v).size===v.length&&v.every(id=>list.includes(id));
+    const uint=(v,max=Number.MAX_SAFE_INTEGER)=>Number.isSafeInteger(v)&&v>=0&&v<=max;
+    check(object(data)&&ids(data.prior,achievements.map(a=>a.key)));
+    const {total,current}=data;
+    for(const row of [total,current]){
+      check(object(row)&&typeof row.partial==='boolean'&&counts.every(key=>uint(row[key]))&&
+        uint(row.immortalStage,4)&&uint(row.martialStage,4)&&uint(row.realm,W.Core.Config.realms.length+3)&&uint(row.xiuzhen,X.realms.length)&&uint(row.root,3));
+      check(ids(row.arts,X.abilities.map(a=>a.key))&&ids(row.wins,challenges.map(([id])=>id)));
+      // Empty dictionaries are omitted by the sparse file writer.
+      for(const k of choices)if(row[k]===undefined)row[k]={};
+      check(object(row.immortal)&&object(row.martial));
+      for(const [id,n] of Object.entries(row.immortal))check(spells.some(([key])=>key===id)&&uint(n)&&n>0);
+      for(const [id,n] of Object.entries(row.martial))check(K.abilities.some(a=>a.key===id&&uint(n,a.maxLevel)&&n>0));
+    }
+    for(const k of [...counts,'realm','xiuzhen','root','immortalStage','martialStage'])check(current[k]<=total[k]);
+    for(const k of ['arts','wins'])check(current[k].every(id=>total[k].includes(id)));
+    for(const k of choices)for(const [id,n] of Object.entries(current[k]))check(n<=total[k][id]);
+    return {total:ordered(total),current:ordered(current),prior:data.prior};
+  }
+  W.Cultivation.PathStatistics=Object.freeze({spells,challenges,achievements,view,archive,initial,increment,count,validate});
+})(window.WIS);
 
 
 // js/simulation/fast-forward.js
@@ -50221,6 +51747,9 @@ WIS.Simulation.FastForward=Object.freeze({version:1,ledgerCache,applyTreasure,tr
    // A write, reanchor, or prefix replay replaces the private record or tail.
    // The yielding funding cursor keeps its original work-local arithmetic.
    const reuseWords=!privateFunding && A.enabled();
+   const frozenTower=reuseWords&&baseRule.immortal&&!recovering&&!W.Core.CertifiedRankMath.isWorkActive()&&
+    W.Core.Runtime.isProjection()&&
+    W.Core.Runtime.getMathPolicy()===W.Core.Runtime.MathPolicy.OFFLINE_APPROX;
    const addWords=reuseWords?addFundingView:L.add;
    let composedRecord=null,composedTail=null,composedWords=null;
    // Inherited-tail checks and post-credit archive boundaries are distinct.
@@ -50250,6 +51779,7 @@ WIS.Simulation.FastForward=Object.freeze({version:1,ledgerCache,applyTreasure,tr
       if(W.Core.AmountProducts.extended(fundingTail)===true)
        words=W.Core.AmountProducts.sumView(header,fundingTail,false,known||null,true);
      }
+     if(!words&&frozenTower)words=W.Core.AmountProducts.mergeTowerRows(fundingTail,creditHeader(r));
      if(!words)words=fundingWords(r,fundingTail,addWords);
      composedWords=words;composedRecord=r;composedTail=fundingTail;
     }
@@ -50264,7 +51794,10 @@ WIS.Simulation.FastForward=Object.freeze({version:1,ledgerCache,applyTreasure,tr
    let settledFunds=null,idle=false;
    function* settle(allowCompaction=true,opening=null){
     if(A.enabled()&&fundingTail.length>=32)W.Core.AmountProducts.prepareFundingView(fundingTail);
-    const funds=yield ()=>effective(r,fundingTail,fundingTail.length?currentFundingWords():null,key);
+    const words=frozenTower&&fundingTail.length?currentFundingWords():null;
+    const towers=words&&W.Core.AmountProducts.offlineFunding(words);
+    const funds=towers?C.create({...r,funding:towers.funding,acc:towers.acc}):
+     yield ()=>effective(r,fundingTail,fundingTail.length?currentFundingWords():null,key);
     let interval=null;
     if(canCertify){
      settledFunds=funds;
@@ -50287,9 +51820,14 @@ WIS.Simulation.FastForward=Object.freeze({version:1,ledgerCache,applyTreasure,tr
     const fullFunds=A.enabled()&&(fundingTail.length||r.acc.sign&&r.funding.layer>0||
       (curve.quoteBounds||curve.quoteWords)&&r.funding.gt(0))?
      yield currentFundingWords:null;
-    // Constructing the curve invalidates the previous local settlement.
-    // A later fixed-purse proposal revalidates this receipt with
-    // recordPayment, including the exact inventory checked by idleReceipt.
+    // At the original anchor there is no prior debit. Check the
+    // first price against all decoded factors before and after a credit.
+    if(towers&&!interval&&r.version===1&&r.context.type==='exponential'&&n.eq(r.n0)&&
+       !curve.quoteWords&&!curve.withFunding&&curve.logStep?.gt(0)){
+     const first=curve.cost(B.ONE);
+     if(curve.cost(B.ZERO).eq(0)&&!curve.quoteBounds?.(B.ONE,64)&&towers.below(first))
+      interval={batches:coordinates(B.ZERO),spent:coordinates(B.ZERO),nextCost:coordinates(first)};
+    }
     if(interval)lastSettlement={count:n,gained:B.ZERO,batches:restoreCoordinates(interval.batches),
      spent:restoreCoordinates(interval.spent),nextCost:restoreCoordinates(interval.nextCost)};
     const options={previous:n,fullFunds,retainedDebt:!fundingTail.length&&n.eq(start),
@@ -50323,7 +51861,10 @@ WIS.Simulation.FastForward=Object.freeze({version:1,ledgerCache,applyTreasure,tr
     if(allowCompaction&&A.enabled()&&n.gt(0)&&(fundingTail.length>4||fundingTail.some(w=>w.length>384))&&!previousPrefix&&!recovering&&!repriced&&!pending.length&&
        (idleKeys.has(key)||coreImprints.has(key)||baseRule.immortal||key==='originImprint')){
       const paid=yield ()=>curve.quoteBounds?.(lastSettlement.batches,64)?.hi??C.quoteWords(curve,lastSettlement.batches,lastSettlement.spent);
-      const small=yield* fixedPurse(r,fundingTail,paid,(words,head)=>{
+      // With no debit, a purse of at most two rounded atoms cannot
+      // preserve three independent positive factors. Keep the exact tail.
+      const separate=towers&&words.length>=3&&paid.length===1&&paid[0]==='0';
+      const small=!separate&&(yield* fixedPurse(r,fundingTail,paid,(words,head)=>{
         const priced=baseCurve.withFunding?baseCurve.withFunding(head,()=>words):baseCurve;
         const {batches:m,spent}=lastSettlement;
         // Compaction changed the purse. For consecutive integer stock and
@@ -50339,7 +51880,7 @@ WIS.Simulation.FastForward=Object.freeze({version:1,ledgerCache,applyTreasure,tr
         if(!C.coversLedger(words,priced,m,spent))return false;
         const check=C.solve(C.recordPayment(head,lastSettlement),priced,{previous:n,fullFunds:words});
         return check.count.eq(n)&&check.spent.eq(lastSettlement.spent);
-      });
+      }));
 
       if(small){
        // The opening header and residual form one rollback point, even
@@ -50489,7 +52030,14 @@ WIS.Simulation.FastForward=Object.freeze({version:1,ledgerCache,applyTreasure,tr
       let funded,split=null;
       if(delayed)fundingTail=delayed;
       else{
-       funded=yield ()=>addWords(currentFundingWords(),reuseWords?A.wordView(income):A.words(income));
+       funded=yield ()=>{
+        const opening=currentFundingWords(),credit=reuseWords?A.wordView(income):A.words(income);
+        return frozenTower&&W.Core.AmountProducts.mergeTowerRows(opening,credit)||addWords(opening,credit);
+       };
+       if(frozenTower){
+        const residual=W.Core.AmountProducts.mergeTowerRows(funded,header,true);
+        if(residual&&W.Core.AmountProducts.extended(residual))split=W.Core.AmountProducts.copyPrepared(residual);
+       }
        if(reuseWords&&livePricing&&shortPrice)
         split=yield ()=>W.Core.AmountProducts.splitFundingHeader(funded,header);
        fundingTail=split||(yield ()=>L.subtract(funded,header));
@@ -52215,7 +53763,8 @@ WIS.Simulation.FastForward=Object.freeze({version:1,ledgerCache,applyTreasure,tr
     const conquered = challenge?.rewardKey ? WIS.Meta.Infinity.rewardUnlocked(state,challengeKey) : challenge?.achievementKey
       ? WIS.Meta.Achievements.has(state, challenge.achievementKey)
       : isCompletionLimitReached(challenge, completionCount(state, challengeKey));
-    return challengeUnlocked(challengeKey) && (!state.hideCompletedChallenges || !conquered);
+    return challengeUnlocked(challengeKey) && (!state.hideCompletedChallenges || !conquered ||
+      challenge.system==='adventurer'&&WIS.Cultivation.Adventurer.readerRepeat(state)===challengeKey);
   }
   function challengeStartable(challengeKey) {
     return !WIS.Cultivation.Mystic?.frozen(state) && !WIS.Cultivation.Adventurer?.get(state)?.heartRun && !WIS.Cultivation.ScienceReplay?.isolated(state) && challengeUnlocked(challengeKey) && !state.activeChallenge &&
@@ -52286,7 +53835,7 @@ WIS.Simulation.FastForward=Object.freeze({version:1,ledgerCache,applyTreasure,tr
       const next = yield () => WIS.Core.Save.prepare(base).state;
       const old = next.meta.infinity, live = current.meta.infinity;
       if (next.activeChallenge || old.rebirthCount !== live.rebirthCount ||
-          old.ringChallengeActive !== live.ringChallengeActive ||
+          old.ringChallengeActive !== live.ringChallengeActive || old.outerRecords !== live.outerRecords ||
           (old.daluoPath === "pending" ? !live.daluoPath : old.daluoPath !== live.daluoPath))
         throw Error("无限周目或外层挑战已变化，无法恢复");
       return next;
@@ -52311,7 +53860,7 @@ WIS.Simulation.FastForward=Object.freeze({version:1,ledgerCache,applyTreasure,tr
     if (!canRestoreChallenge(key) || point?.key !== key || typeof point.text !== "string" ||
         point.id !== returnId(key, point.text)) throw Error("挑战恢复记录与当前挑战不符");
     const base = WIS.Simulation.WorkerProtocol.decode(point.text);
-    if (![76,77,80,81,82,83,84,85,86,87,88].includes(base?.schemaVersion) || base.version !== base.schemaVersion ||
+    if (![76,77,80,81,82,83,84,85,86,87,88,89].includes(base?.schemaVersion) || base.version !== base.schemaVersion ||
         !WIS.Core.SaveCompatibility.sparseEncoding(base.encoding) || base.offlineRecovery !== undefined ||
         base.data?.meta?.challenges?.returnPoint !== undefined || base.data?.meta?.challenges?.activeChallenge)
       throw Error("挑战恢复记录格式无效");
@@ -52326,7 +53875,8 @@ WIS.Simulation.FastForward=Object.freeze({version:1,ledgerCache,applyTreasure,tr
       // Only the receipt layer changes. Keep the sealed input and any
       // history, science or adventurer wrappers intact for the normal reader.
       if(before!==paid){
-        const outer=base.schemaVersion>=87?'scienceTierBaseVersion':'schemaVersion';
+        const file=base.schemaVersion===89?'outerBaseVersion':'schemaVersion';
+        const outer=base[file]>=87?'scienceTierBaseVersion':file;
         const layer=base[outer]===86?'incomePoolBaseVersion':outer;
         const wrapper=base[layer]===85?'mysticBaseVersion':base[layer]===84?'adventurerBaseVersion':
           base[layer]===83?'scienceBaseVersion':layer;
@@ -52445,7 +53995,7 @@ WIS.Simulation.FastForward=Object.freeze({version:1,ledgerCache,applyTreasure,tr
       const retainedClock='入场时如有剩余双倍时间，将予以保留。';
       // TREE and point multipliers can advance during confirmation. Quote the
       // rule here and pay the current amount in the rebirth transaction.
-      if(challenge.ringReset?!confirmEntry(challengeKey,`开启无限挑战「${challenge.name}」将保留累计游玩时间、成就、无限点数、无限强化、自动化开关和手动升级记录，清空其他游戏进度（包括宝物和挑战记录）；不获得本次转生点数。${WIS.Core.Reset.challengeSummary(state,"outer")}可在挑战期间进行其他挑战及转生。退出不恢复原进度。${retainedClock}`):!confirmEntry(challengeKey,`开启无限挑战「${challenge.name}」将进行一次无限转生。入场时达到 TREE(${WIS.Meta.InfinityConfig.minimumTree}) 即按当时进度结算无限点数，未达到则为 0 点。重置行动、强化与体系进度，并按无限转生规则保留宝物和强化。${WIS.Core.Reset.challengeSummary(state,"infinity")}挑战计时从0开始。退出不恢复原进度。${retainedClock}`))return false;
+      if(challenge.ringReset?!confirmEntry(challengeKey,`开启无限挑战「${challenge.name}」将保留累计游玩时间、成就、无限点数、无限强化、自动化开关和手动升级记录，清空其他游戏进度（包括宝物和挑战记录）；不获得本次转生点数。${WIS.Core.Reset.challengeSummary(state,"outer")}可在挑战期间进行其他挑战及转生。${retainedClock}`):!confirmEntry(challengeKey,`开启无限挑战「${challenge.name}」将进行一次无限转生。入场时达到 TREE(${WIS.Meta.InfinityConfig.minimumTree}) 即按当时进度结算无限点数，未达到则为 0 点。重置行动、强化与体系进度，并按无限转生规则保留宝物和强化。${WIS.Core.Reset.challengeSummary(state,"infinity")}挑战计时从0开始。退出不恢复原进度。${retainedClock}`))return false;
       try {runtime.call('infinityRebirth',{challengeKey,expectedRebirthCount:v.rebirthCount});switchPage('challenges');render();showNotice(`已开启无限挑战：${challenge.name}`);return true;}
       catch(error){console.error(`WIS infinite challenge start failed: ${challengeKey}`,error);showNotice('无限挑战启动失败，进度已保留');return false;}
     }
@@ -52459,7 +54009,7 @@ WIS.Simulation.FastForward=Object.freeze({version:1,ledgerCache,applyTreasure,tr
       ? (challenge.resetBigNumbers?"大数进度也将重置。":"")+"放弃时仅恢复入场重置的内容，完成后保留当前进度。"
       : challenge.system==='mystic'?"手动退出保留本轮建设，不发通关奖励。":"退出时直接结算纪录，不恢复原进度。";
     const outerRule = recoverable && (state.meta.infinity.ringChallengeActive || state.meta.infinity.daluoPath)
-      ? "外层无限挑战结束后将无法恢复。" : "";
+      ? "外层无限挑战结束后将无法恢复本次内层挑战的入场进度。" : "";
     if (!confirmEntry(challengeKey,`开启「${challenge.name}」${runLabel}将重置行动、强化与体系进度。${rule}${outerRule}`)) return false;
     const snapshot = {
       state: WIS.Core.State.cloneForSimulation(state),
@@ -52558,29 +54108,39 @@ WIS.Simulation.FastForward=Object.freeze({version:1,ledgerCache,applyTreasure,tr
   // Capture only on a winning/expiry edge. A nested win has ONE checkpoint.
   // These hooks are synchronous. The session worker separately owns durable ACKs.
   function commitTransition(run) {
-    let before,contract;
+    let before,priorCultivation,candidate;
     const wins=[];
     let failure;
     function begin(){
       if(before)return;
-      const meta=runtime.getState().meta;
-      const science=state.cultivation.systems.science;
-      if(science?.remaining)contract={remaining:science.remaining,contractTier:science.contractTier,contractRounding:science.contractRounding};
+      const owner=runtime.getState(),meta=owner.meta;
+      // Ordinary victories can write system history as well as the public
+      // completion count. Stage all cultivation writes (including a contract
+      // expiry or outer restore) lazily on the actual transition, never per tick.
+      candidate=WIS.Core.State.createDraft(owner);
+      priorCultivation=owner.cultivation;
       before={challenges:{...meta.challenges,challengeCompletions:{...meta.challenges.challengeCompletions}},
         infinity:{...meta.infinity,daluoVictories:[...(meta.infinity.daluoVictories||[])]},
         achievements:{...meta.achievements},martialQualifications:{...meta.martialQualifications}};
+      owner.cultivation=candidate.state.cultivation;
     }
     let changed;
     try {
       changed=run(begin,(key,repeat=false)=>wins.push({key,repeat}),text=>{failure=text;});
       if(before){
+        // Resolve simultaneous inner wins first. The old count must not
+        // increase the reward of an attempt played under the empty record.
+        if(before.infinity.outerRecords!==undefined&&!state.meta.infinity.daluoPath&&!state.meta.infinity.ringChallengeActive)
+          WIS.Core.Reset.restoreOuterRecords(runtime.getState(),before.infinity.daluoPath?'daluoCultivation':'infinityRing');
+        const owner=runtime.getState();
+        owner.cultivation=candidate.finishValue(owner.cultivation);
         WIS.Core.Effects.invalidate();
         if(saveState()===false)throw Error("挑战结算保存失败");
       }
     }catch(error){
       if(before){
         Object.assign(runtime.getState().meta,before);
-        if(contract)WIS.Cultivation.Science.copyContract(state.cultivation.systems.science,contract);
+        runtime.getState().cultivation=priorCultivation;
         WIS.Core.Effects.invalidate();
       }
       throw error;
@@ -54161,7 +55721,7 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
     }));
       return cultivation;
     });
-    const mystic=snapshot.cultivation.systems.mystic?yield ()=>snapshotRead(()=>WIS.Cultivation.Mystic.snapshot(snapshot)):null;
+    const mystic=snapshot.cultivation.systems.mystic?yield ()=>snapshotRead(()=>WIS.Cultivation.Mystic.snapshot(snapshot,factor)):null;
     const science=snapshot.cultivation.systems.science?yield ()=>snapshotRead(()=>quote(()=>WIS.Cultivation.Science.snapshot(snapshot))):null;
     const bigNumbersUnlocked=yield ()=>options.frozenOffline?read(()=>WIS.Meta.BigNumbers.get(snapshot).unlocked):snapshotRead(()=>WIS.Meta.BigNumbers?.syncUnlock(snapshot));
     // BigNumbers' private transaction both assigns a replacement and writes to
@@ -54733,7 +56293,11 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
     if(options?.frozenOffline!==true||options.evolutionPlan||options.mapPlan||options.compiledResources)return WIS.Simulation.LegacySettlementCheckpoints.retired();
     function failed(error){return error;}
     try {
-    const candidate=S.cloneForSimulation(state), roots=[state.core,state.powerSystem,state.cultivation,state.meta];
+    // Only the four domain roots are installed. Keep legacy accessors on
+    // the private frame and build effect indices on their first read.
+    const detached=options.offline===true&&!options.historicalOnline&&WIS.Core.Amount?.enabled();
+    const candidate=detached?S.cloneSettlementInput(state):S.cloneForSimulation(state);
+    const roots=[state.core,state.powerSystem,state.cultivation,state.meta];
     const mathPolicy=options.offline===true ? R.MathPolicy.OFFLINE_APPROX : R.MathPolicy.ONLINE_EXACT;
     if(!options.frozenOffline)R.withMathPolicy(mathPolicy,()=>R.withState(candidate,()=>R.withOfflineExecution(()=>E.withIsolatedState(candidate,()=>WIS.Cultivation.ExplorationProgress.settleRetained(candidate)))));
     let unit, preparation, parts, closed=false, workMs=0,revision=0,phase='prepare';
@@ -54755,11 +56319,17 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
               try {if(!unit) {
                 if(!preparation)preparation=prepareWork(candidate,seconds,{...options,borrowSources:true});
                 if(!preparation.advance(deadline).done)return {done:false};
-                unit=preparation.result();parts=commitParts(candidate,unit,{projection:true});return {done:false};
+                unit=preparation.result();
+                // The detached segment owns rollback. Only enter the private
+                // resource scope for a synchronous credit, never across a yield.
+                const privateResources=WIS.Core.Amount?.enabled()
+                  ? callback=>WIS.Core.Resources.withPrivateCandidate(candidate,callback) : null;
+                parts=commitParts(candidate,unit,{projection:true,privateResources});
+                return {done:false};
               }
               return parts.next();
               } finally {WIS.Simulation.Profiler.withScope('offline',()=>WIS.Simulation.Profiler.record("settlementWallMs",clock()-settlementStarted));}
-            })))));}
+            },detached)))));}
           finally {
             for(const key of Object.keys(WIS.tmp.rates))if(!Object.prototype.hasOwnProperty.call(rates,key))delete WIS.tmp.rates[key];
             Object.assign(WIS.tmp.rates,rates);
@@ -55640,6 +57210,7 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
           if(typeof base==='boolean'&&typeof value!=='boolean'||(typeof base==='number'||B.isDecimal(base))&&!B.parseFinite(value))throw transferError('invalid candidate state field: '+key);
         }
         for(const key of ['totalElapsedSeconds','reincarnationElapsedSeconds','currentScaleElapsedSeconds','lastUpdateAt'])if(typeof candidate[key]!=='number'||!Number.isFinite(candidate[key])||candidate[key]<0)throw transferError('candidate clock field: '+key);
+        if(!clock.validElapsedCarry(candidate.core.runtime))throw transferError('candidate elapsed carry');
         const random=candidate.core.runtime.randomState;if(!Number.isInteger(random)||random<0||random>4294967295)throw transferError('candidate RNG');
         const r=packet.result;
         if(!r||typeof r!=='object'||!Number.isFinite(r.processedSeconds)||r.processedSeconds<=0||r.processedSeconds>seconds+epsilon||!Number.isFinite(r.remainingSeconds)||r.remainingSeconds<0||Math.abs(r.remainingSeconds-Math.max(0,seconds-r.processedSeconds))>epsilon||r.clockCommitted!==true||!Number.isSafeInteger(r.operations)||r.operations<0||!Number.isSafeInteger(r.compatibilitySubsteps)||r.compatibilitySubsteps<0||!Number.isFinite(r.logicalTickRemaining)||r.logicalTickRemaining<0||r.logicalTickRemaining>simulationStepSeconds+epsilon)throw transferError('candidate processed range');
@@ -55742,6 +57313,23 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
           rateHistories.set(owner,history);
         }
         return history?.begin(policy);
+      }
+      // Each offline simulation owns its bounded literal and formula caches.
+      // Never hold a projection open across a yield or a slot change.
+      let offlineProofs=new WeakMap();
+      function offlineWork(state,seconds,options){
+        const work=WIS.Simulation.FixedSegment.createWork(state,seconds,options);
+        if(options.historicalOnline||!WIS.Core.Amount?.enabled())return work;
+        let scope=offlineProofs.get(state);
+        if(!scope){
+          scope={formulas:WIS.Core.AmountFormulas.createOfflineProofScope(),
+            projections:WIS.Core.Amount.createProjectionScope({offline:true})};
+          offlineProofs=new WeakMap();
+          offlineProofs.set(state,scope);
+        }
+        return {...work,advance(deadline){
+          return scope.projections.run(()=>scope.formulas.run(()=>work.advance(deadline)));
+        }};
       }
       function onlineProofScope(state){
         if(!WIS.Core.Amount?.enabled())return null;
@@ -55944,10 +57532,10 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
             candidate.core.runtime.lastSettlement={seconds:dt,gains:value.resourceGains,
               mainChanged:Object.fromEntries(fixedKeys().map(k=>[k,!eq(amounts[k],WIS.Simulation.ResourceGroups.read(candidate,k))])),at:candidate.totalElapsedSeconds};
             const elapsedClock=queueSpeed?clock.divide(dt,queueSpeed):clock.multiply(dt,timeSegment.clockRatio||0);
-            candidate.totalElapsedSeconds=live?clock.add(candidate.totalElapsedSeconds,elapsedClock):sample&&(!queueSpeed||timeSegment.strictQueueEnd)
-              ? original.totalElapsedSeconds+(queueSpeed?clock.divide(clock.add(result.processedSeconds,dt),queueSpeed):
-                clock.multiply(clock.add(result.processedSeconds,dt),timeSegment.clockRatio||0))
-              : candidate.totalElapsedSeconds+elapsedClock;
+            if(!live&&sample&&(!queueSpeed||timeSegment.strictQueueEnd)){
+              const elapsed=clock.add(result.processedSeconds,dt);
+              clock.addElapsed(candidate,queueSpeed?clock.divide(elapsed,queueSpeed):clock.multiply(elapsed,timeSegment.clockRatio||0),original);
+            }else clock.addElapsed(candidate,elapsedClock,candidate,live);
             if(queueSpeed)queueClockRemaining=Math.max(0,clock.subtract(queueClockRemaining,elapsedClock));
             if(!unit.mysticFrozen&&!candidate.unlockedAchievements?.trainingUp&&candidate.totalElapsedSeconds>=600)recordCurrentAchievements();
             if(draft)candidate=draft.finish();R.setState(candidate);E.invalidate();
@@ -56171,7 +57759,18 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
         // effects execute on disposable branches. No persistence before success.
         const S = WIS.Core.State;
         let draft = options.foreground ? S.createDraft(original) : null;
-        if(draft)Object.assign(original,draft.state);
+        // Nested currency commits can replace a whole root with a plain object
+        // that still shares unchanged branches with the live state. Keep the
+        // draft's root setters installed until all end-of-step writes finish.
+        let descriptors=null;
+        function mountForeground(){
+          if(!descriptors)descriptors=Object.fromEntries(roots.map(key=>[key,Object.getOwnPropertyDescriptor(original,key)]));
+          Object.defineProperties(original,Object.fromEntries(roots.map(key=>[key,Object.getOwnPropertyDescriptor(draft.state,key)])));
+        }
+        function detachForeground(){
+          if(descriptors){Object.defineProperties(original,descriptors);descriptors=null;}
+        }
+        if(draft)mountForeground();
         else if(!options.fixedCandidate)Object.assign(original,S.toSerializable(original));
         if (draft) options = { ...options, foregroundSource: () => draft.finish(), beginForegroundCommit(unit) {
           // Finish the planning draft before any income is committed. Automation
@@ -56181,7 +57780,7 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
             unit[key] = draft.finishValue(unit[key]);
           unit.snapshot = snapshot;
           draft = S.createDraft(snapshot);
-          Object.assign(original, draft.state);
+          mountForeground();
         } };
         transactionDepth++;
         try {
@@ -56192,6 +57791,7 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
                 getState(), clock.multiply(result.processedSeconds,options.compensationClockRatio));
             }
             if (!(result.processedSeconds > 0) && !result.eventCommitted) {
+              detachForeground();
               Object.assign(original, previous);
             } else if (!options.projection && !WIS.Core.Runtime.isProjection()) {
               getState().core.runtime.lastSettlement = {
@@ -56208,7 +57808,13 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
               WIS.Core.Amount?.checkDomain(finished);
               WIS.Cultivation?.ScienceTier?.checkCandidate(finished,previous);
               if(wins)for(const {key,repeat} of wins)WIS.Meta.Challenges.noteWin(finished.meta.challenges,key,repeat);
+              detachForeground();
               Object.assign(original,finished);
+              // Materialization copies enumerable fields. Reattach the old
+              // Xiuzhen accessors only to a newly committed resources map.
+              const rows=original.cultivation?.systems?.immortal?.xiuzhen?.resources;
+              if(rows&&rows!==previous.cultivation?.systems?.immortal?.xiuzhen?.resources)
+                WIS.Meta.UniverseCoefficients.bindLegacyView(original);
             }
             return result;
           });
@@ -56221,6 +57827,7 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
           }
           return result;
         } catch (error) {
+          detachForeground();
           WIS.Simulation.FixedSegment.restoreConfirmed(fixedConfirmed);
           Object.assign(original, previous);
           if (getState() !== original) WIS.Core.Runtime.setState(original);
@@ -56232,6 +57839,7 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
           deferredSaveRequested = savedDeferred;
           throw error;
         } finally {
+          detachForeground();
           transactionDepth--;
           const committedRates = { ...WIS.tmp.rates };
           WIS.Core.Effects.invalidate();
@@ -56314,7 +57922,7 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
         const processedClockSeconds = safeElapsed > 0
           ? safeClockSeconds * Math.min(1, processedSeconds / safeElapsed)
           : 0;
-        state.totalElapsedSeconds += processedClockSeconds;
+        clock.addElapsed(state,processedClockSeconds);
         if (!offline && state.highestScaleIndex > previousScaleIndex) {
           showScaleNotice(SCALE_THRESHOLDS
             .slice(previousScaleIndex + 1, state.highestScaleIndex + 1)
@@ -56335,7 +57943,7 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
         restoreOnlineMetrics(point){if(point)for(const k of ['segments','gameSeconds','compatibilitySubsteps','continuousSegments'])onlineMetrics[k]=point[k];},
         planOfflineMacro(){return WIS.Simulation.LegacySettlementCheckpoints.retired();},
         prepareFixedWork(seconds, options={}) {
-          if(options.frozenOffline===true)return WIS.Simulation.FixedSegment.createWork(getState(),seconds,{
+          if(options.frozenOffline===true)return offlineWork(getState(),seconds,{
             rateBatch:beginRateBatch(getState(),WIS.Core.Runtime.MathPolicy.OFFLINE_APPROX),
             offline:true,frozenOffline:true,...(options.historicalOnline===true?{historicalOnline:true}:{}),clockRatio:options.clockRatio,
             beforeEndEvents(candidate,dt,unit) {
@@ -56693,8 +58301,8 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
       }
 
       let lastInputYieldAt=-Infinity;
-      function yieldForFirstPaint(requirePaint = false, privateCandidate = false) {
-        if (typeof context.yieldToHost === "function") return context.yieldToHost(privateCandidate);
+      function yieldForFirstPaint(requirePaint = false, privateCandidate = false, offlineTail = false) {
+        if (typeof context.yieldToHost === "function") return context.yieldToHost(privateCandidate,offlineTail);
         // rAF callbacks run before paint. A second frame lets the running panel
         // render between callbacks before the async worker resumes. Ordinary
         // continuation slices retain their existing host-task yield cadence.
@@ -58040,7 +59648,7 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
         const queuedClock=result.queueRemainingClockSeconds;
         const acceptedClockSeconds = queuedClock!==undefined?clockMath.subtract(task.remainingClockSeconds,queuedClock):
           Math.min(task.currentClockRemaining, acceptedSeconds * clockRatio);
-        if(!result.clockCommitted)getState().totalElapsedSeconds += acceptedClockSeconds;
+        if(!result.clockCommitted)clockMath.addElapsed(getState(),acceptedClockSeconds);
         if (!getState().unlockedAchievements?.trainingUp &&
             getState().totalElapsedSeconds >= 600 && recordCurrentAchievements()) {
           markAchievementsDirty();
@@ -58366,7 +59974,8 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
             // Until a candidate commits, the preceding checkpoint still owns all its time.
             if (!privateCandidate) checkpointCatchUp(catchUpPaused);
             if(catchUpPaused)break;
-            if (planningYieldRequested || catchUpTasks.length > 0 || !madeProgress) await yieldForFirstPaint(false, privateCandidate);
+            if (planningYieldRequested || catchUpTasks.length > 0 || !madeProgress)
+              await yieldForFirstPaint(false,privateCandidate,catchUpTasks.length===1&&catchUpTasks[0].source==='offline');
           }
           if (generation !== catchUpGeneration) return;
           if (!catchUpPaused && catchUpTasks.length===1 && catchUpTasks[0]?.source==='online' &&
@@ -58748,12 +60357,12 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
 }(window.WIS));
 
 }
- const bundle={"build":"release-0.6.0.3-20261230-r2","sha256":"f067edce37321e0d011cf0d146f704e19e3767fbe1fd6c430563ee2486b2d7d7","scripts":["js/core/build-config.js","js/vendor/break_eternity.min.js","js/core/namespace.js","js/core/bignum.js","js/core/closed-form-batch.js","js/core/stable-product-quotient.js","js/core/finite-progress.js","js/core/signed-ledger.js","js/core/rank.js","js/core/rank-math.js","js/core/rank-certified-math.js","js/core/rank-projection.js","js/core/rank-exact.js","js/core/rank-g-cost.js","js/core/rank-budget.js","js/core/rank-basis.js","js/meta/rank-settlement.js","js/core/amount-products.js","js/core/amount-ledger.js","js/core/amount.js","js/core/amount-precision.js","js/core/income-pool.js","js/core/amount-formulas.js","js/meta/treasure-rules.js","js/meta/infinity-config.js","js/meta/infinity.js","js/cultivation/martial-config.js","js/cultivation/reality-config.js","js/cultivation/science-config.js","js/cultivation/adventurer-config.js","js/cultivation/mystic-config.js","js/core/config.js","js/meta/big-numbers.js","js/meta/closed-rank-cost.js","js/meta/closed-rank-settlement.js","js/core/registry.js","js/core/formulas.js","js/core/penalties.js","js/core/integration.js","js/core/runtime.js","js/cultivation/xiuzhen.js","js/core/probability.js","js/simulation/settlement-clock.js","js/simulation/compensation.js","js/cultivation/martial-amount.js","js/cultivation/martial.js","js/meta/high-multiverse.js","js/core/amount-migration.js","js/core/state.js","js/core/save.js","js/core/resources.js","js/cultivation/resources.js","js/meta/big-number-resources.js","js/core/effects.js","js/core/sources.js","js/core/reset.js","js/power/scale-logic.js","js/power/scale.js","js/cultivation/immortal-logic.js","js/cultivation/immortal.js","js/cultivation/martial-system.js","js/cultivation/science-ledger.js","js/cultivation/science-tier.js","js/cultivation/science-economy.js","js/cultivation/reality-model.js","js/cultivation/reality.js","js/cultivation/science-replay.js","js/cultivation/science-model.js","js/cultivation/science.js","js/cultivation/science-system.js","js/cultivation/adventurer-levels.js","js/cultivation/adventurer-model.js","js/cultivation/adventurer.js","js/cultivation/adventurer-system.js","js/cultivation/mystic-model.js","js/cultivation/mystic-formulas.js","js/cultivation/mystic-library.js","js/cultivation/mystic-production.js","js/cultivation/mystic-interpretation.js","js/cultivation/mystic-world.js","js/cultivation/mystic-trials.js","js/cultivation/mystic-plans.js","js/cultivation/mystic.js","js/cultivation/mystic-automation.js","js/cultivation/mystic-save.js","js/cultivation/mystic-system.js","js/meta/achievements.js","js/simulation/fast-forward.js","js/meta/treasure-ledger.js","js/meta/treasures.js","js/meta/closed-treasures.js","js/cultivation/exploration-progress.js","js/cultivation/closed-natural.js","js/core/closed-batch-migration.js","js/meta/challenges.js","js/simulation/automation.js","js/simulation/profiler.js","js/simulation/production-window.js","js/simulation/resource-groups.js","js/simulation/fixed-sources.js","js/simulation/predictor-groups.js","js/simulation/strong-feedback-checkpoint.js","js/simulation/legacy-settlement-checkpoints.js","js/simulation/checkpoint-strategy.js","js/simulation/fixed-segment.js","js/simulation/settlement-limit.js","js/simulation/discard-effects.js","js/simulation/step.js","js/simulation/offline.js","js/simulation/worker-protocol.js","js/ui/format.js","js/simulation/offline-headless.js","js/simulation/offline-worker-entry.js"]};
- const prelude="'use strict'; self.window=self; self.document=Object.freeze({hidden:false});\n",suffix="\n\n// js/ui/format.js\n(function defineUIFormat(WIS) {\r\n  \"use strict\";\r\n  const { BN:legacyBN, abs: absBN, div: divBN, gt, gte, isFiniteBN, isNaNBN, toNumber } = WIS.Core.BigNum;\r\n  // Presentation is the only generic projection boundary for complete values.\r\n  const displayValue=value=>WIS.Core.Amount?.isAmount(value)?WIS.Core.Amount.project(value):value;\r\n  const BN=value=>legacyBN(displayValue(value));\r\n  function formatCompact(value, divisor, suffix) {\r\n    const scaled = toNumber(divBN(displayValue(value), displayValue(divisor)));\r\n    const rounded = Math.abs(scaled) >= 999.995\r\n      ? Math.sign(scaled) * 999.99\r\n      : Number(scaled.toFixed(2));\r\n    return `${rounded}${suffix}`;\r\n  }\r\n\r\n  function trimFixed(value, fractionDigits = 2) {\r\n    return value.toFixed(fractionDigits).replace(/\\.?0+$/, \"\");\r\n  }\r\n\r\n  // Display policy only: nine-digit scientific exponents use existing ee notation.\r\n  const SCIENTIFIC_EXPONENT_DISPLAY_LIMIT = 1e8;\r\n  function formatScientificParts(mantissa, exponent, sign = 1, fractionDigits = 2) {\r\n    const scale = Math.pow(10, fractionDigits);\r\n    let roundedMantissa = Math.round((mantissa + 1e-12) * scale) / scale;\r\n    let adjustedExponent = Math.trunc(exponent);\r\n    if (roundedMantissa >= 10) {\r\n      roundedMantissa = 1;\r\n      adjustedExponent += 1;\r\n    }\r\n    if (adjustedExponent >= SCIENTIFIC_EXPONENT_DISPLAY_LIMIT) {\r\n      const magnitude = Math.log10(exponent + Math.log10(mantissa));\r\n      return `${sign < 0 ? \"-\" : \"\"}ee${formatLayerMagnitude(magnitude)}`;\r\n    }\r\n    if (adjustedExponent <= -SCIENTIFIC_EXPONENT_DISPLAY_LIMIT) {\r\n      const magnitude = Math.log10(-(exponent + Math.log10(mantissa)));\r\n      return `${sign < 0 ? \"-\" : \"\"}e-e${formatLayerMagnitude(magnitude)}`;\r\n    }\r\n    return `${sign < 0 ? \"-\" : \"\"}${trimFixed(roundedMantissa, fractionDigits)}e${adjustedExponent}`;\r\n  }\r\n\r\n  function formatLayerMagnitude(magnitude) {\r\n    if (!Number.isFinite(magnitude)) return \"0\";\r\n    const sign = Math.sign(magnitude) || 1;\r\n    const absolute = Math.abs(magnitude);\r\n    if (absolute < 1e9) return `${sign < 0 ? \"-\" : \"\"}${trimFixed(absolute)}`;\r\n    const exponent = Math.floor(Math.log10(absolute));\r\n    return formatScientificParts(absolute / Math.pow(10, exponent), exponent, sign);\r\n  }\r\n\r\n  function formatLargeDecimal(decimal) {\r\n    const sign = decimal.sign;\r\n    const layer = Math.trunc(decimal.layer);\r\n    const magnitude = decimal.mag;\r\n    if (!Number.isFinite(sign) || !Number.isFinite(layer) || !Number.isFinite(magnitude)) return \"0\";\r\n    if (layer <= 1) {\r\n      const exponent = layer === 0\r\n        ? Math.floor(Math.log10(magnitude))\r\n        : Math.floor(magnitude);\r\n      const mantissa = layer === 0\r\n        ? magnitude / Math.pow(10, exponent)\r\n        : Math.pow(10, magnitude - exponent);\r\n      return formatScientificParts(mantissa, exponent, sign);\r\n    }\r\n    if (magnitude < 0) {\r\n      const exponentLayer = layer - 1;\r\n      const prefix = exponentLayer <= 5 ? \"e\".repeat(exponentLayer) : `(e^${exponentLayer})`;\r\n      return `${sign < 0 ? \"-\" : \"\"}e-${prefix}${formatLayerMagnitude(-magnitude)}`;\r\n    }\r\n    const layerPrefix = layer <= 5 ? \"e\".repeat(layer) : `(e^${layer})`;\r\n    return `${sign < 0 ? \"-\" : \"\"}${layerPrefix}${formatLayerMagnitude(magnitude)}`;\r\n  }\r\n\r\n  // Reuse locale rules across paints, without retaining any balances.\r\n  const fractionalFormats=new Map();\r\n  function formatNumber(value, maximumFractionDigits = 2) {\r\n    const decimal = BN(value);\r\n    if (!isFiniteBN(decimal) || isNaNBN(decimal)) return \"0\";\r\n    if (decimal.layer > 0 && decimal.mag < 0) return formatLargeDecimal(decimal);\r\n    if (gte(absBN(decimal), 1e9)) return formatLargeDecimal(decimal);\r\n    const number = decimal.toNumber();\r\n    const absolute = Math.abs(number);\r\n    if (absolute >= 1e6) return formatCompact(number, 1e6, \"M\");\r\n    if (absolute >= 1e3) return formatCompact(number, 1e3, \"k\");\r\n    if (maximumFractionDigits === 0 || Number.isInteger(number)) {\r\n      // Below 1000 the original zh-CN integer has no grouping. Preserve\r\n      // negative zero, and let locale formatting handle the 999.5 carry.\r\n      const rounded = Math.round(number);\r\n      if (Math.abs(rounded) < 1000) return Object.is(rounded, -0) ? \"-0\" : String(rounded);\r\n      return rounded.toLocaleString(\"zh-CN\");\r\n    }\r\n    if(!Number.isInteger(maximumFractionDigits)||maximumFractionDigits<0||maximumFractionDigits>20||\r\n       typeof Intl===\"undefined\"||!Intl.NumberFormat){\r\n      return number.toLocaleString(\"zh-CN\",{minimumFractionDigits:0,maximumFractionDigits});\r\n    }\r\n    // A short decimal already within precision needs no locale rounding.\r\n    // Exponential notation and every rounding case keep the same formatter.\r\n    if (absolute >= 1e-6) {\r\n      const text = String(number);\r\n      const dot = text.indexOf(\".\");\r\n      if (dot >= 0 && text.length - dot - 1 <= maximumFractionDigits) return text;\r\n    }\r\n    let formatter=fractionalFormats.get(maximumFractionDigits);\r\n    if(!formatter){\r\n      formatter=new Intl.NumberFormat(\"zh-CN\",{minimumFractionDigits:0,maximumFractionDigits});\r\n      fractionalFormats.set(maximumFractionDigits,formatter);\r\n    }\r\n    return formatter.format(number);\r\n  }\r\n\r\n  // Use the card's notation for both sides of a link. Keep signed amounts\r\n  // visible when the chosen precision would print a non-zero value as zero.\r\n  function formatReadout(value, show = formatNumber) {\r\n    const text = show(value);\r\n    if (text !== \"0\" && text !== \"-0\") return text;\r\n    const n = BN(value);\r\n    if (!isFiniteBN(n) || !n.sign) return \"0\";\r\n    return (n.sign < 0 ? \"-\" : \"\") + scientificMultiplier(absBN(n));\r\n  }\r\n\r\n  // Whole-unit targets and refunds keep the same suffixes without moving\r\n  // the boundary. For example, the A-tier target must stay at exactly 15.625k.\r\n  function formatCount(value) {\r\n    if (Number.isSafeInteger(value) && value >= 1e3 && value < 1e9)\r\n      return value < 1e6 ? (value / 1e3) + \"k\" : (value / 1e6) + \"M\";\r\n    return formatReadout(value);\r\n  }\r\n\r\n  // Individual martial and device cards use three fractional places.\r\n  const systemNumber = value => formatNumber(value, 3);\r\n  const systemValue = value => formatReadout(value, systemNumber);\r\n\r\n  function formatSmallMultiplier(value, maximumFractionDigits = 5) {\r\n    const decimal = BN(value);\r\n    if (!isFiniteBN(decimal) || isNaNBN(decimal)) return \"0\";\r\n    const absolute = absBN(decimal);\r\n    if (!gt(absolute, 0)) return \"0\";\r\n    return gte(absolute, \"1e-4\")\r\n      ? formatNumber(decimal, maximumFractionDigits)\r\n      : formatLargeDecimal(decimal);\r\n  }\r\n\r\n  // Multiplier-only display; ordinary resources and costs keep k/M.\r\n  function scientificMultiplier(value) {\r\n    const decimal = WIS.Core.BigNum.parseFinite(displayValue(value));\r\n    if (!decimal || decimal.lt(0)) return \"—\";\r\n    if (decimal.eq(0) || decimal.eq(1)) return decimal.toString();\r\n    if (decimal.layer >= 2 && decimal.mag < 0) return formatLargeDecimal(decimal);\r\n    if (decimal.layer >= 2) {\r\n      const prefix = decimal.layer <= 5 ? \"e\".repeat(decimal.layer) : `(e^${decimal.layer})`;\r\n      return prefix + formatLayerMagnitude(decimal.mag);\r\n    }\r\n    let exponent = decimal.layer === 0 ? Math.floor(Math.log10(decimal.mag)) : Math.floor(decimal.mag);\r\n    const mantissa = decimal.layer === 0 ? decimal.mag / Math.pow(10, exponent) : Math.pow(10, decimal.mag - exponent);\r\n    return formatScientificParts(mantissa, exponent, 1, 3);\r\n  }\r\n\r\n  function formatContractRemaining(seconds) {\r\n    const left=Math.max(0,Math.ceil(seconds)), hours=Math.floor(left/3600), minutes=Math.floor(left%3600/60);\r\n    return (hours?hours+'小时':'')+(hours||minutes?minutes+'分':'')+left%60+'秒（现实时间）';\r\n  }\r\n  function formatGameRemaining(seconds) {\r\n    const {secondsPerDay,secondsPerHour}=WIS.Core.Config.calendar;\r\n    const left=Math.max(0, Math.ceil(seconds));\r\n    const days=Math.floor(left/secondsPerDay), hours=Math.floor(left%secondsPerDay/secondsPerHour);\r\n    return (days?days+'天':'')+(hours||days?hours+'小时':'')+left%secondsPerHour+'分钟（游戏时间）';\r\n  }\r\n  function formatGameCalendar(totalSeconds) {\r\n    const {hoursPerDay,secondsPerHour}=WIS.Core.Config.calendar;\r\n    const totalMinutes = Math.max(0, Math.floor(totalSeconds));\r\n    let totalHours = Math.floor(totalMinutes / secondsPerHour);\r\n    const hoursPerMonth = hoursPerDay * 30;\r\n    const hoursPerYear = hoursPerMonth * 12;\r\n    const years = Math.floor(totalHours / hoursPerYear);\r\n    totalHours %= hoursPerYear;\r\n    const months = Math.floor(totalHours / hoursPerMonth);\r\n    totalHours %= hoursPerMonth;\r\n    const days = Math.floor(totalHours / hoursPerDay);\r\n    const hours = totalHours % hoursPerDay;\r\n    const parts = [];\r\n    if (years > 0) parts.push(`${formatNumber(years, 0)}年`);\r\n    if (months > 0 || years > 0) parts.push(`${months}月`);\r\n    if (days > 0 || months > 0 || years > 0) parts.push(`${days}日`);\r\n    if (hours > 0 || parts.length > 0) parts.push(`${hours}小时`);\r\n    parts.push(`${totalMinutes % 60}分钟`);\r\n    return parts.join(\"\");\r\n  }\r\n\r\n  function formatElapsedTime(totalSeconds) {\r\n    const seconds = Math.max(0, Math.floor(totalSeconds));\r\n    const days = Math.floor(seconds / 86400);\r\n    const hours = Math.floor(seconds % 86400 / 3600);\r\n    const minutes = Math.floor(seconds % 3600 / 60);\r\n    const remainingSeconds = seconds % 60;\r\n    if (days > 0) return `${days}天${hours}小时`;\r\n    if (hours > 0) return `${hours}小时${minutes}分钟`;\r\n    if (minutes > 0) return `${minutes}分钟${remainingSeconds}秒`;\r\n    return `${remainingSeconds}秒`;\r\n  }\r\n\r\n  function formatMultiplierGroups(groups, multiplierEffectValue) {\r\n    return Object.entries(groups).map(([groupName, effects]) => `${groupName}：${effects.map((effect, index) => {\r\n      const effectName = typeof effect === \"object\" && effect !== null ? effect.name : `乘区${index + 1}`;\r\n      return `${effectName} ×${formatNumber(multiplierEffectValue(effect), 2)}`;\r\n    }).join(\"、\")}`).join(\"；\");\r\n  }\r\n\r\n  function progressPercentage(n) {\r\n    const percent = n * 100;\r\n    if (percent > 0 && percent < .1) return \"小于0.1%\";\r\n    if (percent < 100 && Number(percent.toFixed(1)) === 100) return \"大于99.9%\";\r\n    return percent.toFixed(1) + \"%\";\r\n  }\r\n\r\n  // Rank presentation shares scientific notation across G and TREE; residual words remain visible.\r\n  function formatRankNumber(value){\r\n    return gte(absBN(BN(value)),1000)?scientificMultiplier(value):formatNumber(value,0);\r\n  }\r\n  function formatRank(value){\r\n    const R=WIS.Core.Rank,L=WIS.Core.SignedLedger;\r\n    if(!R)return formatRankNumber(value);\r\n    const rank=R.read(value);if(typeof rank==='number')return formatRankNumber(rank);\r\n    const words=R.difference(rank,0);if(!words.length)return '0';\r\n    return words.map((word,index)=>{\r\n      const negative=word.startsWith('-'),raw=negative?word.slice(1):word,m=/^(.*)\\*([1-9]\\d*)$/.exec(raw),decimal=/^(\\d+)e([+-]?\\d+)$/.exec(raw);\r\n      let text;if(m)text=formatRankNumber(L.project(m[2]))+' × '+formatRankNumber(L.project(m[1]));\r\n      else if(decimal&&decimal[1]!=='1'&&L.project(raw).eq(L.project('1e'+decimal[2])))text=formatRankNumber(L.project(decimal[1]))+' × '+formatRankNumber(L.project('1e'+decimal[2]));\r\n      else text=formatRankNumber(L.project(raw));\r\n      return (index?negative?' − ':' + ':negative?'−':'')+text;\r\n    }).join('');\r\n  }\r\n\r\n  // A positive stock must not disappear when precision switches at a threshold.\r\n  // Presentation only: no rounding is written back to the quantity or save.\r\n  function formatQuantity(value, digits = 2) {\r\n    const n=BN(value),magnitude=absBN(n);\r\n    return gt(magnitude,0)&&!gte(magnitude,BN('1e-'+digits))\r\n      ? scientificMultiplier(n) : formatNumber(n,digits);\r\n  }\r\n  const formatCost = (value) => formatNumber(WIS.Core.Amount?.enabled()?WIS.Core.Amount.project(WIS.Core.Amount.price(value)):value, 0);\r\n  WIS.UI.Format = Object.freeze({\r\n    elapsedTime: formatElapsedTime, gameCalendar: formatGameCalendar, gameRemaining: formatGameRemaining, contractRemaining: formatContractRemaining, multiplierGroups: formatMultiplierGroups, progressPercentage,\r\n    compact: formatCompact,\r\n    number: formatNumber, readout: formatReadout, count: formatCount, systemValue, quantity: formatQuantity, rank: formatRank,\r\n    cost: formatCost,\r\n    scientificMultiplier, smallMultiplier: formatSmallMultiplier\r\n  });\r\n\r\n}(window.WIS));\r\n\n\n// js/simulation/offline-headless.js\n(function defineOfflineHeadless(WIS) {\r\n  'use strict';\r\n  // Host adapter only: all math, events and queue accounting stay in the same\r\n  // production Step/Offline modules used by game.js and deterministic references.\r\n  // A session checkpoint stores a full domain and bypasses the file loader's defaults.\r\n  function restoreCheckpointDomain(domain) {\r\n    const restored = WIS.Core.State.cloneForSimulation(domain);\r\n    const infinity = restored.meta.infinity;\r\n    if (infinity.daluoPath === undefined) infinity.daluoPath = null;\r\n    if (infinity.daluoVictories === undefined) infinity.daluoVictories = [];\r\n    restored.askOfflineReward = restored.askOfflineReward === true;\r\n    restored.buttonConfirmationEnabled = restored.buttonConfirmationEnabled === true;\r\n    restored.challengeConfirmationEnabled = restored.challengeConfirmationEnabled !== false;\r\n    restored.disableAutoOnCultivationReset = restored.disableAutoOnCultivationReset !== false;\r\n    // Older IndexedDB checkpoints predate these filters. The session\r\n    // accepts only existing boolean preferences, unlike JSON migration.\r\n    restored.hideUnlockedImmortalRealms = restored.hideUnlockedImmortalRealms === true;\r\n    restored.hideMaxedMartialAbilities = restored.hideMaxedMartialAbilities === true;\r\n    if(restored.meta.achievements.rapidUniverseStructure===true||restored.meta.challenges.challengeCompletions.infinityFast>0){\r\n      infinity.challengeRewards={...infinity.challengeRewards,infinityFast:true};\r\n      delete restored.meta.achievements.rapidUniverseStructure;\r\n    }\r\n    if(restored.cultivation.systems.martial.history?.unlockedAbilities?.shatterVoid===true)\r\n      restored.meta.martialQualifications.shatterVoid=true;\r\n    const prefs=restored.core.preferences;\r\n    Object.assign(prefs,WIS.Core.State.fixedOfflinePreferences);\r\n    delete prefs.onlineOverloadDiscardEnabled;\r\n    WIS.Cultivation.Xiuzhen.restoreCheckpointResources(restored);\r\n    // Older active slots bypass JSON imports. Upgrade only this private copy.\r\n    const systems=restored.cultivation.systems;\r\n    if(systems.mystic!==undefined)systems.mystic=WIS.Cultivation.Mystic.validate(systems.mystic);\r\n    else if(WIS.Core.Registries.isCultivationActive(restored,'mystic')||restored.cultivation.paused?.includes('mystic'))throw Error('缺少神秘学体系数据');\r\n    if(systems.adventurer!==undefined){\r\n      systems.adventurer=WIS.Cultivation.Adventurer.validate(systems.adventurer,restored);\r\n      WIS.Cultivation.Adventurer.restoreMilestones(restored);\r\n    }\r\n    const science=systems.science;\r\n    // A current checkpoint already uses wall seconds. Its clock is not\r\n    // evidence that its currencies, milestones or nested runs were checked.\r\n    if(science){\r\n      WIS.Cultivation.Science.validate(science,restored);\r\n      WIS.Cultivation.Science.restoreMilestones(restored,science);\r\n      if(science.universe)restored.meta.achievements.universe=restored.meta.achievements.sci14=true;\r\n      WIS.Cultivation.ScienceReplay.validateMembership(restored);\r\n    }\r\n    if(systems.mystic)WIS.Cultivation.Mystic.validateMembership(restored);\r\n    if(systems.adventurer?.heartRun)WIS.Cultivation.Adventurer.restoreHeartMembership(restored);\r\n    if(WIS.Meta.ClosedTreasures?.reconcilePaidStock(restored))\r\n      WIS.Meta.ClosedTreasures.validate(restored);\r\n    WIS.Meta.Achievements.restoreSystemProficiency(restored);\r\n    WIS.Core.IncomePool?.validate(restored);\r\n    const precision=WIS.Core.ResourcePrecision;\r\n    if(precision?.active()&&restored.meta.ordinaryPrecisionVersion!==precision.version){\r\n      precision.migrate(restored);\r\n      const S=WIS.Core.State;\r\n      for(const key of S.statisticKeys)S.setStatistic(restored,key,S.readStatistic(restored,key));\r\n    }\r\n    return restored;\r\n  }\r\n  function create(initial,host={}) {\r\n    const S=WIS.Core.State,R=WIS.Core.Runtime,I=WIS.Cultivation.ImmortalLogic,A=WIS.Meta.Achievements,Scale=WIS.Power.ScaleLogic;\r\n    // restore(initial) installs the first private copy before any simulation runs.\r\n    let state,offline;\r\n    const noop=()=>{},setState=next=>{state=next;WIS.Core.Effects.invalidate();};\r\n    const statistics=()=>S.updateLifetimeStatistics(R.getState(),I.cultivationRealmLevel());\r\n    const resetTransient=()=>{WIS.Power.Scale.resetTransient();WIS.Cultivation.Immortal.resetTransient();};\r\n    R.bind({state:()=>state,setState,save:()=>host.checkpoint(),render:noop,renderImmediately:noop,switchPage:noop,showNotice:noop,\r\n      showScaleNotice:noop,showAchievementNotice:noop,notifyNewAchievements:noop,resetCultivationPage:noop,\r\n      achievementStates:A.states,cultivationUnlocked:A.cultivationUnlocked,treasuresUnlocked:A.treasuresUnlocked,\r\n      updateScaleProgress:Scale.updateScaleProgress,upgradesUnlocked:A.upgradesUnlocked,format:WIS.UI.Format.number,freshState:S.fresh,updateLifetimeStatistics:statistics,\r\n      checkActiveChallengeCompletion:WIS.Meta.Challenges.checkActiveChallengeCompletion,resetTransientAccumulators:resetTransient,\r\n      cultivationRealmLevel:I.cultivationRealmLevel,minorTribulationPowerExponent:I.minorTribulationPowerExponent,\r\n      celestialDeclineExponent:I.celestialDeclineExponent,grantThreeDeficienciesResetReward:I.grantThreeDeficienciesResetReward,\r\n      ...Object.fromEntries(['applyResourceSoftcap','applyResourceSoftcapRate','applyResourceSoftcapEffectiveRate','applyResourceSoftcapOverTime',\r\n        'applyResourceSoftcapDynamicRateOverTime','applyResourceSoftcapProgressive','resourceSoftcapExponent'].map(k=>[k,Scale[k]]))});\r\n    WIS.Core.Resources.bind(()=>state);resetTransient();\r\n    function restore(snapshot) {\r\n      setState(restoreCheckpointDomain(snapshot.domain));\r\n      WIS.Core.Registries.getActivePower(state)?.restoreTreasureTransient?.(snapshot.powerTransient);\r\n      WIS.Core.Registries.getSettlementCultivation(state)?.restoreTreasureTransient?.(snapshot.cultivationTransient);\r\n    }\r\n    function snapshot({borrow=false}={}) {\r\n      return {domain:borrow?{core:state.core,powerSystem:state.powerSystem,cultivation:state.cultivation,meta:state.meta}:S.toSerializable(state),\r\n        powerTransient:WIS.Core.Registries.getActivePower(state)?.snapshotTreasureTransient?.(),\r\n        cultivationTransient:WIS.Core.Registries.getSettlementCultivation(state)?.snapshotTreasureTransient?.()};\r\n    }\r\n    restore(initial);\r\n    const automation=WIS.Simulation.Automation.create({autoBreakthroughImmortalRealms:I.autoBreakthroughImmortalRealms,\r\n      autoUpgradeImmortalAbilities:I.autoUpgradeImmortalAbilities,autoUpgradeEnhancements:Scale.autoUpgradeEnhancements});\r\n    const common={getState:()=>state,epsilon:1e-10,simulationStepSeconds:WIS.Simulation.SettlementClock.phasePeriod(),boundaryBisections:16};\r\n    const step=WIS.Simulation.Step.create({...common,onlineProofOwner:host.onlineProofOwner,persistStateNow:()=>host.checkpoint(),updateLifetimeStatistics:statistics,\r\n      recordCurrentAchievements:A.recordCurrent,markAchievementsDirty:noop,markCostGroupsDirty:noop,\r\n      checkActiveChallengeCompletion:WIS.Meta.Challenges.checkActiveChallengeCompletion,\r\n      runAchievementAutomations:automation.runAchievementAutomations,showScaleNotice:noop,scaleRequirement:Scale.scaleRequirement});\r\n    offline=WIS.Simulation.Offline.create({...common,...step,useWorker:false,\r\n      getRateIdentity:host.getRateIdentity,onCommittedRecovery:host.onCommittedRecovery,\r\n      recoveryBudgetMs:host.recoveryBudgetMs,candidateTimeoutMs:host.candidateTimeoutMs,\r\n      onlineWatchdogNow:host.onlineWatchdogNow,\r\n      recordCurrentAchievements:A.recordCurrent,\r\n      notifyNewAchievements:noop,markAchievementsDirty:noop,showNotice:noop,requestRender:noop,\r\n      formatElapsedTime:WIS.UI.Format.elapsedTime,format:WIS.UI.Format.number,resetOnlineAccumulators:noop,\r\n      checkpoint:()=>host.checkpoint(),checkpointIntervalMs:100,yieldToHost:privateCandidate=>host.yield(privateCandidate),snapshotState:snapshot,restoreState:restore,\r\n      snapshotTransient:()=>({power:WIS.Power.Scale.snapshotTreasureTransient(),cultivation:WIS.Cultivation.Immortal.snapshotTreasureTransient()}),\r\n      restoreTransient:p=>{WIS.Power.Scale.restoreTreasureTransient(p.power);WIS.Cultivation.Immortal.restoreTreasureTransient(p.cultivation);},\r\n      setLastTickAt(now){const ledger=state.core.runtime.timeLedger;if(ledger.awaySince===null)state.core.runtime.timeLedger={...ledger,boundaryAt:Math.max(ledger.boundaryAt,now)};},\r\n      ...Object.fromEntries(['fitnessMembershipCardCount','superLollipopCount','skyCrystalCount','fiveSpiritStoneCount','cosmicFiberCount','cosmicWillCount'].map(k=>[k,Scale[k]])),\r\n      ...Object.fromEntries(['tianNiPearlCount','baLingChiCount','phantomHeavenMirrorCount','mysticHeavenSacredTreeCount','mysticHeavenSpiritSlayingSwordCount'].map(k=>[k,I[k]]))});\r\n    return Object.freeze({getState:()=>state,installState:setState,snapshot,offline,step});\r\n  }\r\n  WIS.Simulation.OfflineHeadless=Object.freeze({create,restoreCheckpointDomain});\r\n}(window.WIS));\r\n\n\n// js/simulation/offline-worker-entry.js\n(function startOfflineWorker(WIS) {\n  'use strict';\n  const P=WIS.Simulation.WorkerProtocol;\n  // The client terminates this dedicated reader when its session owner changes.\n  // Imports and actual offline settlement never use these mirror proofs.\n  const mirrorWriter=Object.freeze({});\n  let running=false,stamp=null,engine=null,dirty=false,ack=null,lastStatus=null,retryCount=0,startingDebt=0;\n  const post=(type,extra={})=>self.postMessage({type,...stamp,...extra});\n  const hostYield=()=>new Promise(resolve=>setTimeout(resolve,0));\n  const clockNow=()=>self.performance?.now()??Date.now();\n  let ackBlockedMs=0;\n  const onlineWatchdogNow=()=>(ack?ack.startedAt:clockNow())-ackBlockedMs;\n  async function flush() {\n    if(!dirty)return;\n    dirty=false;\n    const snapshot=engine.snapshot(),recovery=engine.offline.getPersistenceSnapshot();\n    const state=WIS.Core.State.cloneForSimulation(snapshot.domain);state.lastUpdateAt=Date.now();\n    const status=engine.offline.getCatchUpStatus();lastStatus=status;\n    const checkpoint={protocol:1,snapshot,recovery,status,rates:{...WIS.tmp.rates},tick:WIS.tmp.tick,\n      confirmed:WIS.Simulation.FixedSegment.confirmed(),onlineConfirmed:engine.step.onlineMetrics()};\n    if(status.pendingGameSeconds<startingDebt-1e-10)retryCount=0;\n    if(recovery)recovery.workerRecovery={version:1,retries:retryCount,sequence:stamp.sequence+1};\n    checkpoint.saveText=WIS.Core.Save.storageText(WIS.Core.Save.checkedText(WIS.Core.Save.envelope(state,false,{offlineRecoveryOverride:recovery})));\n    const payload=P.encode(checkpoint);\n    await new Promise(resolve=>{ack={resolve,startedAt:clockNow()};post('checkpoint',{sequence:stamp.sequence+1,payload});});\n  }\n  setInterval(()=>{if(running)post('heartbeat',{calculation:engine?.offline.getCalculationProgress?.()||null});},250);\n  self.onmessage=event=>{\n    const message=event.data;\n    // A large cold mirror goes through the same private migration, ledger\n    // proofs and archive organization as a sliced read on the host.\n    if(message?.type==='prepare-mirror'&&!running&&!engine){\n      self.postMessage(P.prepareMirror(message));\n      return;\n    }\n    // Dedicated read-only instance. No simulation, slot access or ACK authority.\n    if(message?.type==='confirmed-mirror'&&!running&&!engine){\n      let phase='decode';\n      try{\n        if(message.build!==WIS.Core.Build.buildId)throw Error('Worker build mismatch');\n        const wire=typeof message.wire==='string'?message.wire:JSON.stringify(message.wire);\n        const checkpoint=P.decodeFileCheckpoint(wire),state=checkpoint.snapshot.domain;\n        state.lastUpdateAt=checkpoint.now;\n        phase='envelope';\n        const file=WIS.Core.Save.envelope(state,false,{\n          offlineRecoveryOverride:checkpoint.recovery,pendingTrainingCombo:checkpoint.pendingTrainingCombo,\n          trainingComboPrefix:checkpoint.trainingComboPrefix\n        },mirrorWriter);\n        if(checkpoint.loop?.lastOnlineFailure)file.lastOnlineFailure=checkpoint.loop.lastOnlineFailure;\n        phase='readback';\n        const text=WIS.Core.Save.checkedText(file,undefined,mirrorWriter,{periodic:true,storage:true});\n        self.postMessage({id:message.id,text});\n      }catch(error){\n        self.postMessage({id:message.id,phase,code:WIS.Core.Save.diagnosticCode(error),message:String(error.message||error).slice(0,500)});\n      }\n      return;\n    }\n    if(message?.type==='ack') {\n      if(stamp&&message.jobId===stamp.jobId&&message.generation===stamp.generation&&\n        message.sequence===stamp.sequence+1&&message.baseStateVersion===stamp.baseStateVersion+1&&ack){\n        stamp.sequence++;stamp.baseStateVersion++;\n        ackBlockedMs+=clockNow()-ack.startedAt;\n        const {resolve}=ack;ack=null;resolve();\n      }\n      return;\n    }\n    if(message?.type!=='start'||running)return;\n    stamp={jobId:message.jobId,generation:message.generation,sequence:message.sequence,baseStateVersion:message.baseStateVersion};\n    void(async()=>{\n      if(message.protocol!==1||message.build!==WIS.Core.Build.buildId)throw Error('离线线程版本不匹配');\n      const initial=P.decode(message.payload);\n      engine=WIS.Simulation.OfflineHeadless.create(initial.snapshot,{onlineWatchdogNow,checkpoint(){dirty=true;},async yield(){await flush();await hostYield();}});\n      if(initial.confirmed)WIS.Simulation.FixedSegment.restoreConfirmed(initial.confirmed);\n      if(initial.onlineConfirmed)engine.step.restoreOnlineMetrics(initial.onlineConfirmed);\n      if(initial.tick!=null)WIS.tmp.tick=initial.tick;\n      const recovery=initial.recovery;\n      if(!recovery)throw Error('离线线程缺少剩余时间');\n      retryCount=message.retries||0;startingDebt=recovery.tasks.reduce((sum,t)=>sum+t.gameSeconds,0);\n      if(!engine.offline.restorePersistenceSnapshot({...recovery,paused:false,pauseReason:null,awaitingStart:false,awaySuspended:false},0,{checkpoint:false}))throw Error('离线线程恢复失败');\n      running=true;post('heartbeat');\n      await engine.offline.simulateOfflineProgress(0,0);\n      dirty=true;await flush();\n      running=false;post('done',{report:lastStatus?.report||''});\n    })().catch(error=>{running=false;post('error',{message:String(error.message||error),code:error.code||null});});\n  };\n}(self.WIS));\n";
+ const bundle={"build":"release-0.6.1.0-20270102-r1","sha256":"fc8807f0c2fbe4f7469d06f6d541f697089d02940428faa724ee877033bcf8d5","scripts":["js/core/build-config.js","js/vendor/break_eternity.min.js","js/core/namespace.js","js/core/bignum.js","js/core/closed-form-batch.js","js/core/stable-product-quotient.js","js/core/finite-progress.js","js/core/signed-ledger.js","js/core/rank.js","js/core/rank-math.js","js/core/rank-certified-math.js","js/core/rank-projection.js","js/core/rank-exact.js","js/core/rank-g-cost.js","js/core/rank-budget.js","js/core/rank-basis.js","js/meta/rank-settlement.js","js/core/amount-products.js","js/core/amount-ledger.js","js/core/amount.js","js/core/amount-precision.js","js/core/income-pool.js","js/core/amount-formulas.js","js/meta/treasure-rules.js","js/meta/infinity-config.js","js/meta/infinity.js","js/cultivation/martial-config.js","js/cultivation/reality-config.js","js/cultivation/science-config.js","js/cultivation/adventurer-config.js","js/cultivation/mystic-config.js","js/core/config.js","js/meta/big-numbers.js","js/meta/closed-rank-cost.js","js/meta/closed-rank-settlement.js","js/core/registry.js","js/core/formulas.js","js/core/penalties.js","js/core/integration.js","js/core/runtime.js","js/cultivation/xiuzhen.js","js/core/probability.js","js/simulation/settlement-clock.js","js/simulation/compensation.js","js/cultivation/martial-amount.js","js/cultivation/martial.js","js/meta/high-multiverse.js","js/core/amount-migration.js","js/core/state.js","js/core/save.js","js/core/resources.js","js/cultivation/resources.js","js/meta/big-number-resources.js","js/core/effects.js","js/core/sources.js","js/core/reset.js","js/power/scale-logic.js","js/power/scale.js","js/cultivation/immortal-logic.js","js/cultivation/immortal.js","js/cultivation/martial-system.js","js/cultivation/science-ledger.js","js/cultivation/science-tier.js","js/cultivation/science-economy.js","js/cultivation/reality-model.js","js/cultivation/reality.js","js/cultivation/science-replay.js","js/cultivation/science-model.js","js/cultivation/science.js","js/cultivation/science-system.js","js/cultivation/adventurer-levels.js","js/cultivation/adventurer-model.js","js/cultivation/adventurer.js","js/cultivation/adventurer-system.js","js/cultivation/mystic-model.js","js/cultivation/mystic-formulas.js","js/cultivation/mystic-library.js","js/cultivation/mystic-production.js","js/cultivation/mystic-interpretation.js","js/cultivation/mystic-world.js","js/cultivation/mystic-trials.js","js/cultivation/mystic-plans.js","js/cultivation/mystic.js","js/cultivation/mystic-automation.js","js/cultivation/mystic-save.js","js/cultivation/mystic-system.js","js/meta/achievements.js","js/cultivation/path-statistics.js","js/simulation/fast-forward.js","js/meta/treasure-ledger.js","js/meta/treasures.js","js/meta/closed-treasures.js","js/cultivation/exploration-progress.js","js/cultivation/closed-natural.js","js/core/closed-batch-migration.js","js/meta/challenges.js","js/simulation/automation.js","js/simulation/profiler.js","js/simulation/production-window.js","js/simulation/resource-groups.js","js/simulation/fixed-sources.js","js/simulation/predictor-groups.js","js/simulation/strong-feedback-checkpoint.js","js/simulation/legacy-settlement-checkpoints.js","js/simulation/checkpoint-strategy.js","js/simulation/fixed-segment.js","js/simulation/settlement-limit.js","js/simulation/discard-effects.js","js/simulation/step.js","js/simulation/offline.js","js/simulation/worker-protocol.js","js/ui/format.js","js/simulation/offline-headless.js","js/simulation/offline-worker-entry.js"]};
+ const prelude="'use strict'; self.window=self; self.document=Object.freeze({hidden:false});\n",suffix="\n\n// js/ui/format.js\n(function defineUIFormat(WIS) {\r\n  \"use strict\";\r\n  const { BN:legacyBN, abs: absBN, div: divBN, gt, gte, isFiniteBN, isNaNBN, toNumber } = WIS.Core.BigNum;\r\n  // Presentation is the only generic projection boundary for complete values.\r\n  const displayValue=value=>WIS.Core.Amount?.isAmount(value)?WIS.Core.Amount.project(value):value;\r\n  const BN=value=>legacyBN(displayValue(value));\r\n  function formatCompact(value, divisor, suffix) {\r\n    const scaled = toNumber(divBN(displayValue(value), displayValue(divisor)));\r\n    const rounded = Math.abs(scaled) >= 999.995\r\n      ? Math.sign(scaled) * 999.99\r\n      : Number(scaled.toFixed(2));\r\n    return `${rounded}${suffix}`;\r\n  }\r\n\r\n  function trimFixed(value, fractionDigits = 2) {\r\n    return value.toFixed(fractionDigits).replace(/\\.?0+$/, \"\");\r\n  }\r\n\r\n  // Display policy only: nine-digit scientific exponents use existing ee notation.\r\n  const SCIENTIFIC_EXPONENT_DISPLAY_LIMIT = 1e8;\r\n  function formatScientificParts(mantissa, exponent, sign = 1, fractionDigits = 2) {\r\n    const scale = Math.pow(10, fractionDigits);\r\n    let roundedMantissa = Math.round((mantissa + 1e-12) * scale) / scale;\r\n    let adjustedExponent = Math.trunc(exponent);\r\n    if (roundedMantissa >= 10) {\r\n      roundedMantissa = 1;\r\n      adjustedExponent += 1;\r\n    }\r\n    if (adjustedExponent >= SCIENTIFIC_EXPONENT_DISPLAY_LIMIT) {\r\n      const magnitude = Math.log10(exponent + Math.log10(mantissa));\r\n      return `${sign < 0 ? \"-\" : \"\"}ee${formatLayerMagnitude(magnitude)}`;\r\n    }\r\n    if (adjustedExponent <= -SCIENTIFIC_EXPONENT_DISPLAY_LIMIT) {\r\n      const magnitude = Math.log10(-(exponent + Math.log10(mantissa)));\r\n      return `${sign < 0 ? \"-\" : \"\"}e-e${formatLayerMagnitude(magnitude)}`;\r\n    }\r\n    return `${sign < 0 ? \"-\" : \"\"}${trimFixed(roundedMantissa, fractionDigits)}e${adjustedExponent}`;\r\n  }\r\n\r\n  function formatLayerMagnitude(magnitude) {\r\n    if (!Number.isFinite(magnitude)) return \"0\";\r\n    const sign = Math.sign(magnitude) || 1;\r\n    const absolute = Math.abs(magnitude);\r\n    if (absolute < 1e9) return `${sign < 0 ? \"-\" : \"\"}${trimFixed(absolute)}`;\r\n    const exponent = Math.floor(Math.log10(absolute));\r\n    return formatScientificParts(absolute / Math.pow(10, exponent), exponent, sign);\r\n  }\r\n\r\n  function formatLargeDecimal(decimal) {\r\n    const sign = decimal.sign;\r\n    const layer = Math.trunc(decimal.layer);\r\n    const magnitude = decimal.mag;\r\n    if (!Number.isFinite(sign) || !Number.isFinite(layer) || !Number.isFinite(magnitude)) return \"0\";\r\n    if (layer <= 1) {\r\n      const exponent = layer === 0\r\n        ? Math.floor(Math.log10(magnitude))\r\n        : Math.floor(magnitude);\r\n      const mantissa = layer === 0\r\n        ? magnitude / Math.pow(10, exponent)\r\n        : Math.pow(10, magnitude - exponent);\r\n      return formatScientificParts(mantissa, exponent, sign);\r\n    }\r\n    if (magnitude < 0) {\r\n      const exponentLayer = layer - 1;\r\n      const prefix = exponentLayer <= 5 ? \"e\".repeat(exponentLayer) : `(e^${exponentLayer})`;\r\n      return `${sign < 0 ? \"-\" : \"\"}e-${prefix}${formatLayerMagnitude(-magnitude)}`;\r\n    }\r\n    const layerPrefix = layer <= 5 ? \"e\".repeat(layer) : `(e^${layer})`;\r\n    return `${sign < 0 ? \"-\" : \"\"}${layerPrefix}${formatLayerMagnitude(magnitude)}`;\r\n  }\r\n\r\n  // Reuse locale rules across paints, without retaining any balances.\r\n  const fractionalFormats=new Map();\r\n  function formatNumber(value, maximumFractionDigits = 2) {\r\n    const decimal = BN(value);\r\n    if (!isFiniteBN(decimal) || isNaNBN(decimal)) return \"0\";\r\n    if (decimal.layer > 0 && decimal.mag < 0) return formatLargeDecimal(decimal);\r\n    if (gte(absBN(decimal), 1e9)) return formatLargeDecimal(decimal);\r\n    const number = decimal.toNumber();\r\n    const absolute = Math.abs(number);\r\n    if (absolute >= 1e6) return formatCompact(number, 1e6, \"M\");\r\n    if (absolute >= 1e3) return formatCompact(number, 1e3, \"k\");\r\n    if (maximumFractionDigits === 0 || Number.isInteger(number)) {\r\n      // Below 1000 the original zh-CN integer has no grouping. Preserve\r\n      // negative zero, and let locale formatting handle the 999.5 carry.\r\n      const rounded = Math.round(number);\r\n      if (Math.abs(rounded) < 1000) return Object.is(rounded, -0) ? \"-0\" : String(rounded);\r\n      return rounded.toLocaleString(\"zh-CN\");\r\n    }\r\n    if(!Number.isInteger(maximumFractionDigits)||maximumFractionDigits<0||maximumFractionDigits>20||\r\n       typeof Intl===\"undefined\"||!Intl.NumberFormat){\r\n      return number.toLocaleString(\"zh-CN\",{minimumFractionDigits:0,maximumFractionDigits});\r\n    }\r\n    // A short decimal already within precision needs no locale rounding.\r\n    // Exponential notation and every rounding case keep the same formatter.\r\n    if (absolute >= 1e-6) {\r\n      const text = String(number);\r\n      const dot = text.indexOf(\".\");\r\n      if (dot >= 0 && text.length - dot - 1 <= maximumFractionDigits) return text;\r\n    }\r\n    let formatter=fractionalFormats.get(maximumFractionDigits);\r\n    if(!formatter){\r\n      formatter=new Intl.NumberFormat(\"zh-CN\",{minimumFractionDigits:0,maximumFractionDigits});\r\n      fractionalFormats.set(maximumFractionDigits,formatter);\r\n    }\r\n    return formatter.format(number);\r\n  }\r\n\r\n  // Use the card's notation for both sides of a link. Keep signed amounts\r\n  // visible when the chosen precision would print a non-zero value as zero.\r\n  function formatReadout(value, show = formatNumber) {\r\n    const text = show(value);\r\n    if (text !== \"0\" && text !== \"-0\") return text;\r\n    const n = BN(value);\r\n    if (!isFiniteBN(n) || !n.sign) return \"0\";\r\n    return (n.sign < 0 ? \"-\" : \"\") + scientificMultiplier(absBN(n));\r\n  }\r\n\r\n  // Whole-unit targets and refunds keep the same suffixes without moving\r\n  // the boundary. For example, the A-tier target must stay at exactly 15.625k.\r\n  function formatCount(value) {\r\n    if (Number.isSafeInteger(value) && value >= 1e3 && value < 1e9)\r\n      return value < 1e6 ? (value / 1e3) + \"k\" : (value / 1e6) + \"M\";\r\n    return formatReadout(value);\r\n  }\r\n\r\n  // Individual martial and device cards use three fractional places.\r\n  const systemNumber = value => formatNumber(value, 3);\r\n  const systemValue = value => formatReadout(value, systemNumber);\r\n\r\n  function formatSmallMultiplier(value, maximumFractionDigits = 5) {\r\n    const decimal = BN(value);\r\n    if (!isFiniteBN(decimal) || isNaNBN(decimal)) return \"0\";\r\n    const absolute = absBN(decimal);\r\n    if (!gt(absolute, 0)) return \"0\";\r\n    return gte(absolute, \"1e-4\")\r\n      ? formatNumber(decimal, maximumFractionDigits)\r\n      : formatLargeDecimal(decimal);\r\n  }\r\n\r\n  // Multiplier-only display; ordinary resources and costs keep k/M.\r\n  function scientificMultiplier(value) {\r\n    const decimal = WIS.Core.BigNum.parseFinite(displayValue(value));\r\n    if (!decimal || decimal.lt(0)) return \"—\";\r\n    if (decimal.eq(0) || decimal.eq(1)) return decimal.toString();\r\n    if (decimal.layer >= 2 && decimal.mag < 0) return formatLargeDecimal(decimal);\r\n    if (decimal.layer >= 2) {\r\n      const prefix = decimal.layer <= 5 ? \"e\".repeat(decimal.layer) : `(e^${decimal.layer})`;\r\n      return prefix + formatLayerMagnitude(decimal.mag);\r\n    }\r\n    let exponent = decimal.layer === 0 ? Math.floor(Math.log10(decimal.mag)) : Math.floor(decimal.mag);\r\n    const mantissa = decimal.layer === 0 ? decimal.mag / Math.pow(10, exponent) : Math.pow(10, decimal.mag - exponent);\r\n    return formatScientificParts(mantissa, exponent, 1, 3);\r\n  }\r\n\r\n  function formatContractRemaining(seconds) {\r\n    const left=Math.max(0,Math.ceil(seconds)), hours=Math.floor(left/3600), minutes=Math.floor(left%3600/60);\r\n    return (hours?hours+'小时':'')+(hours||minutes?minutes+'分':'')+left%60+'秒（现实时间）';\r\n  }\r\n  function formatGameRemaining(seconds) {\r\n    const {secondsPerDay,secondsPerHour}=WIS.Core.Config.calendar;\r\n    const left=Math.max(0, Math.ceil(seconds));\r\n    const days=Math.floor(left/secondsPerDay), hours=Math.floor(left%secondsPerDay/secondsPerHour);\r\n    return (days?days+'天':'')+(hours||days?hours+'小时':'')+left%secondsPerHour+'分钟（游戏时间）';\r\n  }\r\n  function formatGameCalendar(totalSeconds) {\r\n    const {hoursPerDay,secondsPerHour}=WIS.Core.Config.calendar;\r\n    const totalMinutes = Math.max(0, Math.floor(totalSeconds));\r\n    let totalHours = Math.floor(totalMinutes / secondsPerHour);\r\n    const hoursPerMonth = hoursPerDay * 30;\r\n    const hoursPerYear = hoursPerMonth * 12;\r\n    const years = Math.floor(totalHours / hoursPerYear);\r\n    totalHours %= hoursPerYear;\r\n    const months = Math.floor(totalHours / hoursPerMonth);\r\n    totalHours %= hoursPerMonth;\r\n    const days = Math.floor(totalHours / hoursPerDay);\r\n    const hours = totalHours % hoursPerDay;\r\n    const parts = [];\r\n    if (years > 0) parts.push(`${formatNumber(years, 0)}年`);\r\n    if (months > 0 || years > 0) parts.push(`${months}月`);\r\n    if (days > 0 || months > 0 || years > 0) parts.push(`${days}日`);\r\n    if (hours > 0 || parts.length > 0) parts.push(`${hours}小时`);\r\n    parts.push(`${totalMinutes % 60}分钟`);\r\n    return parts.join(\"\");\r\n  }\r\n\r\n  function formatElapsedTime(totalSeconds) {\r\n    const seconds = Math.max(0, Math.floor(totalSeconds));\r\n    const days = Math.floor(seconds / 86400);\r\n    const hours = Math.floor(seconds % 86400 / 3600);\r\n    const minutes = Math.floor(seconds % 3600 / 60);\r\n    const remainingSeconds = seconds % 60;\r\n    if (days > 0) return `${days}天${hours}小时`;\r\n    if (hours > 0) return `${hours}小时${minutes}分钟`;\r\n    if (minutes > 0) return `${minutes}分钟${remainingSeconds}秒`;\r\n    return `${remainingSeconds}秒`;\r\n  }\r\n\r\n  function formatMultiplierGroups(groups, multiplierEffectValue) {\r\n    return Object.entries(groups).map(([groupName, effects]) => `${groupName}：${effects.map((effect, index) => {\r\n      const effectName = typeof effect === \"object\" && effect !== null ? effect.name : `乘区${index + 1}`;\r\n      return `${effectName} ×${formatNumber(multiplierEffectValue(effect), 2)}`;\r\n    }).join(\"、\")}`).join(\"；\");\r\n  }\r\n\r\n  function progressPercentage(n) {\r\n    const percent = n * 100;\r\n    if (percent > 0 && percent < .1) return \"小于0.1%\";\r\n    if (percent < 100 && Number(percent.toFixed(1)) === 100) return \"大于99.9%\";\r\n    return percent.toFixed(1) + \"%\";\r\n  }\r\n\r\n  // Rank presentation shares scientific notation across G and TREE; residual words remain visible.\r\n  function formatRankNumber(value){\r\n    return gte(absBN(BN(value)),1000)?scientificMultiplier(value):formatNumber(value,0);\r\n  }\r\n  function formatRank(value){\r\n    const R=WIS.Core.Rank,L=WIS.Core.SignedLedger;\r\n    if(!R)return formatRankNumber(value);\r\n    const rank=R.read(value);if(typeof rank==='number')return formatRankNumber(rank);\r\n    const words=R.difference(rank,0);if(!words.length)return '0';\r\n    return words.map((word,index)=>{\r\n      const negative=word.startsWith('-'),raw=negative?word.slice(1):word,m=/^(.*)\\*([1-9]\\d*)$/.exec(raw),decimal=/^(\\d+)e([+-]?\\d+)$/.exec(raw);\r\n      let text;if(m)text=formatRankNumber(L.project(m[2]))+' × '+formatRankNumber(L.project(m[1]));\r\n      else if(decimal&&decimal[1]!=='1'&&L.project(raw).eq(L.project('1e'+decimal[2])))text=formatRankNumber(L.project(decimal[1]))+' × '+formatRankNumber(L.project('1e'+decimal[2]));\r\n      else text=formatRankNumber(L.project(raw));\r\n      return (index?negative?' − ':' + ':negative?'−':'')+text;\r\n    }).join('');\r\n  }\r\n\r\n  // A positive stock must not disappear when precision switches at a threshold.\r\n  // Presentation only: no rounding is written back to the quantity or save.\r\n  function formatQuantity(value, digits = 2) {\r\n    const n=BN(value),magnitude=absBN(n);\r\n    return gt(magnitude,0)&&!gte(magnitude,BN('1e-'+digits))\r\n      ? scientificMultiplier(n) : formatNumber(n,digits);\r\n  }\r\n  const formatCost = (value) => formatNumber(WIS.Core.Amount?.enabled()?WIS.Core.Amount.project(WIS.Core.Amount.price(value)):value, 0);\r\n  WIS.UI.Format = Object.freeze({\r\n    elapsedTime: formatElapsedTime, gameCalendar: formatGameCalendar, gameRemaining: formatGameRemaining, contractRemaining: formatContractRemaining, multiplierGroups: formatMultiplierGroups, progressPercentage,\r\n    compact: formatCompact,\r\n    number: formatNumber, readout: formatReadout, count: formatCount, systemValue, quantity: formatQuantity, rank: formatRank,\r\n    cost: formatCost,\r\n    scientificMultiplier, smallMultiplier: formatSmallMultiplier\r\n  });\r\n\r\n}(window.WIS));\r\n\n\n// js/simulation/offline-headless.js\n(function defineOfflineHeadless(WIS) {\r\n  'use strict';\r\n  // Host adapter only: all math, events and queue accounting stay in the same\r\n  // production Step/Offline modules used by game.js and deterministic references.\r\n  // A session checkpoint stores a full domain and bypasses the file loader's defaults.\r\n  function restoreCheckpointDomain(domain) {\r\n    const restored = WIS.Core.State.cloneForSimulation(domain);\r\n    const infinity = restored.meta.infinity;\r\n    if (infinity.daluoPath === undefined) infinity.daluoPath = null;\r\n    if (infinity.daluoVictories === undefined) infinity.daluoVictories = [];\r\n    restored.askOfflineReward = restored.askOfflineReward === true;\r\n    restored.buttonConfirmationEnabled = restored.buttonConfirmationEnabled === true;\r\n    restored.challengeConfirmationEnabled = restored.challengeConfirmationEnabled !== false;\r\n    restored.disableAutoOnCultivationReset = restored.disableAutoOnCultivationReset !== false;\r\n    // Older IndexedDB checkpoints predate these filters. The session\r\n    // accepts only existing boolean preferences, unlike JSON migration.\r\n    restored.hideUnlockedImmortalRealms = restored.hideUnlockedImmortalRealms === true;\r\n    restored.hideMaxedMartialAbilities = restored.hideMaxedMartialAbilities === true;\r\n    if(restored.meta.achievements.rapidUniverseStructure===true||restored.meta.challenges.challengeCompletions.infinityFast>0){\r\n      infinity.challengeRewards={...infinity.challengeRewards,infinityFast:true};\r\n      delete restored.meta.achievements.rapidUniverseStructure;\r\n    }\r\n    if(restored.cultivation.systems.martial.history?.unlockedAbilities?.shatterVoid===true)\r\n      restored.meta.martialQualifications.shatterVoid=true;\r\n    const prefs=restored.core.preferences;\r\n    Object.assign(prefs,WIS.Core.State.fixedOfflinePreferences);\r\n    delete prefs.onlineOverloadDiscardEnabled;\r\n    WIS.Cultivation.Xiuzhen.restoreCheckpointResources(restored);\r\n    // Older active slots bypass JSON imports. Upgrade only this private copy.\r\n    const systems=restored.cultivation.systems;\r\n    if(systems.mystic!==undefined)systems.mystic=WIS.Cultivation.Mystic.validate(systems.mystic);\r\n    else if(WIS.Core.Registries.isCultivationActive(restored,'mystic')||restored.cultivation.paused?.includes('mystic'))throw Error('缺少神秘学体系数据');\r\n    if(systems.adventurer!==undefined){\r\n      systems.adventurer=WIS.Cultivation.Adventurer.validate(systems.adventurer,restored);\r\n      WIS.Cultivation.Adventurer.restoreMilestones(restored);\r\n    }\r\n    const science=systems.science;\r\n    // A current checkpoint already uses wall seconds. Its clock is not\r\n    // evidence that its currencies, milestones or nested runs were checked.\r\n    if(science){\r\n      WIS.Cultivation.Science.validate(science,restored);\r\n      WIS.Cultivation.Science.restoreMilestones(restored,science);\r\n      if(science.universe)restored.meta.achievements.universe=restored.meta.achievements.sci14=true;\r\n      WIS.Cultivation.ScienceReplay.validateMembership(restored);\r\n    }\r\n    if(systems.mystic)WIS.Cultivation.Mystic.validateMembership(restored);\r\n    if(systems.adventurer?.heartRun)WIS.Cultivation.Adventurer.restoreHeartMembership(restored);\r\n    if(WIS.Meta.ClosedTreasures?.reconcilePaidStock(restored))\r\n      WIS.Meta.ClosedTreasures.validate(restored);\r\n    WIS.Meta.Achievements.restoreSystemProficiency(restored);\r\n    WIS.Core.IncomePool?.validate(restored);\r\n    const precision=WIS.Core.ResourcePrecision;\r\n    if(precision?.active()&&restored.meta.ordinaryPrecisionVersion!==precision.version){\r\n      precision.migrate(restored);\r\n      const S=WIS.Core.State;\r\n      for(const key of S.statisticKeys)S.setStatistic(restored,key,S.readStatistic(restored,key));\r\n    }\r\n    return restored;\r\n  }\r\n  function create(initial,host={}) {\r\n    const S=WIS.Core.State,R=WIS.Core.Runtime,I=WIS.Cultivation.ImmortalLogic,A=WIS.Meta.Achievements,Scale=WIS.Power.ScaleLogic;\r\n    // restore(initial) installs the first private copy before any simulation runs.\r\n    let state,offline;\r\n    const noop=()=>{},setState=next=>{state=next;WIS.Core.Effects.invalidate();};\r\n    const statistics=()=>S.updateLifetimeStatistics(R.getState(),I.cultivationRealmLevel());\r\n    const resetTransient=()=>{WIS.Power.Scale.resetTransient();WIS.Cultivation.Immortal.resetTransient();};\r\n    R.bind({state:()=>state,setState,save:()=>host.checkpoint(),render:noop,renderImmediately:noop,switchPage:noop,showNotice:noop,\r\n      showScaleNotice:noop,showAchievementNotice:noop,notifyNewAchievements:noop,resetCultivationPage:noop,\r\n      achievementStates:A.states,cultivationUnlocked:A.cultivationUnlocked,treasuresUnlocked:A.treasuresUnlocked,\r\n      updateScaleProgress:Scale.updateScaleProgress,upgradesUnlocked:A.upgradesUnlocked,format:WIS.UI.Format.number,freshState:S.fresh,updateLifetimeStatistics:statistics,\r\n      checkActiveChallengeCompletion:WIS.Meta.Challenges.checkActiveChallengeCompletion,resetTransientAccumulators:resetTransient,\r\n      cultivationRealmLevel:I.cultivationRealmLevel,minorTribulationPowerExponent:I.minorTribulationPowerExponent,\r\n      celestialDeclineExponent:I.celestialDeclineExponent,grantThreeDeficienciesResetReward:I.grantThreeDeficienciesResetReward,\r\n      ...Object.fromEntries(['applyResourceSoftcap','applyResourceSoftcapRate','applyResourceSoftcapEffectiveRate','applyResourceSoftcapOverTime',\r\n        'applyResourceSoftcapDynamicRateOverTime','applyResourceSoftcapProgressive','resourceSoftcapExponent'].map(k=>[k,Scale[k]]))});\r\n    WIS.Core.Resources.bind(()=>state);resetTransient();\r\n    function restore(snapshot) {\r\n      setState(restoreCheckpointDomain(snapshot.domain));\r\n      WIS.Core.Registries.getActivePower(state)?.restoreTreasureTransient?.(snapshot.powerTransient);\r\n      WIS.Core.Registries.getSettlementCultivation(state)?.restoreTreasureTransient?.(snapshot.cultivationTransient);\r\n    }\r\n    function snapshot({borrow=false}={}) {\r\n      return {domain:borrow?{core:state.core,powerSystem:state.powerSystem,cultivation:state.cultivation,meta:state.meta}:S.toSerializable(state),\r\n        powerTransient:WIS.Core.Registries.getActivePower(state)?.snapshotTreasureTransient?.(),\r\n        cultivationTransient:WIS.Core.Registries.getSettlementCultivation(state)?.snapshotTreasureTransient?.()};\r\n    }\r\n    restore(initial);\r\n    const automation=WIS.Simulation.Automation.create({autoBreakthroughImmortalRealms:I.autoBreakthroughImmortalRealms,\r\n      autoUpgradeImmortalAbilities:I.autoUpgradeImmortalAbilities,autoUpgradeEnhancements:Scale.autoUpgradeEnhancements});\r\n    const common={getState:()=>state,epsilon:1e-10,simulationStepSeconds:WIS.Simulation.SettlementClock.phasePeriod(),boundaryBisections:16};\r\n    const step=WIS.Simulation.Step.create({...common,onlineProofOwner:host.onlineProofOwner,persistStateNow:()=>host.checkpoint(),updateLifetimeStatistics:statistics,\r\n      recordCurrentAchievements:A.recordCurrent,markAchievementsDirty:noop,markCostGroupsDirty:noop,\r\n      checkActiveChallengeCompletion:WIS.Meta.Challenges.checkActiveChallengeCompletion,\r\n      runAchievementAutomations:automation.runAchievementAutomations,showScaleNotice:noop,scaleRequirement:Scale.scaleRequirement});\r\n    offline=WIS.Simulation.Offline.create({...common,...step,useWorker:false,\r\n      getRateIdentity:host.getRateIdentity,onCommittedRecovery:host.onCommittedRecovery,\r\n      recoveryBudgetMs:host.recoveryBudgetMs,candidateTimeoutMs:host.candidateTimeoutMs,\r\n      onlineWatchdogNow:host.onlineWatchdogNow,\r\n      recordCurrentAchievements:A.recordCurrent,\r\n      notifyNewAchievements:noop,markAchievementsDirty:noop,showNotice:noop,requestRender:noop,\r\n      formatElapsedTime:WIS.UI.Format.elapsedTime,format:WIS.UI.Format.number,resetOnlineAccumulators:noop,\r\n      checkpoint:()=>host.checkpoint(),checkpointIntervalMs:100,yieldToHost:(privateCandidate,offlineTail)=>host.yield(privateCandidate,offlineTail),snapshotState:snapshot,restoreState:restore,\r\n      snapshotTransient:()=>({power:WIS.Power.Scale.snapshotTreasureTransient(),cultivation:WIS.Cultivation.Immortal.snapshotTreasureTransient()}),\r\n      restoreTransient:p=>{WIS.Power.Scale.restoreTreasureTransient(p.power);WIS.Cultivation.Immortal.restoreTreasureTransient(p.cultivation);},\r\n      setLastTickAt(now){const ledger=state.core.runtime.timeLedger;if(ledger.awaySince===null)state.core.runtime.timeLedger={...ledger,boundaryAt:Math.max(ledger.boundaryAt,now)};},\r\n      ...Object.fromEntries(['fitnessMembershipCardCount','superLollipopCount','skyCrystalCount','fiveSpiritStoneCount','cosmicFiberCount','cosmicWillCount'].map(k=>[k,Scale[k]])),\r\n      ...Object.fromEntries(['tianNiPearlCount','baLingChiCount','phantomHeavenMirrorCount','mysticHeavenSacredTreeCount','mysticHeavenSpiritSlayingSwordCount'].map(k=>[k,I[k]]))});\r\n    return Object.freeze({getState:()=>state,installState:setState,snapshot,offline,step});\r\n  }\r\n  WIS.Simulation.OfflineHeadless=Object.freeze({create,restoreCheckpointDomain});\r\n}(window.WIS));\r\n\n\n// js/simulation/offline-worker-entry.js\n(function startOfflineWorker(WIS) {\n  'use strict';\n  const P=WIS.Simulation.WorkerProtocol;\n  // The client terminates this dedicated reader when its session owner changes.\n  // Imports and actual offline settlement never use these mirror proofs.\n  const mirrorWriter=Object.freeze({});\n  let running=false,stamp=null,engine=null,dirty=false,ack=null,lastStatus=null,retryCount=0,startingDebt=0;\n  const post=(type,extra={})=>self.postMessage({type,...stamp,...extra});\n  const hostYield=()=>new Promise(resolve=>setTimeout(resolve,0));\n  const clockNow=()=>self.performance?.now()??Date.now();\n  let ackBlockedMs=0;\n  const onlineWatchdogNow=()=>(ack?ack.startedAt:clockNow())-ackBlockedMs;\n  async function flush() {\n    if(!dirty)return;\n    dirty=false;\n    const snapshot=engine.snapshot(),recovery=engine.offline.getPersistenceSnapshot();\n    const state=WIS.Core.State.cloneForSimulation(snapshot.domain);state.lastUpdateAt=Date.now();\n    const status=engine.offline.getCatchUpStatus();lastStatus=status;\n    const checkpoint={protocol:1,snapshot,recovery,status,rates:{...WIS.tmp.rates},tick:WIS.tmp.tick,\n      confirmed:WIS.Simulation.FixedSegment.confirmed(),onlineConfirmed:engine.step.onlineMetrics()};\n    if(status.pendingGameSeconds<startingDebt-1e-10)retryCount=0;\n    if(recovery)recovery.workerRecovery={version:1,retries:retryCount,sequence:stamp.sequence+1};\n    checkpoint.saveText=WIS.Core.Save.storageText(WIS.Core.Save.checkedText(WIS.Core.Save.envelope(state,false,{offlineRecoveryOverride:recovery})));\n    const payload=P.encode(checkpoint);\n    await new Promise(resolve=>{ack={resolve,startedAt:clockNow()};post('checkpoint',{sequence:stamp.sequence+1,payload});});\n  }\n  setInterval(()=>{if(running)post('heartbeat',{calculation:engine?.offline.getCalculationProgress?.()||null});},250);\n  self.onmessage=event=>{\n    const message=event.data;\n    // A large cold mirror goes through the same private migration, ledger\n    // proofs and archive organization as a sliced read on the host.\n    if(message?.type==='prepare-mirror'&&!running&&!engine){\n      self.postMessage(P.prepareMirror(message));\n      return;\n    }\n    // Dedicated read-only instance. No simulation, slot access or ACK authority.\n    if(message?.type==='confirmed-mirror'&&!running&&!engine){\n      let phase='decode';\n      try{\n        if(message.build!==WIS.Core.Build.buildId)throw Error('Worker build mismatch');\n        const wire=typeof message.wire==='string'?message.wire:JSON.stringify(message.wire);\n        const checkpoint=P.decodeFileCheckpoint(wire),state=checkpoint.snapshot.domain;\n        state.lastUpdateAt=checkpoint.now;\n        phase='envelope';\n        const file=WIS.Core.Save.envelope(state,false,{\n          offlineRecoveryOverride:checkpoint.recovery,pendingTrainingCombo:checkpoint.pendingTrainingCombo,\n          trainingComboPrefix:checkpoint.trainingComboPrefix\n        },mirrorWriter);\n        if(checkpoint.loop?.lastOnlineFailure)file.lastOnlineFailure=checkpoint.loop.lastOnlineFailure;\n        phase='readback';\n        const text=WIS.Core.Save.checkedText(file,undefined,mirrorWriter,{periodic:true,storage:true});\n        self.postMessage({id:message.id,text});\n      }catch(error){\n        self.postMessage({id:message.id,phase,code:WIS.Core.Save.diagnosticCode(error),message:String(error.message||error).slice(0,500)});\n      }\n      return;\n    }\n    if(message?.type==='ack') {\n      if(stamp&&message.jobId===stamp.jobId&&message.generation===stamp.generation&&\n        message.sequence===stamp.sequence+1&&message.baseStateVersion===stamp.baseStateVersion+1&&ack){\n        stamp.sequence++;stamp.baseStateVersion++;\n        ackBlockedMs+=clockNow()-ack.startedAt;\n        const {resolve}=ack;ack=null;resolve();\n      }\n      return;\n    }\n    if(message?.type!=='start'||running)return;\n    stamp={jobId:message.jobId,generation:message.generation,sequence:message.sequence,baseStateVersion:message.baseStateVersion};\n    void(async()=>{\n      if(message.protocol!==1||message.build!==WIS.Core.Build.buildId)throw Error('离线线程版本不匹配');\n      const initial=P.decode(message.payload);\n      engine=WIS.Simulation.OfflineHeadless.create(initial.snapshot,{onlineWatchdogNow,checkpoint(){dirty=true;},async yield(){await flush();await hostYield();}});\n      if(initial.confirmed)WIS.Simulation.FixedSegment.restoreConfirmed(initial.confirmed);\n      if(initial.onlineConfirmed)engine.step.restoreOnlineMetrics(initial.onlineConfirmed);\n      if(initial.tick!=null)WIS.tmp.tick=initial.tick;\n      const recovery=initial.recovery;\n      if(!recovery)throw Error('离线线程缺少剩余时间');\n      retryCount=message.retries||0;startingDebt=recovery.tasks.reduce((sum,t)=>sum+t.gameSeconds,0);\n      if(!engine.offline.restorePersistenceSnapshot({...recovery,paused:false,pauseReason:null,awaitingStart:false,awaySuspended:false},0,{checkpoint:false}))throw Error('离线线程恢复失败');\n      running=true;post('heartbeat');\n      await engine.offline.simulateOfflineProgress(0,0);\n      dirty=true;await flush();\n      running=false;post('done',{report:lastStatus?.report||''});\n    })().catch(error=>{running=false;post('error',{message:String(error.message||error),code:error.code||null});});\n  };\n}(self.WIS));\n";
  function sharedText(){
   let code=Function.prototype.toString.call(installSharedEngine).slice(31,-1);
-  if(code.length!==3493058)code=code.replace(/\r\n/g,"\n");
-  if(code.length!==3493058)throw Error("共享脚本不完整，请重新加载");
+  if(code.length!==3580083)code=code.replace(/\r\n/g,"\n");
+  if(code.length!==3580083)throw Error("共享脚本不完整，请重新加载");
   return code.slice(0,-1);
  }
  Object.defineProperties(bundle,{
@@ -58762,7 +60371,7 @@ W.Simulation.LegacySettlementCheckpoints=Object.freeze({predictor,localDiscrete,
  });
  const script=global.document?.currentScript;
  if(script?.hasAttribute?.("data-wis-engine")){
-  global.WIS_BOOT.checkEngine(bundle.build,bundle.scripts,110);
+  global.WIS_BOOT.checkEngine(bundle.build,bundle.scripts,111);
   installSharedEngine.call(global);
  }
  global.WIS.Simulation.OfflineWorkerBundle=Object.freeze(bundle);

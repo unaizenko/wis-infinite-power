@@ -233,6 +233,10 @@
   function clearWheel(x){
     for(const w of x.windows){w.amount='0';w.echo='0';}
   }
+  function necromancy(natural,base,late){
+    const rate=late?.036:.045,cap=D.mul(base,rate);
+    return {rate,cap,retained:M.moneyMin(cap,D.mul(natural,.20))};
+  }
   function applyRise(o,id,v,p){
     const {x,i,r,late,w,weak,truth,arts,R}=o,old=x.natural[id],pre=x.stock[id];
     const resetStock=j=>{
@@ -260,11 +264,12 @@
       }
       if(i!==0&&late&&w[0]&&x.paid)x.stock[id]=D.add(x.stock[id],product(t,.041,w[0]));
       if(weak===0&&x.paid)x.stock[id]=D.add(x.stock[id],D.mul(t,.07));
-      if(arts[1])x.stock[id]=D.add(x.stock[id],M.moneyMin(D.mul(t,late?.036:.045),D.mul(old,.20)));
+      if(arts[1])x.stock[id]=D.add(x.stock[id],necromancy(old,t,late).retained);
     }
     // The old rank and reserve were cleared above. Only the new rank's
     // return award may leave a fresh remainder in this wallet.
     x.stock[id]=W.Core.IncomePool.decimal(x,'stock'+id,'0',x.stock[id],M.creditStock);
+    M.recordIncome(x,id,x.stock[id],x.stock[id]);
     x.paid=false;
   }
   function applyLibrary(o,kind,id,v,p){
@@ -302,5 +307,5 @@
     }
   }
   Object.assign(M,{fail,name,side,learn,enter,studyLevel,studyReason,enterReason,entryTarget,payment,delayedEntry,charge,pack,
-    ritualBooks,ritualCost,ritualParts,riteParts,libraryQuote,clearWheel,applyLibrary});
+    ritualBooks,ritualCost,ritualParts,riteParts,libraryQuote,clearWheel,necromancy,applyLibrary});
 }(window.WIS));

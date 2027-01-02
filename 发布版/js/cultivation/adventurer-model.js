@@ -6,7 +6,7 @@
   const inHeart=s=>!!get(s)?.heartRun;
   const stage=s=>active(s)&&!inHeart(s)?get(s).god:0;
   const has=(s,i)=>W.Meta.Achievements.has(s,'adv'+i);
-  const trial=(s,i)=>s.activeChallenge==='advQuest'+i;
+  const trial=(s,i)=>(s.activeChallenge??s.meta?.challenges?.activeChallenge)==='advQuest'+i;
   // Both tables are ascending and start at the minimum value. Keep older WebViews supported.
   function threshold(rows,column,value){
     let i=rows.length-1;
@@ -47,7 +47,100 @@
   }
   const currentLevel=x=>x?.heartRun?heartLevel(x.heartRun.seconds):x?.level||0;
   const unlockProgress=x=>x.heartRun?currentLevel(x):hist(x);
+  // Separate actual receipts from the progression counters. Inherited growth,
+  // refunds and balance replacements can raise a peak without new income.
+  const emptyStats=()=>({
+    peakGrowth:0,growth:0,peakMana:'0',mana:'0',level:1,rebirths:0,inherit:0,multi:0,
+    jobs:[],ranks:Array(C.races.length).fill(-1),god:0,roles:[],release:0,world:0,wins:[],heart:0,partial:false
+  });
+  const maxInt=(a,b)=>N.compare(a,b)>0?a:b;
+  const union=(a,b)=>[...new Set([...a,...b])];
+  function recordGrowth(x,delta=0){
+    for(const row of [x.stats.total,x.stats.current]){
+      row.peakGrowth=maxInt(row.peakGrowth,x.balance);
+      if(delta)row.growth=N.add(row.growth,delta);
+    }
+  }
+  function recordMana(x,delta='0'){
+    const D=W.Cultivation.ScienceEconomy;
+    for(const row of [x.stats.total,x.stats.current]){
+      if(D.cmp(x.mana,row.peakMana)>0)row.peakMana=x.mana;
+      if(delta!=='0')row.mana=D.add(row.mana,delta);
+    }
+  }
+  // Merge live progress on a private copy for display, or before the career
+  // is replaced. A heart run has its own temporary level and loadout.
+  function statistics(x,current){
+    const row=x.stats[current?'current':'total'],ranks=row.ranks.slice();
+    ranks[x.race]=Math.max(ranks[x.race],rank(x));
+    if(!current){
+      for(const id of x.races)ranks[id]=Math.max(ranks[id],3);
+      for(const id of x.sssRaces)ranks[id]=6;
+    }
+    const jobs=current?x.jobs:union(x.jobs,x.learned.filter(id=>id<C.jobs.length));
+    const result={...row,ranks,level:maxInt(row.level,hist(x)),jobs:union(row.jobs,jobs),
+      roles:union(row.roles,godRoles(x)),wins:union(row.wins,x.wins)};
+    for(const k of ['god','release','world','heart','rebirths'])result[k]=Math.max(row[k],x[k]);
+    return result;
+  }
+  function archive(x){
+    x.stats={total:statistics(x,false),current:statistics(x,true)};
+  }
+  // Older resets kept some evidence outside the live career. These bounds
+  // are display records only. Never rebuild reward IDs or spendable balances.
+  function recoverLifetime(s,x){
+    const row=x.stats.total;
+    const achieved=i=>s?.meta?.achievements?.['adv'+i]===true;
+    const divine=x.learned.filter(id=>id>=80&&id<90);
+    const stage=achieved(21)||achieved(22)?4:divine.some(id=>id>=86)?3:
+      divine.length?2:achieved(19)||achieved(20)?1:0;
+    row.god=Math.max(row.god,stage);
+    const level=row.god||achieved(23)?8000:achieved(9)?1500:achieved(8)||achieved(24)?1000:
+      achieved(6)||achieved(15)?501:achieved(2)||achieved(14)?100:achieved(1)?51:1;
+    row.level=maxInt(row.level,level);
+    row.multi=Math.max(row.multi,achieved(11)?2:achieved(3)?1:0);
+    row.rebirths=Math.max(row.rebirths,x.history.length,achieved(13)?1:0);
+    for(const entry of x.history){
+      const match=/^[^·]+ · Lv\.(\d{1,4}) · /.exec(entry);
+      if(match&&Number(match[1])<=8000)row.level=maxInt(row.level,Number(match[1]));
+    }
+  }
+  function challengeMinimum(s,row){
+    const known=row.wins.length;
+    if(!row.partial)return known;
+    return Math.max(known,has(s,18)?7:has(s,17)?5:has(s,16)?3:has(s,15)?2:has(s,12)?1:0);
+  }
+  function validateStatistics(x,domain,check){
+    const D=W.Cultivation.ScienceEconomy;
+    if(x.stats===undefined){
+      const opening={...emptyStats(),partial:true,growth:x.growth,peakGrowth:x.balance,mana:x.total,peakMana:x.mana};
+      if(domain&&!x.heartRun)opening.multi=profile(domain,x).m;
+      x.stats={total:opening,current:opening};
+      archive(x);recoverLifetime(domain,x);
+      return;
+    }
+    const shape=(o,sample)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===Object.keys(sample).length&&
+      Object.keys(sample).every(k=>Object.prototype.hasOwnProperty.call(o,k));
+    const uint=n=>Number.isSafeInteger(n)&&n>=0;
+    const money=v=>typeof v==='string'&&/^(0|[1-9]\d*)(?:\.\d*[1-9])?$/.test(v);
+    check(shape(x.stats,{total:0,current:0}));
+    const {total,current}=x.stats,lists={jobs:C.jobs.length,roles:C.godJobs.length,wins:C.challenges.length};
+    const precise=['level','peakGrowth','growth'],counts=['rebirths','inherit','multi','god','world','release','heart'];
+    for(const row of [total,current]){
+      check(shape(row,emptyStats())&&typeof row.partial==='boolean');
+      check(precise.every(k=>uint(row[k])||typeof row[k]==='string'&&/^[1-9]\d*$/.test(row[k])&&N.validWide(row[k])));
+      check(row.level>=1&&counts.every(k=>uint(row[k]))&&row.god<=4&&row.multi<=C.jobs.length&&row.inherit<=8000);
+      check(money(row.mana)&&money(row.peakMana));
+      check(Array.isArray(row.ranks)&&row.ranks.length===C.races.length&&row.ranks.every(n=>n===-1||validIndex(n,C.evolution.length)));
+      for(const [k,n] of Object.entries(lists))
+        check(Array.isArray(row[k])&&new Set(row[k]).size===row[k].length&&row[k].every(id=>validIndex(id,n)));
+    }
+    check(precise.every(k=>N.compare(total[k],current[k])>=0)&&counts.every(k=>total[k]>=current[k]));
+    check(D.cmp(total.mana,current.mana)>=0&&D.cmp(total.peakMana,current.peakMana)>=0);
+    check(current.ranks.every((n,i)=>total.ranks[i]>=n)&&Object.keys(lists).every(k=>current[k].every(id=>total[k].includes(id))));
+  }
   const fresh=()=>({
+    stats:{total:emptyStats(),current:emptyStats()},
     version:2,level:1,exp:0,high:1,best:1,start:1,growth:0,balance:0,pending:0,carry:0,
     race:0,races:[],sssRaces:[],jobs:[],enabled:[],skills:[],refund:0,special:[],features:[],freePair:[],prey:[],mimic:[],marked:0,
     cap:1000,fruit:0,food:0,paid:0,claimed:[],rebirths:0,history:[],lockedRecord:'',multiLevels:0,dragon:0,freeRace:false,
@@ -114,6 +207,8 @@
     check(x.gates.every(id=>Object.prototype.hasOwnProperty.call(C.challengeMap,id))&&new Set(x.gates).size===x.gates.length);
     check(x.level>=1&&(maxLevel(x)===null||x.level<=maxLevel(x))&&N.compare(x.level,x.high)<=0&&N.compare(x.start,x.high)<=0&&x.best>=1&&x.best<=8000);
     check(x.carry<1&&x.ascend<1&&x.soloBest<=25);
+    if(x.multiStart!==undefined)check(x.god>0&&(Number.isSafeInteger(x.multiStart)||x.god===4&&N.validWide(x.multiStart))&&
+      N.compare(x.multiStart,8000)>=0&&N.compare(x.multiStart,hist(x))<=0);
     const D=W.Cultivation.ScienceEconomy;
     for(const v of [x.mana,x.total])check(typeof v==='string'&&v.length<1024&&/^\d+(?:\.\d+)?$/.test(v)&&Number.isFinite(Number(v))&&D.decimal(v)===v);
     check(x.race<6&&x.god<=4&&x.role<3&&x.mode<4&&x.marked<25&&D.cmp(x.mana,x.total)<=0&&N.compare(N.add(x.balance,x.refund),x.growth)<=0);
@@ -130,7 +225,9 @@
     check(x.history.length<=2&&x.history.every(h=>typeof h==='string'&&h.length<300));
     // An imported plan alone never proves a purchase.
     const learned=[...new Set([...x.learned,...purchased(x)])];
-    return {...x,learned};
+    const result={...x,learned};
+    validateStatistics(result,domain,check);
+    return result;
   }
   // Both the settlement and the on-demand breakdown use the same source checks.
   const slotLevels=[1000,3000,6000],godSlotGains=[0,2,2,3,4];
@@ -188,9 +285,12 @@
       is(0,1),is(0,3)&&j(6),is(1,4),j(16)&&j(22),is(5,2)&&j(7),true,r>=3,x.special.includes(4),true];
     const k=i=>x.skills.includes(i)&&prereq[i],d=i=>x.divine.includes(i),win=i=>x.wins.includes(i);
     const base=a=>is(a)||k(24)&&x.mimic.slice(0,is(2,6)?2:1).includes(a);
-    const pair=x.freePair,free=!x.god&&x.special.includes(5)&&pair.length===2&&pair.every(j)&&
+    const pair=x.freePair,careerFree=x.special.includes(5)&&pair.length===2&&pair.every(j)&&
       C.jobs[pair[0]][0]===C.jobs[pair[1]][0]&&!(j(10)&&pair.includes(0)&&pair.includes(1)||j(11)&&pair.includes(2)&&pair.includes(3));
-    const m=x.god?0:Math.max(0,tiers.reduce((a,b)=>a+Math.max(0,b-1),0)-Number(j(10))-Number(j(11))-Number(free));
+    // Sealed jobs still qualify for achievements, without changing XP costs,
+    // hunt multipliers, or the number of active god roles.
+    const careerM=Math.max(0,tiers.reduce((a,b)=>a+Math.max(0,b-1),0)-Number(j(10))-Number(j(11))-Number(careerFree));
+    const m=x.god?0:careerM,free=!x.god&&careerFree;
     const exemptBlade=!x.god&&k(1)&&!j(10)&&free&&pair.includes(0)&&pair.includes(1);
     const b=Number(!x.god&&k(1)&&!j(10)&&!exemptBlade&&m>0);
     const p=Math.max(.05,.2-.02*has(s,3)-.05*k(41)-.05*has(s,11)-.03*win(5));
@@ -203,7 +303,7 @@
     const perItem=i=>i===0&&win(1)?.05:C.monsters[i][11];
     const relic=(i,f=perItem(i))=>1+(x.items[i]+(prey.includes(i)&&x.items[i]?3:0))*f*(prey.includes(i)&&k(23)?is(2,5)?1.4:1.2:1);
     const jobExp=[tiers[5]&&!j(16)?1.18:1,j(16)&&j(17)?1.08:1,m>=2?1.15:1];
-    const v={j,k,is,d,base,free,omni,r,n,roles,bless,war,magic,harvest,slots:0,gm,prey,relic,perItem,need,m,p,b,exemptBlade,win,feats,featureSlots,tiers,prereq,jobExp};
+    const v={j,k,is,d,base,free,omni,r,n,roles,bless,war,magic,harvest,slots:0,gm,prey,relic,perItem,need,m,careerM,p,b,exemptBlade,win,feats,featureSlots,tiers,prereq,jobExp};
     if(!x.heartRun)v.slots=slotLimit(s,x,v);
     return v;
   }
@@ -386,5 +486,5 @@
     const skill=profile(s).k(21);
     return tree?factor(skill,1.15)*(1+.1*divineBonus(x))*(1+.02*Math.min(3,Math.floor(kinds(x)/5))):factor(skill,1.25)*challenge;
   };
-  W.Cultivation.AdventurerModel=Object.freeze({active,stage,inHeart,currentLevel,unlockProgress,heartLevel,heartTime,get,fresh,godRoles,heartGrowth,heartMana,fruitRules,purchased,owns,repeatableUnlock,resetOnRaceChange,divineBonus,validate,has,trial,hist,autoGrowth,rebirthStatus,omniRace,growthRate,smartUnlocked,careerUnlocked,rank,kinds,count,F,K,profile,view,slotBreakdown,maxLevel,atLevelCap:N.full,experience:N.experience,validIndex,big});
+  W.Cultivation.AdventurerModel=Object.freeze({active,stage,inHeart,currentLevel,unlockProgress,heartLevel,heartTime,get,fresh,recordGrowth,recordMana,statistics,challengeMinimum,archive,godRoles,heartGrowth,heartMana,fruitRules,purchased,owns,repeatableUnlock,resetOnRaceChange,divineBonus,validate,has,trial,hist,autoGrowth,rebirthStatus,omniRace,growthRate,smartUnlocked,careerUnlocked,rank,kinds,count,F,K,profile,view,slotBreakdown,maxLevel,atLevelCap:N.full,experience:N.experience,validIndex,big});
 }(window.WIS));

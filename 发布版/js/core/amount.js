@@ -357,6 +357,12 @@
     }
     return changed||words;
   }
+  // Ordinary wallet remainders and pending credits share a decimal
+  // spelling. Shift only exact coefficient zeros, never round a word.
+  function copyDecimalWords(words) {
+    const result=projectionTail(words);
+    return result===words?Array.from(words):result;
+  }
   // Recompose a large signed tower correction by editing just the head's
   // factor group. First certify cold decoding of every immutable tail block.
   // Hidden aliases, capacity limits and ambiguous carries keep the full check.
@@ -394,7 +400,7 @@
     }
     return pair;
   }
-  function createProjectionScope(){
+  function createProjectionScope({offline=false}={}){
     const slots=new Map(),order=new Array(512);
     const withSlots=WIS.Core.AmountProducts.createSettlementSlots();
     // Validated scalar text only. The node owns frozen words and its
@@ -403,6 +409,7 @@
     let atomCursor=0;
     let cursor=0,hits=0,writes=0;
     const table={
+      offline,
       atom(text){
         let result=atoms.get(text);
         if(result)return result;
@@ -460,7 +467,8 @@
     if(!projections||!key||key.length>1024||!words.length||words.length>8||
        !enabled()||B.coordinateArithmetic.active()||WIS.Core.AmountProducts.isPrepared(words))return null;
     const runtime=WIS.Core.Runtime;
-    return runtime.isProjection()&&runtime.getMathPolicy()===runtime.MathPolicy.ONLINE_EXACT&&
+    const policy=projections.offline?runtime.MathPolicy.OFFLINE_APPROX:runtime.MathPolicy.ONLINE_EXACT;
+    return runtime.isProjection()&&runtime.getMathPolicy()===policy&&
       (tower||words.every(decimalWord))?projections:null;
   }
   function makeInWork(values,knownKey,canonicalTower=false){
@@ -555,8 +563,9 @@
     if(cache?.has(text))return cache.get(text);
     const R=WIS.Core.Runtime;
     const reuse=projections&&text.length<=64&&enabled()&&!B.coordinateArithmetic.active()&&
-      R.isProjection()&&R.getMathPolicy()===R.MathPolicy.ONLINE_EXACT&&
-      WIS.Core.RankBudget?.Budget.activeSession()&&scalarTokens.has(text);
+      R.isProjection()&&scalarTokens.has(text)&&(projections.offline?
+        R.getMathPolicy()===R.MathPolicy.OFFLINE_APPROX:
+        R.getMathPolicy()===R.MathPolicy.ONLINE_EXACT&&WIS.Core.RankBudget?.Budget.activeSession());
     const created=reuse?projections.atom(text):make([text]);
     if(cache){if(cache.size>=256)cache.delete(cache.keys().next().value);cache.set(text,created);}
     return created;
@@ -1012,6 +1021,38 @@
     return {[key]:head,[tailKey]:AmountNode.boundTail(value,head)};
   }
 
+  // Archival fields can contain a distant rational and a large decimal
+  // head. Recombining the signed correction can change the next floating
+  // projection, even when the complete sum is exactly the same. Keep a
+  // valid written split when it is already a projection or a two-cycle.
+  function archivedFieldParts(record,key){
+    const tailKey=fieldTail(key),tail=record[tailKey],head=record[key];
+    const value=field(record,key),pair=FieldTail.get(tail);
+    if(pair&&pair.value===value&&boundHeadMatches(pair.head,head))
+      return {[key]:B.Decimal.fromComponents_noNormalize(head.sign,head.layer,head.mag),[tailKey]:tail};
+    const normal=fieldParts(value,key);
+    if(!tail?.length||!tail.some(w=>typeof w==='string'&&w.includes('@ratio:'))||
+       !tail.every(w=>typeof w==='string'))return normal;
+    const text=String(head),saved=B.parseFinite(text);
+    if(!saved||saved.layer!==1||saved.sign!==1||String(saved)!==text)return normal;
+    if(text!==value.main){
+      try{
+        const roundTrip=fromParts(value.main,value.tail);
+        if(roundTrip.main!==text||compare(value,roundTrip)!==0)return normal;
+      }catch(error){
+        // Failure of the optional second projection cannot invalidate a
+        // successful load. A suspended proof must still resume as usual.
+        if(!['amount-unresolved','ledger-capacity','rank-cost-unresolved'].includes(error?.code))throw error;
+        return normal;
+      }
+    }
+    // field() above has decoded this entire ledger. Bind an immutable
+    // copy to that exact value, never to the displayed approximation.
+    const {sign,layer,mag}=saved;
+    const bound=new FieldTail(Array.from(tail),{main:text,value,head:{sign,layer,mag}});
+    return {[key]:B.Decimal.fromComponents_noNormalize(sign,layer,mag),[tailKey]:bound};
+  }
+
   const shortUnpagedTail=tail=>tail.length<=WIS.Core.AmountProducts.tailPolicy.capacity&&!tail.some(w=>/^-?@(?:sum|ratio|product):/.test(w));
   function compact(value){return WIS.Core.CertifiedRankMath.withWork(()=>compactInWork(value));}
   function compactInWork(value){
@@ -1174,5 +1215,5 @@
   let legacyDepth=0;
   const enabled=()=>WIS.Core.Config?.saveVersion>=75&&legacyDepth===0;
   function withLegacy(work){legacyDepth++;try{return work();}finally{legacyDepth--;}}
-  WIS.Core.Amount=Object.freeze({createProjectionScope,checkBinding,checkDomain,visitTails,recordCredit,creditFieldParts,price,sampledCredit,boundContinuousGain,compact,boundedFieldParts,isCanonicalTail:tail=>FieldTail.identity.has(tail)||WIS.Cultivation?.ClosedNatural?.isPageTail?.(tail)||WIS.Core.AmountProducts.isOwnedFundingWords(tail)||WIS.Core.AmountProducts.isIndexedTail(tail),isCanonicalAmount:value=>known.has(value),enabled,withLegacy,field,fieldParts,from:(value=0)=>from(value),fromParts,read,serialize,wordView,wordKey,words,orderedTowerAnchor,remoteTower:value=>AmountNode.remote(from(value)),add,addCredit,addWords,subtract,postedDelta,compare,compareProof,sparsePriceOrder,project,matchesProjection,normalize,splitInteger,integerPart,floor,scale,multiply,divide,isAmount:v=>known.has(v)||!!v&&typeof v==='object'&&v.kind==='wis-amount'});
+  WIS.Core.Amount=Object.freeze({createProjectionScope,checkBinding,checkDomain,visitTails,recordCredit,creditFieldParts,price,sampledCredit,boundContinuousGain,compact,boundedFieldParts,isCanonicalTail:tail=>FieldTail.identity.has(tail)||WIS.Cultivation?.ClosedNatural?.isPageTail?.(tail)||WIS.Core.AmountProducts.isOwnedFundingWords(tail)||WIS.Core.AmountProducts.isIndexedTail(tail),isCanonicalAmount:value=>known.has(value),enabled,withLegacy,field,fieldParts,archivedFieldParts,from:(value=0)=>from(value),fromParts,read,serialize,wordView,wordKey,words,copyDecimalWords,orderedTowerAnchor,remoteTower:value=>AmountNode.remote(from(value)),add,addCredit,addWords,subtract,postedDelta,compare,compareProof,sparsePriceOrder,project,matchesProjection,normalize,splitInteger,integerPart,floor,scale,multiply,divide,isAmount:v=>known.has(v)||!!v&&typeof v==='object'&&v.kind==='wis-amount'});
 }(window.WIS));

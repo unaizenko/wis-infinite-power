@@ -169,6 +169,57 @@
   return value;
  }
  const contexts=new Map();
+ // At this scale the integer part of log10(stock) can itself contain
+ // thousands of digits. Retain the fraction needed to locate the next decade.
+ // Directed binary bounds for 10^fraction. The normal log context has
+ // at most 512 decimal places; a tower may need thousands just for the
+ // integral part. Cache only the pure ln(10) interval at a given precision.
+ const logTenBounds=new Map();
+ function* logTen(bits){
+   if(logTenBounds.has(bits))return logTenBounds.get(bits);
+   // ln(10) = 6 atanh(1/3) + 2 atanh(1/9). Each integer division
+   // loses < 1 unit per term; after the first zero power the tail is < 2.
+   const unit=1n<<bits;
+   let lo=0n,hi=0n;
+   for(const [d,w] of [[3n,6n],[9n,2n]]){
+     let v=unit/d,k=1n,sum=0n;
+     while(v){
+       sum+=v/k;v/=d*d;k+=2n;
+       if(k%256n===1n)yield;
+     }
+     lo+=w*sum;hi+=w*(sum+k/2n+2n);
+   }
+   const bounds={lo,hi};
+   if(logTenBounds.size>=4)logTenBounds.delete(logTenBounds.keys().next().value);
+   logTenBounds.set(bits,bounds);
+   return bounds;
+ }
+ function* fractionalPower(unit,decimals){
+   if(!decimals)return {lo:unit,hi:unit};
+   // Reduce the argument by 2^h. x < 2^(2-h); terms after the
+   // truncation contribute < 2 fixed-point units including the tail.
+   const length=unit.toString(2).length,h=Math.ceil(Math.sqrt(length))+3;
+   const bits=BigInt(Math.ceil((length+2*h+64)/256)*256);
+   const one=1n<<bits,scale=10n**BigInt(decimals.length)<<BigInt(h);
+   const log=yield* logTen(bits),num=BigInt(decimals);
+   const xLo=log.lo*num/scale,xHi=(log.hi*num+scale-1n)/scale;
+   let lo=one,hi=one,a=one,b=one;
+   const end=Math.ceil(Number(bits)/(h-2));
+   for(let i=1;i<=end;i++){
+     const den=BigInt(i)<<bits;
+     a=a*xLo/den;b=(b*xHi+den-1n)/den;
+     lo+=a;hi+=b;
+     if(i%16===0)yield;
+   }
+   hi+=2n;
+   for(let i=0;i<h;i++){
+     lo=lo*lo>>bits;
+     hi=(hi*hi+one-1n)>>bits;
+     if(i%16===15)yield;
+   }
+   return {lo:unit*lo>>bits,hi:(unit*hi+one-1n)>>bits};
+ }
+
  function context(places=80){
   if(!Number.isSafeInteger(places)||places<32||places>512)fail('precision capacity');
   return contexts.get(places)??createContext(places);
@@ -442,5 +493,5 @@
  function certify(op,x){if(typeof x!=='number'||!Number.isFinite(x)||op==='log10'&&x<=0)fail('transcendental input');if(op==='pow10'&&x>309)return Infinity;if(op==='pow10'&&x< -325)return 0;
   for(const p of [80,160,320,512]){const c=context(p);try{return c.round(c[op](c.number(x)));}catch(e){if(e.code!=='rank-cost-unresolved')throw e;}}fail('binary64 rounding not certified');
  }
- W.Core.CertifiedRankMath=Object.freeze({progressVersion:()=>progressVersion,memo,withWork,task,tryDirect,createNumericScope,createWork,isWorkActive:()=>activeWork!==null,hasMemoScope:()=>!!(activeWork||workMemo),isSuspension:e=>e===suspended,context,binaryFraction,roundFraction,log10Number:x=>certify('log10',x),pow10Number:x=>certify('pow10',x)});
+ W.Core.CertifiedRankMath=Object.freeze({fractionalPower,progressVersion:()=>progressVersion,memo,withWork,task,tryDirect,createNumericScope,createWork,isWorkActive:()=>activeWork!==null,hasMemoScope:()=>!!(activeWork||workMemo),isSuspension:e=>e===suspended,context,binaryFraction,roundFraction,log10Number:x=>certify('log10',x),pow10Number:x=>certify('pow10',x)});
 }(window.WIS));

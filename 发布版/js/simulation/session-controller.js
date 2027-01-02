@@ -23,6 +23,9 @@ function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},on
   const error=Error(receipt.message);
   if(['envelope','readback'].includes(receipt.savePhase)){
    error.savePhase=receipt.savePhase;error.code=receipt.code;
+  }else if(typeof receipt.code==='string'){
+   // Only a durable failed command receipt can certify a rejected action.
+   error.commandRejected=true;error.code=receipt.code;
   }
   return error;
  }

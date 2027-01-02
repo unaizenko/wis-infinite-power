@@ -14,8 +14,14 @@
     if(x.prefs.reality==null)x.prefs.reality=R.options();
     if(x.wins==null)x.wins=Array(7).fill(false);
   }
+  function recordOrder(s,x){
+    if(x.trial||!x.reality?.high)return;
+    const order=H().get(s).order;
+    for(const row of [x.stats.total,x.stats.current])if(order!==row.order&&D.cmp(order,row.order)>0)row.order=order;
+  }
   function mark(s,x){
     if(!x.reality||x.trial)return;
+    recordOrder(s,x);
     const r=x.reality,k=tier(s,x);
     x.psionic=r.owned.includes("P22")?1+.03*R.view(s,x).Uc:1;
     if(x.universe===3&&r.boxTime==null){
@@ -108,7 +114,10 @@
     const i=+id[1],r=run(x);
     if(id[0]==='S'){
       const [,start,ratio]=C.simulations[i];
-      return String(BigInt(start)*BigInt(ratio)**BigInt(r.sim[i]));
+      // Reject an impossible allocation before exponentiation. Even 3^3 exceeds 10,
+      // so this price alone would exceed the 16 Mi-unit save envelope.
+      if(r.sim[i]>=3*16*1024*1024)throw Error('模拟价格超出存档容量');
+      return D.integerText(BigInt(start)*BigInt(ratio)**BigInt(r.sim[i]));
     }
     const [,,start,ratio]=C.facilities[i],v=BigInt(start)*BigInt(ratio)**BigInt(r.fac[i]);
     const discount=(r.owned.includes('R04')?1:0)+(s&&!x.trial&&x.returning&&achieved(s,15)&&count(r)<5?1:0);
@@ -118,17 +127,17 @@
   function debit(s,x,fee){
     const r=run(x);
     r.hm=D.sub(r.hm,fee);r.spent=D.add(r.spent,fee);
-    if(D.cmp(r.reserve,r.hm)>0)r.reserve=r.hm;
+    if(r.reserve!=='0'&&D.cmp(r.reserve,r.hm)>0)r.reserve=r.hm;
     reward(s,x,5,fee);
   }
   function purchaseFee(s,x,id,override=false){
     if(typeof id!=='string'||reason(s,x,id))return null;
     const r=run(x),fee=cost(x,id,s);
-    return D.cmp(override?r.hm:D.sub(r.hm,r.reserve),fee)<0?null:fee;
+    return D.cmp(override||r.reserve==='0'?r.hm:D.sub(r.hm,r.reserve),fee)<0?null:fee;
   }
-  function purchase(s,x,id,override=false){
+  function purchase(s,x,id,override=false,floor=null){
     const r=run(x),fee=purchaseFee(s,x,id,override);
-    if(fee===null)return false;
+    if(fee===null||floor!==null&&floor!=='0'&&D.cmp(r.hm,D.add(floor,fee))<0)return false;
     debit(s,x,fee);
     if(id[0]==='F'){r.facSpent=D.add(r.facSpent||0,fee);r.fac[+id[1]]++;reward(s,x,4,1);}
     else if(id[0]==='S')r.sim[+id[1]]++;
@@ -194,6 +203,7 @@
   }
   function promoted(s,x){
     if(!run(x)?.high)return;
+    recordOrder(s,x);
     reward(s,x,6,1);rankChanged(s,x);
   }
   // The panel, manual breakthrough and automation must compare the same
@@ -275,10 +285,7 @@
       if(best.id[0]==='R')recommend(s,x);
     }
     if(!x.trial&&achieved(s,2)&&r.owned.length===60&&count(r)===48){
-      for(const i of p.sim){
-        const id='S'+i;
-        if(D.cmp(r.hm,D.add(p.floor,cost(x,id,s)))>=0)purchase(s,x,id);
-      }
+      for(const i of p.sim)purchase(s,x,'S'+i,false,p.floor);
     }
   }
   function toggle(list,id){

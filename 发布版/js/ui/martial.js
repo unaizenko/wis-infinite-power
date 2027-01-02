@@ -20,7 +20,7 @@
     let nearby=true;
     const actionsVisible = () => rows.length > 0 && nearby && !document.hidden && !settingsDialogs.some(dialog => dialog.open) &&
       context.isControlVisible(rows[0].convert);
-    let lastQuoteBatch = null, pendingQuotes = null;
+    let lastQuoteBatch = null, pendingQuotes = null, repeatQuote = null;
     function cancelPendingQuotes(reason="changed") {
       if (!pendingQuotes) return;
       if(!pendingQuotes.finished){metrics.cancelled++;metrics.lastCancel=reason;}
@@ -35,6 +35,7 @@
     }
     function invalidateActionQuotes(reason="invalidated") { cancelPendingQuotes(reason); lastQuoteBatch = null; }
     function leaveActions() {
+      repeatQuote=null;
       for (const row of rows) {
         row.cancelHold();row.freeScope=null;row.quoteOwner=null;
         if(!row.convert.disabled)row.convert.disabled=true;
@@ -157,6 +158,8 @@
         const convertOnce = () => {
           // A held action must wait for a new confirmed quote after each commit.
           row.freeScope=null;
+          repeatQuote=key==="heart" || key==="soul"
+            ? {row,owner:displayOwner(R.getState()),attempts:0} : null;
           return perform(s => M.convert(s, key), renderActions);
         };
         let holdOwner;
@@ -526,10 +529,26 @@
       row.freeScope=free ? freeQuoteScope(s) : null;
       setQuoteAvailability(row,!p.allowed || !B.gt(p.gain,B.ZERO));
     }
-    function startQuotes(s,owner,rules,failed) {
+    // A conversion can leave positive balances below the next price. Recheck
+    // the tapped row on new income without extending the four-row cache.
+    // Display values can request a quote, never authorize a conversion.
+    function repeatReady(s,owner,stocks,now,failed) {
+      const request=repeatQuote;
+      if(!request)return false;
+      const {row}=request;
+      if(owner!==request.owner || !row.convert.disabled || failed.has(row.key) ||
+         request.attempts>=4 || now>request.until){
+        repeatQuote=null;
+        return false;
+      }
+      if(!(now>=request.next) || !hasFreeSource(s,row.key,stocks))return false;
+      return ingredients[row.key].some(k=>!B.eq(M.amount(s,k),row.reading.inputs[k])) ||
+        B.lt(M.amount(s,row.key),row.reading.stock);
+    }
+    function startQuotes(s,owner,rules,failed,only=null) {
       const snapshot=WIS.Core.State.cloneForSimulation(s);
       const batch={owner,rules,snapshot,started:performance.now(),ready:new Map(),effects:WIS.Core.Effects.createFrozenScope(snapshot),
-        queue:rows.filter(row=>!failed.has(row.key)).map(row=>({row,work:null})),timer:null};
+        queue:(only?[only]:rows.filter(row=>!failed.has(row.key))).map(row=>({row,work:null})),timer:null};
       pendingQuotes=batch;metrics.started++;
       const request={keys:batch.queue.map(entry=>entry.row.key)};
       function publish(row,source,quote){
@@ -537,7 +556,15 @@
         const wait=Math.round(performance.now()-source.started);
         metrics.rowWaitMs[row.key]=wait;
         if(metrics.firstReadyMs[row.key]===undefined)metrics.firstReadyMs[row.key]=wait;
-        batch.ready.set(row,Date.now());
+        const now=Date.now();
+        batch.ready.set(row,now);
+        if(repeatQuote?.row===row){
+          if(!row.convert.disabled || quote.precisionLimited || repeatQuote.owner!==owner)repeatQuote=null;
+          else{
+            if(repeatQuote.until===undefined)repeatQuote.until=now+4000;
+            repeatQuote.next=now+150*(2**repeatQuote.attempts);
+          }
+        }
       }
       // One refresh group at a time, only while a first quote is outstanding.
       // It owns its own newer snapshot and cannot replace a stalled proof.
@@ -554,7 +581,7 @@
       };
       const finish=()=>{
         batch.finished=true;
-        lastQuoteBatch={owner,rules,failed,at:Date.now()};
+        if(!only)lastQuoteBatch={owner,rules,failed,at:Date.now()};
       };
       const currentRules=live=>actionRules(live,rows.map(r=>M.amount(live,r.key)))===rules;
       // Keep the independent round-robin path for unavailable workers and row
@@ -562,7 +589,7 @@
       metrics.workerAvailable=!!(typeof Worker==='function'&&WIS.Simulation.MathWorkerBundle&&WIS.Simulation.MathWorker);
       if(metrics.workerAvailable){
         batch.worker=WIS.Simulation.MathWorker.createWork('martial-preview',snapshot,request,{
-          previewWire:{snapshot,requestQuote:context.requestQuote,domain:context.confirmedDomain?.(s)},urgent:!lastQuoteBatch,
+          previewWire:{snapshot,requestQuote:context.requestQuote,domain:context.confirmedDomain?.(s)},urgent:!!only||!lastQuoteBatch,
           isCurrent:()=>pendingQuotes===batch,
           local:()=>{throw Error('武道预览转为逐行计算');}
         });
@@ -631,6 +658,14 @@
       const schedule=()=>{batch.timer=window.setTimeout(()=>{batch.timer=null;run();},0);};
       schedule();
     }
+    // Follow confirmed publications, even when the full page is throttled.
+    // Do not poll or start parallel work while a previous quote is pending.
+    function refreshConversion() {
+      if(!repeatQuote || pending || pendingQuotes || !lastQuoteBatch)return;
+      const now=Date.now();
+      if(now>repeatQuote.until || repeatQuote.attempts>=4){repeatQuote=null;return;}
+      if(now>=repeatQuote.next)renderActions();
+    }
     function renderActions() {
       const s=R.getState(), enabled=active(s);
       if(!rows.length){
@@ -663,6 +698,11 @@
       }
       cancelPendingQuotes();
       const reusable=lastQuoteBatch?.owner===owner && lastQuoteBatch.rules===rules;
+      if(reusable && repeatReady(s,owner,stocks,now,lastQuoteBatch.failed)){
+        repeatQuote.attempts++;
+        startQuotes(s,owner,rules,lastQuoteBatch.failed,repeatQuote.row);
+        return;
+      }
       if(reusable && (lastQuoteBatch.failed.size===rows.length || now>=lastQuoteBatch.at && now-lastQuoteBatch.at<3000))return;
       if(!reusable)waitForQuotes(owner,s,stocks);
       // An existing usable quote can wait while the foreground queue drains.
@@ -907,6 +947,6 @@
       }
     }
     mountSummary();
-    return Object.freeze({ release, switchFamily, family:()=>activeFamily, invalidateActionQuotes, leaveActions, renderActions, renderCultivation, renderChallenges, renderSummary });
+    return Object.freeze({ release, switchFamily, family:()=>activeFamily, invalidateActionQuotes, leaveActions, refreshConversion, renderActions, renderCultivation, renderChallenges, renderSummary });
   } });
 }(window.WIS));

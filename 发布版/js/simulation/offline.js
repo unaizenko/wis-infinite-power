@@ -332,8 +332,8 @@
       }
 
       let lastInputYieldAt=-Infinity;
-      function yieldForFirstPaint(requirePaint = false, privateCandidate = false) {
-        if (typeof context.yieldToHost === "function") return context.yieldToHost(privateCandidate);
+      function yieldForFirstPaint(requirePaint = false, privateCandidate = false, offlineTail = false) {
+        if (typeof context.yieldToHost === "function") return context.yieldToHost(privateCandidate,offlineTail);
         // rAF callbacks run before paint. A second frame lets the running panel
         // render between callbacks before the async worker resumes. Ordinary
         // continuation slices retain their existing host-task yield cadence.
@@ -1679,7 +1679,7 @@
         const queuedClock=result.queueRemainingClockSeconds;
         const acceptedClockSeconds = queuedClock!==undefined?clockMath.subtract(task.remainingClockSeconds,queuedClock):
           Math.min(task.currentClockRemaining, acceptedSeconds * clockRatio);
-        if(!result.clockCommitted)getState().totalElapsedSeconds += acceptedClockSeconds;
+        if(!result.clockCommitted)clockMath.addElapsed(getState(),acceptedClockSeconds);
         if (!getState().unlockedAchievements?.trainingUp &&
             getState().totalElapsedSeconds >= 600 && recordCurrentAchievements()) {
           markAchievementsDirty();
@@ -2005,7 +2005,8 @@
             // Until a candidate commits, the preceding checkpoint still owns all its time.
             if (!privateCandidate) checkpointCatchUp(catchUpPaused);
             if(catchUpPaused)break;
-            if (planningYieldRequested || catchUpTasks.length > 0 || !madeProgress) await yieldForFirstPaint(false, privateCandidate);
+            if (planningYieldRequested || catchUpTasks.length > 0 || !madeProgress)
+              await yieldForFirstPaint(false,privateCandidate,catchUpTasks.length===1&&catchUpTasks[0].source==='offline');
           }
           if (generation !== catchUpGeneration) return;
           if (!catchUpPaused && catchUpTasks.length===1 && catchUpTasks[0]?.source==='online' &&

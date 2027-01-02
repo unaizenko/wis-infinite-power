@@ -265,7 +265,12 @@
       const input=queuedAction || deferredAction;
       const firstInputSlice=input && context.postOnlineTask && !input.posted;
       if(firstInputSlice)input.posted=true;
-      if(!firstInputSlice && now-lastTimerTaskAt>=100){lastTimerTaskAt=now;return window.setTimeout(callback,0);}
+      if(!firstInputSlice && now-lastTimerTaskAt>=100){
+        lastTimerTaskAt=now;
+        if(context.postOnlineTask&&queuedAction)
+          return context.postOnlineTask(callback,true);
+        return window.setTimeout(callback,0);
+      }
       try{
         if(context.postOnlineTask)return context.postOnlineTask(callback);
         if(!continuationChannel){const channel=new window.MessageChannel();continuationChannel=channel;channel.port1.onmessage=({data})=>{
@@ -478,6 +483,18 @@
     function joinOnline(index){
       if(!extendOnline(onlineIntervals[index],onlineIntervals[index+1]))return false;
       onlineIntervals.splice(index+1,1);
+      return true;
+    }
+    // Check only the time sealed by this input. A later heartbeat can append
+    // overload behind the cut, but cannot change the action's earned time.
+    function hasActionPrefix(){
+      if(!queuedAction||queuedAction.waitForHistory||deferredAction||manualQi||
+         trainingPrefix!==null||ledger().pendingDiscard||discardFailure||
+         onlineFailure||onlineBlocked())return false;
+      for(const part of onlineIntervals){
+        if(part.source!=='online')return false;
+        if(part===queuedAction.barrier)break;
+      }
       return true;
     }
     function admitQueuedAction(){
@@ -979,7 +996,7 @@
           if(part.clock<=epsilon)takeHead();
           tickRemaining=result?.clockCommitted===true?Math.max(0,Number(result.logicalTickRemaining)||0):Math.max(0,clockMath.subtract(phase,processed));
           getState().core.runtime.onlineCadenceRemaining=tickRemaining||phaseSeconds;
-          if(result?.clockCommitted!==true)getState().totalElapsedSeconds+=clock;
+          if(result?.clockCommitted!==true)clockMath.addElapsed(getState(),clock);
           syncPendingLedger();
           if(!onlineIntervals.length||onlineIntervals[0].source==='discard')flushDiscardEffects();
           // Match the old end-unit play-time achievement check.
@@ -1350,6 +1367,7 @@
       settlementStatus:()=>({bounded,stopped:!!onlineFailure||!!discardFailure,reason:discardFailure?.message||onlineFailure?.code||null,
         ...(onlineFailure?{retryScheduled:onlineFailure.retryAt!==undefined,overloadDuringFailure:lastOnlineFailure?.overloadDuringFailure||0}:{}),pendingDiscard:ledger().pendingDiscard||onlineIntervals.find(p=>p.source==='discard')||null}),
       isDeferredActionPending:()=>!!deferredAction||!!queuedAction,
+      hasActionPrefix,
       isImportHoldActive:()=>!!importHold,
       onlineTiming,takeReadings,lastOnlineFailure:()=>lastOnlineFailure&&{...lastOnlineFailure},
       snapshot:()=>({lastTickAt,onlineAccumulator,tickRemaining,...(onlineFailure?{candidatePaused:true,timeoutFailures}:{}),...(lastOnlineFailure?{lastOnlineFailure:{...lastOnlineFailure}}:{}),...(trainingPrefix!==null?{trainingComboPrefix:trainingPrefix}:{}),onlineIntervals:onlineIntervals.map(part=>({...part}))}),

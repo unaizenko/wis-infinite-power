@@ -34,7 +34,7 @@
   function format(n,d=0){
     if(n<0n)throw Error('Token 余额不足');
     if(!n)return '0';
-    const text=String(n);
+    const text=L.integerText(n);
     if(!d){
       if(text.length>=128)remember(decimalMemo(text),text,[n,0]);
       return text;
@@ -88,7 +88,7 @@
   const credited=(before,total)=>W.Core.ResourcePrecision?.credited(before,total)??total;
   const income=(before,gain)=>credited(before,add(before,gain));
   // Amount words may use a larger exponent than an input literal. Bound
-  // expansion by the Hm file limit or the existing length of a larger purse.
+  // expansion by the Amount word budget or the existing length of a larger purse.
   const wordExponentLimit=8199;
   function addWord(a,b,length=0){
     const limit=Math.max(wordExponentLimit,length);
@@ -104,9 +104,33 @@
     if(b==='0'&&money(a))return a;
     return digitPair(a,b)?digitSum(a,b,-1):align(a,b,(x,y,d)=>format(x-y,d));
   }
+  // Compact values have exactly 72 significant digits. Compare integer
+  // widths without constructing a dense wallet or rounding the bill.
+  function compactOrder(text,other){
+    const order=BigInt(text.slice(74))+71n;
+    if(typeof other==='bigint'&&other>=0n){
+      // 2^(3k) < 10^k. A close call still goes to the exact ledger.
+      if(BigInt(other.toString(2).length)<=3n*order)return 1;
+    }else if(H.compact(other)){
+      const exponent=BigInt(other.slice(74))+71n;
+      if(order!==exponent)return order>exponent?1:-1;
+      return text===other?0:text>other?1:-1;
+    }else if(typeof other==='string'&&grade(other)){
+      const d=BigInt(other.length-1);
+      if(order!==d)return order>d?1:-1;
+    }
+    return null;
+  }
   function cmp(a,b){
     if(hugeView(a)||hugeView(b))return H.compare(a,b);
-    if(ledger(a)||ledger(b))return L.cmp(a,b);
+    if(ledger(a)||ledger(b)){
+      if(H.compact(a))return compactOrder(a,b)??L.cmp(a,b);
+      if(H.compact(b)){
+        const order=compactOrder(b,a);
+        if(order!==null)return -order;
+      }
+      return L.cmp(a,b);
+    }
     if((a?.length>128||b?.length>128)&&money(a)&&money(b)){
       const i=a.indexOf('.'),j=b.indexOf('.');
       const left=i<0?a.length:i,right=j<0?b.length:j;
@@ -131,7 +155,7 @@
     const [a,i]=parts(rate,4096,true),[b,j]=parts(duration,4096,true),[c,k]=parts(factor,4096,true);
     const value=a*b*c,d=i+j+k;
     if(!value)return '0';
-    return d<0?String(value)+'0'.repeat(-d):format(value,d);
+    return d<0?L.integerText(value)+'0'.repeat(-d):format(value,d);
   }
   function integer(n){
     const [v,d]=parts(n);
@@ -245,20 +269,28 @@
   // before every step. All per-step floor errors therefore live in r.
   // The high part's capacity contribution is the exact geometric sum.
   const blockLimit=16384;
-  function jump(l,b){
-    if(b<=32){
+  function jump(l,b,powers){
+    if(b<=12){
       let delta=0n;
       for(let i=0;i<b;i++){delta+=l/100000n;l+=l/100n;}
       return [l,delta];
     }
-    const n=BigInt(b),v=100n**n,w=101n**n,m=1000n*v,q=l/m,r=l-q*m;
-    const a=b>>1,[mid,g1]=jump(r,a),[end,g2]=jump(mid,b-a);
-    return [q*1000n*w+end,q*(w-v)+g1+g2];
+    // At most two distinct lengths per depth. Share only the exact
+    // coefficients for this block, never a level or a capacity.
+    let factors=powers.get(b);
+    if(!factors){
+      const n=BigInt(b),v=100n**n,w=101n**n;
+      factors={split:1000n*v,level:1000n*w,gain:w-v};
+      powers.set(b,factors);
+    }
+    const q=l/factors.split,r=l-q*factors.split;
+    const a=b>>1,[mid,g1]=jump(r,a,powers),[end,g2]=jump(mid,b-a,powers);
+    return [q*factors.level+end,q*factors.gain+g1+g2];
   }
   function expansionBlock(l,capacity,count){
     if(l<selfGrowth||!Number.isSafeInteger(count)||count<1||count>blockLimit)
       throw RangeError('Invalid final-tier expansion block');
-    const [before,gain]=jump(l,count-1),fixed=tiers[tiers.length-1][1];
+    const [before,gain]=jump(l,count-1,new Map()),fixed=tiers[tiers.length-1][1];
     const previous=capacity+BigInt(count-1)*fixed+gain;
     return {level:before+before/100n,capacity:previous+fixed+before/100000n,previous};
   }
@@ -375,15 +407,44 @@
     const seed=Math.floor(2**50*Math.pow(Number(scaled(p))/2**50,-.05));
     if(!Number.isSafeInteger(seed)||seed<=0)return null;
     let y=BigInt(seed);
-    while(p<bits){
-      const next=p*2n-14n<bits?p*2n-14n:bits;
+    // Work backwards from the required precision. Each Newton step
+    // still at most doubles the preceding precision minus 30 guard bits.
+    const ladder=[];
+    for(let n=(bits+63n)>>1n;n>p;n=(n+31n)>>1n)ladder.push(n);
+    while(ladder.length){
+      const next=ladder.pop();
       y<<=next-p;p=next;
       const error=(1n<<p)-((scaled(p)*power20(y,p,0n))>>p);
       y+=((y*error)>>p)/20n;
       if(y<=0n)return null;
       if(p>=16384n)yield;
     }
-    const scale=u<<k,r=(scale<<p)/y,target=scaled(p),bias=(1n<<p)-1n;
+    // Use the inverse at half precision for the final division. Let
+    // Q=2^bits, z=a^(1/20)*y/2^p. Bound Q*z^20 with integer products.
+    const scale=u<<k,one=1n<<bits,target=scaled(bits),v=y<<(bits-p);
+    if(p>=16384n)yield;
+    if(v<=one){
+      // At most 19 downward truncations with factors in [0,1],
+      // plus the scaled input and the final product.
+      const h=((target*power20(v,bits,0n))>>bits)-one;
+      const err=2n+19n*((target>>bits)+1n),gap=(h<0n?-h:h)+err;
+      if(p>=16384n)yield;
+      if(2n*gap<=one){
+        // On [1/2,3/2] the second derivative of x^(1/20) has
+        // magnitude <1. Thus Q*z differs from Q+h/20 by at most
+        // err + gap^2/Q, allowing one more unit for division by 20.
+        const bound=scale*(err+2n+((gap*gap)>>bits));
+        const num=scale*(one+h/20n),r=(num>>(bits-p))/y;
+        const rem=num-((r*y)<<(bits-p));
+        if(p>=16384n)yield;
+        if(rem>=bound&&rem+bound<v)return r;
+      }
+    }
+    // For a near-integer endpoint, refine and test both neighbours.
+    y=v;p=bits;
+    y+=((y*(one-((target*power20(y,p,0n))>>p)))>>p)/20n;
+    if(y<=0n)return null;
+    const r=(scale<<p)/y,bias=one-1n;
     if(p>=16384n)yield;
     // ceil((r/scale)^20) <= floor(a) and floor(((r+1)/scale)^20)
     // > floor(a), all expressed in units of 2^-p.

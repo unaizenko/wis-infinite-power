@@ -17,6 +17,8 @@
         ?W.Core.IncomePool.decimal(x,key,before,D.sub(raw,before),M.creditStock)
         :preserve?raw:M.limitStock(before,raw);
       if(operation==='set')W.Core.IncomePool?.clear(x,key);
+      if(D.cmp(x.stock[id],before)>0)
+        M.recordIncome(x,id,x.stock[id],operation==='add'?D.sub(x.stock[id],before):'0');
       return M.project(read(s));
     }
     function add(s,value,words){

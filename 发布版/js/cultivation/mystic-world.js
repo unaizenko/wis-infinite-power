@@ -11,6 +11,9 @@
   const cost=(r,k,...factors)=>scaled(product(M.U(r),k,...factors));
   const free=(x,j,lock)=>lock&&D.cmp(x.stock[j],lock[j])<0?'0':lock?D.sub(x.stock[j],lock[j]):x.stock[j];
   const high=o=>o.x.world.stage>=3;
+  const endlessEcho=x=>x.wins.includes(3);
+  const pageRetention=x=>(x.wins.includes(0)?.5:1/3)+.03*Math.min(C.treasures[16].limit,x.items[16]);
+  const rewriteActive=(x,id)=>x.world.redone.includes(id)&&(x.birth===id||endlessEcho(x));
   function worldQuote(o,kind,id,v={},locks){
     const {s,x,books,i,r,R,y}=o,a=x.world,t=a.stage;
     const Cn=key=>W.Meta.Infinity.has(s,key);
@@ -64,8 +67,8 @@
       const layer=a.layers[id]+1;
       if(v.layer!=null&&v.layer!==layer)return fail('层数已改变');
       if(r[id]<37+layer)return fail(C.signs[id]+'需达到 '+(37+layer)+' 阶');
-      const bill=cost(37+layer,100+20*layer,1-.02*Math.min(10,o.bookmarks??x.items[17]),
-        x.wins.includes(3)?.8:1,M.veil(a,y)===2?.8:1);
+      const bill=cost(37+layer,100+20*layer,1-.02*Math.min(C.treasures[17].limit,o.bookmarks??x.items[17]),
+        endlessEcho(x)?C.corridor.write:1,M.veil(a,y)===2?.8:1);
       special=[id,M.moneyMin(a.private[id],bill)];
       bills[id]=D.sub(bill,special[1]);
     }else return fail('未知世界动作');
@@ -125,7 +128,7 @@
     x.h.world=Math.max(x.h.world,a.stage);
     return true;
   }
-  function openPage(a,i,retain,h,trial=false){
+  function openPage(a,i,retain,h,trial=false,mirror=false){
     const p=[0,0,0],order=BigInt(a.order);
     for(const j of a.books){
       const factor=j===a.front?1:j===i?retain:0;
@@ -140,6 +143,7 @@
       if(j===6)p[2]+=.60*factor*echo;
       if(j===7)p[2]+=.10*a.redone.length*factor*echo;
     }
+    if(mirror)p[2]+=.18*Math.max(p[0],p[1]);
     return p;
   }
   const compress=y=>B.mul(10,B.BN(B.add(1,B.BN(B.add(1,B.div(y,10))).ln())).ln());
@@ -157,22 +161,24 @@
     };
   }
   function worldBase(a,i,n,b,h,retain,special,veil,trial=false,all=false,pricing=null){
-    const k=a.order,home=openPage(a,i,retain,h,trial),mark=a.stage===4&&a.mark===2?1.30:1;
+    // Trials use one birth index (or -1). The main run may instead
+    // supply its paid rereads, including the birth volume exactly once.
+    const active=id=>special===id||Array.isArray(special)&&special.includes(id);
+    const k=a.order,home=openPage(a,i,retain,h,trial,active(4)),mark=a.stage===4&&a.mark===2?1.30:1;
     const basis=2+.10*a.books.length+.15*a.redone.length+.2*Math.log2(1+sum(a.layers))+
       (all?.35:.25)*Math.log2(1+Math.min(...a.layers));
     const stockN=B.div(n,1000),denN=B.add(1,stockN);
-    const single=B.div(basis*(1+home[0])*(veil===0?1.25:1)*mark,B.pow(denN,special===0?.38:.5));
-    const multi=a.stage<2?B.ZERO:B.div(B.mul(compress(B.pow(stockN,special===2?.63:.5)),
+    const single=B.div(basis*(1+home[0])*(veil===0?1.25:1)*mark,B.pow(denN,active(0)?.38:.5));
+    const multi=a.stage<2?B.ZERO:B.div(B.mul(compress(B.pow(stockN,active(2)?.63:.5)),
       (1+home[1])*(veil===0?1.25:1)*mark),B.sqrt(B.add(1,B.div(b,1000))));
     let high=B.ZERO;
     if(a.stage>=3){
-      const bonus=special===1?Math.min(.6,.16*B.toNumber(B.BN(denN).ln())):0;
-      const decay=(special===6?.32:.5)-(veil===1?.14:0);
-      if(special===4)home[2]+=.18*Math.max(home[0],home[1]);
-      const low=special===3?1+.12*Math.max(0,3-B.toNumber(h)):1;
+      const bonus=active(1)?Math.min(.6,.16*B.toNumber(B.BN(denN).ln())):0;
+      const decay=(active(6)?.32:.5)-(veil===1?.14:0);
+      const low=active(3)?1+.12*Math.max(0,3-B.toNumber(h)):1;
       const input=.68*(basis+bonus);
       const raw=trial&&pricing?pricing(input,k):H.weaken(compress(input),k);
-      high=B.div(B.mul(raw,(special===7?2.42:2.3)*(1+home[2])*low*mark),B.pow(B.add(1,B.div(h,10)),decay));
+      high=B.div(B.mul(raw,(active(7)?2.42:2.3)*(1+home[2])*low*mark),B.pow(B.add(1,B.div(h,10)),decay));
     }
     const box=a.stage<4?B.ZERO:B.mul(B.log10(denN),basis*(a.mark===0?1.5:1)*(veil===2?1.10:1));
     return [single,multi,high,box];
@@ -180,17 +186,44 @@
   function worldRates(s){
     if(!M.stage(s))return [B.ZERO,B.ZERO,B.ZERO,B.ZERO];
     return E.memoFrozen('mystic.worldRates',()=>{
-      const o=M.view(s),{x,i,y,items}=o,a=x.world,boost=M.lift(o);
-      const n=U.amount(s,U.keys[0]),b=U.amount(s,U.keys[1]),h=H.amount(s);
-      const retain=(x.wins.includes(0)?.5:1/3)+.03*Math.min(4,items[16]);
-      const raw=worldBase(a,i,n,b,h,retain,a.redone.includes(i)?i:-1,M.veil(a,y),false,has(s,23));
-      const gift=M.gift(y),multi=(1+.03*items[12])*(has(s,19)?1.10:1);
-      const serpent=1+.04*items[13];
-      const high=(has(s,22)?1.1:1)*(a.initialHigh>0?1.25:1)*(x.wins.includes(1)&&B.lt(h,3)?1.25:1);
-      const extra=[multi,multi,serpent*high,serpent*(x.wins.includes(3)?1.15:1)];
-      const reward=won(s,5)?1.10:1;
-      return raw.map((value,j)=>B.mul(value,reward*boost[j]*extra[j]*(j===3?gift.box:gift.world)));
+      const o=M.view(s);
+      return worldRatesAt(o,o.x.world,M.lift(o));
     },s);
+  }
+  function worldRatesAt(o,a,boost){
+    const {s,x,i,y,items}=o;
+    const n=U.amount(s,U.keys[0]),b=U.amount(s,U.keys[1]),h=H.amount(s);
+    const retain=pageRetention(x);
+    const echo=endlessEcho(x);
+    const raw=worldBase(a,i,n,b,h,retain,echo?a.redone:rewriteActive(x,i)?i:-1,M.veil(a,y),false,has(s,23));
+    const gift=M.gift(y),multi=(1+M.treasureBonus(12,items[12]))*(has(s,19)?1.10:1);
+    const serpent=1+M.treasureBonus(13,items[13]);
+    const high=(has(s,22)?1.1:1)*(a.initialHigh>0?1.25:1)*(x.wins.includes(1)&&B.lt(h,3)?1.25:1);
+    const extra=[multi,multi,serpent*high*(echo?C.corridor.high:1),serpent*(echo?C.corridor.box:1)];
+    const reward=won(s,5)?1.10:1;
+    return raw.map((value,j)=>B.mul(value,reward*boost[j]*extra[j]*(j===3?gift.box:gift.world)));
+  }
+  // Quote one additional layer against the same inventory and active bonuses.
+  // Keep hypothetical worlds out of the live state's frozen rate cache.
+  function writePreviews(o){
+    const {s,x}=o,a=x.world;
+    if(a.stage!==4)return null;
+    const e=M.evidence(o),boost=M.lift(o,e),second=M.second(o,e);
+    const before={total:e.total,lo:e.lo,rates:worldRates(s),increment:second.increment,
+      bookmark:{count:x.items[17],progress:x.progress[17],need:M.need(17,x.items[17])}};
+    const bookmark=M.treasureCredit(s,17,'1'),total=e.total+1;
+    // World production uses only total and minimum. Interpretation also
+    // depends on the distribution, so calculate it with each full vector.
+    const ratesByMinimum=new Map();
+    const after=e.pages.map((level,id)=>{
+      const pages=e.pages.slice();
+      pages[id]=level+1;
+      const lo=Math.min(...pages),world={...a,layers:pages};
+      if(!ratesByMinimum.has(lo))ratesByMinimum.set(lo,worldRatesAt(o,world,boost));
+      const {increment}=M.second(o,{...e,a:world,pages,total,lo});
+      return {total,lo,rates:ratesByMinimum.get(lo),increment,bookmark};
+    });
+    return {before,after,second,boost};
   }
   function contribute(s,result,parts){
     if(!M.stage(s))return;
@@ -216,10 +249,10 @@
   // change of a world multiplier or payment of a high-order echo. The
   // private ledger still prices every 100 ms inside the candidate.
   function offlineSpan(s,limit){
-    const a=get(s).world;
+    const x=get(s),a=x.world;
     if(a.stage<3)return limit;
     if(a.initialHigh>0)limit=Math.min(limit,a.initialHigh/1000);
-    if(get(s).birth===5&&a.redone.includes(5))limit=Math.min(limit,(30000-a.orderClock)/1000);
+    if(rewriteActive(x,5))limit=Math.min(limit,(30000-a.orderClock)/1000);
     return limit;
   }
   // Credit the shared universe only once. These receipts are non-spendable
@@ -263,7 +296,7 @@
     if(a.stage<3)return;
     a.initialHigh=Math.max(0,a.initialHigh-ms);
     if(a.order!==orderOf(s)){promoted(s);return;}
-    if(x.birth===5&&a.redone.includes(5))a.echo=D.add(a.echo,h);
+    if(rewriteActive(x,5))a.echo=D.add(a.echo,h);
     a.orderClock+=ms;
     if(a.orderClock>=30000){
       const gift=M.moneyMin('0.65',D.mul(a.echo,.18));
@@ -290,7 +323,7 @@
   }
   function legacy(s,id,order){
     const x=get(s);
-    if(!x||x.unity<540000||!x.boost||!M.ordinary(s)||!W.Core.Registries.isCultivationActive(s,id))return 1;
+    if(!x||x.unity<540000||!M.ordinary(s)||!W.Core.Registries.isCultivationActive(s,id))return 1;
     const j=owners.indexOf(id);
     return j<0||BigInt(x.h.other[j])<BigInt(order)?1:M.gift(M.rewards(s,x)).legacy;
   }
@@ -302,6 +335,6 @@
     const x=get(s);
     return !!(M.stage(s)>=3&&x.auto.highStop>0&&BigInt(orderOf(s))>=BigInt(x.auto.highStop));
   }
-  Object.assign(M,{offlineSpan,rawKeys,stock,reached,worldQuote,applyWorld,promoted,openPage,worldBase,worldRates,contribute,
+  Object.assign(M,{endlessEcho,rewriteActive,pageRetention,offlineSpan,rawKeys,stock,reached,worldQuote,applyWorld,promoted,openPage,worldBase,worldRates,writePreviews,contribute,
     shares,receipts,recordOther,legacy,rebuild,autoStop,trialPricing});
 }(window.WIS));

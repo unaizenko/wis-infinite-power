@@ -65,7 +65,7 @@ function commandValue(s){const c={nextSeq:s.nextSeq,journal:D.clone(s.journal)};
 const stateValue=s=>({initial:s.checkpoint?null:s.initial,checkpoint:s.checkpoint?JSON.parse(s.checkpoint):null,revision:s.revision});
 // The confirmed Worker frame is the storage baseline. Historical rows
 // stay in their original units until a load and the next full proposal.
-const packedFormat=format=>Number.isInteger(format)&&format>=15&&format<=21;
+const packedFormat=format=>Number.isInteger(format)&&format>=15&&format<=22;
 function stateReaderFormat(value){
  const checkpoint=value.checkpoint;
  let engine=checkpoint?.engine;
@@ -74,6 +74,7 @@ function stateReaderFormat(value){
  }
  // A new science or adventurer record has retired historical fields.
  const systems=engine?.snapshot?.domain?.cultivation?.systems;
+ if(engine?.snapshot?.domain?.meta?.infinity?.outerRecords!==undefined)return 22;
  if(g.WIS?.Core?.SaveCompatibility?.wideFile?.(engine?.snapshot?.domain))return 21;
  if(g.WIS?.Core?.SaveCompatibility?.scienceTierFile?.(engine?.snapshot?.domain))return 20;
  if(systems?.science?.version===3||systems?.adventurer?.version===2)return 19;
@@ -102,9 +103,12 @@ function readableRoot(root){
  return [2,3,4,5,7,8,9,10,11,12,13,14].includes(root.format)||root.format===6&&root.rollbackReader===1;
 }
 function slotReaderFormat(stateFormat,commands){
- // No command raises the minimum above 17. Rule 7 already covers all
- // command types except a first mystic selection.
- if(stateFormat>=17||!commands.journal.length)return stateFormat;
+ if(stateFormat>=22||!commands.journal.length)return stateFormat;
+ // A crash may leave the command durable before its new checkpoint.
+ const outer=id=>id==='infinityRing'||id==='daluoCultivation';
+ if(commands.journal.some(({body})=>body.type==='rebirth'&&(outer(body.options?.challengeKey)||body.options?.respec==='tempo')||
+    body.group==='challenges'&&body.method==='startChallenge'&&outer(body.args?.[0])))return 22;
+ if(stateFormat>=17)return stateFormat;
  const mysticInput=v=>v==='mystic'||v==='神秘学'||typeof v==='string'&&/^mysticQuest[0-5]$/.test(v);
  if(commands.journal.some(({body})=>body.group==='mystic'||mysticInput(body.value)||body.args?.some?.(mysticInput)))return Math.max(stateFormat,17);
  if(stateFormat>=14)return stateFormat;

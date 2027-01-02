@@ -3,9 +3,12 @@
   const A=W.Cultivation.Adventurer,B=W.Core.BigNum,U=W.Meta.UniverseCoefficients,H=W.Meta.HighMultiverse;
   const C=W.Cultivation.AdventurerConfig;
   const high=s=>A.stage(s)>=3;
+  // Selection inspects every monster. Only the read-only providers below
+  // share it, and only while evaluating the same frozen balances.
+  const productionView=s=>W.Core.Effects.memoFrozen('adventurer.productionView',()=>A.view(s),s);
   function sources(s){
     if(!A.active(s))return [];
-    const o=A.view(s);
+    const o=productionView(s);
     return ['joules','power'].map(target=>({id:'adventurer'+target,name:'职业者等级',group:'职业者',target,
       sourceKind:'normal',value:B.BN(o[target]),dynamicResources:[],dynamic:false}));
   }
@@ -35,7 +38,7 @@
   }
   function rates(s){
     if(!A.stage(s))return [B.ZERO,B.ZERO,B.ZERO,B.ZERO];
-    const x=A.get(s),o=A.view(s),{d,stock,relic:t}=o,base=1+.2*Math.log10(1+x.total/1000);
+    const x=A.get(s),o=productionView(s),{d,stock,relic:t}=o,base=1+.2*Math.log10(1+x.total/1000);
     // The public purchase of N³ opens supply. Becoming a greater god alone does not.
     const top=x.god===4?3:o.high?2:Math.min(1,x.god-1);
     const last=o.rows[o.rows.length-1]?.i,storm=d(6)&&o.selected.some(y=>y.i===last)?.6:.4;
@@ -100,10 +103,13 @@
         const n=BigInt(next),delta=n-BigInt(x.balance),earned=BigInt(x.growth)+(delta>0n?delta:0n);
         if(x.god!==4&&earned>BigInt(Number.MAX_SAFE_INTEGER))throw Error('成长值超出可结算范围');
         x.growth=N.pack(earned);x.balance=N.pack(n);
+        if(delta>0n)A.recordGrowth(x,operation==='add'?N.pack(delta):0);
       }else{
-        const total=D.cmp(next,before)>0?D.add(x.total,D.sub(next,before)):x.total;
+        const delta=D.cmp(next,before)>0?D.sub(next,before):'0';
+        const total=delta!=='0'?D.add(x.total,delta):x.total;
         if(!Number.isFinite(Number(total)))throw Error('神力超出可结算范围');
         x.total=preserve?total:D.credited(x.total,total);x.mana=next;
+        if(delta!=='0')A.recordMana(x,operation==='add'?delta:'0');
       }
       if(operation==='set')W.Core.IncomePool?.clear(x,field);
       return D.projectBalance(next);

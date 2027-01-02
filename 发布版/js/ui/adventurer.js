@@ -51,7 +51,7 @@
         rows:[['当前等级',String(x.level)],['基础需求',levelText(x.level)+' × 10 = '+fmt(x.god?v.need:10*x.level)],['有效兼职',v.m+' 份'],
           ['兼职参数',Math.round(v.p*100)+'%'],['升级需求',fmt(v.need)],
           '同阶多启用一个职业，通常多一份兼职。兼职提高升级所需经验。',
-          '同阶职业数减 1，最低为 0，各阶相加。魔剑士、退魔师各合并一对，有效豁免再少计一份。登神后兼职清零。',
+          '同阶职业数减 1，最低为 0，各阶相加。魔剑士、退魔师各合并一对，有效豁免再少计一份。登神后保留兼职成就资格，升级经验按零兼职计算。',
           exemption(s,x,v),['本轮最高等级',levelText(A.hist(x))],'当前等级决定升级需求和基础产量。本轮最高等级决定职业开放、重练和普通软上限解除。',
           '职业加成影响等级提供的 J 和战力。带 ★ 的称号也按职业就职。'],
         links:[['查看软上限解除等级',softcapDetails]],
@@ -286,6 +286,94 @@
         tier?(A.trial(s,8)&&x.cap===6000?'本挑战上限为 6000 级。':'本轮达到 '+x.cap+' 级且持有 '+tier[2]+' 枚时自动扣除，等级上限提升到 '+tier[1]+'。'):'已突破至 8000 级，停止培育。'],
         detailTitle:'突破所需金苹果',detail:C.fruit.map(([from,to,n])=>[from+' → '+to,n+' 枚'])};
     }
+    const statisticsSections=new Map();
+    function makeStatistics(current){
+      const scope=current?'current':'total',panel=$('statistics-'+scope+'-panel');
+      const section=el(panel,'details','statistics-section');
+      section.id='statistics-'+scope+'-adventurer';
+      el(el(section,'summary'),'h2','','职业者');
+      const facts=el(section,'dl','statistics-facts system-statistics-facts'),cells=new Map();
+      const note=el(section,'small'),table=el(section,'table','statistics-table');
+      table.setAttribute('aria-label','职业者资源');
+      const head=el(el(table,'thead'),'tr'),body=el(table,'tbody');
+      const labels=['资源','最高值','累计获得'];
+      for(const label of labels)el(head,'th','',label).scope='col';
+      const values=[];
+      for(const label of ['成长值','神力']){
+        const tr=el(body,'tr');el(tr,'th','',label).scope='row';
+        for(const column of labels.slice(1)){
+          const td=el(tr,'td');
+          el(td,'small','',column).setAttribute('aria-hidden','true');
+          values.push(el(td,'b'));
+        }
+      }
+      const detail=el(section,'details','statistics-section');
+      el(detail,'summary','','职业、种族与挑战明细');
+      const lists=el(detail,'dl','statistics-facts system-statistics-facts adv-statistics-lists');
+      function fact(label,value,parent=facts){
+        let cell=cells.get(label);
+        if(!cell){
+          const item=el(parent,'div');
+          el(item,'dt','',label);cell=el(item,'dd');cells.set(label,cell);
+        }
+        ctx.setHiddenIfChanged(cell.parentNode,value==null);
+        if(value!=null)text(cell,String(value));
+      }
+      return {section,fact,values,note,lists};
+    }
+    function renderStatistics(s,current){
+      const x=A.get(s);
+      let view=statisticsSections.get(current);
+      if(!view){
+        if(!x)return;
+        view=makeStatistics(current);statisticsSections.set(current,view);
+      }
+      const {section,fact,values,note,lists}=view;
+      ctx.setHiddenIfChanged(section,!x);if(!x)return;
+      const row=A.statistics(x,current),tier=A.inheritance(s),v=current?A.profile(s,x):null;
+      const names=(ids,source,index=0)=>ids.map(i=>source[i][index]).join('、')||'无';
+      const stage=['未登神','单体宇宙','多元宇宙','高阶多元','无限盒子'];
+      const level=n=>n?'Lv.'+levelText(n):'暂无';
+      const legacy=!current&&row.partial;
+      const minimum=legacy?'≥ ':'';
+      fact('最高等级',minimum+level(row.level));
+      fact('冒险者转生',row.rebirths?minimum+wholeCount(row.rebirths)+' 次':legacy?'未记录':'0 次');
+      fact('最高转生起始等级',legacy&&!row.inherit?'未记录':level(row.inherit));
+      fact('已解锁传承',tier?tier.percent+'%':'未解锁');
+      fact('已学职业',row.jobs.length+' / '+C.jobs.length);
+      fact('最多有效兼职',row.multi?minimum+row.multi+' 份':legacy?'未记录':'0 份');
+      if(current){
+        fact('当前种族',v.omni?'全能种族':C.races[x.race][0]);
+        fact('当前进化',C.evolution[A.rank(x)][0]+' · '+C.evolution[A.rank(x)][x.race+2]);
+      }
+      fact('最高进化',C.evolution[Math.max(...row.ranks)][0]);
+      fact('SSS 种族',row.ranks.filter(n=>n===6).length+' / '+C.races.length);
+      const stagePrefix=legacy&&row.god<4?'至少':'';
+      fact('最高神格',legacy&&!row.god?'未记录':stagePrefix+phases[row.god]);
+      fact('最高世界阶段',legacy&&!row.god?'未记录':stagePrefix+stage[row.god]);
+      fact(current?'当前神职':'历任神职',legacy&&row.god&&!row.roles.length?'未记录':names(current?A.godRoles(x):row.roles,C.godJobs));
+      fact('神性解放最高等级',row.release);
+      fact('世界再造最高等级',row.world);
+      const wins=legacy?A.challengeMinimum(s,row):row.wins.length;
+      fact('职业者挑战',legacy&&!wins?'未记录':(wins===C.challenges.length?'':minimum)+wins+' / '+C.challenges.length);
+      fact('高贵的心灵 · 最高',level(row.heart));
+      if(current){
+        fact('心灵已结算',level(x.heart));
+        fact('心灵挑战中',x.heartRun?level(A.currentLevel(x)):null);
+        fact('当前在职',x.heartRun||!A.active(s)?'暂停':x.god?'已登神':names(x.enabled.filter(v.j),C.jobs,2),lists);
+        fact('当前有效兼职',!x.heartRun&&A.active(s)?v.m+' 份':'暂停',lists);
+      }
+      fact('已学职业明细',names(row.jobs,C.jobs,2),lists);
+      fact('各族最高进化',row.ranks.map((n,i)=>n<0?'':C.races[i][0]+' '+C.evolution[n][0]).filter(Boolean).join('、'),lists);
+      fact('已通过挑战',row.wins.map(id=>C.challenges[id].name).join('、')||(legacy?'名称未记录':'无'),lists);
+      if(!current)x.history.concat(['','']).slice(0,2).forEach((entry,i)=>fact('转生记录 '+(i+1),entry||null,lists));
+      text(note,(current?'本轮从本次无限转生起统计。':'')+'累计获得按实际到账统计，退款和挑战继承不重复计入。'+
+        (row.partial?'旧档沿用已有记录，历史数据可能不完整。':''));
+      [row.peakGrowth,row.growth,row.peakMana,row.mana].forEach((n,i)=>{
+        const unknown=legacy&&(n===0||n==='0')&&(i<2?row.rebirths||row.god:row.god);
+        text(values[i],unknown?'未记录':fmt(n));
+      });
+    }
     function renderSummary(s){
       const x=A.active(s)?A.get(s):null;
       ctx.setHiddenIfChanged($('adventurer-level-resource'),!x);
@@ -505,25 +593,27 @@
         draw[index].push((s,x,v)=>{
           const div=id>=77,owned=id<35?x.jobs.includes(id):div?x.divine.includes(id-77):x.skills.includes(id-35);
           const live=id<35?v.j(id):div?owned:v.k(id-35),fee=A.cost(s,x,id,v),queued=x.queue.indexOf(id);
-          a.row.hidden=owned&&x.hideOwned||!showPurchase(s,x,id,owned,fee);
+          const supplement=x.god&&id<35&&(owned?A.canSupplement(s,x,id,v):fee!==null);
+          a.row.hidden=owned&&x.hideOwned&&!supplement||!showPurchase(s,x,id,owned,fee);
           if(a.row.hidden)return;
           b.hidden=owned;b.disabled=fee===null||(div?W.Cultivation.ScienceEconomy.cmp(x.mana,fee)<0:fee>x.balance)||locked();
           const gate=fee===null&&!live?missing(s,x,v,id):'';
           const price=fee??(id<35?A.jobPrice(s,id):div?C.divine[id-77][1]:Math.ceil(C.skills[id-35][3]*(id<51&&v.is(0,1)?.9:1)));
           const refund=v.is(0,4)&&(id===10||id===11);
           const paid=refund?price*.9:price;
-          text(b,(id<35?'就职\n':'学习\n')+fmt(paid)+(div?' 神力':' 成长值'));
+          text(b,(supplement?'补职\n':id<35?'就职\n':'学习\n')+fmt(paid)+(div?' 神力':' 成长值'));
           let hint=owned?(live?'生效中':id<35&&!x.enabled.includes(id)?'已停用':gate||'前置未满足，已休眠'):gate;
           if(!owned&&refund)hint+=(hint?' · ':'')+'需持有 '+fmt(price)+' 成长值';
           if(!owned&&!gate&&id<35&&fee!==null){
             const after=A.profile(s,{...x,jobs:x.jobs.concat(id),enabled:x.enabled.concat(id)});
             if(after.need!==v.need)hint+=(hint?' · ':'')+'升级经验 '+fmt(v.need)+' → '+fmt(after.need);
           }
+          if(supplement)hint=(id===22&&!A.has(s,10)?'启用后由自我进化结算，完成魔王转生。':'仅从补职后开始累计成就进度。')+'本次登神期间不可停用。';
           text(a.hint,hint);
           a.hint.hidden=!hint;
-          queue.hidden=owned||!A.careerUnlocked(x);text(queue,queued<0?'加入队列':'移出队列 '+(queued+1));
+          queue.hidden=owned||!A.careerUnlocked(x)||x.god&&id<77&&queued<0;text(queue,queued<0?'加入队列':'移出队列 '+(queued+1));
           if(on){
-            on.hidden=!owned||!!x.god;text(on,x.enabled.includes(id)?'停用':'启用');
+            on.hidden=!owned||!!x.god&&!supplement;text(on,supplement?'补职启用':x.enabled.includes(id)?'停用':'启用');
             const picked=x.freePair.includes(id),partner=x.freePair.length===1&&!picked&&v.j(x.freePair[0]);
             pair.hidden=!owned||!!x.god||!x.special.includes(5)||!live&&!picked;
             if(!pair.hidden){
@@ -572,7 +662,14 @@
           if(x.god){
             text(jobInfo.name,phases[x.god]+' · 神职 '+v.roles.length+'/'+C.godJobs.length);
             text(jobInfo.info,v.roles.map(i=>C.godJobs[i][0]).join('、')+' 生效中 · 神职不计兼职');
-            text(jobInfo.hint,x.god<3?'新生神可选一职，上位神可选两职，主神起三职同时生效。':'三项神职全部生效。普通职业履历已封存。');
+            text(jobInfo.hint,x.god<3?'新生神可选一职，上位神可选两职，主神起三职同时生效。':'三项神职全部生效。');
+          }
+          if(A.careerUnlocked(x)){
+            const pending=[];
+            if(!A.has(s,3))pending.push('左右开弓 '+A.multiProgress(x,v.careerM)+' / 100 级');
+            if(!A.has(s,11))pending.push('百艺归一 '+Math.floor(x.dragon)+' / 100 只');
+            if(x.god&&!A.has(s,10))pending.push(v.j(22)?'魔王转生待成长值结算':'魔王转生需启用★魔王');
+            if(pending.length)text(jobInfo.hint,[jobInfo.hint.textContent,x.god?'成就计入 '+v.careerM+' 份兼职，缺少时可手动补职。':'',...pending].filter(Boolean).join(' · '));
           }
           roles.forEach(f=>f(x,v));
         });
@@ -600,7 +697,7 @@
             const missing=C.races.filter((_,i)=>!x.sssRaces.includes(i)).map(([name])=>name);
             const levelGoal=A.hist(x)>=8000?'已达 8000 级':'最高等级 '+A.hist(x)+' / 8000';
             text(lineage,'全能种族 · SSS '+x.sssRaces.length+' / '+C.races.length+' · '+levelGoal+
-              (missing.length?'\n还差'+missing.join('、'):'')+(x.god?'\n本轮血脉已固定，下一轮可继续收集。':''));
+              (missing.length?'\n还差'+missing.join('、'):'')+(x.god?'\n可在下方培养缺少的血脉，保留当前种族与等级。':''));
           }
           text(blood.name,x.god?phases[x.god]:'当前血脉 · '+current);
           promote.hidden=!x.god||x.god===4;
@@ -628,6 +725,7 @@
               confirmAct('改换为'+C.races[i][0]+'后回到 1 级、经验清零。保留最高等级和待领成长值，不触发转生。确认改换？','race',i);
             else act('race',i);
           }),mimic=btn(tools,'拟态',()=>act('mimic',i));
+          const train=btn(tools,'培养至 SSS',()=>act('trainRace',i));
           const fold=el(block,'details','adv-race-fold'),summary=el(fold,'summary');
           const header=el(fold,'div','adv-tier adv-tier-heading');
           for(const title of ['阶位与形态','累计成长值','本阶新增效果','状态'])el(header,'span','',title);
@@ -643,7 +741,8 @@
           let previous;
           draw[1].push((s,x,v)=>{
             const fixed=A.trial(s,1),current=v.is(i),reset=A.resetOnRaceChange(s,x),blocked=reset&&!x.freeRace&&x.level<C.special[1][1];
-            block.hidden=!current&&!v.k(24)&&(fixed||!!x.god||blocked);
+            train.hidden=!A.trainable(s,x,i);train.disabled=locked();
+            block.hidden=train.hidden&&!current&&!v.k(24)&&(fixed||!!x.god||blocked);
             if(block.hidden)return;
             if(previous!==current){
               fold.open=current&&!v.omni;previous=current;
@@ -659,7 +758,7 @@
             mark(mimic,x.mimic.includes(i));
             const copied=!current&&v.base(i);
             text(mimic,copied?'取消拟态':'拟态 D 阶');
-            tools.hidden=swap.hidden&&mimic.hidden;
+            tools.hidden=swap.hidden&&mimic.hidden&&train.hidden;
             rows.forEach(({row,status},r)=>{
               row.hidden=r>v.r+(fixed||x.god?0:1);
               if(row.hidden)return;
@@ -786,7 +885,7 @@
           const b=btn(a.tools,'购买',()=>{
             const s=R.getState(),x=A.get(s),cost=A.feeFor(x,i,s);
             const msg=i===2?'消耗 '+cost+' 级，清空本级经验、职业、技能、豁免组合和购买队列，关闭职业与技能自动重修，退还 '+wholeCount(x.refund)+' 成长值。确认洗礼？':
-              '确认扣除 '+cost+' 级并开启'+name+'？'+(i===7?'先结清待领成长值，再扣 100 万成长值。'+(!A.omniRace(s)?'本轮登神后不能再换种族，尚未集齐六族 SSS。':''):'');
+              '确认扣除 '+cost+' 级并开启'+name+'？'+(i===7?'先结清待领成长值，再扣 100 万成长值。'+(!A.omniRace(s)?'登神后种族固定，仍可培养缺少的 SSS 血脉。':''):'');
             confirmAct(msg,'special',i);
           });
           const labels=['洞察','博学','幸运'],feats=i===0?all(a.tools,labels,'feature'):[];
@@ -848,8 +947,16 @@
               ...C.goddessRelics.map(i=>[C.monsters[i][8],x.items[i]?'已获得'+(x.god===4?' · 基础效率 '+fmt(v.rows.find(y=>y.i===i).unit):''):'0 / 1'])],
             links:[['神力来源',yieldDetails]]};
         });
-        const voiceBtn=btn(voice.tools,'自动升级',()=>act('toggle','godAuto')),goddess=btn(voice.tools,'女神之力',()=>act('toggle','goddess'));
+        const voiceBtn=btn(voice.tools,'自动升级',()=>toggleVoice('godAuto')),goddess=btn(voice.tools,'女神之力',()=>toggleVoice('goddess'));
+        async function toggleVoice(key){
+          if(locked())return;
+          // Both switches use the same action slot, even before the next draw.
+          voiceBtn.disabled=goddess.disabled=true;
+          try{await act('toggle',key);}
+          finally{voiceBtn.disabled=goddess.disabled=locked();}
+        }
         draw[4].push((s,x,v)=>{
+          voiceBtn.disabled=goddess.disabled=locked();
           voice.row.hidden=!x.god;mark(voiceBtn,x.godAuto);goddess.hidden=!A.has(s,22)||x.god!==4;mark(goddess,x.goddess);
           text(voiceBtn,'自动升级 · '+(x.godAuto?'开':'关'));
           text(goddess,'女神之力 · '+(x.goddess?'开':'关'));
@@ -980,8 +1087,9 @@
           const playing=s.activeChallenge===id,open=x?.gates.includes(id);
           a.row.hidden=!A.active(s)||!!x.heartRun||!playing&&(!open&&x.level<lv||open&&!W.Meta.Challenges.challengeVisible(id));
           b.disabled=locked()||!playing&&(open?!W.Meta.Challenges.challengeStartable(id):!!s.activeChallenge);
-          text(b,playing?W.Meta.Challenges.exitLabel(s,id):open?'开始挑战':'解锁 · '+fee+' 级');
-          text(a.hint,playing?'进行中 · Lv.'+levelText(x.level):x?.wins.includes(i)?'已通关':'Lv.'+lv+' 开放');
+          const repeat=!playing&&open&&A.readerRepeat(s)===id;
+          text(b,playing?W.Meta.Challenges.exitLabel(s,id):repeat?'重复挑战':open?'开始挑战':'解锁 · '+fee+' 级');
+          text(a.hint,playing?'进行中 · Lv.'+levelText(x.level):repeat?'已通关 · 再次通关可获得「终卷读者」':x?.wins.includes(i)?'已通关':'Lv.'+lv+' 开放');
         };
       });
       return function renderChallenges(){
@@ -1013,7 +1121,7 @@
       page=tab;render();
       return ()=>{page=previous;if(cultivationView)render();};
     }
-    return {render,showGoal,renderActions,renderChallenges,renderTreasures,renderSummary,summaryReading,release,setAutomation};
+    return {render,showGoal,renderActions,renderChallenges,renderTreasures,renderSummary,renderStatistics,summaryReading,release,setAutomation};
   }
   W.UI.Adventurer=Object.freeze({create});
 }(window.WIS));

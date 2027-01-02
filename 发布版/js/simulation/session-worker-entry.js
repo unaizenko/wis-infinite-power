@@ -154,7 +154,8 @@ const dispatchTask=(()=>{
   // extension to avoid a second build and ACK just before it completes.
   // Commands and completions always end the group.
   const began=monotonic();
-  let lastRest=began;
+  let lastRest=began,actionPrefixSlices=0,actionPrefixSteps=0,offlineSlices=0;
+  const actionPrefixDeadline=began+(slowAck?300:150);
   const budget=400+Math.min(200,2*(lastAckMs+lastBuildMs));
   const deadline=began+(slowAck?Math.max(budget,Math.min(1000,5*lastAckMs)):budget);
   const passive=task=>task.onlineTimer||(task.clock&&(slowAck||engine.hasOnlineReservation?.()));
@@ -166,9 +167,35 @@ const dispatchTask=(()=>{
    const task=queue.shift();
    try{
     task();
+    const actionPrefix=task.continuation&&!forceCheckpoint&&engine.canGroupAction?.();
     const group=(task.clock||task.onlineTimer)&&(slowAck||engine.hasOnlineReservation?.());
     dispatchTask(()=>{
      try{
+      // An offline continuation has already yielded to the FIFO. Publish
+      // before any input, explicit checkpoint, completion or long run.
+      if(task.offline){
+       if(!dead&&!forceCheckpoint&&queue.length===1&&queue[0].offline&&
+          ++offlineSlices<16&&monotonic()-began<100)return run();
+       return finish();
+      }
+      // Admission already has its own durable pending receipt. Coalesce only
+      // consecutive private slices of that same input. Every slice still yields
+      // to the FIFO. A clock, ordinary timer, new command or completion fences it.
+      if(actionPrefix){
+       // One precise step may take several host turns without a new balance.
+       // Count committed steps separately so slow devices get the same cap.
+       if(!engine.hasOnlineReservation())actionPrefixSteps++;
+       if(!dirty||dead||forceCheckpoint||actionPrefixSteps>=8||++actionPrefixSlices>=32||
+          monotonic()>=actionPrefixDeadline)return finish();
+       const resume=()=>{
+        if(!dead&&queue.length&&queue.every(next=>next.continuation)&&monotonic()<actionPrefixDeadline)return run();
+        finish();
+       };
+       // The loop periodically yields to a real zero-delay timer. Give it
+       // one turn, never wait for an unrelated delayed task.
+       if(!queue.length&&timers.size)return nativeTimer(resume,0);
+       return resume();
+      }
       if(!group||!dirty||forceCheckpoint||monotonic()>=deadline||
          !engine.canGroupOnlineCheckpoint()||queue.some(next=>!passive(next)))return finish();
       if(queue.length){
@@ -193,10 +220,10 @@ const dispatchTask=(()=>{
   }
   dispatchTask(run);
  }
- function enqueueTimer(id,fn){
+ function enqueueTimer(id,fn,continuation=false){
   if(dead||!timers.has(id))return;
   const task=()=>{if(timers.delete(id))fn();};
-  task.onlineTimer=true;queue.push(task);kick();
+  task.onlineTimer=true;task.continuation=continuation;queue.push(task);kick();
  }
  function scheduleTimer(fn,delay=0){
   const id=++timerId;
@@ -205,14 +232,35 @@ const dispatchTask=(()=>{
  }
  // A continuation is posted, never executed, by the private channel.
  // Retain cancellation until actual FIFO dispatch, including across an ACK.
- function postOnlineTask(fn){
+ function postOnlineTask(fn,yieldTimer=false){
   const id=++timerId;
-  timers.set(id,null);
-  dispatchTask(()=>enqueueTimer(id,fn));
+  const post=()=>enqueueTimer(id,fn,true);
+  timers.set(id,yieldTimer?nativeTimer(post,0):null);
+  if(!yieldTimer)dispatchTask(post);
   return id;
  }
  function clearTimer(id){if(timers.has(id)){if(timers.get(id)!==null)nativeClear(timers.get(id));timers.delete(id);}}
- const host={legacyRewardReplay:()=>replayingRewards,legacyMahayanaReplay:()=>replayingMahayana,postOnlineTask,onlineWatchdogNow,now:()=>now,setNow:v=>{now=v;},changed(){dirty=true;if(engine&&!running&&!proposal){queue.push(()=>{dirty=true;});kick();}},yield(){return new Promise(resolve=>self.setTimeout(resolve,0));},allowed:kind=>!holds[kind],completed(id,status,value){forceCheckpoint=true;if(receipts[id])receipts[id]={...receipts[id],status,value,...(status==='failed'?{message:String(value)}:{}),completedAt:revision+1};dirty=true;}};
+ const host={legacyRewardReplay:()=>replayingRewards,legacyMahayanaReplay:()=>replayingMahayana,postOnlineTask,onlineWatchdogNow,now:()=>now,setNow:v=>{now=v;},
+ changed(checkpoint=false){
+  if(checkpoint)forceCheckpoint=true;
+  dirty=true;
+  if(engine&&!running&&!proposal){queue.push(()=>{dirty=true;});kick();}
+ },
+ yield(offlineTail){
+  if(!offlineTail)return new Promise(resolve=>self.setTimeout(resolve,0));
+  return new Promise(resolve=>{
+   // Resolution resumes the runner in a microtask after this FIFO task.
+   // kick() still blocks the entire queue until the previous ACK.
+   const resume=()=>resolve();
+   resume.offline=true;
+   queue.push(resume);kick();
+  });
+ },allowed:kind=>!holds[kind],completed(id,status,value,code){
+  forceCheckpoint=true;
+  const detail=status==='failed'?{message:String(value),...(typeof code==='string'?{code}:{})}:{};
+  if(receipts[id])receipts[id]={...receipts[id],status,value,...detail,completedAt:revision+1};
+  dirty=true;
+ }};
  function publish(){
  const started=monotonic();
  if(high>=oldRewardsThrough)replayingRewards=false;

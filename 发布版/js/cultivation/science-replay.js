@@ -231,6 +231,7 @@
       const level=main.replay.limit,a=main.rebuild;
       if(D.cmp(level,a.record)>0)a.record=level;
       if(D.cmp(level,a.best)>0)a.best=level;
+      W.Cultivation.ScienceModel.countEvent(main,'replays');
       checkpoint(main,true);
       delete main.replay;
       if(W.Cultivation.ScienceTier.compact(a.best))capCredit(main,speed(s,main));

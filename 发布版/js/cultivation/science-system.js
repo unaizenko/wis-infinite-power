@@ -60,9 +60,7 @@
         if(v.startsWith('-'))down=D.addWord(down,v.slice(1),length);
         else up=D.addWord(up,v,length);
       }
-      const result=D.sub(up,down);
-      if(hm&&!D.ledger(result)&&result.length>=8200)throw Error('科幻资源余额超出存档范围');
-      return result;
+      return D.sub(up,down);
     }
     function replace(x,v,credit=false){
       if(!credit)W.Core.IncomePool?.clear(hm?x.reality:x,key);
@@ -82,7 +80,6 @@
       if(D.cmp(balance(x),fee)<0)return false;
       if(!hm)return S.pay(x,fee);
       W.Cultivation.Reality.debit(s,x,fee);
-      if(!D.ledger(x.reality.spent)&&x.reality.spent.length>=8200)throw Error('Hm 累计消耗超出存档范围');
       return true;
     }
     const exact=(s,a)=>{
@@ -117,8 +114,6 @@
         else {
           const payment=W.Core.IncomePool.decimalPayment(hm?x.reality:x,key,old,D.sub(v,old));
           replace(x,payment.balance,true);S.earned(x,key,payment.received,payment.balance);
-          if(hm&&(x.stats.total[key].length>=8200||x.stats.current[key].length>=8200))
-            throw Error('科幻资源累计收入超出存档范围');
         }
         return D.projectBalance(balance(x));
       },

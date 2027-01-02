@@ -108,8 +108,21 @@
     initialHigh:0,echo:'0',naturalN:'0',naturalZ:'0',
     lastN:'0',lastH:'0',lastZ:'0',boxAt:0
   });
+  // Same denomination as the wallets. A rank change clears natural receipts,
+  // but statistics span all ranks and ordinary rebuilds within a rebirth.
+  const emptyStats=()=>({peak:arr('0'),gained:arr('0'),privatePeak:arr('0'),privateGained:arr('0'),partial:false});
+  function recordIncome(x,id,balance,gain,dedicated=false){
+    const {total,current}=x.stats,peak=dedicated?'privatePeak':'peak',earned=dedicated?'privateGained':'gained';
+    if(D.cmp(balance,total[peak][id])>0)total[peak][id]=balance;
+    if(D.cmp(balance,current[peak][id])>0)current[peak][id]=balance;
+    if(gain==='0')return;
+    const old=total[earned][id],sum=D.add(old,gain);
+    total[earned][id]=sum;
+    current[earned][id]=current[earned][id]===old?sum:D.add(current[earned][id],gain);
+  }
   function fresh(){
     return {
+      stats:{total:emptyStats(),current:emptyStats()},
       version:1,birth:-1,pin:-1,r:arr(),best:arr(),stock:arr('0'),books:[],paths:[],collated:[],
       elapsed:0,clockRemainder:0,ritual:0,bless:0,swap:false,fuse:false,early:false,deep:false,gate:true,mirror:-1,
       tribute:[],lastBurial:0,burials:0,edict:0,proclaimed:0,paid:false,firstGoogol:-1,firstRing:-1,
@@ -153,7 +166,7 @@
     return {ms,layers,n,log,M:100*(1+l)**.65,b:.3+.05*l/(1+l),g:.25+.05*l/(1+l)};
   }
   const emptyScore=Object.freeze(score(0));
-  const rewards=(s,x=get(s))=>x&&x.boost&&x.unity&&ordinary(s)?score(x.unity):emptyScore;
+  const rewards=(s,x=get(s))=>x&&x.unity&&ordinary(s)?score(x.unity):emptyScore;
   function settleReading(x,keep){
     if(!x.reading)return false;
     const prev=x.unity;
@@ -204,7 +217,9 @@
     const x=fresh();
     if(!prev)return x;
     const outer=mode==='outer',ordinaryReset=mode==='infinity',run=mode==='run';
-    for(const k of ['h','plans','auto','track','boost','ticket'])x[k]=copy(prev[k]);
+    for(const k of ['h','plans','auto','track','ticket'])x[k]=copy(prev[k]);
+    x.stats.total=copy(prev.stats.total);
+    if(run)x.stats.current=copy(prev.stats.current);
     if(run)x.other=prev.other.slice();
     else x.h.other=x.h.other.map((v,j)=>BigInt(prev.other[j])>BigInt(v)?prev.other[j]:v);
     if(!outer)x.items=run?prev.items.slice():prev.items.map(n=>Math.min(n,limit));
@@ -218,6 +233,6 @@
   }
   Object.assign(M,{get,active,enabled,stage,frozen,ordinary,removes,has,quest,won,idx,arr,copy,grant,sum,count,moneyMin,product,decimal,
     U,duration,scaled,limitStock,creditStock,exact,project,standard,timesFraction,ratio,powerAt,firstPower,list,top,mastered,everMastered,priceClasses,worldFresh,
-    fresh,freshRun,anchors,bands,score,rewards,settleReading,priceR,seats,available,realName,tag,knowledge,proofOffer,proofActive,
+    emptyStats,recordIncome,fresh,freshRun,anchors,bands,score,rewards,settleReading,priceR,seats,available,realName,tag,knowledge,proofOffer,proofActive,
     proofFactor,onSelected});
 }(window.WIS));

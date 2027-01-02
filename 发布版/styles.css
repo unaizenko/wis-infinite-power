@@ -446,6 +446,13 @@ button, input, select { font: inherit; }
 .statistics-facts div { display:flex; align-items:baseline; gap:8px; }
 .statistics-facts dt, .statistics-table thead { font-size:13px; color:var(--muted); }
 .statistics-facts dd { margin:0; }
+.system-statistics-facts { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); }
+.system-statistics-facts div { justify-content:space-between; flex-wrap:wrap; }
+.system-statistics-facts dd { font-variant-numeric:tabular-nums; overflow-wrap:anywhere; min-width:0; }
+.adv-statistics-lists, .path-statistics-list { grid-template-columns:minmax(0,1fr); }
+.adv-statistics-lists div, .path-statistics-list div { justify-content:flex-start; }
+.adv-statistics-lists dt, .path-statistics-list dt { min-width:8em; }
+.adv-statistics-lists dd, .path-statistics-list dd { flex:1 1 14em; }
 .statistics-table { width:100%; table-layout:fixed; border-collapse:collapse; font-variant-numeric:tabular-nums; }
 .statistics-table th, .statistics-table td { padding:8px 12px; border-bottom:1px solid var(--border); text-align:right; overflow-wrap:anywhere; }
 .statistics-table th:first-child { width:24%; text-align:left; }
@@ -1169,7 +1176,7 @@ html[data-theme="dark"] #contract-effect.expiring { background:#402321; color:#f
 @media (max-width: 600px) and (orientation: portrait) {
   .resource-panel { gap: 6px 8px; }
   .resource-panel:not(.resources-focused) .resource-items .resource-row {
-    grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) fit-content(70%);
     align-content: start;
     gap: 1px 4px;
     padding: 3px 6px;
@@ -1596,7 +1603,11 @@ dialog.wis-dialog-fallback[open] { display:block; position:fixed; top:50%; left:
   color:var(--reading-ink); cursor:pointer; font-size:14px; text-align:start;
   line-height:1.45; text-decoration:underline dotted; text-underline-offset:4px;
 }
-#ordinary-actions-panel #training-combo-practice::after { content:" · 解锁长按"; }
+#ordinary-actions-panel #training-combo-practice::after { content:" · 2 秒内点 5 次解锁长按"; }
+#ordinary-actions-panel #training-combo-practice[data-armed="true"]::after { content:" · 解锁长按"; }
+#ordinary-actions-panel #running-first-help {
+  grid-column:1/-1; margin-top:5px; font-size:13px; line-height:1.55; color:var(--muted);
+}
 #ordinary-actions-panel .action-card .martial-action-preview { display:flex; align-items:baseline; gap:8px; }
 #martial-actions .martial-action-preview em { flex:none; font-size:13px; font-style:normal; color:var(--muted); }
 #martial-actions .martial-action-preview b { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -1664,6 +1675,8 @@ dialog.wis-dialog-fallback[open] { display:block; position:fixed; top:50%; left:
 .main-panel .page { min-width:0; overflow-wrap:anywhere; }
 #ordinary-upgrades-panel .filtered-out { display:none; }
 #system-tools { margin:0 0 10px; }
+#first-choice-help { margin:0 12px 8px; color:var(--muted); font-size:14px; line-height:1.55; }
+#system-tools[data-mode="manage"] #first-choice-help { display:none; }
 #cultivation-management .reset-auto-row { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:14px; font-weight:600; }
 #cultivation-auto-toggle { flex:none; min-height:44px; }
 #cultivation-auto-help { color:var(--muted); font-size:0.9em; margin:4px 0 14px; }
@@ -1683,7 +1696,8 @@ dialog.wis-dialog-fallback[open] { display:block; position:fixed; top:50%; left:
 #infinity-panel > details .infinity-details { margin:0; border:none; }
 #infinity-panel > button, #infinity-upgrades-panel > button { min-height:44px; }
 #infinity-upgrades-panel > h2 { display:none; }
-#infinity-respec { margin-top:8px; }
+#infinity-tempo-reset { margin-top:20px; border-bottom:1px solid var(--border); padding-bottom:16px; }
+#infinity-respec, #infinity-respec-tempo { margin-top:8px; min-height:44px; }
 #infinity-upgrades-panel #infinity-invested { margin-top:20px; }
 #infinity-preview { line-height:1.6; }
 #upgrades-page > .page-header > p { display:none; }
@@ -1978,9 +1992,13 @@ dialog.wis-dialog-fallback[open] { display:block; position:fixed; top:50%; left:
   .game-bar .brand-release { gap:5px; }
   .game-bar .brand-title > span:not(.version-actions) { font-size:14px; }
   .game-bar .brand-title > .version-actions:empty { display:none; }
-  .game-bar .brand-title #open-announcements { font-size:12px; padding:4px 6px; }
+  .game-bar .brand-title #open-announcements { font-size:12px; padding:4px 6px; min-height:34px; }
   .game-bar .scale-progress p { display:flex; align-items:baseline; column-gap:4px; }
-  .game-bar #next-scale-progress { line-height:1.55; font-size:12px; }
+  /* Reserve the hit area outside the text line. Keep the goal itself
+     measurable as one line and leave the neighbouring controls separate. */
+  .game-bar #next-scale-progress { line-height:1.55; font-size:12px; margin-block:8px; position:relative; overflow:visible; }
+  .game-bar #next-scale-progress[data-reading]::after { content:""; position:absolute; top:-8px; bottom:-8px; left:0; right:0; }
+  #ordinary-actions-panel .action-card [data-source-link][data-reading] { min-height:32px; padding-block:6px; }
   .game-bar .resource-panel.resources-focused { padding:6px 9px; }
   .game-bar .resource-panel.resources-focused .focus-resource { border-inline-start:1px solid var(--border); padding:1px 7px; }
   .game-bar .resource-panel.resources-focused .resource-panel-toggle { background:var(--surface); font-size:12px; }
@@ -2532,7 +2550,47 @@ dialog.wis-dialog-fallback[open] { display:block; position:fixed; top:50%; left:
   color:var(--text); padding:9px 12px; font-size:14px; line-height:1.55;
 }
 .mys-result strong { font-weight:600; }
+.mys-card[data-world-stage="4"] { flex-direction:column; align-items:stretch; }
+.mys-card[data-world-stage="4"] > .item-content { flex:auto; }
+.mys-write-preview {
+  margin-top:9px; padding:10px 12px; border-radius:var(--radius); background:var(--subtle);
+  color:var(--text); min-width:0; font-variant-numeric:tabular-nums; font-size:13px; line-height:1.5;
+}
+.mys-write-title { display:flex; flex-wrap:wrap; align-items:baseline; gap:3px 18px; }
+.mys-write-title strong { font-size:14px; }
+.mys-write-grid {
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px 16px;
+  margin-top:7px; border-top:1px solid var(--border); padding-top:7px;
+}
+.mys-write-cell { min-width:0; color:var(--muted); }
+.mys-write-values { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 6px; color:var(--text); }
+.mys-write-up { color:var(--accent); font-weight:600; }
+.mys-write-same { font-weight:400; }
+.mys-write-down { color:var(--danger,var(--text)); }
+@media screen and (max-width:760px) {
+  .mys-write-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .mys-card[data-world-stage="4"] > .mys-tools { justify-content:flex-start; }
+}
+@media screen and (max-width:500px) {
+  .mys-write-preview { padding:9px; }
+  .mys-write-grid { grid-template-columns:minmax(0,1fr); gap:4px; }
+  .mys-write-title { gap:2px 12px; }
+  .mys-write-title strong { flex-basis:100%; }
+  .mys-write-cell { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:0 6px; }
+  .mys-write-values { margin-left:auto; gap:0 4px; }
+}
+.mys-art-effects {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 320px),1fr));
+  gap:8px; min-width:0; overflow-wrap:anywhere;
+}
 .mys-result .mys-note { margin-top:2px; }
+.mys-art-now { margin:5px 0; font-size:14px; line-height:1.55; font-weight:600; color:var(--accent); }
+.mys-art-rules { margin-top:6px; display:grid; gap:4px; font-size:14px; line-height:1.55; }
+.mys-art-rule { display:flex; align-items:baseline; gap:2px 10px; flex-wrap:wrap; }
+.mys-art-rule span { color:var(--muted); }
+.mys-art-rule strong { font-weight:600; color:var(--text); }
+.mys-card .mys-details[data-art-complete="yes"] { margin-top:4px; border:0; padding-inline:0; }
+.mys-card .mys-details[data-art-complete="yes"] > summary { font-size:13px; font-weight:400; color:var(--muted); }
 .mys-study-heading { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; }
 .mys-side { min-width:0; max-width:100%; }
 .mys-side summary { color:var(--accent); cursor:pointer; font-size:13px; font-weight:600; line-height:1.6; }

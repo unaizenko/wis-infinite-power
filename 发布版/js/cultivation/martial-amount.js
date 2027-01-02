@@ -763,9 +763,9 @@
   if(key==='soul' && M().soulBlocked(s))return emptyPreview(key,'挑战中无法获得神魂');
   const automatic=purpose==='automatic'&&A.enabled();
   return C.withWork(()=>{
-   // A synchronous automatic attempt consumes this quote immediately. Only a
-   // resumable or shared quote needs a key identifying the complete start.
-   if(automatic&&!C.isWorkActive())return finishStages(previewSteps(s,key,true));
+   // A synchronous conversion consumes its own offer immediately. Keep the
+   // full snapshot key for resumable work and shared display previews.
+   if((automatic||purpose==='manual')&&!C.isWorkActive())return finishStages(previewSteps(s,key,automatic));
    if(!stateIds.has(s))stateIds.set(s,++nextStateId);
    const snapshot=W.Core.Effects.memoFrozen('martial.previewSnapshot',()=>JSON.stringify(W.Core.State.toSerializable(s)),s);
    const signature=stateIds.get(s)+'|'+snapshot;

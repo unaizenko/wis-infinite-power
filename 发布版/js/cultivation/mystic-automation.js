@@ -359,7 +359,8 @@
       }
       if(ready(o,'front')&&!frame.changed.has('front')&&a0.books.length){
         const h=W.Meta.HighMultiverse.amount(s),goal=a.frontGoal&&M.canConfigure(o,'frontGoal')?a.frontGoal-1:Math.min(2,t-1);
-        const page=id=>M.openPage({...a0,front:id},i,(x.wins.includes(0)?.5:1/3)+.03*Math.min(4,x.items[16]),h)[goal];
+        const mirror=M.rewriteActive(x,4),retain=M.pageRetention(x);
+        const page=id=>M.openPage({...a0,front:id},i,retain,h,false,mirror)[goal];
         let id=a0.front,rate=page(id);
         for(const candidate of a0.books){
           const next=page(candidate);

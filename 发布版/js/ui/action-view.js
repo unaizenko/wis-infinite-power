@@ -30,5 +30,9 @@
     const detail = typeof error?.message === "string" ? error.message : String(error || "");
     return { code, message: "暂时无法计算收益。", details: code + (detail ? "\n" + detail : "") };
   }
-  WIS.UI.ActionView = Object.freeze({ nextManaRequirement, training, previewFailure });
+  function trainingFailure(error) {
+    if (error?.savePhase || !["amount-unresolved","amount-formula-unresolved","rank-cost-unresolved","ledger-capacity"].includes(error?.code)) return null;
+    return {message:"本次锻炼无法核算，已保留 J。可稍后重试或查看原因。",details:previewFailure(error).details};
+  }
+  WIS.UI.ActionView = Object.freeze({ nextManaRequirement, training, previewFailure, trainingFailure });
 }(window.WIS));
