@@ -476,8 +476,14 @@
     else return toggle(x.targets,i,v.slots);
     return true;
   }
+  function heartResetBlock(s){
+    return get(s)?.heartRun?'请先在挑战页结算或放弃「高贵的心灵」。':'';
+  }
   function heartConflict(s){
-    if(s.activeChallenge||s.meta.infinity.daluoPath||s.meta.infinity.ringChallengeActive||
+    const path=s.meta.infinity.daluoPath;
+    if(path&&(path!=='adventurer'||s.cultivation.active!=='adventurer'||s.cultivation.additional?.length))
+      return '大罗兼修中须单独修行职业者';
+    if(s.activeChallenge||s.meta.infinity.ringChallengeActive||
        W.Cultivation.ScienceReplay.isolated(s))return '请先结束其他挑战';
     if(s.cultivation.systems.science?.remaining)return '请先结束科幻契约';
     return '';
@@ -629,5 +635,5 @@
   const removes=(s,stage)=>active(s)&&M.unlockProgress(get(s))>=unlockLevel(stage);
   W.Cultivation.Adventurer=Object.freeze({...M,select,reset,restore,goal,complete,perform,settle,inheritance,rebirthLevel,inheritedGrowth,
     canSupplement,trainable,readerRepeat,multiProgress,
-    canPurchaseAt,cost,jobPrice,seal,sealPrerequisites,sealFunds,feeFor,removes,unlockLevel,heartBlock,restoreHeartMembership,check,restoreMilestones,repeatCost});
+    canPurchaseAt,cost,jobPrice,seal,sealPrerequisites,sealFunds,feeFor,removes,unlockLevel,heartBlock,heartResetBlock,restoreHeartMembership,check,restoreMilestones,repeatCost});
 }(window.WIS));

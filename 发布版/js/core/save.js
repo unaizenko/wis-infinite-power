@@ -82,7 +82,10 @@
     }
     return false;
   }
+  // Build 0.6.1.0 rejects this combination even if both records are valid.
+  const nestedHeart=domain=>domain?.meta?.infinity?.daluoPath==='adventurer'&&!!domain?.cultivation?.systems?.adventurer?.heartRun;
   function readerFormat(domain, recovery) {
+    if(nestedHeart(domain))return 23;
     if(domain?.meta?.infinity?.outerRecords!==undefined)return 22;
     if(wideFile(domain))return 21;
     if(scienceTierFile(domain))return 20;
@@ -140,7 +143,7 @@
   const sparseEncoding=value=>value==='sparse-v1'||value==='sparse-v2';
   WIS.Core.SaveCompatibility = Object.freeze({
     sparseEncoding,fileFeatures,
-    readerFormat, wideFile, scienceTierFile, mysticFile, adventurerFile, scienceFile, needsPaidReader, needsNaturalPages, needsChallengeHistory,
+    readerFormat, nestedHeart, wideFile, scienceTierFile, mysticFile, adventurerFile, scienceFile, needsPaidReader, needsNaturalPages, needsChallengeHistory,
     requiresNewReader: (domain, recovery) => readerFormat(domain, recovery) > 2
   });
 }(window.WIS));
@@ -1413,6 +1416,14 @@
     if (!isRecord(parsed) || (parsed.game !== undefined && parsed.game !== "WIS-无限战力系统"))
       throw Error("不是WIS存档");
     verifyBindings(parsed);
+    // Earlier development builds wrote this combination without a wrapper.
+    // Keep reading those files through the full membership and archive checks.
+    if(parsed.schemaVersion===90||parsed.version===90||parsed.heartBaseVersion!==undefined){
+      const base=parsed.heartBaseVersion;
+      if(parsed.schemaVersion!==90||parsed.version!==90||!Number.isInteger(base)||base<84||base>89||
+         !WIS.Core.SaveCompatibility.nestedHeart(parsed.data??parsed))throw Error('大罗兼修心灵挑战与存档版本不一致');
+      parsed={...parsed,version:base,schemaVersion:base};
+    }
     if((parsed.data??parsed).meta?.infinity?.outerRecords!==undefined){
       const base=parsed.outerBaseVersion;
       if(parsed.schemaVersion!==89||parsed.version!==89||!Number.isInteger(base)||base<76||base>88)
@@ -1622,7 +1633,7 @@
         // Large challenge files validate two sets of exact ledgers. Re-entering
         // a suspended proof can consume a short slice before its next operation.
         // Amortize that prefix while respecting the caller's hard operation cap.
-        if ((input.schemaVersion>=79&&input.schemaVersion<=89) && options?.deadline!==undefined && options.minimumOperations===undefined)
+        if ((input.schemaVersion>=79&&input.schemaVersion<=90) && options?.deadline!==undefined && options.minimumOperations===undefined)
           options={...options,minimumOperations:Math.min(32,options.maximumOperations??256)};
         try{const next=inner.advance(options);if(next.done)release();return next;}catch(error){release();throw error;}
       },
@@ -1993,14 +2004,16 @@
     const wide=WIS.Core.SaveCompatibility.wideFile(state);
     const tier=wide||WIS.Core.SaveCompatibility.scienceTierFile(state),contentVersion=pooled?86:innerVersion;
     const outerBaseVersion=wide?88:tier?87:contentVersion;
-    const version=state.meta.infinity.outerRecords!==undefined?89:outerBaseVersion;
+    const heartBaseVersion=state.meta.infinity.outerRecords!==undefined?89:outerBaseVersion;
+    const version=WIS.Core.SaveCompatibility.nestedHeart(state)?90:heartBaseVersion;
     const trainingComboPrefix = options.trainingComboPrefix ?? state.core.runtime.timeLedger.pendingContinuousTime.length;
     if(pending && (!Number.isSafeInteger(trainingComboPrefix)||trainingComboPrefix<0||trainingComboPrefix>state.core.runtime.timeLedger.pendingContinuousTime.length))throw Error('无效的连击结算边界');
     return {
       game: "WIS-无限战力系统",
       encoding: WIS.Core.Config.saveVersion>=76?"sparse-v2":"sparse-v1",
       schemaVersion: version,version,
-      ...(version===89?{outerBaseVersion}:{}),
+      ...(version===90?{heartBaseVersion}:{}),
+      ...(heartBaseVersion===89?{outerBaseVersion}:{}),
       ...(wide?{scienceLedgerVersion:1}:{}),
       ...(tier?{scienceTierBaseVersion:contentVersion}:{}),
       ...(pooled?{incomePoolBaseVersion:innerVersion}:{}),

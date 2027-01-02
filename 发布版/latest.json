@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.6.1.0",
-  "versionCode": 60100,
+  "version": "0.6.1.1",
+  "versionCode": 60101,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.6.1.0/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.6.1.1/wis.apk",
     "mirror": null,
-    "sha256": "56a6e9958d2afe25ec49a2cf7561904bc6b1b69058f7a265243049a5021955ad",
-    "sizeBytes": 7998091
+    "sha256": "18cab944f2b9532ca40c11782f5b7b092ae617a02cbd3a0498e301c5469add49",
+    "sizeBytes": 8001615
   },
-  "notes": "大幅加强神秘学宝物，新增「无尽回响」和「无限重置·节奏」。完善挑战继承、职业者登神后的成就获取和五大体系养成统计。新增世界书续写收益对比，优化高阶兼修离线结算和操作性能。更新前建议导出存档备份。",
-  "publishedAt": "2027-01-02T13:20:27Z"
+  "notes": "修复部分存档无法进入大罗兼修的问题。取得「神化」后，在大罗兼修中选择职业者即可挑战「高贵的心灵」。请先结算或放弃心灵挑战，再退出大罗兼修。建议更新前导出存档备份。",
+  "publishedAt": "2027-01-02T16:03:42Z"
 }

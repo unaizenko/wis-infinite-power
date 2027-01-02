@@ -65,7 +65,7 @@ function commandValue(s){const c={nextSeq:s.nextSeq,journal:D.clone(s.journal)};
 const stateValue=s=>({initial:s.checkpoint?null:s.initial,checkpoint:s.checkpoint?JSON.parse(s.checkpoint):null,revision:s.revision});
 // The confirmed Worker frame is the storage baseline. Historical rows
 // stay in their original units until a load and the next full proposal.
-const packedFormat=format=>Number.isInteger(format)&&format>=15&&format<=22;
+const packedFormat=format=>Number.isInteger(format)&&format>=15&&format<=23;
 function stateReaderFormat(value){
  const checkpoint=value.checkpoint;
  let engine=checkpoint?.engine;
@@ -74,6 +74,7 @@ function stateReaderFormat(value){
  }
  // A new science or adventurer record has retired historical fields.
  const systems=engine?.snapshot?.domain?.cultivation?.systems;
+ if(systems?.adventurer?.heartRun&&engine.snapshot.domain.meta?.infinity?.daluoPath==='adventurer')return 23;
  if(engine?.snapshot?.domain?.meta?.infinity?.outerRecords!==undefined)return 22;
  if(g.WIS?.Core?.SaveCompatibility?.wideFile?.(engine?.snapshot?.domain))return 21;
  if(g.WIS?.Core?.SaveCompatibility?.scienceTierFile?.(engine?.snapshot?.domain))return 20;
@@ -103,7 +104,12 @@ function readableRoot(root){
  return [2,3,4,5,7,8,9,10,11,12,13,14].includes(root.format)||root.format===6&&root.rollbackReader===1;
 }
 function slotReaderFormat(stateFormat,commands){
- if(stateFormat>=22||!commands.journal.length)return stateFormat;
+ if(stateFormat>=23||!commands.journal.length)return stateFormat;
+ // Guard the durable command before its checkpoint. Old readers cannot
+ // resolve a confirmation receipt or safely replay a nested heart entry.
+ if(commands.journal.some(({body})=>body.confirmationId!==undefined||
+    body.group==='adventurer'&&body.method==='perform'&&body.args?.[0]==='heart'))return 23;
+ if(stateFormat>=22)return stateFormat;
  // A crash may leave the command durable before its new checkpoint.
  const outer=id=>id==='infinityRing'||id==='daluoCultivation';
  if(commands.journal.some(({body})=>body.type==='rebirth'&&(outer(body.options?.challengeKey)||body.options?.respec==='tempo')||

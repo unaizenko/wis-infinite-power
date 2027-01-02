@@ -19,8 +19,9 @@ function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},on
   try{o.worker.postMessage(wire);}
   catch(e){stopWorker(o,e,transportFailure(e));}
  }
- function receiptError(receipt){
+ function receiptError(receipt,id){
   const error=Error(receipt.message);
+  if(error.message.startsWith('SESSION_CONFIRM:'))error.confirmationId=Number(id);
   if(['envelope','readback'].includes(receipt.savePhase)){
    error.savePhase=receipt.savePhase;error.code=receipt.code;
   }else if(typeof receipt.code==='string'){
@@ -29,7 +30,7 @@ function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},on
   }
   return error;
  }
- function finish(slot,id,r){const k=slot+':'+id,group=waiters.get(k);if(!group)return;waiters.delete(k);for(const w of group)r.status==='failed'?w.reject(receiptError(r)):w.resolve(clone(r));}
+ function finish(slot,id,r){const k=slot+':'+id,group=waiters.get(k);if(!group)return;waiters.delete(k);for(const w of group)r.status==='failed'?w.reject(receiptError(r,id)):w.resolve(clone(r));}
  function high(slot,s){if(!s.revision)return 0;const cached=highWatermarks.get(slot);if(cached?.revision===s.revision)return cached.high;const value=JSON.parse(s.checkpoint).high;highWatermarks.set(slot,{revision:s.revision,high:value});return value;}
  function stopWorker(o,cause,lostTransport=false){
   if(owner!==o||o.fatal)return;
@@ -47,7 +48,7 @@ function create({factory,store,build,onClockWake,onView=()=>{},onError=()=>{},on
   o.reject?.(failure);o.resolve=o.reject=null;
   onError(failure);
  }
- function waitFor(slot,seq){const s=data.slots[slot],r=s?.receipts[seq];if(r&&r.status!=='pending')return r.status==='failed'?Promise.reject(receiptError(r)):Promise.resolve(clone(r));if(owner?.fatal)return Promise.reject(Error(error));if(s&&seq<=high(slot,s)&&!r)return Promise.reject(Error('receipt expired; command retired, not retried'));return new Promise((resolve,reject)=>{const k=slot+':'+seq,a=waiters.get(k)||[];a.push({resolve,reject});waiters.set(k,a);});}
+ function waitFor(slot,seq){const s=data.slots[slot],r=s?.receipts[seq];if(r&&r.status!=='pending')return r.status==='failed'?Promise.reject(receiptError(r,seq)):Promise.resolve(clone(r));if(owner?.fatal)return Promise.reject(Error(error));if(s&&seq<=high(slot,s)&&!r)return Promise.reject(Error('receipt expired; command retired, not retried'));return new Promise((resolve,reject)=>{const k=slot+':'+seq,a=waiters.get(k)||[];a.push({resolve,reject});waiters.set(k,a);});}
  // Count only foreground time actually waiting for the current worker.
  // Storage and suspended tabs have independent lifetimes. A probe is never a commit.
  function checkHealth(elapsed,waiting=false){

@@ -1063,10 +1063,11 @@
     }
     function mountChallenges(){
       const challenges=catalog('challenge-list');
-      const noble=card(challenges,'高贵的心灵','从 1 级开始，职业者仅挑战等级与挑战效果生效，职业、技能、宝物、种族和特殊能力暂时无效。主线、大数和其他体系照常运行。「神化」解锁后可反复进入，无需重新登神。最后一次确认退出的等级决定经验、成长、神力和全局收益加成。全局收益在 0、1000、5000、10000 级分别为 ×1、×2、×3、×4，区间内逐级增长，最高 ×4。经验倍率每提高十倍，成长加成增加 10 个百分点，最高 30%。');
+      const noble=card(challenges,'高贵的心灵','大罗兼修锁定职业者后也可开启。与圆环之理、其他内层挑战、文明重演和科幻契约互斥。挑战期间不能退出大罗、无限转生或重置无限强化。请先结算或放弃心灵挑战，再进行这些操作。从 1 级开始，职业者仅挑战等级与挑战效果生效，职业、技能、宝物、种族和特殊能力暂时无效。主线、大数和其他体系照常运行。「神化」解锁后可反复进入，无需重新登神。最后一次确认退出的等级决定经验、成长、神力和全局收益加成。全局收益在 0、1000、5000、10000 级分别为 ×1、×2、×3、×4，区间内逐级增长，最高 ×4。经验倍率每提高十倍，成长加成增加 10 个百分点，最高 30%。');
       noble.row.dataset.challengeKey='advNobleHeart';
       const heartRule=noble.info.textContent;
       text(noble.info,'从 1 级开始，职业者仅挑战等级与挑战效果生效。全局收益逐级提升，1000 级 ×2，5000 级 ×3，10000 级 ×4 封顶。确认退出按本次等级覆盖奖励，放弃则保留上次成绩。');
+      const heartSummary=noble.info.textContent;
       reading.challenge(noble.name,()=>({target:noble.info.textContent,rule:heartRule,status:noble.hint.textContent,
         reward:'全局收益最高 ×4，覆盖在线双倍收益对应的产出与进度。离线也生效，在线双倍期间合计最高 ×8。经验 ×(1 + 退出等级 ÷ 100)，神力获取乘以经验倍率的平方根。经验倍率每提高十倍，成长加成增加 10 个百分点，最高 30%。'}));
       const enter=btn(noble.tools,'开始挑战',()=>act('heart')),finish=btn(noble.tools,'确认退出',()=>confirmAct('按当前等级覆盖上次经验、成长、神力和全局收益加成，确认结算？','exitHeart'));
@@ -1099,6 +1100,9 @@
         if(noble.row.hidden)return;
         enter.hidden=!!x.heartRun;finish.hidden=cancel.hidden=!x.heartRun;
         const blocked=A.heartBlock(s);
+        const inDaluo=s.meta.infinity.daluoPath==='adventurer';
+        const warning=x.heartRun?(inDaluo?'退出大罗、无限转生或重置无限强化前，请先结算或放弃。进行中的心灵挑战存档需要新版客户端。':'无限转生或重置无限强化前，请先结算或放弃。'):'';
+        text(noble.info,heartSummary+warning);
         enter.disabled=!!blocked||locked();
         text(enter,x.heart?'再次挑战':'开始挑战');
         text(noble.hint,(x.heartRun?heartLabel(x)+' · ':blocked?blocked+' · ':'')+'已结算 Lv.'+x.heart+' · '+globalReward(x.heart)+' · 经验 ×'+fmt(1+x.heart/100)+' · 成长 +'+fmt(100*A.heartGrowth(x.heart))+'% · 神力 ×'+fmt(A.heartMana(x.heart)));

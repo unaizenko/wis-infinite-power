@@ -453,6 +453,7 @@
    if(m.type==='rebirth')return afterForeground(m,id,()=>{
     if(activeAction!==null||h.offline.getCatchUpStatus().locked)throw Error('settlement pending');
     if(loop.beforePlayerAction()===false)throw Error('settlement pending');
+    if(W.Cultivation.Adventurer?.inHeart(h.getState()))return {status:'cancelled',value:false};
     rebirth(m.options||{},{finishProgress:true});
     publishCompletedAction();
     return {status:'done',value:true};

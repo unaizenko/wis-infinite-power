@@ -327,7 +327,12 @@ proposal={type:'checkpoint',revision:revision+1,payload,...(incremental?{encodin
   }
   cleanRestore=false;
   high=m.seq;armWake();receipts[m.seq]={signature:sig,status:'pending'};dirty=true;
-  try{const result=engine.command(m.body,m.seq);receipts[m.seq]={...receipts[m.seq],...result};if(result.status!=='pending')receipts[m.seq].completedAt=revision+1;}catch(e){
+  try{
+    const input=m.body.confirmationId===undefined?m.body:W.Simulation.SessionActions.resolveConfirmation(m.body,m.seq,receipts);
+    const result=engine.command(input,m.seq);
+    receipts[m.seq]={...receipts[m.seq],...result};
+    if(result.status!=='pending')receipts[m.seq].completedAt=revision+1;
+  }catch(e){
     const detail={...(e.savePhase?{savePhase:e.savePhase}:{}),...(typeof e.code==='string'?{code:e.code}:{}),...(typeof e.reason==='string'?{reason:e.reason}:{})};
     receipts[m.seq]={signature:sig,status:'failed',message:String(e.message||e),...detail,completedAt:revision+1};
   }

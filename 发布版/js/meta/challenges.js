@@ -482,7 +482,7 @@
   }
   const confirmEntry = (key,message) => state.challengeConfirmationEnabled === false ||
     window.confirm(message + entryRewards(key) + "确定开启吗？");
-  function startChallenge(challengeKey) {
+  function startChallenge(challengeKey, legacyList = false) {
     const challenge = CHALLENGE_DEFINITIONS[challengeKey];
     if (!challenge || !challengeStartable(challengeKey)) return;
     if(challenge.resetLevel==='infinity') {
@@ -490,7 +490,7 @@
       const retainedClock='入场时如有剩余双倍时间，将予以保留。';
       // TREE and point multipliers can advance during confirmation. Quote the
       // rule here and pay the current amount in the rebirth transaction.
-      if(challenge.ringReset?!confirmEntry(challengeKey,`开启无限挑战「${challenge.name}」将保留累计游玩时间、成就、无限点数、无限强化、自动化开关和手动升级记录，清空其他游戏进度（包括宝物和挑战记录）；不获得本次转生点数。${WIS.Core.Reset.challengeSummary(state,"outer")}可在挑战期间进行其他挑战及转生。${retainedClock}`):!confirmEntry(challengeKey,`开启无限挑战「${challenge.name}」将进行一次无限转生。入场时达到 TREE(${WIS.Meta.InfinityConfig.minimumTree}) 即按当时进度结算无限点数，未达到则为 0 点。重置行动、强化与体系进度，并按无限转生规则保留宝物和强化。${WIS.Core.Reset.challengeSummary(state,"infinity")}挑战计时从0开始。退出不恢复原进度。${retainedClock}`))return false;
+      if(challenge.ringReset?!confirmEntry(challengeKey,`开启无限挑战「${challenge.name}」将保留累计游玩时间、成就、无限点数、无限强化、自动化开关和手动升级记录，清空其他游戏进度（包括宝物和挑战记录）；不获得本次转生点数。${WIS.Core.Reset.challengeSummary(state,"outer",legacyList)}可在挑战期间进行其他挑战及转生。${retainedClock}`):!confirmEntry(challengeKey,`开启无限挑战「${challenge.name}」将进行一次无限转生。入场时达到 TREE(${WIS.Meta.InfinityConfig.minimumTree}) 即按当时进度结算无限点数，未达到则为 0 点。重置行动、强化与体系进度，并按无限转生规则保留宝物和强化。${WIS.Core.Reset.challengeSummary(state,"infinity")}挑战计时从0开始。退出不恢复原进度。${retainedClock}`))return false;
       try {runtime.call('infinityRebirth',{challengeKey,expectedRebirthCount:v.rebirthCount});switchPage('challenges');render();showNotice(`已开启无限挑战：${challenge.name}`);return true;}
       catch(error){console.error(`WIS infinite challenge start failed: ${challengeKey}`,error);showNotice('无限挑战启动失败，进度已保留');return false;}
     }
@@ -544,6 +544,8 @@
   function exitChallenge(challengeKey = state.activeChallenge) {
     if (!challengeKey || !WIS.Meta.Infinity.isChallengeActive(state,challengeKey)) return false;
     if (definitions[challengeKey].ringReset) {
+      const block=WIS.Cultivation.Adventurer?.heartResetBlock(state);
+      if(block){showNotice(block);return false;}
       const ring=challengeKey==='infinityRing',field=ring?'ringChallengeActive':'daluoPath';
       const name=definitions[challengeKey].name;
       const point = state.meta.challenges.returnPoint;
@@ -657,7 +659,7 @@
   function resolveCompletions({ offlineIncome } = {},begin,win,fail) {
     let ringCompleted=false;
     const infinity=state.meta.infinity, path=infinity.daluoPath;
-    if(path && path===state.cultivation.active && WIS.Meta.UniverseCoefficients.infiniteBoxActive(state)){
+    if(path && path===state.cultivation.active && !WIS.Cultivation.Adventurer?.inHeart(state) && WIS.Meta.UniverseCoefficients.infiniteBoxActive(state)){
       begin();
       const first=!infinity.daluoVictories.includes(path);
       if(first)infinity.daluoVictories.push(path);

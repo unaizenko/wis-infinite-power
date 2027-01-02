@@ -392,7 +392,12 @@
   }
   // Refund only the purchases being removed, at their recorded cost.
   const tempoPurchase=row=>C.nodes[row.nodeId]?.branch==='tempo';
-  function previewRebirth(s,{respec=false,challengeKey=null,terminal=false}={},n=get(s)) {
+  // Silver Sea pays on TREE eligibility even while a manual reset is locked.
+  function previewRebirth(s,options={},n=get(s)) {
+    const quote=rebirthQuote(s,options,n),block=WIS.Cultivation.Adventurer?.heartResetBlock(s);
+    return block?{...quote,allowed:false,block}:quote;
+  }
+  function rebirthQuote(s,{respec=false,challengeKey=null,terminal=false}={},n=get(s)) {
     const rank=WIS.Meta.BigNumbers.get(s).tree.rank;
     const reached=ranks().rankCompare(rank,C.minimumTree)>=0;
     // A rebirth settles the replay on its private reset input. Previewing
@@ -432,13 +437,13 @@
   function silverSeaQuantityRate(s){
     const A=amount();
     if(!silverSeaActive(s))return A.from(0);
-    const v=previewRebirth(s);
+    const v=rebirthQuote(s);
     return v.allowed?A.divide(v.quantities.points,100):A.from(0);
   }
   function silverSeaRate(s) {
     if(amountModel())return amount().project(silverSeaQuantityRate(s));
     if(!silverSeaActive(s))return B.ZERO;
-    const v=previewRebirth(s);
+    const v=rebirthQuote(s);
     return v.allowed?B.div(v.points,100):B.ZERO;
   }
   function awardSilverSea(s,seconds,rate) {
@@ -476,6 +481,7 @@
   }
   function prepareRebirth(s,options={}) {
     WIS.Core.Runtime.assertMutable();const old=normalize(get(s),s.unlockedAchievements.tree3===true),v=previewRebirth(s,options,old);
+    if(v.block)throw Error(v.block);
     const terminal=options.terminal===deadline;
     if(options.terminal&&!terminal)throw Error('终末清算仅允许由到期结算触发');
     if(!terminal&&!v.allowed)throw Error('当前不能无限转生');

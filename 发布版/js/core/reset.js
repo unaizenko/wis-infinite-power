@@ -243,15 +243,21 @@
       return '本次没有封存的入场记录，结束时仅保留挑战中取得的进度。';
     return '入场时无限转生次数归零，通关或退出时不恢复入场前的次数。挑战期间入场前的记录不生效。通关或退出时，持有「一证永证」则恢复体系挑战及有效纪录，普通挑战按当时持有的无限强化恢复。新旧成绩取较高值，不恢复入场前的资源和修行进度。';
   }
-  function challengeSummary(s,kind){
+  function challengeSummary(s,kind,legacyList=false){
     if(legacyRewardReplay())return "";
     const plan=challengePlan(s,kind);
     const text=[plan.systems?'保留体系挑战（含现实挑战）、已购三尸入口、无龙与炼气有效纪录、文明重演有效纪录和快照':'重置体系挑战（含现实挑战）、三尸入口、无龙与炼气有效纪录、文明重演有效纪录和快照，保留历史最高'];
-    if(plan.clear.length)text.push('清除本轮完成 '+plan.clear.join('、'));
+    // All outer entries suspend the same categories. Listing each past win
+    // can overflow the 2048-byte journal command when the prompt is echoed.
+    const compact=kind==='outer'&&plan.clear.length>0&&!legacyList;
+    if(plan.clear.length)text.push(compact?'本轮已完成的 '+plan.clear.length+' 项挑战暂不生效':'清除本轮完成 '+plan.clear.join('、'));
     if(plan.preserved.length)text.push('保留完成 '+plan.preserved.join('、'));
     if(s.activeChallenge&&WIS.Core.Config.challenges[s.activeChallenge]?.manualCompletion)text.push('本次尚未退出结算的纪录不会计入');
     if(s.cultivation.systems.science?.remaining)text.push('本次操作将结束轮回之终末契约，不触发到期清算');
-    if(s.cultivation.systems.mystic)text.push(WIS.Cultivation.Mystic.retention(s,kind));
+    if(s.cultivation.systems.mystic){
+      const note=WIS.Cultivation.Mystic.retention(s,kind);
+      text.push(compact?note.replace(/。$/,''):note);
+    }
     if(kind==='outer')text.push('已获快速奖励、大罗胜利和永久解锁资格保留',outerRule(s));
     return text.join('。').replace(/。+$/,'')+'。';
   }
@@ -379,6 +385,8 @@
     // Finish on the private reset input before applying challenge retention.
     // A rejected reset or failed save leaves the running replay untouched.
     if(id==='infinity'){
+      const block=WIS.Cultivation.Adventurer?.heartResetBlock(currentDomain);
+      if(block)throw Error(block);
       const science=currentDomain.cultivation.systems.science;
       if(science?.replay&&!WIS.Cultivation.ScienceReplay.edit(currentDomain,science,'finish'))
         throw Error('无法结算文明重演，已取消无限转生');

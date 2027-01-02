@@ -488,7 +488,13 @@
       }
       return receipt.status==='done'?receipt.value===undefined?true:receipt.value:false;
      }
-     catch(e){if(!e.message.startsWith('SESSION_CONFIRM:'))throw e;const text=e.message.slice(16);if(!window.confirm(text))return false;request.confirmation=text;}
+     catch(e){
+      if(e.code==='confirmation-expired'){notice?.(e.message);return false;}
+      if(!e.message.startsWith('SESSION_CONFIRM:')||!Number.isSafeInteger(e.confirmationId))throw e;
+      if(!window.confirm(e.message.slice(16)))return false;
+      // Only the durable request number goes back into the bounded journal.
+      request.confirmationId=e.confirmationId;
+     }
     }
     throw Error('操作条件已变化，请重新操作');
    }catch(e){
