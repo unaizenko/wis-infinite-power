@@ -544,7 +544,7 @@
   function exitChallenge(challengeKey = state.activeChallenge) {
     if (!challengeKey || !WIS.Meta.Infinity.isChallengeActive(state,challengeKey)) return false;
     if (definitions[challengeKey].ringReset) {
-      const block=WIS.Cultivation.Adventurer?.heartResetBlock(state);
+      const block=WIS.Cultivation.Adventurer?.heartResetBlock(state)||WIS.Cultivation.Mystic?.resetBlock(state);
       if(block){showNotice(block);return false;}
       const ring=challengeKey==='infinityRing',field=ring?'ringChallengeActive':'daluoPath';
       const name=definitions[challengeKey].name;
@@ -659,7 +659,7 @@
   function resolveCompletions({ offlineIncome } = {},begin,win,fail) {
     let ringCompleted=false;
     const infinity=state.meta.infinity, path=infinity.daluoPath;
-    if(path && path===state.cultivation.active && !WIS.Cultivation.Adventurer?.inHeart(state) && WIS.Meta.UniverseCoefficients.infiniteBoxActive(state)){
+    if(path && path===state.cultivation.active && !WIS.Cultivation.Adventurer?.inHeart(state) && !WIS.Cultivation.Mystic?.frozen(state) && WIS.Meta.UniverseCoefficients.infiniteBoxActive(state)){
       begin();
       const first=!infinity.daluoVictories.includes(path);
       if(first)infinity.daluoVictories.push(path);

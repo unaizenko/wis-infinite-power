@@ -195,7 +195,7 @@
           view.button.style.gridRow=String(row);view.button.style.gridColumn=String(siblings.indexOf(node)*span+1)+' / span '+span;
         }
       }
-      const block=WIS.Cultivation.Adventurer.heartResetBlock(s);
+      const block=WIS.Cultivation.Adventurer.heartResetBlock(s)||WIS.Cultivation.Mystic.resetBlock(s);
       $('infinity-respec').disabled=!!block;
       $('infinity-reset-block').hidden=!block;
       text($('infinity-reset-block'),block);
@@ -232,7 +232,7 @@
             remaining.length?'　未通关：'+remaining.map(key=>names[key]).join('、'):'');
       }else status=`${(def.achievementKey||def.rewardKey)?'本轮完成':'完成'}：${s.challengeCompletions[id]||0}/${def.maxCompletions}${I.isChallengeActive(s,id)?id==='infinityRing'?'　进行中':`　当前 ${context.format(s.activeChallengeElapsedSeconds + (def.deadlineSeconds ? s.meta.challenges.discardedElapsedSeconds || 0 : 0),2)}秒`:''}`;
       const active=I.isChallengeActive(s,id);
-      const block=active&&def.ringReset&&WIS.Cultivation.Adventurer.heartResetBlock(s);
+      const block=active&&def.ringReset&&(WIS.Cultivation.Adventurer.heartResetBlock(s)||WIS.Cultivation.Mystic.resetBlock(s));
       text(card.querySelector('.infinity-challenge-status'),block?status+' · '+block:status);
       const earned=def.rewardKey?I.rewardUnlocked(s,id):def.achievementKey&&WIS.Meta.Achievements.has(s,def.achievementKey);
       text(card.querySelector('.infinity-challenge-reward'),def.rewardKey

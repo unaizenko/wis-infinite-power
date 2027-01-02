@@ -4,13 +4,17 @@
   const {BigNum:B}=W.Core,{idx,arr,get,grant}=M;
   function conflict(s){
     if(s.activeChallenge)return W.Meta.Challenges.get(s.activeChallenge)?.name||'其他挑战';
-    if(s.meta.infinity.daluoPath)return '大罗兼修';
+    if(s.meta.infinity.daluoPath&&!M.daluoMystic(s))return '大罗兼修';
     if(s.meta.infinity.ringChallengeActive)return '圆环之理';
     if(s.cultivation.systems.science?.remaining)return '轮回之终末契约';
     if(s.cultivation.systems.science?.trial)return '现实挑战';
     if(W.Cultivation.ScienceReplay?.isolated(s))return '文明重演';
     if(W.Cultivation.Adventurer?.inHeart(s))return '高贵的心灵';
     return '';
+  }
+  function resetBlock(s){
+    const x=get(s);
+    return x?.reading?'请先退出并结算「万象归一」。':x?.trial>=0?'请先暂存或完成世界试验。':'';
   }
   const qualified=(x,j)=>!!x&&[x.h.world>=1,x.h.world>=2,x.h.order>=10,x.h.order>=60][j]===true;
   const trial=x=>x.tests[x.trial];
@@ -169,5 +173,5 @@
     }
     return false;
   }
-  Object.assign(M,{conflict,qualified,trial,newTrial,trialGoal,trialPage,trialAction,trialAllowed,advanceTrial,advanceFrozen,specialAction});
+  Object.assign(M,{conflict,resetBlock,qualified,trial,newTrial,trialGoal,trialPage,trialAction,trialAllowed,advanceTrial,advanceFrozen,specialAction});
 }(window.WIS));

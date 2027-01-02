@@ -65,7 +65,7 @@ function commandValue(s){const c={nextSeq:s.nextSeq,journal:D.clone(s.journal)};
 const stateValue=s=>({initial:s.checkpoint?null:s.initial,checkpoint:s.checkpoint?JSON.parse(s.checkpoint):null,revision:s.revision});
 // The confirmed Worker frame is the storage baseline. Historical rows
 // stay in their original units until a load and the next full proposal.
-const packedFormat=format=>Number.isInteger(format)&&format>=15&&format<=23;
+const packedFormat=format=>Number.isInteger(format)&&format>=15&&format<=24;
 function stateReaderFormat(value){
  const checkpoint=value.checkpoint;
  let engine=checkpoint?.engine;
@@ -74,6 +74,8 @@ function stateReaderFormat(value){
  }
  // A new science or adventurer record has retired historical fields.
  const systems=engine?.snapshot?.domain?.cultivation?.systems;
+ const mx=systems?.mystic;
+ if((mx?.reading||mx?.trial>=0||mx?.unity)&&engine.snapshot.domain.meta?.infinity?.daluoPath==='mystic')return 24;
  if(systems?.adventurer?.heartRun&&engine.snapshot.domain.meta?.infinity?.daluoPath==='adventurer')return 23;
  if(engine?.snapshot?.domain?.meta?.infinity?.outerRecords!==undefined)return 22;
  if(g.WIS?.Core?.SaveCompatibility?.wideFile?.(engine?.snapshot?.domain))return 21;
@@ -104,7 +106,11 @@ function readableRoot(root){
  return [2,3,4,5,7,8,9,10,11,12,13,14].includes(root.format)||root.format===6&&root.rollbackReader===1;
 }
 function slotReaderFormat(stateFormat,commands){
- if(stateFormat>=23||!commands.journal.length)return stateFormat;
+ if(stateFormat>=24||!commands.journal.length)return stateFormat;
+ // Before the first checkpoint an old worker would reject these starts in Daluo.
+ if(commands.journal.some(({body})=>body.group==='mystic'&&body.method==='perform'&&
+    (body.args?.[0]==='read'||body.args?.[0]==='test')))return 24;
+ if(stateFormat>=23)return stateFormat;
  // Guard the durable command before its checkpoint. Old readers cannot
  // resolve a confirmation receipt or safely replay a nested heart entry.
  if(commands.journal.some(({body})=>body.confirmationId!==undefined||

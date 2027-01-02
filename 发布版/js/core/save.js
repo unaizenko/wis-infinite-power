@@ -84,7 +84,13 @@
   }
   // Build 0.6.1.0 rejects this combination even if both records are valid.
   const nestedHeart=domain=>domain?.meta?.infinity?.daluoPath==='adventurer'&&!!domain?.cultivation?.systems?.adventurer?.heartRun;
+  // 0.6.1.1 rejects a nested attempt and suppresses an earned Unity bonus.
+  function nestedMystic(domain){
+    const x=domain?.cultivation?.systems?.mystic;
+    return domain?.meta?.infinity?.daluoPath==='mystic'&&!!(x?.reading||x?.trial>=0||x?.unity);
+  }
   function readerFormat(domain, recovery) {
+    if(nestedMystic(domain))return 24;
     if(nestedHeart(domain))return 23;
     if(domain?.meta?.infinity?.outerRecords!==undefined)return 22;
     if(wideFile(domain))return 21;
@@ -143,7 +149,7 @@
   const sparseEncoding=value=>value==='sparse-v1'||value==='sparse-v2';
   WIS.Core.SaveCompatibility = Object.freeze({
     sparseEncoding,fileFeatures,
-    readerFormat, nestedHeart, wideFile, scienceTierFile, mysticFile, adventurerFile, scienceFile, needsPaidReader, needsNaturalPages, needsChallengeHistory,
+    readerFormat, nestedHeart, nestedMystic, wideFile, scienceTierFile, mysticFile, adventurerFile, scienceFile, needsPaidReader, needsNaturalPages, needsChallengeHistory,
     requiresNewReader: (domain, recovery) => readerFormat(domain, recovery) > 2
   });
 }(window.WIS));
@@ -1416,6 +1422,13 @@
     if (!isRecord(parsed) || (parsed.game !== undefined && parsed.game !== "WIS-无限战力系统"))
       throw Error("不是WIS存档");
     verifyBindings(parsed);
+    const nestedMystic=WIS.Core.SaveCompatibility.nestedMystic(parsed.data??parsed);
+    if(nestedMystic||parsed.schemaVersion===91||parsed.version===91||parsed.mysticTrialBaseVersion!==undefined){
+      const base=parsed.mysticTrialBaseVersion;
+      if(parsed.schemaVersion!==91||parsed.version!==91||!Number.isInteger(base)||base<85||base>89||
+         !nestedMystic)throw Error('大罗兼修神秘学进度与存档版本不一致');
+      parsed={...parsed,version:base,schemaVersion:base};
+    }
     // Earlier development builds wrote this combination without a wrapper.
     // Keep reading those files through the full membership and archive checks.
     if(parsed.schemaVersion===90||parsed.version===90||parsed.heartBaseVersion!==undefined){
@@ -1633,7 +1646,7 @@
         // Large challenge files validate two sets of exact ledgers. Re-entering
         // a suspended proof can consume a short slice before its next operation.
         // Amortize that prefix while respecting the caller's hard operation cap.
-        if ((input.schemaVersion>=79&&input.schemaVersion<=90) && options?.deadline!==undefined && options.minimumOperations===undefined)
+        if ((input.schemaVersion>=79&&input.schemaVersion<=91) && options?.deadline!==undefined && options.minimumOperations===undefined)
           options={...options,minimumOperations:Math.min(32,options.maximumOperations??256)};
         try{const next=inner.advance(options);if(next.done)release();return next;}catch(error){release();throw error;}
       },
@@ -2004,16 +2017,18 @@
     const wide=WIS.Core.SaveCompatibility.wideFile(state);
     const tier=wide||WIS.Core.SaveCompatibility.scienceTierFile(state),contentVersion=pooled?86:innerVersion;
     const outerBaseVersion=wide?88:tier?87:contentVersion;
-    const heartBaseVersion=state.meta.infinity.outerRecords!==undefined?89:outerBaseVersion;
-    const version=WIS.Core.SaveCompatibility.nestedHeart(state)?90:heartBaseVersion;
+    const challengeVersion=state.meta.infinity.outerRecords!==undefined?89:outerBaseVersion;
+    const version=WIS.Core.SaveCompatibility.nestedMystic(state)?91:
+      WIS.Core.SaveCompatibility.nestedHeart(state)?90:challengeVersion;
     const trainingComboPrefix = options.trainingComboPrefix ?? state.core.runtime.timeLedger.pendingContinuousTime.length;
     if(pending && (!Number.isSafeInteger(trainingComboPrefix)||trainingComboPrefix<0||trainingComboPrefix>state.core.runtime.timeLedger.pendingContinuousTime.length))throw Error('无效的连击结算边界');
     return {
       game: "WIS-无限战力系统",
       encoding: WIS.Core.Config.saveVersion>=76?"sparse-v2":"sparse-v1",
       schemaVersion: version,version,
-      ...(version===90?{heartBaseVersion}:{}),
-      ...(heartBaseVersion===89?{outerBaseVersion}:{}),
+      ...(version===91?{mysticTrialBaseVersion:challengeVersion}:{}),
+      ...(version===90?{heartBaseVersion:challengeVersion}:{}),
+      ...(challengeVersion===89?{outerBaseVersion}:{}),
       ...(wide?{scienceLedgerVersion:1}:{}),
       ...(tier?{scienceTierBaseVersion:contentVersion}:{}),
       ...(pooled?{incomePoolBaseVersion:innerVersion}:{}),

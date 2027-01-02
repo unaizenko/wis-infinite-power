@@ -13,6 +13,7 @@
   const has=(s,i)=>W.Meta.Achievements.has(s,'mys'+i);
   const quest=(s,i)=>s.activeChallenge==='mysticQuest'+i;
   const won=(s,i)=>!quest(s,i)&&W.Meta.Challenges.completionCount(s,'mysticQuest'+i)>0;
+  const daluoMystic=s=>s.meta.infinity.daluoPath==='mystic'&&s.cultivation.active==='mystic'&&!s.cultivation.additional?.length;
   const ordinary=s=>!s.activeChallenge&&!s.meta.infinity.ringChallengeActive&&!s.meta.infinity.daluoPath&&!s.cultivation.systems.science?.trial&&!s.cultivation.systems.science?.replay&&!s.cultivation.systems.adventurer?.heartRun&&!frozen(s);
   const idx=(i,n=8)=>Number.isInteger(i)&&i>=0&&i<n;
   const arr=(v=0,n=8)=>Array(n).fill(v);
@@ -166,7 +167,10 @@
     return {ms,layers,n,log,M:100*(1+l)**.65,b:.3+.05*l/(1+l),g:.25+.05*l/(1+l)};
   }
   const emptyScore=Object.freeze(score(0));
-  const rewards=(s,x=get(s))=>x&&x.unity&&ordinary(s)?score(x.unity):emptyScore;
+  // The outer reset moved the old score into outerRecords. Only the live
+  // ledger earns bonuses here. Keep ordinary-only mechanics separate.
+  const unityEnabled=s=>ordinary(s)||(daluoMystic(s)&&!frozen(s)&&!M.conflict(s));
+  const rewards=(s,x=get(s))=>x&&x.unity&&unityEnabled(s)?score(x.unity):emptyScore;
   function settleReading(x,keep){
     if(!x.reading)return false;
     const prev=x.unity;
@@ -231,7 +235,7 @@
     }
     return x;
   }
-  Object.assign(M,{get,active,enabled,stage,frozen,ordinary,removes,has,quest,won,idx,arr,copy,grant,sum,count,moneyMin,product,decimal,
+  Object.assign(M,{get,active,enabled,stage,frozen,ordinary,daluoMystic,unityEnabled,removes,has,quest,won,idx,arr,copy,grant,sum,count,moneyMin,product,decimal,
     U,duration,scaled,limitStock,creditStock,exact,project,standard,timesFraction,ratio,powerAt,firstPower,list,top,mastered,everMastered,priceClasses,worldFresh,
     emptyStats,recordIncome,fresh,freshRun,anchors,bands,score,rewards,settleReading,priceR,seats,available,realName,tag,knowledge,proofOffer,proofActive,
     proofFactor,onSelected});

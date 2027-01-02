@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.6.1.1",
-  "versionCode": 60101,
+  "version": "0.6.1.2",
+  "versionCode": 60102,
   "minAndroid": "7.0",
   "apk": {
-    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.6.1.1/wis.apk",
+    "primary": "https://github.com/unaizenko/wis-infinite-power/releases/download/v0.6.1.2/wis.apk",
     "mirror": null,
-    "sha256": "18cab944f2b9532ca40c11782f5b7b092ae617a02cbd3a0498e301c5469add49",
-    "sizeBytes": 8001615
+    "sha256": "6aca4a8a90d3a0199df51d951f59ec37674dfd3a4f257b9272eae428355783ec",
+    "sizeBytes": 8003235
   },
-  "notes": "修复部分存档无法进入大罗兼修的问题。取得「神化」后，在大罗兼修中选择职业者即可挑战「高贵的心灵」。请先结算或放弃心灵挑战，再退出大罗兼修。建议更新前导出存档备份。",
-  "publishedAt": "2027-01-02T16:18:00Z"
+  "notes": "大罗兼修锁定神秘学后，可按原有条件研读「万象归一」并参加四项世界试验。本次研读的加成结算后生效，试验期间暂停。建议更新前导出存档备份。如需返回旧版，请先退出大罗兼修并重新导出。",
+  "publishedAt": "2027-01-02T16:40:24Z"
 }

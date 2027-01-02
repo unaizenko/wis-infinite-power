@@ -561,7 +561,7 @@
       }
     }
     function unityPause(o,layers,what){
-      if(!o.main)return '当前挑战中，'+what+'暂停';
+      if(!M.unityEnabled(o.s))return '当前挑战中，'+what+'暂停';
       if(o.y.n<layers)return what+'需万象归一达到 '+fmt(layers)+' 层';
       return '';
     }
@@ -1091,7 +1091,7 @@
       const {x,i,r,R,d,w,j,y,one,two,last}=o,n=x.h.pages[id];
       const lead=r[i]===R,next=R+1;
       if(!o.arts[id]){
-        if(!o.main)return [id===x.selected[1]?unityPause(o,1e3,'第二门秘术'):'当前挑战中暂停','回到普通重修后可启用'];
+        if(!o.main)return [id===x.selected[1]?'当前挑战中，第二门秘术暂停':'当前挑战中暂停','回到普通重修后可启用'];
         if(id===x.selected[1]&&y.n<1e3)return ['未启用',unityPause(o,1e3,'第二门秘术')];
         if(n<5)return ['已读 '+n+'/5 页','读完本门剩余 '+(5-n)+' 页后才能启用'];
         if(j<3)return ['未启用','本轮需先完成「立坛」'];
@@ -1192,7 +1192,7 @@
         const choices=all.filter(n=>n!==x.selected[1-j]).map(n=>[n,C.arts[n].name]);
         select(bar,'art'+j,'第 '+(j+1)+' 门秘术',[[-1,'留空'],...choices],x.selected[j],n=>{
           const ids=x.selected.slice();ids[j]=n;act('arts',0,{ids});
-        },x.locked[j]||j===1&&y.n<1e3);
+        },!o.main||x.locked[j]||j===1&&y.n<1e3);
       }
       if(x.selected.includes(0)){
         select(bar,'guest','召唤对象',[[-1,'空置'],...options(o.own.filter(n=>o.i!==n&&!x.subs.includes(n)&&d[n]))],x.guest,n=>act('guest',n));
@@ -1808,9 +1808,12 @@
       if(v.q.n||x.h.best>=4000)note(section,'carry','历史最高 '+fmt(M.score(x.h.best).layers)+' 层 · '+(M.eternal(s)?'一证永证 · 保留成绩':recorded));
       if(live&&x.unity)note(section,'session','本次已读 '+timer(x.readMs));
       if(conflict)note(section,'conflict','请先退出'+conflict);
-      if(!live&&v.q.n)note(section,'bonus',M.ordinary(s)?'归一加成已自动生效，挑战期间暂停。':'归一加成在挑战期间暂停，返回主线后按有效成绩自动恢复。');
+      if(M.daluoMystic(s))note(section,'daluo',live?'退出研读后返回大罗兼修，并结算本次研读。':
+        '只计算本次大罗兼修中已结算的研读时间。返回旧版前，请先退出大罗兼修并重新导出存档。');
+      if(!live&&v.q.n)note(section,'bonus',M.unityEnabled(s)?'归一加成已自动生效。研读、世界试验和其他内层挑战期间暂停。':
+        '归一加成已暂停，结束当前挑战后按有效成绩自动恢复。');
       const r=controls(section);
-      if(live)btn(r,'readEnd','退出并结算',()=>act('readEnd',x.reading),false,true);
+      if(live)btn(r,'readEnd',M.daluoMystic(s)?'结算并返回大罗兼修':'退出并结算',()=>act('readEnd',x.reading),false,true);
       else btn(r,'read',x.unity?'接续研读':'开始研读',()=>confirm('研读期间所有体系停产，主线暂停。退出时结算。开始研读？','read',i),!!conflict,true);
     }
     function trialPanel(p,s,x){
@@ -1821,13 +1824,13 @@
       head(a,'name',name+(complete?' · 达标待确认':''));
       note(a,'goal',target,'mys-copy');
       note(a,'reward','奖励　'+reward);
-      note(a,'freeze','主线暂停。试验中八种原理固定为 37 阶，各产出 2.4 份/秒。');
+      note(a,'freeze',(M.daluoMystic(s)?'大罗修行和归一加成暂停。':'主线暂停。')+'试验中八种原理固定为 37 阶，各产出 2.4 份/秒。');
       note(a,'stocks','N '+fmt(t.n)+'　N² '+fmt(t.b)+'　高阶 N^'+t.order+' · '+fmt(t.h),'mys-rate');
       note(a,'books','世界卷 '+t.books.length+'/8 · 回读 '+t.redone.length+'/8 · 首页 '+(C.world[t.front]?.name||'空置'));
       if(t.index===1)note(a,'dead',t.ms%120000<20000?'停产 · '+fmt(20-t.ms%120000/1000)+' 秒后恢复':'下次停产还有 '+fmt(120-t.ms%120000/1000)+' 秒');
       const tools=controls(a);
       if(complete)btn(tools,'testFinish','确认完成并返回',()=>act('testFinish',t.index,{ticket}),false,true);
-      btn(tools,'testPause','暂存并返回主线',()=>act('testPause',t.index,{ticket}));
+      btn(tools,'testPause',M.daluoMystic(s)?'暂存并返回大罗兼修':'暂存并返回主线',()=>act('testPause',t.index,{ticket}));
       if(complete)return;
       const fire=(op,id=0)=>act('testAct',id,{op,ticket});
       const allowed=Array.from({length:19},(_,n)=>n).filter(n=>M.trialAllowed(x,t,n));
@@ -1886,7 +1889,8 @@
         if(!x.h.world||x.birth<0)return;
         const panel=box(list,'tests','mys-block');
         head(panel,'title','世界试验');
-        note(panel,'info','试验使用独立资源，期间主线暂停。各项试验可单独暂存，达标后手动领取奖励。');
+        note(panel,'info',M.daluoMystic(s)?'试验使用独立资源，期间暂停大罗修行和归一加成。暂存或领取奖励后返回大罗兼修。':
+          '试验使用独立资源，期间主线暂停。各项试验可单独暂存，达标后手动领取奖励。');
         select(controls(panel),'origin','试验本命',options(all),visitor,n=>{visitor=n;});
         C.trials.forEach(([name,need,desc,prize],j)=>{
           const done=x.wins.includes(j);
